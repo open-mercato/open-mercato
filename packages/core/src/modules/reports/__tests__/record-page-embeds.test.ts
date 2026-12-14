@@ -25,7 +25,7 @@ import {
 import { embedVisibleToUser } from '../lib/embed-access'
 import { __setEmbedHostDeclarations, listEmbedHosts } from '../lib/embed-hosts-registry'
 import { compactHeadline } from '../widgets/injection/record-embed-host/CompactReportChart'
-import { orderEmbeddedTiles } from '../widgets/injection/record-embed-host/EmbeddedDashboard'
+import { embeddedDashboardLayout } from '../widgets/injection/record-embed-host/EmbeddedDashboard'
 import { filterEmbedsForRecord } from '../widgets/injection/record-embed-host/widget.client'
 import { coreEmbedHostDeclarations, coreEmbedHosts } from './support/embed-hosts'
 
@@ -171,30 +171,27 @@ describe('buildEmbedRenderItems', () => {
       loader: artifacts,
     })
     expect(items.map((item) => [item.id, item.title, item.placement, item.size])).toEqual([
-      ['first', 'Orders by month', 'after-header', 'normal'],
-      ['second', 'Revenue', 'after-header', 'tall'],
+      ['first', 'Orders by month', 'bottom', 'normal'],
+      ['second', 'Revenue', 'bottom', 'tall'],
     ])
     expect(items[0].updatedAt).toBe('2026-12-01T10:00:00.000Z')
     expect(artifacts.loadReport).toHaveBeenCalledTimes(1)
   })
 
-  it('filters by placement and drops placements the host does not declare', async () => {
+  it('renders embeds stored with a legacy placement in the bottom section', async () => {
     const productHost = coreEmbedHosts.find((host) => host.hostEntityId === 'catalog.product')!
     const items = await buildEmbedRenderItems({
-      embeds: [embed({ id: 'tab', hostSpotId: productHost.spotId, placement: 'tab' }), embed({ id: 'hdr', hostSpotId: productHost.spotId })],
+      embeds: [
+        embed({ id: 'tab', hostSpotId: productHost.spotId, placement: 'tab' }),
+        embed({ id: 'hdr', hostSpotId: productHost.spotId, placement: 'after-header' }),
+        embed({ id: 'bottom', hostSpotId: productHost.spotId, placement: 'bottom' }),
+      ],
       host: productHost,
+      placement: 'bottom',
       hasFeature: () => true,
       loader: loader(),
     })
-    expect(items.map((item) => item.id)).toEqual(['hdr'])
-    const tabs = await buildEmbedRenderItems({
-      embeds: [embed({ id: 'tab', placement: 'tab' }), embed({ id: 'hdr' })],
-      host: companyHost,
-      placement: 'tab',
-      hasFeature: () => true,
-      loader: loader(),
-    })
-    expect(tabs.map((item) => item.id)).toEqual(['tab'])
+    expect(items.map((item) => [item.id, item.placement])).toEqual([['tab', 'bottom'], ['hdr', 'bottom'], ['bottom', 'bottom']])
   })
 
   it('omits embeds hidden by required features or folder ACL instead of returning error cards', async () => {
@@ -227,8 +224,9 @@ describe('buildEmbedRenderItems', () => {
   })
 
   it('reads stored placement, size and host aliases defensively', () => {
-    expect(readEmbedPlacement('sidebar')).toBe('sidebar')
-    expect(readEmbedPlacement('footer')).toBe('after-header')
+    expect(readEmbedPlacement('bottom')).toBe('bottom')
+    expect(readEmbedPlacement('sidebar')).toBe('bottom')
+    expect(readEmbedPlacement('footer')).toBe('bottom')
     expect(readEmbedSize('compact')).toBe('compact')
     expect(readEmbedSize(undefined)).toBe('normal')
     expect(embedBelongsToHost({ hostSpotId: 'legacy' }, { ...companyHost, aliases: ['legacy'] })).toBe(true)
@@ -278,7 +276,7 @@ describe('embed configurator helpers', () => {
       artifactId: REPORT_A,
       paramBindings: {},
       displayTitle: '   ',
-      placement: 'tab',
+      placement: 'bottom',
       size: 'compact',
       collapsed: true,
       visibility: null,
@@ -289,7 +287,7 @@ describe('embed configurator helpers', () => {
       artifactId: REPORT_A,
       paramBindings: {},
       displayTitle: null,
-      placement: 'tab',
+      placement: 'bottom',
       size: 'compact',
       collapsed: true,
       visibility: null,
@@ -305,13 +303,33 @@ describe('compact and dashboard embeds', () => {
     expect(compactHeadline([], 0, null)).toEqual({ key: null, value: 0 })
   })
 
-  it('orders embedded tiles by row then column and clamps spans', () => {
+  it('lays an embedded dashboard out with its own grid for the measured width', () => {
     const tiles = [
       { id: 'b', kind: 'report', reportId: null, title: null, mode: 'inline', x: 6, y: 0, w: 6, h: 2, text: null },
-      { id: 'c', kind: 'report', reportId: null, title: null, mode: 'inline', x: 0, y: 2, w: 20, h: 2, text: null },
+      { id: 'c', kind: 'report', reportId: null, title: null, mode: 'inline', x: 0, y: 2, w: 12, h: 2, text: null },
       { id: 'a', kind: 'report', reportId: null, title: null, mode: 'inline', x: 0, y: 0, w: 6, h: 2, text: null },
     ]
-    expect(orderEmbeddedTiles(tiles, 12).map((tile) => [tile.id, tile.span])).toEqual([['a', 6], ['b', 6], ['c', 12]])
+    const dashboard = { grid: { cols: 12, rowHeight: 80, gap: 8 }, tiles }
+    const rects = (width: number) => embeddedDashboardLayout(dashboard, width).tiles.map((tile) => [tile.id, tile.x, tile.y, tile.w])
+    expect(embeddedDashboardLayout(dashboard, 1200).breakpoint).toBe('lg')
+    expect(rects(1200)).toEqual([['a', 0, 0, 6], ['b', 6, 0, 6], ['c', 0, 2, 12]])
+    expect(embeddedDashboardLayout(dashboard, 700)).toMatchObject({ breakpoint: 'md', cols: 6 })
+    expect(rects(700)).toEqual([['a', 0, 0, 3], ['b', 3, 0, 3], ['c', 0, 2, 6]])
+    expect(embeddedDashboardLayout(dashboard, 320)).toMatchObject({ breakpoint: 'sm', cols: 1 })
+    expect(rects(320).map(([id]) => id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('uses a stored tablet layout of the dashboard', () => {
+    const tiles = [
+      { id: 'a', kind: 'report', reportId: null, title: null, mode: 'inline', x: 0, y: 0, w: 6, h: 2, text: null },
+      { id: 'b', kind: 'report', reportId: null, title: null, mode: 'inline', x: 6, y: 0, w: 6, h: 2, text: null },
+    ]
+    const layout = embeddedDashboardLayout({
+      grid: { cols: 12, rowHeight: 80, gap: 8 },
+      tiles,
+      breakpoints: { md: [{ id: 'a', x: 0, y: 0, w: 6, h: 2 }, { id: 'b', x: 0, y: 2, w: 6, h: 2 }] },
+    }, 700)
+    expect(layout.tiles.map((tile) => [tile.id, tile.y, tile.w])).toEqual([['a', 0, 6], ['b', 2, 6]])
   })
 })
 

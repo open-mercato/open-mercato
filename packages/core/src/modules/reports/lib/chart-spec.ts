@@ -1,12 +1,14 @@
 import type { MeasureExpr, Row } from './aggregator'
 import { measureAlias, readFieldValue } from './aggregator'
 
-export type ChartType = 'bar' | 'line' | 'pie' | 'donut' | 'area' | 'scatter' | 'combo'
+export type ChartType = 'bar' | 'line' | 'pie' | 'donut' | 'area' | 'scatter' | 'combo' | 'funnel'
 
 export type ChartSpec = {
   type: ChartType
   xField: string
   yFields: string[]
+  /** "Stack by": a group key whose values split the single Y measure into series (bar / line / area). */
+  seriesField?: string
   stacked?: boolean
   showLegend?: boolean
   /** Optional named DS chart colors (`blue`, `emerald`, …) overriding the default palette. */
@@ -72,7 +74,7 @@ export function shouldShowDataLabels(
 
 /** True when the plan has nothing numeric to plot. */
 export function isChartPlanEmpty(plan: ChartRenderPlan): boolean {
-  if (plan.kind === 'pie' || plan.kind === 'donut') return plan.data.length === 0
+  if (plan.kind === 'pie' || plan.kind === 'donut' || plan.kind === 'funnel') return plan.data.length === 0
   if (plan.kind === 'scatter') return plan.series.every((s) => s.data.length === 0)
   let keys: string[] = []
   if (plan.kind === 'combo') keys = plan.series.map((s) => s.key)
@@ -195,22 +197,167 @@ export function buildComboSeries(
   }))
 }
 
+/** One funnel step. Percentages are ratios (1 = 100%); null when the base step is missing or zero. */
+export type FunnelStep = { name: string; value: number; pctOfFirst: number | null; pctOfPrevious: number | null }
+
+/** Add "% of first step" and "% of previous step" to funnel steps (the first step has no previous). */
+export function funnelPercentages(entries: ReadonlyArray<{ name: string; value: number }>): FunnelStep[] {
+  const first = entries[0]?.value
+  return entries.map((entry, index) => {
+    const previous = index > 0 ? entries[index - 1].value : undefined
+    return {
+      name: entry.name,
+      value: entry.value,
+      pctOfFirst: typeof first === 'number' && first !== 0 ? entry.value / first : null,
+      pctOfPrevious: typeof previous === 'number' && previous !== 0 ? entry.value / previous : null,
+    }
+  })
+}
+
+/**
+ * Funnel steps in result row order: the X value names a step, the single Y
+ * measure is its value. Rows without a numeric value are skipped.
+ */
+export function buildFunnelData(
+  spec: ChartSpec,
+  rows: readonly Row[],
+  nameOf?: (value: unknown, row: Row) => string,
+): FunnelStep[] {
+  const valueKey = spec.yFields[0] ?? inferNumericKeys(rows, spec.xField)[0]
+  if (!valueKey) return []
+  const entries: Array<{ name: string; value: number }> = []
+  for (const row of rows) {
+    const value = coerceNumber(readFieldValue(row, valueKey))
+    if (value === undefined) continue
+    const rawName = readFieldValue(row, spec.xField)
+    entries.push({ name: nameOf ? nameOf(rawName, row) : String(rawName ?? ''), value })
+  }
+  return funnelPercentages(entries)
+}
+
+/** Most series a "Stack by" chart draws; the smallest of the rest are summed into "Other". */
+export const CHART_SERIES_MAX = 12
+/** Series key of the summed "Other" series. */
+export const OTHER_SERIES_KEY = '__series_other'
+const NULL_SERIES_KEY = '\u0000'
+
+/** Chart types that accept a "Stack by" `seriesField`. */
+export const SERIES_FIELD_CHART_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['bar', 'line', 'area'])
+
+export function supportsSeriesField(type: ChartType): boolean {
+  return SERIES_FIELD_CHART_TYPES.has(type)
+}
+
+/** The active "Stack by" field of a spec, or undefined when the chart type ignores it. */
+export function activeSeriesField(spec: Pick<ChartSpec, 'type' | 'xField' | 'seriesField'>): string | undefined {
+  const field = spec.seriesField
+  if (!field || field === spec.xField || !supportsSeriesField(spec.type)) return undefined
+  return field
+}
+
+/** One series of a pivoted ("Stack by") plan: `value` is the stored series value. */
+export type ChartSeriesEntry = { key: string; value: unknown; other?: boolean }
+export type ChartSeriesPivot = { field: string; valueField: string; series: ChartSeriesEntry[] }
+
+function seriesValueKey(value: unknown): string {
+  return value === null || value === undefined ? NULL_SERIES_KEY : String(value)
+}
+
+/**
+ * Long → wide pivot of a "Stack by" chart: one output row per X value (in
+ * result order), one numeric column per `seriesField` value. Series follow the
+ * defined order of the field when given, else their total (descending). Past
+ * `max` series, the largest `max - 1` stay and the rest are summed into
+ * "Other". A missing X / series combination is null.
+ */
+export function buildSeriesPivotData(
+  spec: ChartSpec,
+  rows: readonly Row[],
+  options: { definedOrder?: readonly string[]; max?: number } = {},
+): { index: string; categories: string[]; data: Row[]; pivot: ChartSeriesPivot } {
+  const field = activeSeriesField(spec) ?? spec.seriesField ?? ''
+  const valueField = spec.yFields[0] ?? inferNumericKeys(rows, spec.xField).find((key) => key !== field) ?? ''
+  const xValues = new Map<string, unknown>()
+  const seriesInfo = new Map<string, { value: unknown; total: number; first: number }>()
+  const cells = new Map<string, Map<string, number>>()
+  for (const row of rows) {
+    const x = readFieldValue(row, spec.xField)
+    const xKey = seriesValueKey(x)
+    if (!xValues.has(xKey)) xValues.set(xKey, x)
+    const seriesValue = readFieldValue(row, field)
+    const seriesKey = seriesValueKey(seriesValue)
+    let info = seriesInfo.get(seriesKey)
+    if (!info) {
+      info = { value: seriesValue, total: 0, first: seriesInfo.size }
+      seriesInfo.set(seriesKey, info)
+    }
+    const amount = coerceNumber(readFieldValue(row, valueField))
+    if (amount === undefined) continue
+    info.total += amount
+    const line = cells.get(xKey) ?? new Map<string, number>()
+    cells.set(xKey, line)
+    line.set(seriesKey, (line.get(seriesKey) ?? 0) + amount)
+  }
+  const byTotal = [...seriesInfo.entries()]
+    .sort(([, a], [, b]) => b.total - a.total || a.first - b.first)
+    .map(([key]) => key)
+  const totalRank = new Map(byTotal.map((key, idx) => [key, idx]))
+  const max = Math.max(2, options.max ?? CHART_SERIES_MAX)
+  const overflow = byTotal.length > max
+  const kept = overflow ? byTotal.slice(0, max - 1) : byTotal
+  const definedRank = options.definedOrder && options.definedOrder.length > 0
+    ? new Map(options.definedOrder.map((value, idx) => [value, idx]))
+    : null
+  const ordered = definedRank
+    ? [...kept].sort((a, b) => {
+        const ra = definedRank.get(a) ?? Number.MAX_SAFE_INTEGER
+        const rb = definedRank.get(b) ?? Number.MAX_SAFE_INTEGER
+        return ra - rb || (totalRank.get(a) ?? 0) - (totalRank.get(b) ?? 0)
+      })
+    : kept
+  const keyBySeries = new Map(ordered.map((seriesKey, idx) => [seriesKey, `__series_${idx}`]))
+  const series: ChartSeriesEntry[] = ordered.map((seriesKey) => ({
+    key: keyBySeries.get(seriesKey) as string,
+    value: seriesInfo.get(seriesKey)?.value ?? null,
+  }))
+  if (overflow) series.push({ key: OTHER_SERIES_KEY, value: null, other: true })
+  const data: Row[] = [...xValues.entries()].map(([xKey, x]) => {
+    const out: Row = { [spec.xField]: x }
+    for (const entry of series) out[entry.key] = null
+    for (const [seriesKey, amount] of cells.get(xKey) ?? []) {
+      const target = keyBySeries.get(seriesKey) ?? OTHER_SERIES_KEY
+      const current = out[target]
+      out[target] = (typeof current === 'number' ? current : 0) + amount
+    }
+    return out
+  })
+  return { index: spec.xField, categories: series.map((entry) => entry.key), data, pivot: { field, valueField, series } }
+}
+
 /**
  * Convenience: render-ready props for whichever chart wrapper matches `spec.type`.
  * Use this when you want one switch site instead of branching on chart.type yourself.
+ * A bar / line / area plan with `pivot` is a "Stack by" chart: categories are
+ * synthetic series keys, `pivot.series` maps them back to series values.
  */
 export type ChartRenderPlan =
-  | { kind: 'bar' | 'line' | 'area'; index: string; categories: string[]; data: Row[]; stacked?: boolean; showLegend?: boolean }
+  | { kind: 'bar' | 'line' | 'area'; index: string; categories: string[]; data: Row[]; stacked?: boolean; showLegend?: boolean; pivot?: ChartSeriesPivot }
   | { kind: 'pie' | 'donut'; data: Array<{ name: string; value: number }>; showLegend?: boolean }
+  | { kind: 'funnel'; data: FunnelStep[]; showLegend?: boolean }
   | { kind: 'scatter'; xField: string; yField: string; series: Array<{ name: string; data: Row[] }>; showLegend?: boolean; groupKey?: string }
   | { kind: 'combo'; index: string; data: Row[]; series: Array<{ key: string; label: string; kind: 'bar' | 'line' | 'area'; stackId?: string }>; showLegend?: boolean }
 
 export type ChartRenderPlanOptions = {
   /** The report's group keys. A scatter whose X is a measure plots one point per group, one series per group value. */
   groupBy?: readonly string[]
+  /** Defined order of the "Stack by" field's values (`meta.columns[].definedOrder`); without it series sort by total. */
+  seriesOrder?: readonly string[]
 }
 
 export function buildChartRenderPlan(spec: ChartSpec, rows: readonly Row[], options?: ChartRenderPlanOptions): ChartRenderPlan {
+  if (spec.type === 'funnel') {
+    return { kind: 'funnel', data: buildFunnelData(spec, rows), showLegend: spec.showLegend }
+  }
   if (spec.type === 'pie' || spec.type === 'donut') {
     return {
       kind: spec.type,
@@ -237,6 +384,18 @@ export function buildChartRenderPlan(spec: ChartSpec, rows: readonly Row[], opti
       data: wide.data,
       series: buildComboSeries(spec),
       showLegend: spec.showLegend,
+    }
+  }
+  if (activeSeriesField(spec)) {
+    const pivoted = buildSeriesPivotData(spec, rows, { definedOrder: options?.seriesOrder })
+    return {
+      kind: spec.type,
+      index: pivoted.index,
+      categories: pivoted.categories,
+      data: pivoted.data,
+      stacked: spec.stacked,
+      showLegend: spec.showLegend,
+      pivot: pivoted.pivot,
     }
   }
   const wide = buildWideChartData(spec, rows)
@@ -287,7 +446,12 @@ export function aliasesFor(measures: readonly MeasureExpr[]): string[] {
 
 /** Chart kinds that plot exactly one Y series. */
 export function isSingleSeriesChart(type: ChartType): boolean {
-  return type === 'pie' || type === 'donut' || type === 'scatter'
+  return type === 'pie' || type === 'donut' || type === 'scatter' || type === 'funnel'
+}
+
+/** Whether a spec plots exactly one Y measure: single-series kinds, and any chart with a "Stack by" field. */
+export function plotsOneMeasure(spec: Pick<ChartSpec, 'type' | 'xField' | 'seriesField'>): boolean {
+  return isSingleSeriesChart(spec.type) || activeSeriesField(spec) !== undefined
 }
 
 /**
@@ -298,7 +462,7 @@ export function isSingleSeriesChart(type: ChartType): boolean {
  * selected so the chart stays valid for the server validator.
  */
 export function syncChartYFields(
-  spec: Pick<ChartSpec, 'type' | 'yFields'>,
+  spec: Pick<ChartSpec, 'type' | 'yFields'> & Partial<Pick<ChartSpec, 'xField' | 'seriesField'>>,
   prevMeasures: readonly MeasureExpr[],
   nextMeasures: readonly MeasureExpr[],
 ): string[] {
@@ -321,14 +485,20 @@ export function syncChartYFields(
     if (prevSet.has(alias) || renames.size > 0) continue
     if (!kept.includes(alias)) kept.push(alias)
   }
-  return limitChartYFields(spec.type, kept, nextAliases)
+  return limitChartYFields(spec.type, kept, nextAliases, { xField: spec.xField, seriesField: spec.seriesField })
 }
 
-/** Apply the single-series limit and the "at least one series" default. */
-export function limitChartYFields(type: ChartType, yFields: readonly string[], aliases: readonly string[]): string[] {
+/** Apply the single-series limit (incl. a "Stack by" chart) and the "at least one series" default. */
+export function limitChartYFields(
+  type: ChartType,
+  yFields: readonly string[],
+  aliases: readonly string[],
+  options: { xField?: string; seriesField?: string } = {},
+): string[] {
   const available = new Set(aliases)
   const valid = yFields.filter((y) => available.has(y))
-  if (isSingleSeriesChart(type) && valid.length > 1) return valid.slice(0, 1)
+  const single = plotsOneMeasure({ type, xField: options.xField ?? '', seriesField: options.seriesField })
+  if (single && valid.length > 1) return valid.slice(0, 1)
   if (valid.length === 0 && aliases.length > 0) return [aliases[0]]
   return valid
 }
@@ -349,6 +519,8 @@ export type ChartFormatOptions = {
   formatValue?: (value: unknown, key: string, row?: Row) => string
   /** Human label of a Y series (measure alias). */
   seriesLabel?: (key: string) => string
+  /** Localized name of the summed "Other" series of a "Stack by" chart. */
+  otherSeriesLabel?: string
 }
 
 function uniqueLabels(keys: readonly string[], seriesLabel: (key: string) => string): Map<string, string> {
@@ -377,6 +549,10 @@ export function formatChartRenderPlan(
 ): ChartRenderPlan {
   const formatValue = options.formatValue
   const seriesLabel = options.seriesLabel ?? ((key: string) => key)
+  if (plan.kind === 'funnel') {
+    if (!formatValue) return plan
+    return { ...plan, data: buildFunnelData(spec, rows, (value, row) => formatValue(value, spec.xField, row)) }
+  }
   if (plan.kind === 'pie' || plan.kind === 'donut') {
     if (!formatValue) return plan
     const valueKey = spec.yFields[0]
@@ -411,9 +587,46 @@ export function formatChartRenderPlan(
     return { ...plan, data, series: plan.series.map((s) => ({ ...s, label: labels.get(s.key) ?? s.label })) }
   }
   if (plan.kind === 'bar' || plan.kind === 'line' || plan.kind === 'area') {
+    if (plan.pivot) return formatPivotPlan(plan, plan.pivot, rows, formatValue, options.otherSeriesLabel ?? 'Other')
     return formatWidePlan(plan, rows, formatValue, seriesLabel)
   }
   return plan
+}
+
+/** Display plan of a "Stack by" chart: series named by their formatted values (enum / FK labels), X values formatted. */
+function formatPivotPlan(
+  plan: Extract<ChartRenderPlan, { kind: 'bar' | 'line' | 'area' }>,
+  pivot: ChartSeriesPivot,
+  rows: readonly Row[],
+  formatValue: ChartFormatOptions['formatValue'],
+  otherLabel: string,
+): ChartRenderPlan {
+  const sampleBySeries = new Map<string, Row>()
+  const sampleByX = new Map<string, Row>()
+  for (const row of rows) {
+    const seriesKey = seriesValueKey(readFieldValue(row, pivot.field))
+    if (!sampleBySeries.has(seriesKey)) sampleBySeries.set(seriesKey, row)
+    const xKey = seriesValueKey(readFieldValue(row, plan.index))
+    if (!sampleByX.has(xKey)) sampleByX.set(xKey, row)
+  }
+  const entryByKey = new Map(pivot.series.map((entry) => [entry.key, entry]))
+  const nameOf = (key: string): string => {
+    const entry = entryByKey.get(key)
+    if (!entry) return key
+    if (entry.other) return otherLabel
+    if (formatValue) return formatValue(entry.value, pivot.field, sampleBySeries.get(seriesValueKey(entry.value)))
+    return entry.value === null || entry.value === undefined ? '' : String(entry.value)
+  }
+  const labels = uniqueLabels(plan.categories, nameOf)
+  const data = plan.data.map((row) => {
+    const xValue = row[plan.index]
+    const projected: Row = {
+      [plan.index]: formatValue ? formatValue(xValue, plan.index, sampleByX.get(seriesValueKey(xValue))) : xValue,
+    }
+    for (const key of plan.categories) projected[labels.get(key) ?? key] = row[key]
+    return projected
+  })
+  return { ...plan, data, categories: plan.categories.map((key) => labels.get(key) ?? key) }
 }
 
 function formatWidePlan(

@@ -4,11 +4,13 @@ import { test, expect, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
+import { reportsRowTenantId, tickScheduleRunner } from './helpers/schedulerTicks'
 
 /**
- * TC-REPORTS-026: report schedules and alerts, end to end, through the real
- * scheduler tick (local scheduler + "Reports schedule runner" every 60 s) and
- * the real `reports-schedule-execute` worker. Emails are read from the test
+ * TC-REPORTS-026: report schedules and alerts, end to end, through a
+ * "Reports schedule runner" tick and the real `reports-schedule-runner` and
+ * `reports-schedule-execute` workers. The ephemeral app runs no scheduler, so
+ * each round enqueues the tick the scheduler would send (`helpers/schedulerTicks.ts`). Emails are read from the test
  * email capture file (`OM_TEST_EMAIL_CAPTURE_PATH`, default
  * `.ai/qa/email-capture.jsonl`); the capture holds subject, recipient, text and
  * links, not the attachment bytes.
@@ -34,7 +36,7 @@ import { withClient } from '@open-mercato/core/modules/core/__integration__/help
  *  disables the schedule and notifies the owner.
  */
 
-type FolderItem = { id: string; kind: string; ownedByViewer?: boolean }
+type FolderItem = { id: string; kind: string; ownedByViewer?: boolean; parentFolderId?: string | null }
 type CapturedEmail = { to: string; subject: string; links: string[]; text: string; capturedAt: string }
 type ScheduleRow = {
   enabled: boolean
@@ -83,11 +85,12 @@ async function executions(scheduleId: string): Promise<ExecutionRow[]> {
   })
 }
 
-/** Make the schedules due: `next_run_at` three days ago (three missed daily occurrences). */
+/** Make the schedules due: `next_run_at` three days ago (three missed daily occurrences), then send one runner tick. */
 async function makeDue(ids: readonly string[]): Promise<void> {
   await withClient(async (client) => {
     await client.query("update reports_schedules set next_run_at = date_trunc('milliseconds', now() - interval '3 days') where id = any($1::uuid[])", [ids])
   })
+  await tickScheduleRunner(await reportsRowTenantId('reports_schedules', ids[0]))
 }
 
 /** Wait until each schedule has run (`last_run_at` moved past `since`). */
@@ -176,7 +179,7 @@ test.describe.serial('TC-REPORTS-026: schedules and alerts end to end', () => {
     const folders = await apiRequest(request, 'GET', '/api/reports/folders?pageSize=100', { token: admin })
     const items = ((await folders.json()) as { items: FolderItem[] }).items
     const privateFolder = items.find((folder) => folder.kind === 'private' && folder.ownedByViewer)!.id
-    const publicFolder = items.find((folder) => folder.kind === 'public')!.id
+    const publicFolder = items.find((folder) => folder.kind === 'public' && !folder.parentFolderId)!.id
     await createReport('public', publicFolder)
     for (const key of ['private', 'alert', 'deleted', 'broken']) await createReport(key, privateFolder)
   })
@@ -218,7 +221,7 @@ test.describe.serial('TC-REPORTS-026: schedules and alerts end to end', () => {
     expect(((await unknownMeasure.json()) as { code?: string }).code).toBe('REPORT_ALERT_UNKNOWN_MEASURE')
   })
 
-  test('round 1: every due schedule runs once on the real scheduler tick', async () => {
+  test('round 1: every due schedule runs once on a runner tick', async () => {
     const me = [{ type: 'user', userId: adminId }]
     await createSchedule('plain', 'public', { recipients: [{ type: 'user', userId: adminId }, { type: 'email', email: 'employee@acme.com' }], formats: ['csv', 'xlsx', 'pdf'] })
     await createSchedule('acl', 'private', { recipients: [{ type: 'user', userId: adminId }, { type: 'email', email: 'employee@acme.com' }] })
@@ -334,8 +337,7 @@ test.describe.serial('TC-REPORTS-026: schedules and alerts end to end', () => {
   })
 
   test('the next tick runs nothing again: exactly once per occurrence, no catch-up', async () => {
-    // Wait past at least one more runner tick (60 s).
-    await new Promise((resolve) => setTimeout(resolve, 75_000))
+    await tickScheduleRunner(await reportsRowTenantId('reports_schedules', scheduleIds.plain))
     expect(await executions(scheduleIds.plain)).toHaveLength(1)
     expect(readEmails(subjectOf('plain', 'public'))).toHaveLength(2)
     expect(await executions(scheduleIds.fire)).toHaveLength(1)

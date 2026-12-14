@@ -137,6 +137,21 @@ test.describe('TC-REPORTS-024: dashboard builder UI', () => {
     await expect(page.getByRole('button', { name: 'Save', exact: true }), 'nothing left unsaved').toBeDisabled()
   }
 
+  const openSettings = async (page: Page) => {
+    await page.getByTestId('dashboard-settings-open').click()
+    const dialog = page.getByTestId('dashboard-settings-dialog')
+    await expect(dialog).toBeVisible()
+    return dialog
+  }
+
+  const saveSettings = async (page: Page) => {
+    const saved = page.waitForResponse((res) => res.request().method() === 'PUT' && new URL(res.url()).pathname === '/api/reports/dashboards', { timeout: 30_000 })
+    await page.getByTestId('dashboard-settings-save').click()
+    const response = await saved
+    expect(response.status(), await response.text()).toBe(200)
+    await expect(page.getByTestId('dashboard-settings-dialog')).toBeHidden()
+  }
+
   const chooseKind = async (page: Page, label: string) => {
     await pickOption(page, page.getByRole('combobox', { name: 'Tile kind' }), label)
   }
@@ -458,15 +473,20 @@ test.describe('TC-REPORTS-024: dashboard builder UI', () => {
 
   test('filter bar: a field filter narrows the mapped tile, unmapped tiles show the ignored icon, date tokens are sent', async ({ page, request }) => {
     await login(page, 'admin')
-    await openEditor(page)
-    await page.getByRole('button', { name: 'Add filter' }).click()
-    await page.getByRole('button', { name: 'Add filter' }).click()
-    const labels = page.getByRole('textbox', { name: 'Label', exact: true })
+    await openDashboard(page)
+    // Filters are defined in the dashboard settings dialog (round 2, #9), mapped per tile in edit mode.
+    const settings = await openSettings(page)
+    await settings.getByRole('button', { name: 'Add filter' }).click()
+    await settings.getByRole('button', { name: 'Add filter' }).click()
+    const labels = settings.getByRole('textbox', { name: 'Label', exact: true })
     await labels.nth(0).fill('Deal status')
     await labels.nth(1).fill('Close date')
-    await pickOption(page, page.getByRole('combobox', { name: 'Values from dataset' }).first(), 'Deals')
-    await pickOption(page, page.getByRole('combobox', { name: 'Field', exact: true }).first(), 'Status')
-    await pickOption(page, page.getByRole('combobox', { name: 'Selection' }).nth(1), 'Date range')
+    await pickOption(page, settings.getByRole('combobox', { name: 'Values from dataset' }).first(), 'Deals')
+    await pickOption(page, settings.getByRole('combobox', { name: 'Field', exact: true }).first(), 'Status')
+    await pickOption(page, settings.getByRole('combobox', { name: 'Selection' }).nth(1), 'Date range')
+    await saveSettings(page)
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect(page.getByRole('combobox', { name: 'Tile kind' })).toBeVisible()
 
     // Map both filters to the grouped report tile only.
     await tileCell(page, 'tile_1').getByRole('button', { name: 'Tile settings' }).click()
@@ -512,9 +532,10 @@ test.describe('TC-REPORTS-024: dashboard builder UI', () => {
 
   test('"As of" line, Refresh and auto-refresh, which pauses on a hidden tab', async ({ page, request }) => {
     await login(page, 'admin')
-    await openEditor(page)
-    await pickOption(page, page.getByRole('combobox', { name: 'Auto-refresh' }), 'Every 5 min')
-    await save(page)
+    await openDashboard(page)
+    const settings = await openSettings(page)
+    await pickOption(page, settings.getByRole('combobox', { name: 'Auto-refresh' }), 'Every 5 min')
+    await saveSettings(page)
     expect((await readDashboard(request)).refreshIntervalMinutes).toBe(5)
 
     await page.clock.install()

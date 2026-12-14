@@ -15,7 +15,7 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
  * Data uses the `qa-dash-` prefix and is left in place (shared QA database).
  */
 
-type FolderItem = { id: string; kind: string; ownedByViewer?: boolean }
+type FolderItem = { id: string; kind: string; ownedByViewer?: boolean; parentFolderId?: string | null }
 type RenderItem = { id: string; title: string; placement: string }
 const SPOT = 'detail:customers.company:after-header'
 const suffix = () => Date.now().toString(36)
@@ -23,7 +23,7 @@ const suffix = () => Date.now().toString(36)
 async function folder(request: APIRequestContext, token: string, kind: 'private' | 'public'): Promise<string> {
   const res = await apiRequest(request, 'GET', '/api/reports/folders?pageSize=100', { token })
   const items = ((await res.json()) as { items: FolderItem[] }).items
-  const found = kind === 'public' ? items.find((f) => f.kind === 'public') : items.find((f) => f.kind === 'private' && f.ownedByViewer)
+  const found = kind === 'public' ? items.find((f) => f.kind === 'public' && !f.parentFolderId) : items.find((f) => f.kind === 'private' && f.ownedByViewer)
   expect(found).toBeTruthy()
   return found!.id
 }
@@ -62,15 +62,15 @@ async function setup(request: APIRequestContext) {
   const binding = { companyId: { source: 'record-field', recordField: 'company.id' } }
   const embed = (title: string, extra: Record<string, unknown>) =>
     create(request, admin, '/api/reports/embeds', { hostSpotId: SPOT, artifactType: 'report', artifactId: publicReport, paramBindings: binding, displayTitle: `${title} ${tag}`, ...extra })
-  const plain = await embed('qa-dash-014 plain', { placement: 'after-header' })
-  const pii = await embed('qa-dash-014 pii', { placement: 'after-header', visibility: { requiredFeatures: ['customers.view_pii'] } })
-  const conditionFalse = await embed('qa-dash-014 inactive only', { placement: 'after-header', visibility: { condition: { kind: 'rule', field: 'company.status', op: 'eq', value: 'inactive' } } })
-  const privateEmbed = await create(request, admin, '/api/reports/embeds', { hostSpotId: SPOT, artifactType: 'report', artifactId: privateReport, paramBindings: {}, displayTitle: `qa-dash-014 private ${tag}`, placement: 'after-header' })
+  const plain = await embed('qa-dash-014 plain', { placement: 'bottom' })
+  const pii = await embed('qa-dash-014 pii', { placement: 'bottom', visibility: { requiredFeatures: ['customers.view_pii'] } })
+  const conditionFalse = await embed('qa-dash-014 inactive only', { placement: 'bottom', visibility: { condition: { kind: 'rule', field: 'company.status', op: 'eq', value: 'inactive' } } })
+  const privateEmbed = await create(request, admin, '/api/reports/embeds', { hostSpotId: SPOT, artifactType: 'report', artifactId: privateReport, paramBindings: {}, displayTitle: `qa-dash-014 private ${tag}`, placement: 'bottom' })
   return { admin, employee, tag, pub, companyId, publicReport, privateReport, plain, pii, conditionFalse, privateEmbed }
 }
 
 async function renderTitles(request: APIRequestContext, token: string, tag: string): Promise<string[]> {
-  const res = await apiRequest(request, 'GET', `/api/reports/embeds/render?spot=${encodeURIComponent(SPOT)}&placement=after-header`, { token })
+  const res = await apiRequest(request, 'GET', `/api/reports/embeds/render?spot=${encodeURIComponent(SPOT)}&placement=bottom`, { token })
   expect(res.ok()).toBe(true)
   return ((await res.json()) as { embeds: RenderItem[] }).embeds.map((item) => item.title).filter((title) => title.endsWith(tag))
 }
@@ -123,7 +123,7 @@ test.describe('TC-REPORTS-014: record-page embeds', () => {
       },
     })
     const embedId = await create(request, admin, '/api/reports/embeds', {
-      hostSpotId: SPOT, artifactType: 'dashboard', artifactId: dashboardId, placement: 'tab',
+      hostSpotId: SPOT, artifactType: 'dashboard', artifactId: dashboardId, placement: 'bottom',
       paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } }, displayTitle: `qa-dash-014 dash ${tag}`,
     })
     const res = await apiRequest(request, 'POST', `/api/reports/dashboards/${dashboardId}/tiles/l/run`, { token: admin, data: { tier: 'interactive', embedId, params: { companyId } } })
@@ -151,7 +151,7 @@ test.describe('TC-REPORTS-014: record-page embeds', () => {
     expect(sent.params?.companyId, 'binding resolved from the loaded record').toBe(ctx.companyId)
     expect(sent.tier).toBe('interactive')
     expect(((await run.json()) as { rows: unknown[] }).rows).toEqual([{ kind: 'company', n: 1 }])
-    await page.waitForTimeout(3000) // let all after-header cards render ('networkidle' never settles)
+    await page.waitForTimeout(3000) // let every card of the Analytics section render ('networkidle' never settles)
     await expect(page.getByText(`qa-dash-014 pii ${ctx.tag}`, { exact: true })).toHaveCount(0)
     await expect(page.getByText(`qa-dash-014 private ${ctx.tag}`, { exact: true })).toHaveCount(0)
     await expect(page.getByText(`qa-dash-014 inactive only ${ctx.tag}`, { exact: true })).toHaveCount(0)

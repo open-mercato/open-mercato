@@ -4,17 +4,17 @@ import type {
   ConditionalFormat,
   ConditionalFormatRule,
   CrossFilter,
-  DateGranularity,
   FilterExpr,
   FormulaDef,
   FormulaKind,
+  MeasureExpr,
   RelativeDateFilter,
   ReportAuthoring,
 } from '@open-mercato/shared/modules/reports/dsl'
 import type { BuilderDefinition, BuilderFilter } from '../../../../lib/definition-migrate'
 import { FilterLogicError, parseFilterLogic } from '../../../../lib/filter-logic'
 import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES } from '../../../../lib/conditional-format'
-import { drillFiltersForRow, type DrillFilter } from '../../../../lib/drill'
+import type { DrillFilter } from '../../../../lib/drill'
 import {
   RELATIVE_DATE_ANCHORS,
   RELATIVE_DATE_MAX_OFFSET,
@@ -30,7 +30,7 @@ export type AuthoringFilter = BuilderFilter | RelativeDateFilter
 export type AuthoringExtras = ReportAuthoring & {
   showSubtotals?: boolean
   showGrandTotal?: boolean
-  hideDetails?: boolean
+  subtotalsOnly?: boolean
   summaryFormulas?: FormulaDef[]
 }
 
@@ -90,7 +90,8 @@ export function parseAuthoringExtras(raw: Record<string, unknown>, type: string)
   if (type === 'grouped') {
     if (typeof raw.showSubtotals === 'boolean') out.showSubtotals = raw.showSubtotals
     if (typeof raw.showGrandTotal === 'boolean') out.showGrandTotal = raw.showGrandTotal
-    if (typeof raw.hideDetails === 'boolean') out.hideDetails = raw.hideDetails
+    const subtotalsOnly = typeof raw.subtotalsOnly === 'boolean' ? raw.subtotalsOnly : raw.hideDetails
+    if (typeof subtotalsOnly === 'boolean') out.subtotalsOnly = subtotalsOnly
   }
   return out
 }
@@ -100,7 +101,7 @@ export function parseAuthoringFilters(raw: unknown): AuthoringFilter[] {
   return Array.isArray(raw) ? raw.filter((entry): entry is AuthoringFilter => isRecord(entry) && typeof entry.kind === 'string') : []
 }
 
-const GROUPED_ONLY_KEYS = ['showSubtotals', 'showGrandTotal', 'hideDetails'] as const
+const GROUPED_ONLY_KEYS = ['showSubtotals', 'showGrandTotal', 'subtotalsOnly'] as const
 
 /**
  * After a type switch the slot migration rebuilds the definition; carry the
@@ -248,10 +249,45 @@ export function replaceAliasReferences(definition: AuthoringDefinition, alias: s
   swap('rows')
   swap('cols')
   if (Array.isArray(next.sort)) {
-    const sort = next.sort as Array<{ field: string; dir: 'asc' | 'desc' }>
+    const sort = next.sort as Array<{ field: string; dir: string }>
     next.sort = replacement === null
       ? sort.filter((entry) => entry.field !== alias)
       : sort.map((entry) => (entry.field === alias ? { ...entry, field: replacement } : entry))
+  }
+  if (Array.isArray(next.measures)) {
+    const measures = next.measures as MeasureExpr[]
+    next.measures = replacement === null
+      ? measures.filter((measure) => measure.field !== alias)
+      : measures.map((measure) => (measure.field === alias ? { ...measure, field: replacement } : measure))
+  }
+  const pivotValue = next.value as MeasureExpr | null | undefined
+  if (pivotValue && pivotValue.field === alias) next.value = replacement === null ? null : { ...pivotValue, field: replacement }
+  const chart = next.chart as { xField?: string } | undefined
+  if (chart && chart.xField === alias) next.chart = { ...chart, xField: replacement ?? '' }
+  if (Array.isArray(next.filters)) {
+    const filters = next.filters as AuthoringFilter[]
+    if (replacement === null) {
+      const kept = filters.filter((filter) => filter.field !== alias)
+      if (kept.length !== filters.length) {
+        next.filters = kept
+        delete next.filterLogic
+      }
+    } else {
+      next.filters = filters.map((filter) => (filter.field === alias ? { ...filter, field: replacement } : filter))
+    }
+  }
+  if (replacement !== null && Array.isArray(next.buckets)) {
+    next.buckets = (next.buckets as BucketDef[]).map((bucket) => (bucket.field === alias ? { ...bucket, field: replacement } : bucket))
+  }
+  for (const key of ['columnFormats', 'granularity'] as const) {
+    const map = next[key] as Record<string, unknown> | undefined
+    if (!map || !(alias in map)) continue
+    const copy = { ...map }
+    const entry = copy[alias]
+    delete copy[alias]
+    if (replacement !== null) copy[replacement] = entry
+    if (Object.keys(copy).length) next[key] = copy
+    else delete next[key]
   }
   if (Array.isArray(next.conditionalFormats)) {
     const formats = (next.conditionalFormats as ConditionalFormat[])
@@ -261,6 +297,45 @@ export function replaceAliasReferences(definition: AuthoringDefinition, alias: s
     else delete next.conditionalFormats
   }
   return next as AuthoringDefinition
+}
+
+/**
+ * Places of the report that use a computed field (zones, measures, chart
+ * axis, sort, filters, conditional formats, buckets built on it). Deleting
+ * a field with references asks for confirmation, then strips them.
+ */
+export function computedFieldReferenceCount(definition: AuthoringDefinition, alias: string): number {
+  const record = definition as unknown as Record<string, unknown>
+  let count = 0
+  for (const key of ['fields', 'groupBy', 'rows', 'cols']) {
+    const list = record[key]
+    if (Array.isArray(list)) count += (list as string[]).filter((entry) => entry === alias).length
+  }
+  const countWhere = <T>(list: unknown, match: (entry: T) => boolean) => (Array.isArray(list) ? (list as T[]).filter(match).length : 0)
+  count += countWhere<{ field: string }>(record.sort, (entry) => entry.field === alias)
+  count += countWhere<MeasureExpr>(record.measures, (measure) => measure.field === alias)
+  count += countWhere<AuthoringFilter>(record.filters, (filter) => filter.field === alias)
+  count += countWhere<ConditionalFormat>(record.conditionalFormats, (entry) => entry.column === alias)
+  count += countWhere<BucketDef>(record.buckets, (bucket) => bucket.field === alias)
+  const pivotValue = record.value as MeasureExpr | null | undefined
+  if (pivotValue?.field === alias) count += 1
+  const chart = record.chart as { xField?: string } | undefined
+  if (chart?.xField === alias && !(Array.isArray(record.groupBy) && (record.groupBy as string[]).includes(alias))) count += 1
+  return count
+}
+
+/** Remove a computed field and every reference to it (buckets built on a removed formula go too). */
+export function removeComputedField(
+  definition: AuthoringDefinition,
+  kind: 'buckets' | 'formulas' | 'summaryFormulas',
+  alias: string,
+): AuthoringDefinition {
+  const list = (definition[kind] ?? []) as Array<{ alias: string }>
+  let next = withExtra(definition, kind, list.filter((item) => item.alias !== alias) as never)
+  next = replaceAliasReferences(next, alias, null)
+  const dependents = (next.buckets ?? []).filter((bucket) => bucket.field === alias).map((bucket) => bucket.alias)
+  for (const dependent of dependents) next = removeComputedField(next, 'buckets', dependent)
+  return next
 }
 
 export type BucketDraft = {
@@ -501,33 +576,41 @@ export function isRowCollapsed(
   return false
 }
 
-/**
- * "Show records" drill for a grouped result row: detail rows drill on every
- * group key, subtotal rows on their key prefix; the grand total and the
- * "Other" bucket have no records of their own.
- */
-export function showRecordsDrill(
-  row: Record<string, unknown>,
-  groupKeys: readonly string[],
-  granularity?: Partial<Record<string, DateGranularity>>,
-): DrillFilter[] | null {
-  return drillFiltersForRow(row, groupKeys, granularity)
-}
-
-/** Body of `POST /api/reports/reports/:id/run` (drill, "Show records" and paging). */
+/** Body of `POST /api/reports/reports/:id/run` (drill, grouped Details rows and paging). */
 export function buildRunRequestBody(args: {
   mode: 'sync' | 'async'
   params: Record<string, unknown>
   drill?: readonly DrillFilter[]
-  records?: boolean
+  details?: boolean
   cursor?: string | null
+  refresh?: boolean
 }): Record<string, unknown> {
   const body: Record<string, unknown> = { mode: args.mode, tier: 'run', timeZone: browserTimeZone() }
   if (args.cursor) body.cursor = args.cursor
   body.params = args.params
   if (args.drill && args.drill.length) body.drill = [...args.drill]
-  if (args.records) body.records = true
+  if (args.details) body.details = true
+  if (args.refresh) body.refresh = true
   return body
+}
+
+/** Whether a definition can show grouped Details rows (a grouped report with Details fields). */
+export function hasGroupDetails(definition: { type: string; fields?: readonly string[] } | null | undefined): boolean {
+  return definition?.type === 'grouped' && Array.isArray(definition.fields) && definition.fields.length > 0
+}
+
+/** `?details=1` of the report URL: the result shows the grouped Details rows. */
+export function readDetailsParam(search: string): boolean {
+  return new URLSearchParams(search).get('details') === '1'
+}
+
+/** The report URL with `?details=1` set or removed (other query parameters kept). */
+export function withDetailsParam(pathname: string, search: string, details: boolean): string {
+  const params = new URLSearchParams(search)
+  if (details) params.set('details', '1')
+  else params.delete('details')
+  const query = params.toString()
+  return query ? `${pathname}?${query}` : pathname
 }
 
 /** Label for a builder field row: author label (computed / joined) or the translated label key. */

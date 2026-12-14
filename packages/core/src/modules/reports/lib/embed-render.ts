@@ -2,6 +2,7 @@ import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/module
 import { dashboardLayoutSchema } from '../data/validators'
 import { readParameterDefs, type EmbedBindings, type EmbedHostSpot, type EmbedSize, type ReportEmbedPlacement } from './embed-spots'
 import { passesEmbedFeatureRule, readEmbedVisibility, type EmbedCondition } from './embed-visibility'
+import type { LayoutRect } from './dashboard-layout'
 
 /**
  * Batched render payload of one embed host spot (record-page embeds spec §4).
@@ -60,6 +61,8 @@ export type EmbedRenderDashboard = {
   parameters: ParameterDef[]
   grid: { cols: number; rowHeight: number; gap: number }
   tiles: EmbedRenderDashboardTile[]
+  /** Tablet / phone layouts the editor stored; derived by reflow when absent. */
+  breakpoints?: { md?: LayoutRect[]; sm?: LayoutRect[] }
   /** Definitions of the tile reports the viewer can open, keyed by report id. */
   reports: Record<string, { name: string; definition: ReportDefinition | null }>
 }
@@ -91,11 +94,11 @@ export type EmbedRenderArtifactLoader = {
   } | null>
 }
 
-const PLACEMENTS: readonly ReportEmbedPlacement[] = ['after-header', 'tab', 'sidebar']
+const PLACEMENTS: readonly ReportEmbedPlacement[] = ['bottom']
 const SIZES: readonly EmbedSize[] = ['compact', 'normal', 'tall']
 
 export function readEmbedPlacement(raw: unknown): ReportEmbedPlacement {
-  return PLACEMENTS.includes(raw as ReportEmbedPlacement) ? (raw as ReportEmbedPlacement) : 'after-header'
+  return PLACEMENTS.includes(raw as ReportEmbedPlacement) ? (raw as ReportEmbedPlacement) : 'bottom'
 }
 
 export function readEmbedSize(raw: unknown): EmbedSize {
@@ -107,7 +110,8 @@ export function embedBelongsToHost(embed: Pick<EmbedRenderSource, 'hostSpotId'>,
   return embed.hostSpotId === host.spotId || host.aliases.includes(embed.hostSpotId)
 }
 
-function toDashboardView(
+/** Tile layout of a stored dashboard as embeds render it (`null` when the stored layout is invalid). */
+export function toEmbedDashboardView(
   dashboard: { id: string; name: string; parametersJson: unknown; layoutJson: unknown },
 ): Omit<EmbedRenderDashboard, 'reports'> | null {
   const parsed = dashboardLayoutSchema.safeParse(dashboard.layoutJson ?? { tiles: [] })
@@ -117,6 +121,7 @@ function toDashboardView(
     name: dashboard.name,
     parameters: readParameterDefs(dashboard.parametersJson),
     grid: { cols: parsed.data.grid.cols, rowHeight: parsed.data.grid.rowHeight, gap: parsed.data.grid.gap },
+    ...(parsed.data.breakpoints ? { breakpoints: parsed.data.breakpoints } : {}),
     tiles: parsed.data.tiles.map((tile) => ({
       id: tile.id,
       kind: tile.kind,
@@ -190,7 +195,7 @@ export async function buildEmbedRenderItems(input: {
     }
     const loaded = await input.loader.loadDashboard(embed.artifactId)
     if (!loaded?.canView) continue
-    const view = toDashboardView(loaded.dashboard)
+    const view = toEmbedDashboardView(loaded.dashboard)
     if (!view) continue
     const reports: EmbedRenderDashboard['reports'] = {}
     for (const reportId of new Set(view.tiles.map((tile) => tile.reportId).filter((id): id is string => !!id))) {

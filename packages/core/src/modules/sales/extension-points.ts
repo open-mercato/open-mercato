@@ -68,13 +68,14 @@ const salesDocumentFields = [
   { path: 'customFields.*', labelKey: 'reports.embedSpots.fields.customField', label: 'Custom field', kind: 'custom_field' },
 ] as const
 
-const documentSpot = (kind: 'order' | 'quote', surface: 'tabs' | 'details') =>
+const documentSpot = (kind: 'order' | 'quote', surface: 'details') =>
   extensionPoints.hosts.documentDetail.pattern.replace('{kind}', kind).replace('{surface}', surface)
 
 /**
  * Sales documents that can host report / dashboard embeds (reports spec
- * `2026-12-02-reports-record-page-embeds.md`). The `sidebar` placement maps
- * to the document `details` surface, the column next to the document body.
+ * `2026-12-02-reports-record-page-embeds.md`). Embeds render below the
+ * document Details section (`sales.document.detail.{kind}:details`); `spotId`
+ * is only the identity key stored on embeds.
  */
 export const reportEmbedHosts = defineReportEmbedHosts([
   {
@@ -83,11 +84,7 @@ export const reportEmbedHosts = defineReportEmbedHosts([
     entityId: 'sales:sales_order',
     labelKey: 'reports.embedSpots.salesOrder',
     label: 'Sales — order',
-    placements: {
-      'after-header': 'detail:sales.order:after-header',
-      tab: documentSpot('order', 'tabs'),
-      sidebar: documentSpot('order', 'details'),
-    },
+    placements: { bottom: documentSpot('order', 'details') },
     sampleListPath: '/api/sales/orders?pageSize=10',
     sampleDetailPath: '/api/sales/orders?id={id}&page=1&pageSize=1',
     sampleDetailShape: 'list-item',
@@ -104,11 +101,7 @@ export const reportEmbedHosts = defineReportEmbedHosts([
     entityId: 'sales:sales_quote',
     labelKey: 'reports.embedSpots.salesQuote',
     label: 'Sales — quote',
-    placements: {
-      'after-header': 'detail:sales.quote:after-header',
-      tab: documentSpot('quote', 'tabs'),
-      sidebar: documentSpot('quote', 'details'),
-    },
+    placements: { bottom: documentSpot('quote', 'details') },
     sampleListPath: '/api/sales/quotes?pageSize=10',
     sampleDetailPath: '/api/sales/quotes?id={id}&page=1&pageSize=1',
     sampleDetailShape: 'list-item',

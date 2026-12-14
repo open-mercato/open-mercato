@@ -117,7 +117,7 @@ test.describe('TC-REPORTS-022: schedule, snapshot, dashboard and embed forms', (
     await page.waitForURL(/\/backend\/reports\/dashboards\/[0-9a-f-]{36}$/)
     cleanup.push({ path: '/api/reports/dashboards', id: page.url().split('/').pop()! })
     await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
-    await expect(page.getByText('0 tiles')).toBeVisible()
+    await expect(page.getByText('0 tiles')).toHaveCount(0)
     await page.goto('/backend/reports/dashboards')
     await page.getByRole('searchbox', { name: /Search dashboards/ }).fill(source)
     await expect(page.getByRole('row', { name: new RegExp(name) })).toBeVisible()

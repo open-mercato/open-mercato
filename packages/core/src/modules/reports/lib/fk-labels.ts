@@ -2,6 +2,7 @@ import type { Dataset, DatasetEnumField, DatasetJoin, ReportColumnDescriptor } f
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { loadDataset } from './datasets-registry'
 import { hasAnyReportFeature } from './feature-access'
+import { createDictionarySourceReader, type DictionarySourceReader } from './dictionary-source'
 
 const MAX_VALUES_PER_TARGET = 1000
 const LOOKUP_PAGE_SIZE = 100
@@ -182,11 +183,18 @@ export function enumLabelKey(field: string, value: string): string {
 /**
  * Labels for enum columns whose dataset field declares a `labelSource` (a tenant dictionary,
  * for example): one batched lookup per field over the returned values, in the caller's scope.
- * Returned under `enumLabelKey(field, value)` so they travel in `meta.fkLabels`. Never throws.
+ * A `dictionary` source reads through `dictionaries` (shared with the run's enum order when the
+ * caller passes the same reader). Returned under `enumLabelKey(field, value)` so they travel in
+ * `meta.fkLabels`. Never throws.
  */
-export async function resolveEnumLabels(queryEngine: QueryEngine, ctx: FkLabelContext): Promise<Record<string, string>> {
+export async function resolveEnumLabels(
+  queryEngine: QueryEngine,
+  ctx: FkLabelContext,
+  dictionaries?: DictionarySourceReader,
+): Promise<Record<string, string>> {
   const labels: Record<string, string> = {}
   if (!ctx.rows.length) return labels
+  let reader = dictionaries
   for (const column of ctx.columns ?? []) {
     if (column.kind !== 'enum') continue
     const field = ctx.dataset.fields.find((entry) => entry.key === column.key)
@@ -194,6 +202,12 @@ export async function resolveEnumLabels(queryEngine: QueryEngine, ctx: FkLabelCo
     if (!source) continue
     const values = collectFkValues(ctx.rows, [column.key], LOOKUP_PAGE_SIZE)
     if (!values.length) continue
+    if (source.kind === 'dictionary') {
+      reader ??= createDictionarySourceReader(queryEngine, ctx)
+      const found = await reader.labels(source.dictionaryKey, values)
+      for (const [value, label] of found) labels[enumLabelKey(column.key, value)] = label
+      continue
+    }
     try {
       const result = await queryEngine.query(source.entityType, {
         fields: [source.valueField, source.labelField],

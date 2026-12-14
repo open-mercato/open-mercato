@@ -1,6 +1,12 @@
 import { defineDataset } from '@open-mercato/shared/modules/reports/dsl'
 
 /**
+ * Status fields read their labels and defined order from the sales status
+ * dictionaries (`lib/dictionaries.ts`) in the run's scope.
+ */
+const dictionarySource = (dictionaryKey: string) => ({ kind: 'dictionary' as const, dictionaryKey })
+
+/**
  * Reports datasets exposed by the sales module.
  *
  * We expose four datasets because the reports runtime does not yet wire
@@ -52,9 +58,9 @@ export const datasets = [
       { key: 'customer_entity_id', labelKey: 'sales.reports.fields.order.customer_entity_id', kind: 'fk', joinTo: 'customer_entity' },
       { key: 'customer_contact_id', labelKey: 'sales.reports.fields.order.customer_contact_id', kind: 'fk', joinTo: 'customer_contact' },
       { key: 'currency_code', labelKey: 'sales.reports.fields.order.currency_code', kind: 'enum' },
-      { key: 'status', labelKey: 'sales.reports.fields.order.status', kind: 'enum' },
-      { key: 'fulfillment_status', labelKey: 'sales.reports.fields.order.fulfillment_status', kind: 'enum' },
-      { key: 'payment_status', labelKey: 'sales.reports.fields.order.payment_status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.order.status', kind: 'enum', labelSource: dictionarySource('sales.order_status'), orderSource: dictionarySource('sales.order_status') },
+      { key: 'fulfillment_status', labelKey: 'sales.reports.fields.order.fulfillment_status', kind: 'enum', labelSource: dictionarySource('sales.order_status'), orderSource: dictionarySource('sales.order_status') },
+      { key: 'payment_status', labelKey: 'sales.reports.fields.order.payment_status', kind: 'enum', labelSource: dictionarySource('sales.payment_status'), orderSource: dictionarySource('sales.payment_status') },
       {
         key: 'subtotal_net_amount',
         labelKey: 'sales.reports.fields.order.subtotal_net_amount',
@@ -135,7 +141,7 @@ export const datasets = [
         kind: 'enum',
         options: ['product', 'shipping', 'service', 'discount', 'manual'],
       },
-      { key: 'status', labelKey: 'sales.reports.fields.order_line.status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.order_line.status', kind: 'enum', labelSource: dictionarySource('sales.order_line_status'), orderSource: dictionarySource('sales.order_line_status') },
       { key: 'product_id', labelKey: 'sales.reports.fields.order_line.product_id', kind: 'fk', joinTo: 'product' },
       { key: 'product_variant_id', labelKey: 'sales.reports.fields.order_line.product_variant_id', kind: 'fk', joinTo: 'product_variant' },
       { key: 'name', labelKey: 'sales.reports.fields.order_line.name', kind: 'text', aggregations: ['count', 'count_distinct'] },
@@ -246,7 +252,7 @@ export const datasets = [
       { key: 'customer_entity_id', labelKey: 'sales.reports.fields.quote.customer_entity_id', kind: 'fk', joinTo: 'customer_entity' },
       { key: 'customer_contact_id', labelKey: 'sales.reports.fields.quote.customer_contact_id', kind: 'fk', joinTo: 'customer_contact' },
       { key: 'currency_code', labelKey: 'sales.reports.fields.quote.currency_code', kind: 'enum' },
-      { key: 'status', labelKey: 'sales.reports.fields.quote.status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.quote.status', kind: 'enum', labelSource: dictionarySource('sales.order_status'), orderSource: dictionarySource('sales.order_status') },
       {
         key: 'subtotal_net_amount',
         labelKey: 'sales.reports.fields.quote.subtotal_net_amount',
@@ -340,7 +346,7 @@ export const datasets = [
         kind: 'enum',
         options: ['product', 'shipping', 'service', 'discount', 'manual'],
       },
-      { key: 'status', labelKey: 'sales.reports.fields.quote_line.status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.quote_line.status', kind: 'enum', labelSource: dictionarySource('sales.order_line_status'), orderSource: dictionarySource('sales.order_line_status') },
       { key: 'product_id', labelKey: 'sales.reports.fields.quote_line.product_id', kind: 'fk', joinTo: 'product' },
       { key: 'product_variant_id', labelKey: 'sales.reports.fields.quote_line.product_variant_id', kind: 'fk', joinTo: 'product_variant' },
       { key: 'name', labelKey: 'sales.reports.fields.quote_line.name', kind: 'text', aggregations: ['count', 'count_distinct'] },
@@ -423,7 +429,7 @@ export const datasets = [
         kind: 'text',
         aggregations: ['count', 'count_distinct'],
       },
-      { key: 'status', labelKey: 'sales.reports.fields.invoice.status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.invoice.status', kind: 'enum', labelSource: dictionarySource('sales.order_status'), orderSource: dictionarySource('sales.order_status') },
       { key: 'currency_code', labelKey: 'sales.reports.fields.invoice.currency_code', kind: 'enum' },
       {
         key: 'issue_date',
@@ -519,7 +525,7 @@ export const datasets = [
         kind: 'text',
         aggregations: ['count', 'count_distinct'],
       },
-      { key: 'status', labelKey: 'sales.reports.fields.payment.status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.payment.status', kind: 'enum', labelSource: dictionarySource('sales.payment_status'), orderSource: dictionarySource('sales.payment_status') },
       { key: 'currency_code', labelKey: 'sales.reports.fields.payment.currency_code', kind: 'enum' },
       {
         key: 'amount',
@@ -587,7 +593,7 @@ export const datasets = [
         aggregations: ['count', 'count_distinct'],
       },
       { key: 'shipping_method_id', labelKey: 'sales.reports.fields.shipment.shipping_method_id', kind: 'fk' },
-      { key: 'status', labelKey: 'sales.reports.fields.shipment.status', kind: 'enum' },
+      { key: 'status', labelKey: 'sales.reports.fields.shipment.status', kind: 'enum', labelSource: dictionarySource('sales.shipment_status'), orderSource: dictionarySource('sales.shipment_status') },
       {
         key: 'carrier_name',
         labelKey: 'sales.reports.fields.shipment.carrier_name',

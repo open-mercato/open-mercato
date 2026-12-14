@@ -127,9 +127,9 @@ describe('subtotals and summary formulas', () => {
     expect(applyRollupVisibility(rows, grouped({ showSubtotals: true })).map((row) => row._level)).toEqual([0, 1])
   })
 
-  test('hideDetails drops the innermost level only with 2+ group keys', () => {
-    expect(applyRollupVisibility(rows, grouped({ groupBy: ['status', 'region'], showSubtotals: true, showGrandTotal: true, hideDetails: true })).map((row) => row._level)).toEqual([1, -1])
-    expect(applyRollupVisibility(rows, grouped({ showSubtotals: true, hideDetails: true }))).toHaveLength(2)
+  test('subtotalsOnly drops the innermost level only with 2+ group keys', () => {
+    expect(applyRollupVisibility(rows, grouped({ groupBy: ['status', 'region'], showSubtotals: true, showGrandTotal: true, subtotalsOnly: true })).map((row) => row._level)).toEqual([1, -1])
+    expect(applyRollupVisibility(rows, grouped({ showSubtotals: true, subtotalsOnly: true }))).toHaveLength(2)
   })
 
   test('summary formulas chain in order and divide safely', () => {

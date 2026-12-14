@@ -15,6 +15,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Plus } from 'lucide-react'
 import { MoveToFolderDialog } from '../../../components/MoveToFolderDialog'
+import { DuplicateDialog } from '../../../components/DuplicateDialog'
 import { reportMoveTargets, type FolderNode as FolderRow, folderDisplayName } from '../../../lib/folder-tree'
 
 type DashboardRow = {
@@ -49,6 +50,7 @@ function formatDate(value: string | null | undefined, fallback: string): string 
 
 export default function DashboardsListPage() {
   const router = useRouter()
+  const [duplicateTarget, setDuplicateTarget] = React.useState<DashboardRow | null>(null)
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -261,6 +263,11 @@ export default function DashboardsListPage() {
                 label: t('reports.dashboards.list.actions.openInNewTab', 'Open in new tab'),
                 onSelect: () => window.open(`/backend/reports/dashboards/${row.id}`, '_blank', 'noopener'),
               },
+              {
+                id: 'duplicate',
+                label: t('reports.dashboards.list.actions.duplicate', 'Duplicate'),
+                onSelect: () => setDuplicateTarget(row),
+              },
             ]
             if (row.permission === 'edit') {
               items.push(
@@ -293,6 +300,15 @@ export default function DashboardsListPage() {
         targets={moveOptions}
         onMove={moveDashboard}
       />
+      {duplicateTarget ? (
+        <DuplicateDialog
+          open
+          onOpenChange={(open) => { if (!open) setDuplicateTarget(null) }}
+          kind="dashboard"
+          source={{ id: duplicateTarget.id, name: duplicateTarget.name, folderId: duplicateTarget.folderId }}
+          onDuplicated={(id) => router.push(`/backend/reports/dashboards/${id}`)}
+        />
+      ) : null}
       {ConfirmDialogElement}
     </Page>
   )

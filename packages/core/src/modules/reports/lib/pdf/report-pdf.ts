@@ -12,6 +12,7 @@ import { buildChartRenderPlan, chartPaletteFor, formatChartRenderPlan, type Char
 import { describeField } from '../columns'
 import type { ExecutionResult } from '../execute'
 import { humanizeHeader, pickExportColumns, rollupGroupKeys } from '../export'
+import { expandResultWithDetails, isDetailExportRow } from '../group-details'
 import { columnHeaderLabel, findColumn, formatReportValue, NULL_DISPLAY, rollupCellLabel, type FormatContext } from '../format'
 import { renderChartSvg } from './chart-svg'
 import { parameterDisplayLabel } from '../parameter-labels'
@@ -192,7 +193,10 @@ export function buildPdfTable(input: {
   total?: number
   maxColumns?: number
 }): PdfTable {
-  const { result, translate } = input
+  const { translate } = input
+  // A result run with details prints each group's Details rows under it.
+  const result = expandResultWithDetails(input.definition, input.result)
+  const expanded = result !== input.result
   const allKeys = pickExportColumns(input.definition, result).map((column) => column.field)
   const keys = input.maxColumns && allKeys.length > input.maxColumns ? allKeys.slice(0, input.maxColumns) : allKeys
   const columns = keys.map((key) => findColumn(result.meta.columns, key))
@@ -207,9 +211,10 @@ export function buildPdfTable(input: {
       const level = typeof row._level === 'number' ? row._level : 0
       return {
         emphasis: level !== 0 || row._other === true,
+        ...(isDetailExportRow(row) ? { detail: true } : {}),
         ...(toned ? { tones: keys.map((key) => cellTone(formats.get(key), readFieldValue(row, key))) } : {}),
         cells: keys.map((key, i) =>
-          rollupCellLabel(row, groupKeys, key, translate) ?? formatReportValue(readFieldValue(row, key), columns[i], {
+          (expanded && readFieldValue(row, key) === undefined ? '' : null) ?? rollupCellLabel(row, groupKeys, key, translate) ?? formatReportValue(readFieldValue(row, key), columns[i], {
             locale: input.locale,
             timeZone: input.timeZone,
             translate,
@@ -220,7 +225,7 @@ export function buildPdfTable(input: {
       }
     }),
     shown: rows.length,
-    total: Math.max(input.total ?? result.total, rows.length),
+    total: expanded ? result.rows.length : Math.max(input.total ?? result.total, rows.length),
   }
 }
 
@@ -238,14 +243,17 @@ export function buildChartSvg(input: {
 }): string {
   const { chart, result, translate } = input
   const ctx = { locale: input.locale, timeZone: input.timeZone, translate, fkLabels: result.meta.fkLabels }
-  const raw = buildChartRenderPlan(chart, result.rows, { groupBy: input.groupBy })
+  const seriesOrder = chart.seriesField ? findColumn(result.meta.columns, chart.seriesField)?.definedOrder : undefined
+  const raw = buildChartRenderPlan(chart, result.rows, { groupBy: input.groupBy, seriesOrder })
   const plan = formatChartRenderPlan(raw, result.rows, chart, {
     formatValue: (value, key, row) => formatReportValue(value, findColumn(result.meta.columns, key), { ...ctx, row }),
     seriesLabel: (key) => columnHeader(key, findColumn(result.meta.columns, key), translate),
+    otherSeriesLabel: translate('reports.chart.otherSeries', 'Other'),
   })
   const firstY = chart.yFields[0]
   const yColumn = firstY ? findColumn(result.meta.columns, firstY) : undefined
   const numberFormat = new Intl.NumberFormat(input.locale, { maximumFractionDigits: 2, notation: 'compact' })
+  const percentFormat = new Intl.NumberFormat(input.locale, { style: 'percent', maximumFractionDigits: 1 })
   return renderChartSvg(plan, {
     width: input.width,
     height: input.height,
@@ -256,6 +264,11 @@ export function buildChartSvg(input: {
       yColumn?.kind === 'money' && yColumn.currency
         ? formatReportValue(value, yColumn, ctx)
         : numberFormat.format(value),
+    formatPercent: (ratio) => (ratio === null ? '—' : percentFormat.format(ratio)),
+    funnelLabels: {
+      ofFirst: translate('reports.chart.funnel.ofFirst', 'of first'),
+      ofPrevious: translate('reports.chart.funnel.ofPrevious', 'of previous'),
+    },
   })
 }
 

@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ReportColumnDescriptor, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import { columnHeaderLabel, findColumn, formatReportValue, rollupCellLabel } from '../../../lib/format'
+import { TruncatedCell } from '@open-mercato/ui/backend/TruncatedCell'
 import { ReportChart } from '../../ReportChart'
 import { TruncationNotice } from '../../TruncationNotice'
 import { readFkLabels } from '../../run-result'
@@ -45,6 +46,12 @@ export type ReportResultViewProps = {
   onDrillPoint?: (xValue: string | number) => void
   /** Drill-down (dashboards): table row click (grouped / summary rows). */
   onDrillRow?: (row: Record<string, unknown>) => void
+  /** Dashboard tile density: fixed columns, truncated cells with a tooltip, no horizontal scroll. */
+  compact?: boolean
+  /** Plot height in px (dashboard tiles pass their measured body height so the chart fills it). */
+  chartHeight?: number
+  /** DS text size of single-row summary values (scaled by tile height on dashboards). */
+  valueClassName?: string
 }
 
 function resolveColumnKeys(rows: Record<string, unknown>[], meta: ReportRunMeta | undefined): string[] {
@@ -66,7 +73,7 @@ export function ReportResultView(props: ReportResultViewProps) {
   )
 }
 
-function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, onDrillPoint, onDrillRow }: ReportResultViewProps) {
+function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, onDrillPoint, onDrillRow, compact = false, chartHeight, valueClassName = 'text-2xl' }: ReportResultViewProps) {
   const t = useT()
   const locale = useOptionalLocale() ?? 'en'
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, [])
@@ -100,7 +107,7 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
   }
 
   if (!preferTable && definition?.type === 'chart' && definition.chart) {
-    return <ReportChart spec={definition.chart} groupBy={definition.groupBy} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} onPointClick={onDrillPoint} />
+    return <ReportChart spec={definition.chart} groupBy={definition.groupBy} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} onPointClick={onDrillPoint} {...(chartHeight && chartHeight > 0 ? { height: chartHeight } : {})} />
   }
 
   const keys = resolveColumnKeys(rows, meta)
@@ -112,9 +119,9 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
     return (
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {keys.map((key) => (
-          <div key={key} className="rounded-md border border-border bg-background px-3 py-2">
-            <dt className="text-xs text-muted-foreground">{label(key)}</dt>
-            <dd className="text-2xl font-semibold text-foreground">{format(row[key], key, row)}</dd>
+          <div key={key} className="min-w-0 rounded-md border border-border bg-background px-3 py-2">
+            <dt className="truncate text-xs text-muted-foreground">{label(key)}</dt>
+            <dd className={`truncate font-semibold text-foreground ${valueClassName}`}>{format(row[key], key, row)}</dd>
             {mixed.has(key) ? (
               <p className="text-xs text-status-warning-text">{t('reports.format.mixedCurrency', 'Mixed currencies')}</p>
             ) : null}
@@ -124,17 +131,23 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
     )
   }
 
+  const cellPadding = compact ? 'px-2 py-1' : 'px-3 py-1.5'
+  const cell = (content: React.ReactNode) => (compact ? <TruncatedCell maxWidth="100%">{content}</TruncatedCell> : content)
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
+    <div className={compact ? 'overflow-hidden' : 'overflow-x-auto'}>
+      <table className={compact ? 'w-full table-fixed text-xs' : 'w-full text-sm'}>
         <thead>
           <tr className="border-b border-border">
             {keys.map((key) => (
-              <th key={key} className="px-3 py-1.5 text-left text-xs font-medium text-muted-foreground">
-                <span>{label(key)}</span>
-                {mixed.has(key) ? (
-                  <span className="ml-1 text-status-warning-text" title={t('reports.format.mixedCurrency', 'Mixed currencies')}>*</span>
-                ) : null}
+              <th key={key} className={`${cellPadding} text-left text-xs font-medium text-muted-foreground`}>
+                {cell(
+                  <>
+                    <span>{label(key)}</span>
+                    {mixed.has(key) ? (
+                      <span className="ml-1 text-status-warning-text" title={t('reports.format.mixedCurrency', 'Mixed currencies')}>*</span>
+                    ) : null}
+                  </>,
+                )}
               </th>
             ))}
           </tr>
@@ -153,8 +166,8 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
                 onClick={onDrillRow ? () => onDrillRow(row) : undefined}
               >
                 {keys.map((key) => (
-                  <td key={key} className={`px-3 py-1.5 align-top ${toneClass(tones.get(key), row[key])}`.trim()}>
-                    {rollupCellLabel(row, groupKeys, key, translate) ?? format(row[key], key, row)}
+                  <td key={key} className={`${cellPadding} align-top ${toneClass(tones.get(key), row[key])}`.trim()}>
+                    {cell(rollupCellLabel(row, groupKeys, key, translate) ?? format(row[key], key, row))}
                   </td>
                 ))}
               </tr>

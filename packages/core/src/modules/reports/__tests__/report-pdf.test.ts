@@ -52,7 +52,7 @@ describe('report PDF document', () => {
   it('describes filters in plain words with field labels', () => {
     const criteria = describeCriteria({ definition: flatDefinition, dataset, translate, locale: 'en', timeZone: 'UTC' })
     expect(criteria.map((entry) => entry.label)).toEqual(['Status', 'Placed on'])
-    expect(criteria[0].value).toContain('open')
+    expect(criteria[0].value).toContain('Open')
   })
 
   it('caps the table and prints the row-cap footer with the header, criteria and as-of', () => {

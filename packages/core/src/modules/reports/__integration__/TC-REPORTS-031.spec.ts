@@ -13,15 +13,15 @@ import { undoByToken, extractOperation } from '@open-mercato/core/helpers/integr
 /**
  * TC-REPORTS-031: record-page embeds in the browser (spec `2026-12-02-reports-record-page-embeds.md`).
  *
- *  1. Company page: a `tab` embed shows in the Analytics tab and runs only once the tab opens; a
- *     `sidebar` embed shows in the sidebar; neither shows after the header.
+ *  1. Company page: the embed shows in the "Analytics" section at the bottom of the page (reports
+ *     review feedback round 2, D-8), not in the sidebar.
  *  2. Lazy cards: on a short viewport only the cards near the viewport run; the rest run when the
  *     page scrolls to them.
  *  3. A collapsed card does not run until it is expanded.
  *  4. "Customise analytics": pick a report, the parameter is pre-bound to the record, the preview
  *     shows the record-scoped value; Cmd/Ctrl+Enter saves; edit the title; remove; undo the removal.
- *  5. Every other host renders its record-scoped embed: person, deal, sales order (after header,
- *     Analytics tab and details sidebar), sales quote, catalog product.
+ *  5. Every other host renders its record-scoped embed in its bottom Analytics section: person,
+ *     deal, sales order, sales quote, catalog product.
  *  6. A second user without access to the report's folder never sees the card.
  */
 
@@ -52,21 +52,8 @@ function trackRuns(page: Page): Set<string> {
 const card = (page: Page, title: string) =>
   page.getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
-/** Open the Analytics tab: a tab, a section button (sales documents) or an overflow menu item. */
-async function openAnalyticsTab(page: Page) {
-  const tab = page.getByRole('tab', { name: 'Analytics', exact: true })
-  const section = page.getByRole('button', { name: 'Analytics', exact: true })
-  const more = page.getByRole('button', { name: 'More', exact: true })
-  await expect(tab.or(section).or(more).first()).toBeVisible({ timeout: 30_000 })
-  await expect(async () => {
-    if (await tab.count()) await tab.first().click({ timeout: 2_000 })
-    else if (await section.count()) await section.first().click({ timeout: 2_000 })
-    else {
-      await more.click({ timeout: 2_000 })
-      await page.getByRole('menuitem', { name: 'Analytics' }).click({ timeout: 2_000 })
-    }
-  }).toPass({ timeout: 30_000 })
-}
+/** The record page's bottom "Analytics" section. */
+const analytics = (page: Page) => page.getByTestId('reports-embed-analytics')
 
 /** Cards are lazy: scroll the card into view, then expect its single summary value. */
 async function expectValue(target: Locator, value = '1') {
@@ -160,30 +147,25 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     await deleteCatalogProductIfExists(request, token, productId)
   })
 
-  test('company page: tab embed runs when the Analytics tab opens, sidebar embed sits in the sidebar', async ({ page, request }) => {
+  test('company page: the embed sits in the Analytics section at the bottom, not in the sidebar', async ({ page, request }) => {
     const binding = { recordId: { source: 'record-field', recordField: 'company.id' } }
-    const tabTitle = `TC031 tab ${stamp}`
-    const sidebarTitle = `TC031 sidebar ${stamp}`
-    const tabEmbed = await createEmbed(request, { hostSpotId: COMPANY, artifactId: reports.entity, paramBindings: binding, placement: 'tab', displayTitle: tabTitle })
-    await createEmbed(request, { hostSpotId: COMPANY, artifactId: reports.entity, paramBindings: binding, placement: 'sidebar', displayTitle: sidebarTitle })
+    const title = `TC031 bottom ${stamp}`
+    const embedId = await createEmbed(request, { hostSpotId: COMPANY, artifactId: reports.entity, paramBindings: binding, displayTitle: title })
 
     const runs = trackRuns(page)
     await login(page, 'admin')
     await page.goto(`/backend/customers/companies-v2/${companyId}`)
 
-    const sidebarCard = page.getByRole('complementary').getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: sidebarTitle }) })
-    await expectValue(sidebarCard)
-    await expect(page.getByTestId('reports-embed-host-after-header').getByRole('heading', { name: sidebarTitle })).toHaveCount(0)
-    await expect(card(page, tabTitle)).toHaveCount(0)
-    expect(runs.has(tabEmbed), 'a tab card must not run before its tab opens').toBe(false)
+    const section = analytics(page)
+    await expect(section).toBeVisible({ timeout: 30_000 })
+    await expect(section.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible()
+    await expect(section.getByTestId('reports-embed-customise')).toBeVisible()
+    await expectValue(section.getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: title, exact: true }) }))
+    expect(runs.has(embedId)).toBe(true)
+    await expect(page.getByRole('complementary').getByRole('heading', { name: title })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: 'Analytics', exact: true })).toHaveCount(0)
 
-    // The Analytics tab may sit in the tab overflow menu.
-    await openAnalyticsTab(page)
-    await expectValue(card(page, tabTitle))
-    expect(runs.has(tabEmbed)).toBe(true)
-    await expect(page.getByRole('complementary').getByRole('heading', { name: tabTitle })).toHaveCount(0)
-
-    const open = card(page, tabTitle).getByRole('link', { name: 'Open report' })
+    const open = card(page, title).getByRole('link', { name: 'Open report' })
     await expect(open).toHaveAttribute('href', new RegExp(`/backend/reports/${reports.entity}\\?params=`))
   })
 
@@ -195,7 +177,6 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
         hostSpotId: PERSON,
         artifactId: reports.entity,
         paramBindings: binding,
-        placement: 'after-header',
         size: 'tall',
         displayTitle: `TC031 lazy ${index} ${stamp}`,
       }))
@@ -204,7 +185,8 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     const runs = trackRuns(page)
     await login(page, 'admin')
     await page.goto(`/backend/customers/people-v2/${personId}`)
-    await expect(card(page, `TC031 lazy 0 ${stamp}`).locator('dd')).toHaveText('1', { timeout: 30_000 })
+    // The Analytics section is at the bottom of the page: bring its first card into view.
+    await expectValue(card(page, `TC031 lazy 0 ${stamp}`))
     await page.waitForTimeout(1_500)
     const initial = ids.filter((id) => runs.has(id)).length
     expect(initial, 'the first card runs').toBeGreaterThanOrEqual(1)
@@ -231,7 +213,6 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
       hostSpotId: PERSON,
       artifactId: reports.entity,
       paramBindings: { recordId: { source: 'record-field', recordField: 'person.id' } },
-      placement: 'after-header',
       collapsed: true,
       displayTitle: title,
     })
@@ -267,8 +248,7 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     await expect(dialog.getByTestId('reports-embed-card').locator('dd')).toHaveText('1', { timeout: 30_000 })
 
     await dialog.locator('#reports-embed-title').fill(title)
-    await dialog.getByRole('combobox', { name: 'Placement' }).click()
-    await page.getByRole('option', { name: 'Sidebar' }).click()
+    await expect(dialog.getByRole('combobox', { name: 'Placement' }), 'the placement picker is gone (round 2, D-8)').toHaveCount(0)
     await dialog.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name: 'Compact' }).click()
 
     const created = page.waitForResponse((response) => response.url().includes('/api/reports/embeds') && response.request().method() === 'POST')
@@ -280,21 +260,20 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     embedIds.push(embedId)
     await expect(dialog).toBeHidden()
 
-    // The new card lives in another placement (sidebar) than the host the dialog was opened
-    // from; it appears without a reload (the separate test below covers that on its own).
-    const sidebarCard = page.getByRole('complementary').getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: title }) })
-    await expect(sidebarCard).toBeVisible({ timeout: 30_000 })
+    // The new card appears in the Analytics section without a reload.
+    const savedCard = analytics(page).getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: title }) })
+    await expect(savedCard).toBeVisible({ timeout: 30_000 })
     const stored = ((await (await apiRequest(request, 'GET', `/api/reports/embeds?id=${embedId}&pageSize=1`, { token })).json()) as { items: Array<Record<string, unknown>> }).items[0]
-    expect(stored).toMatchObject({ placement: 'sidebar', size: 'compact', hostSpotId: DEAL, artifactId: reports.deal })
+    expect(stored).toMatchObject({ placement: 'bottom', size: 'compact', hostSpotId: DEAL, artifactId: reports.deal })
     expect(stored.paramBindings).toEqual({ dealId: { source: 'record-field', recordField: 'deal.id' } })
 
     // Edit: rename the card.
-    await sidebarCard.getByRole('button', { name: 'Edit embed' }).click()
+    await savedCard.getByRole('button', { name: 'Edit embed' }).click()
     await expect(dialog.getByRole('heading', { name: 'Edit analytics card' })).toBeVisible()
     await dialog.locator('#reports-embed-title').fill(`${title} v2`)
     await dialog.getByTestId('reports-embed-configurator-save').click()
     await expect(dialog).toBeHidden()
-    const renamed = page.getByRole('complementary').getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: `${title} v2` }) })
+    const renamed = analytics(page).getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: `${title} v2` }) })
     await expect(renamed).toBeVisible({ timeout: 30_000 })
 
     // Escape closes without saving.
@@ -318,10 +297,10 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     const undo = await undoByToken(request, token, operation!.undoToken)
     expect(undo.ok(), await undo.text()).toBe(true)
     await page.reload()
-    await expect(page.getByRole('complementary').getByRole('heading', { name: `${title} v2` })).toBeVisible({ timeout: 30_000 })
+    await expect(analytics(page).getByRole('heading', { name: `${title} v2` })).toBeVisible({ timeout: 30_000 })
   })
 
-  test('a card saved to another placement appears without a page reload', async ({ page, request }) => {
+  test('a card saved from the configurator appears without a page reload', async ({ page, request }) => {
     const title = `TC031 refresh ${stamp}`
     await login(page, 'admin')
     await page.goto(`/backend/customers/deals/${dealId}`)
@@ -330,23 +309,19 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     await dialog.getByRole('searchbox', { name: 'Search by name' }).fill(`TC031 deal ${source}`)
     await dialog.getByRole('option', { name: `TC031 deal ${source}` }).click()
     await dialog.locator('#reports-embed-title').fill(title)
-    await dialog.getByRole('combobox', { name: 'Placement' }).click()
-    await page.getByRole('option', { name: 'Sidebar' }).click()
     const created = page.waitForResponse((response) => response.url().includes('/api/reports/embeds') && response.request().method() === 'POST')
     await dialog.getByTestId('reports-embed-configurator-save').click()
     const createdResponse = await created
     expect(createdResponse.status()).toBe(201)
     embedIds.push(((await createdResponse.json()) as { id: string }).id)
     await expect(dialog).toBeHidden()
-    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(analytics(page).getByRole('heading', { name: title, exact: true })).toBeVisible({ timeout: 15_000 })
   })
 
   test('every host renders its record-scoped embed', async ({ page, request }) => {
-    const hosts: Array<{ spot: string; report: string; param: string; field: string; url: string; placement?: string }> = [
+    const hosts: Array<{ spot: string; report: string; param: string; field: string; url: string }> = [
       { spot: DEAL, report: reports.deal, param: 'dealId', field: 'deal.id', url: `/backend/customers/deals/${dealId}` },
       { spot: ORDER, report: reports.order, param: 'orderId', field: 'id', url: `/backend/sales/orders/${orderId}` },
-      { spot: ORDER, report: reports.order, param: 'orderId', field: 'id', url: `/backend/sales/orders/${orderId}`, placement: 'sidebar' },
-      { spot: ORDER, report: reports.order, param: 'orderId', field: 'id', url: `/backend/sales/orders/${orderId}`, placement: 'tab' },
       { spot: QUOTE, report: reports.quote, param: 'quoteId', field: 'id', url: `/backend/sales/quotes/${quoteId}` },
       { spot: PRODUCT, report: reports.product, param: 'productId', field: 'id', url: `/backend/catalog/products/${productId}` },
     ]
@@ -358,7 +333,6 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
         hostSpotId: host.spot,
         artifactId: host.report,
         paramBindings: { [host.param]: { source: 'record-field', recordField: host.field } },
-        placement: host.placement ?? 'after-header',
         displayTitle: title,
       })
     }
@@ -366,11 +340,10 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     const failures: string[] = []
     for (const [index, host] of hosts.entries()) {
       await page.goto(host.url)
-      if (host.placement === 'tab') await openAnalyticsTab(page)
       try {
-        await expectValue(card(page, titles[index]))
+        await expectValue(analytics(page).getByTestId('reports-embed-card').filter({ has: page.getByRole('heading', { name: titles[index], exact: true }) }))
       } catch {
-        failures.push(`${host.spot} ${host.placement ?? 'after-header'} at ${host.url}`)
+        failures.push(`${host.spot} at ${host.url}`)
       }
     }
     expect(failures, 'hosts whose embed did not render the record-scoped value').toEqual([])
@@ -380,11 +353,11 @@ test.describe('TC-REPORTS-031: record-page embeds in the browser', () => {
     const visibleTitle = `TC031 visible ${stamp}`
     const hiddenTitle = `TC031 hidden ${stamp}`
     const binding = { recordId: { source: 'record-field', recordField: 'person.id' } }
-    await createEmbed(request, { hostSpotId: PERSON, artifactId: reports.entity, paramBindings: binding, placement: 'after-header', displayTitle: visibleTitle })
-    const hiddenId = await createEmbed(request, { hostSpotId: PERSON, artifactId: reports.private, paramBindings: binding, placement: 'after-header', displayTitle: hiddenTitle })
+    await createEmbed(request, { hostSpotId: PERSON, artifactId: reports.entity, paramBindings: binding, displayTitle: visibleTitle })
+    const hiddenId = await createEmbed(request, { hostSpotId: PERSON, artifactId: reports.private, paramBindings: binding, displayTitle: hiddenTitle })
 
     const employee = await getAuthToken(request, 'employee')
-    const render = await apiRequest(request, 'GET', `/api/reports/embeds/render?spot=${encodeURIComponent(PERSON)}&placement=after-header&recordId=${personId}`, { token: employee })
+    const render = await apiRequest(request, 'GET', `/api/reports/embeds/render?spot=${encodeURIComponent(PERSON)}&placement=bottom&recordId=${personId}`, { token: employee })
     expect(render.status()).toBe(200)
     const rendered = ((await render.json()) as { embeds: Array<{ id: string }> }).embeds.map((embed) => embed.id)
     expect(rendered).not.toContain(hiddenId)

@@ -40,6 +40,52 @@ export type XlsxSheetInput = {
   rows: ReadonlyArray<Record<string, unknown>>
   /** Data rows per sheet before a new sheet starts (default `XLSX_MAX_DATA_ROWS`). */
   maxRowsPerSheet?: number
+  /**
+   * Vertical merges (grouped Details): the cells of `keys` columns are merged
+   * from a row down across the following rows for which `continues` is true.
+   */
+  mergeDown?: XlsxMergeDown
+}
+
+export type XlsxMergeDown = {
+  keys: readonly string[]
+  continues: (row: Record<string, unknown>) => boolean
+}
+
+type MergeTracker = {
+  row(rowNumber: number, row: Record<string, unknown>): void
+  /** `<mergeCells>` for the runs closed so far (and the open one), reset for the next sheet. */
+  take(): string
+}
+
+function createMergeTracker(columns: readonly XlsxColumn[], spec: XlsxMergeDown | undefined): MergeTracker {
+  const letters = spec ? columns.flatMap((column, index) => (spec.keys.includes(column.key) ? [columnLetter(index)] : [])) : []
+  let anchor: number | null = null
+  let last = 0
+  let refs: string[] = []
+  const close = () => {
+    if (anchor !== null && last > anchor) for (const letter of letters) refs.push(`${letter}${anchor}:${letter}${last}`)
+    anchor = null
+  }
+  return {
+    row(rowNumber, row) {
+      if (!spec || !letters.length) return
+      if (spec.continues(row)) {
+        if (anchor !== null) last = rowNumber
+        return
+      }
+      close()
+      anchor = rowNumber
+      last = rowNumber
+    },
+    take() {
+      close()
+      const out = refs
+      refs = []
+      if (!out.length) return ''
+      return `<mergeCells count="${out.length}">${out.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>`
+    },
+  }
 }
 
 /** Excel's row limit (1 048 576) minus the header row. */
@@ -289,10 +335,11 @@ function sheetHead(columns: readonly XlsxColumn[]): string {
   )
 }
 
-function sheetRows(columns: readonly XlsxColumn[], rows: ReadonlyArray<Record<string, unknown>>, firstRowNumber: number): string {
+function sheetRows(columns: readonly XlsxColumn[], rows: ReadonlyArray<Record<string, unknown>>, firstRowNumber: number, merges?: MergeTracker): string {
   let out = ''
   rows.forEach((row, rowIdx) => {
     const r = firstRowNumber + rowIdx
+    merges?.row(r, row)
     const cells = columns.map((col, colIdx) => renderCell(`${columnLetter(colIdx)}${r}`, row[col.key], col)).join('')
     out += `<row r="${r}">${cells}</row>`
   })
@@ -307,15 +354,21 @@ function filterRef(columns: readonly XlsxColumn[], dataRows: number): string {
   return `A1:${lastColumnOf(columns)}${dataRows + 1}`
 }
 
-function sheetTail(columns: readonly XlsxColumn[], dataRows: number): string {
-  return `</sheetData><autoFilter ref="${filterRef(columns, dataRows)}"/></worksheet>`
+function sheetTail(columns: readonly XlsxColumn[], dataRows: number, mergeCells = ''): string {
+  return `</sheetData><autoFilter ref="${filterRef(columns, dataRows)}"/>${mergeCells}</worksheet>`
+}
+
+function topAligned(xfs: string): string {
+  return xfs.replace(/<xf ([^>]*?)\/>/g, '<xf $1 applyAlignment="1"><alignment vertical="top"/></xf>')
 }
 
 function stylesXml(): string {
   const precisionFormats = Array.from({ length: MAX_PRECISION + 1 }, (_, p) =>
     `<numFmt numFmtId="${165 + p}" formatCode="${p === 0 ? '#,##0' : `#,##0.${'0'.repeat(p)}`}"/>`,
   ).join('')
-  const baseXfs = (fontId: number, fillId: number) => {
+  // Top-aligned cells: a group key merged down across its Details rows reads at the top of the block.
+  const baseXfs = (fontId: number, fillId: number) => topAligned(baseXfList(fontId, fillId))
+  const baseXfList = (fontId: number, fillId: number) => {
     const apply = fillId ? ` applyFill="1"` : ''
     const font = fontId ? ` applyFont="1"` : ''
     return (
@@ -418,15 +471,17 @@ export function buildXlsx(input: XlsxSheetInput): Buffer {
   const limit = rowsPerSheet(input)
   const sheets: SheetMeta[] = []
   const sheetMembers: ZipMember[] = []
+  const merges = createMergeTracker(input.columns, input.mergeDown)
   let start = 0
   do {
     const chunk = input.rows.slice(start, start + limit)
     const index = sheets.length
     sheets.push({ name: xlsxSheetName(input.sheetName, index), dataRows: chunk.length, lastColumn: lastColumnOf(input.columns) })
+    const rowsXml = sheetRows(input.columns, chunk, 2, merges)
     sheetMembers.push(
       deflatedMember(
         `xl/worksheets/sheet${index + 1}.xml`,
-        sheetHead(input.columns) + sheetRows(input.columns, chunk, 2) + sheetTail(input.columns, chunk.length),
+        sheetHead(input.columns) + rowsXml + sheetTail(input.columns, chunk.length, merges.take()),
       ),
     )
     start += limit
@@ -479,6 +534,7 @@ export function createXlsxStreamWriter(input: Omit<XlsxSheetInput, 'rows'>): Xls
   let current: SheetPartWriter | null = null
   let rowsInSheet = 0
   let total = 0
+  const merges = createMergeTracker(input.columns, input.mergeDown)
 
   const openSheet = async () => {
     current = new SheetPartWriter()
@@ -490,7 +546,7 @@ export function createXlsxStreamWriter(input: Omit<XlsxSheetInput, 'rows'>): Xls
     if (!current) return
     const index = sheets.length - 1
     sheets[index].dataRows = rowsInSheet
-    await current.write(sheetTail(input.columns, rowsInSheet))
+    await current.write(sheetTail(input.columns, rowsInSheet, merges.take()))
     finished.push(await current.finish(`xl/worksheets/sheet${index + 1}.xml`))
     current = null
   }
@@ -508,7 +564,7 @@ export function createXlsxStreamWriter(input: Omit<XlsxSheetInput, 'rows'>): Xls
         }
         const take = Math.min(limit - rowsInSheet, rows.length - offset)
         const slice = rows.slice(offset, offset + take)
-        await current!.write(sheetRows(input.columns, slice, rowsInSheet + 2))
+        await current!.write(sheetRows(input.columns, slice, rowsInSheet + 2, merges))
         rowsInSheet += take
         total += take
         offset += take

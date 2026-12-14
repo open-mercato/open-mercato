@@ -226,3 +226,75 @@ export function redactAndValidate(
   validateDefinitionAgainstAcl(definition, dataset, userFeatures)
   return redactDatasetFields(dataset, userFeatures)
 }
+
+type GroupedDefinition = Extract<ReportDefinition, { type: 'grouped' }>
+
+/**
+ * Visibility of a field path for the running user: a dataset field by the
+ * dataset's field ACL; `<joinId>.<field>` by `joinVisible` when given (the
+ * joined dataset's ACL, loaded by the caller), else assumed visible (checked
+ * again when the run resolves its joins).
+ */
+export type DetailPathVisibility = (path: string) => boolean | undefined
+
+/**
+ * Grouped Details fields the running user may not see: the field itself or
+ * any dataset field a bucket / row formula in Details reads is restricted.
+ * They are left out of the result (hidden column) instead of refusing the
+ * whole report, as a detail column never feeds the aggregate.
+ */
+export function hiddenDetailFields(
+  definition: ReportDefinition,
+  dataset: Dataset,
+  userFeatures: ReadonlySet<string>,
+  joinVisible?: DetailPathVisibility,
+): string[] {
+  if (definition.type !== 'grouped' || !definition.fields.length) return []
+  const declared = new Set(dataset.fields.map((field) => field.key))
+  const visible = (path: string): boolean => {
+    if (declared.has(path)) return isFieldVisible(path, dataset.fieldAcl, userFeatures).allowed
+    return joinVisible?.(path) ?? true
+  }
+  return definition.fields.filter((field) => {
+    const paths = new Set([field, ...expandFieldRef(definition, field)])
+    return [...paths].some((path) => !visible(path))
+  })
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * The definition without the given Details fields. A bucket or row formula
+ * that only served a removed Details field goes too; one still used by a
+ * group key, measure, sort, filter or another computed field stays (the run
+ * then refuses it, as before).
+ */
+export function withoutDetailFields(definition: ReportDefinition, hidden: readonly string[]): ReportDefinition {
+  if (definition.type !== 'grouped' || !hidden.length) return definition
+  const removed = new Set(hidden)
+  const fields = definition.fields.filter((field) => !removed.has(field))
+  const kept = { ...definition, fields } as GroupedDefinition
+  const used = new Set<string>([...kept.fields, ...kept.groupBy, ...kept.measures.map((measure) => measure.field), ...(kept.sort ?? []).map((entry) => entry.field)])
+  for (const filter of [...kept.filters, ...(kept.having ?? [])]) collectFilterFieldRefs(filter, used)
+  const computedAliases = new Set([...(kept.buckets ?? []).map((bucket) => bucket.alias), ...(kept.formulas ?? []).map((formula) => formula.alias)])
+  const referencedElsewhere = (alias: string): boolean => {
+    if (used.has(alias)) return true
+    const pattern = new RegExp(`(^|[^A-Za-z0-9_.:])${escapeRegExp(alias)}($|[^A-Za-z0-9_])`)
+    if ((kept.formulas ?? []).some((formula) => formula.alias !== alias && !removed.has(formula.alias) && pattern.test(formula.expr))) return true
+    return (kept.buckets ?? []).some((bucket) => bucket.alias !== alias && !removed.has(bucket.alias) && bucket.field === alias)
+  }
+  const drop = new Set([...removed].filter((alias) => computedAliases.has(alias) && !referencedElsewhere(alias)))
+  if (!drop.size) return kept
+  return {
+    ...kept,
+    ...(kept.buckets ? { buckets: kept.buckets.filter((bucket) => !drop.has(bucket.alias)) } : {}),
+    ...(kept.formulas ? { formulas: kept.formulas.filter((formula) => !drop.has(formula.alias)) } : {}),
+  }
+}
+
+/** The definition a runtime ACL check sees: Details fields the user may not see are dropped, not refused. */
+export function redactHiddenDetailFields(definition: ReportDefinition, dataset: Dataset, userFeatures: ReadonlySet<string>): ReportDefinition {
+  return withoutDetailFields(definition, hiddenDetailFields(definition, dataset, userFeatures))
+}

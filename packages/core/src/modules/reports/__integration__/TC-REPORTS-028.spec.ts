@@ -11,6 +11,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { reportsRowTenantId, tickMaterializeRefresh } from './helpers/schedulerTicks'
 
 /**
  * TC-REPORTS-028: execution behaviour that needs no special app limits
@@ -188,6 +189,8 @@ test.describe('TC-REPORTS-028: tiers, cache, materialisation, dedupe, tenants', 
         [entryId],
       ),
     )
+    // The refresh tick finds it (the ephemeral app runs no scheduler: send the tick it would send).
+    await tickMaterializeRefresh(await reportsRowTenantId('reports_materializations', entryId))
     await expect
       .poll(async () => {
         const entry = (await state()).entries[0]

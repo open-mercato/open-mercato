@@ -8,17 +8,19 @@ import { ReportDashboard } from '../data/entities'
 import {
   dashboardCreateSchema,
   dashboardDeleteSchema,
+  dashboardDuplicateSchema,
   dashboardMoveSchema,
   dashboardRunAsSchema,
   dashboardUpdateSchema,
   type DashboardCreateInput,
   type DashboardDeleteInput,
+  type DashboardDuplicateInput,
   type DashboardMoveInput,
   type DashboardRunAsInput,
   type DashboardUpdateInput,
 } from '../data/validators'
 import { canEditFolder, resolveArtifactPermission } from '../lib/folder-acl'
-import { canRunReport, loadScopedReport } from '../lib/report-access'
+import { canRunReport, canViewDashboard, loadScopedDashboard, loadScopedReport } from '../lib/report-access'
 import { decideRunAsChange, loadRunAsCandidate, readRunAsDashboardsPerTenant } from '../lib/dashboard-run-as'
 import { emitReportsEvent } from '../events'
 import {
@@ -100,6 +102,42 @@ const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId
     return { dashboardId: dashboard.id }
   },
   ...dashboardUndo.forCreate('Create dashboard', (result: { dashboardId: string }) => result.dashboardId),
+}
+
+/**
+ * Copy a dashboard the caller can view into a folder they can edit: layout
+ * and tiles, parameters, filters and auto-refresh. The copy runs as each
+ * viewer (run-as and view-as are not copied) and has no embeds or shares;
+ * tiles are re-checked as on create. Undo deletes the copy.
+ */
+const duplicateDashboardCommand: CommandHandler<DashboardDuplicateInput, { dashboardId: string }> = {
+  id: 'reports.dashboard.duplicate',
+  async execute(rawInput, ctx) {
+    const input = dashboardDuplicateSchema.parse(rawInput)
+    const { tenantId, organizationId } = requireTenant(ctx)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const source = await loadScopedDashboard(em, input.id, { tenantId, organizationId })
+    if (!source) throw new CrudHttpError(404, { error: 'Dashboard not found' })
+    const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
+    if (!(await canViewDashboard(em, source, access))) throw new CrudHttpError(403, { error: 'Forbidden — source dashboard' })
+    const createInput = dashboardCreateSchema.safeParse({
+      folderId: input.folderId,
+      name: input.name,
+      description: source.description ?? null,
+      layout: source.layoutJson,
+      parameters: Array.isArray(source.parametersJson) ? source.parametersJson : [],
+      ...(source.filtersJson ? { filters: source.filtersJson } : {}),
+      ...(source.refreshIntervalMinutes ? { refreshIntervalMinutes: source.refreshIntervalMinutes } : {}),
+    })
+    if (!createInput.success) {
+      throw new CrudHttpError(400, {
+        error: 'The dashboard cannot be copied',
+        issues: createInput.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+      })
+    }
+    return createDashboardCommand.execute(createInput.data, ctx)
+  },
+  ...dashboardUndo.forCreate('Duplicate dashboard', (result: { dashboardId: string }) => result.dashboardId),
 }
 
 const updateDashboardCommand: CommandHandler<DashboardUpdateInput, { dashboardId: string }> = {
@@ -337,12 +375,14 @@ const setDashboardRunAsCommand: CommandHandler<DashboardRunAsInput, RunAsResult>
 }
 
 registerCommand(createDashboardCommand)
+registerCommand(duplicateDashboardCommand)
 registerCommand(updateDashboardCommand)
 registerCommand(deleteDashboardCommand)
 registerCommand(moveDashboardCommand)
 registerCommand(setDashboardRunAsCommand)
 
 export {
+  duplicateDashboardCommand,
   createDashboardCommand,
   updateDashboardCommand,
   deleteDashboardCommand,

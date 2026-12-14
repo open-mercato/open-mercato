@@ -3,10 +3,12 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
+import { reportsRowTenantId, tickExecutionsPrune, tickScheduleRunner } from './helpers/schedulerTicks'
 
 /**
- * TC-REPORTS-027: reporting snapshots captured for real by the scheduler tick
- * and the `reports-snapshot-capture` worker.
+ * TC-REPORTS-027: reporting snapshots captured for real by a "Reports schedule
+ * runner" tick and the `reports-snapshot-capture` worker. The ephemeral app runs no
+ * scheduler, so the test sends the ticks the scheduler would send (`helpers/schedulerTicks.ts`).
  *
  *  1. "Capture now" stores one row per group (rows are encrypted at rest, so
  *     they are read back through the snapshot dataset).
@@ -81,8 +83,9 @@ test.describe.serial('TC-REPORTS-027: snapshots captured for real', () => {
     return ((await response.json()) as { rows: Array<Record<string, unknown>> }).rows
   }
 
-  /** Wait until the snapshot has a capture newer than `since`. */
+  /** Send one runner tick, then wait until the snapshot has a capture newer than `since`. */
   async function waitForCapture(id: string, since: Date): Promise<SnapshotItem> {
+    await tickScheduleRunner(await reportsRowTenantId('reports_snapshots', id))
     await expect
       .poll(async () => {
         const item = await getSnapshot(id)
@@ -201,6 +204,7 @@ test.describe.serial('TC-REPORTS-027: snapshots captured for real', () => {
     const fk = (await created.json()) as { id: string; datasetId: string }
     fkSnapshotId = fk.id
     expect((await apiRequest(request, 'PUT', '/api/reports/snapshots', { token: admin, data: { id: fkSnapshotId, captureNow: true } })).ok()).toBe(true)
+    await tickScheduleRunner(await reportsRowTenantId('reports_snapshots', fkSnapshotId))
     await expect
       .poll(async () => storedCount(fkSnapshotId), { timeout: CAPTURE_TIMEOUT, intervals: [5_000] })
       .toBe(expected.length)
@@ -288,13 +292,10 @@ test.describe.serial('TC-REPORTS-027: snapshots captured for real', () => {
          values (gen_random_uuid(), $1, $2, $3, now() - interval '3 days', '{"deals": 99}'::jsonb, now() - interval '3 days')`,
         [scope.tenant_id, scope.organization_id, snapshotId],
       )
-      // Run the daily prune job now instead of at 03:17.
-      await client.query(
-        "update scheduled_jobs set next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where name = 'Reports executions prune' and tenant_id = $1",
-        [scope.tenant_id],
-      )
     })
     expect(await storedCount(snapshotId)).toBe(3)
+    // Run the daily prune job now instead of at 03:17.
+    await tickExecutionsPrune(await reportsRowTenantId('reports_snapshots', snapshotId))
     await expect.poll(async () => storedCount(snapshotId), { timeout: 120_000, intervals: [3_000] }).toBe(2)
     expect((await datasetRows()).map((row) => Number(row.deals))).toEqual([3, 3])
   })

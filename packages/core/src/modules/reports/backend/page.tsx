@@ -18,6 +18,7 @@ import { Plus } from 'lucide-react'
 import { NewFolderDialog, type NewFolderParent } from '../components/NewFolderDialog'
 import { ShareFolderDialog } from '../components/ShareFolderDialog'
 import { MoveToFolderDialog } from '../components/MoveToFolderDialog'
+import { DuplicateDialog } from '../components/DuplicateDialog'
 import { RenameFolderDialog } from '../components/RenameFolderDialog'
 import { folderMoveTargets, reportMoveTargets, folderDisplayName } from '../lib/folder-tree'
 import { datasetDisplayLabel } from '../lib/snapshots'
@@ -301,38 +302,7 @@ export default function ReportsListPage() {
     handleRefresh()
   }, [confirm, handleRefresh, t])
 
-  const handleDuplicate = React.useCallback(async (report: ReportRow) => {
-    if (!report.definition) {
-      flash(t('reports.list.duplicate.error', 'Failed to duplicate report.'), 'error')
-      return
-    }
-    const sourceFolder = folders.find((folder) => folder.id === report.folderId)
-    const ownFolder = folders.find((folder) => folder.kind === 'private' && folder.ownedByViewer && folder.permission === 'edit')
-    const folderId = sourceFolder?.permission === 'edit' ? sourceFolder.id : ownFolder?.id
-    if (!folderId) {
-      flash(t('reports.list.duplicate.noFolder', 'Create a folder first: there is no folder you can add the copy to.'), 'error')
-      return
-    }
-    const call = await apiCall<{ id?: string; error?: string }>('/api/reports/reports', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        folderId,
-        name: t('reports.list.duplicate.name', 'Copy of {name}', { name: report.name }).slice(0, 200),
-        description: report.description,
-        type: report.type,
-        datasetId: report.datasetId,
-        definition: report.definition,
-        ...(Array.isArray(report.parameters) ? { parameters: report.parameters } : {}),
-      }),
-    })
-    if (!call.ok || !call.result?.id) {
-      flash(errorMessage(call.result, t('reports.list.duplicate.error', 'Failed to duplicate report.')), 'error')
-      return
-    }
-    flash(t('reports.list.duplicate.success', 'Report duplicated.'), 'success')
-    router.push(`/backend/reports/${call.result.id}?view=configure`)
-  }, [folders, router, t])
+  const [duplicateTarget, setDuplicateTarget] = React.useState<ReportRow | null>(null)
 
   const folderMoveOptions = React.useMemo(() => {
     if (!moveFolderTarget) return { top: false, targets: [] as Array<{ id: string; name: string; depth: number }> }
@@ -499,7 +469,7 @@ export default function ReportsListPage() {
                   {
                     id: 'duplicate',
                     label: t('reports.list.actions.duplicate', 'Duplicate'),
-                    onSelect: () => void handleDuplicate(row),
+                    onSelect: () => setDuplicateTarget(row),
                   },
                   {
                     id: 'schedule',
@@ -566,6 +536,15 @@ export default function ReportsListPage() {
         targets={reportMoveOptions}
         onMove={moveReport}
       />
+      {duplicateTarget ? (
+        <DuplicateDialog
+          open
+          onOpenChange={(open) => { if (!open) setDuplicateTarget(null) }}
+          kind="report"
+          source={{ id: duplicateTarget.id, name: duplicateTarget.name, folderId: duplicateTarget.folderId ?? null }}
+          onDuplicated={(id) => router.push(`/backend/reports/${id}?view=configure`)}
+        />
+      ) : null}
       {ConfirmDialogElement}
     </Page>
   )

@@ -44,4 +44,34 @@ describe('DashboardGrid editor (reports feedback: grid tiles, resize)', () => {
     const next = onLayoutChange.mock.calls[0][0] as typeof tiles
     expect(next.find((tile) => tile.id === 'a')).toMatchObject({ x: 0, y: 0, w: 5, h: 2 })
   })
+
+  it('does not re-render tile content when the grid re-renders with the same tiles', () => {
+    const renderTile = jest.fn((tile: { id: string }, handles: { moveHandle: React.ReactNode }) => <div>{handles.moveHandle}{tile.id}</div>)
+    const onLayoutChange = jest.fn()
+    const element = (minSizeFor?: () => { w: number; h: number }) => (
+      <DashboardGrid tiles={tiles} grid={grid} editing onLayoutChange={onLayoutChange} renderTile={renderTile} minSizeFor={minSizeFor} />
+    )
+    const view = renderWithProviders(element())
+    const calls = renderTile.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(tiles.length)
+    view.rerender(element())
+    expect(renderTile.mock.calls.length).toBe(calls)
+    expect(view.getAllByTestId('dashboard-tile-cell').map((cell) => cell.getAttribute('data-tile-size'))).toEqual(['4x2', '4x3'])
+  })
+
+  it('keeps a chart tile at its minimum size when shrinking with the keyboard', () => {
+    const onLayoutChange = jest.fn()
+    const view = renderWithProviders(
+      <DashboardGrid
+        tiles={[{ id: 'chart', x: 0, y: 0, w: 3, h: 3 }]}
+        grid={grid}
+        editing
+        onLayoutChange={onLayoutChange}
+        renderTile={(tile) => <div>{tile.id}</div>}
+        minSizeFor={() => ({ w: 3, h: 3 })}
+      />,
+    )
+    fireEvent.keyDown(view.getAllByTestId('dashboard-tile-resize')[0], { key: 'ArrowLeft' })
+    expect(onLayoutChange).not.toHaveBeenCalled()
+  })
 })

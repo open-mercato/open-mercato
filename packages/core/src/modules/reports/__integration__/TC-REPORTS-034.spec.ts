@@ -5,6 +5,7 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
+import { reportsRowTenantId, tickScheduleRunner } from './helpers/schedulerTicks'
 
 /**
  * TC-REPORTS-034: the six reports notification types and the Polish UI.
@@ -19,7 +20,8 @@ import { withClient } from '@open-mercato/core/modules/core/__integration__/help
  *  6. Every reports backend page in Polish shows no raw `reports.*` keys.
  *  7. The pl, de, es and ko dictionaries translate every sentence (no English left over).
  *
- * The scheduler tick is real (`mercato scheduler start` must run next to the app). Due
+ * The ephemeral app runs no scheduler: after a schedule or snapshot is made due the test sends the
+ * "Reports schedule runner" tick the scheduler would send (`helpers/schedulerTicks.ts`). Due
  * dates and failure counters are moved in the database to avoid waiting a day (truncated
  * to milliseconds: the workers claim a run by comparing `next_run_at` with the value they
  * read through the ORM); a deleted report is simulated by pointing the row at an id that
@@ -168,6 +170,7 @@ test.describe('TC-REPORTS-034: notifications and i18n', () => {
     const deliveredId = await createSchedule('delivered', reportId, null)
     const alertId = await createSchedule('alert', reportId, { measure: 'total', op: '>', value: 100, scope: 'any_group', channels: ['in_app'] })
     await withClient((client) => client.query("update reports_schedules set next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where id = any($1::uuid[])", [[deliveredId, alertId]]))
+    await tickScheduleRunner(await reportsRowTenantId('reports_schedules', deliveredId))
 
     const delivered = await waitForNotification('reports.schedule_delivered', () => true, deliveredId)
     expect(delivered.bodyVariables?.scheduleName).toBe(`TC034 delivered ${ctx.source}`)
@@ -193,6 +196,7 @@ test.describe('TC-REPORTS-034: notifications and i18n', () => {
       "update reports_schedules set condition_json = jsonb_set(condition_json, '{measure}', '\"gone\"'), next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where id = $1",
       [scheduleId],
     ))
+    await tickScheduleRunner(await reportsRowTenantId('reports_schedules', scheduleId))
     const failed = await waitForNotification('reports.schedule_failed', () => true, scheduleId)
     expect(failed.bodyVariables?.reason).toBe(readDictionary('en')['reports.notifications.schedule_failed.reasons.alert_measure_missing'])
     const row = await withClient((client) => client.query<{ enabled: boolean }>('select enabled from reports_schedules where id = $1', [scheduleId]))
@@ -206,6 +210,7 @@ test.describe('TC-REPORTS-034: notifications and i18n', () => {
       "update reports_schedules set report_id = gen_random_uuid(), failure_count = 2, next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where id = $1",
       [scheduleId],
     ))
+    await tickScheduleRunner(await reportsRowTenantId('reports_schedules', scheduleId))
     const failed = await waitForNotification('reports.schedule_failed', () => true, scheduleId)
     const row = await withClient((client) => client.query<{ enabled: boolean }>('select enabled from reports_schedules where id = $1', [scheduleId]))
     expect(row.rows[0].enabled).toBe(false)
@@ -225,6 +230,7 @@ test.describe('TC-REPORTS-034: notifications and i18n', () => {
       "update reports_snapshots set report_id = gen_random_uuid(), failure_count = 2, next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where id = $1",
       [snapshotId],
     ))
+    await tickScheduleRunner(await reportsRowTenantId('reports_snapshots', snapshotId))
     const failed = await waitForNotification('reports.snapshot_failed', () => true, snapshotId)
     expect(failed.bodyVariables?.snapshotName).toBe(`TC034 snapshot ${ctx.source}`)
     expect(failed.bodyVariables?.reason).toBe(readDictionary('en')['reports.notifications.snapshot_failed.reasons.report_not_found'])

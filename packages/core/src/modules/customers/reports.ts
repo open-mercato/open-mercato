@@ -96,7 +96,14 @@ export const datasets = [
       // (defaults: open, closed, win, lost, in_progress), so no static options:
       // pickers read the distinct values and results show the dictionary labels.
       { key: 'status', labelKey: 'customers.reports.fields.deal.status', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'deal_status' } } },
-      { key: 'pipeline_stage', labelKey: 'customers.reports.fields.deal.pipeline_stage', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'pipeline_stage' } } },
+      // Stages group in pipeline order: each deal's stage id ranks it by the stage position.
+      {
+        key: 'pipeline_stage',
+        labelKey: 'customers.reports.fields.deal.pipeline_stage',
+        kind: 'enum',
+        labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'pipeline_stage' } },
+        orderSource: { kind: 'foreignKey', field: 'pipeline_stage_id', entityType: 'customers:customer_pipeline_stage', orderField: 'position' },
+      },
       { key: 'pipeline_id', labelKey: 'customers.reports.fields.deal.pipeline_id', kind: 'fk' },
       { key: 'pipeline_stage_id', labelKey: 'customers.reports.fields.deal.pipeline_stage_id', kind: 'fk' },
       {

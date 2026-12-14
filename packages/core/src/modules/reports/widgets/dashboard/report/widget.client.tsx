@@ -80,9 +80,11 @@ function useArtifactOptions(artifactType: ReportWidgetArtifactType, enabled: boo
 type SettingsFormProps = {
   settings: ReportWidgetSettings
   onChange: (next: ReportWidgetSettings) => void
+  /** Only this artifact type can be picked (the "Report dashboard" widget lists dashboards only). */
+  lockedType?: ReportWidgetArtifactType
 }
 
-function ReportWidgetSettingsForm({ settings, onChange }: SettingsFormProps) {
+export function ReportWidgetSettingsForm({ settings, onChange, lockedType }: SettingsFormProps) {
   const t = useT()
   const { options, loading, failed } = useArtifactOptions(settings.artifactType, true)
   const selected = options.find((option) => option.id === settings.artifactId)
@@ -90,6 +92,7 @@ function ReportWidgetSettingsForm({ settings, onChange }: SettingsFormProps) {
 
   return (
     <div className="space-y-4 text-sm">
+      {lockedType ? null : (
       <div className="space-y-1.5">
         <Label htmlFor="reports-widget-artifact-type">{t('reports.dashboardWidget.settings.type', 'Show')}</Label>
         <Select
@@ -109,6 +112,7 @@ function ReportWidgetSettingsForm({ settings, onChange }: SettingsFormProps) {
           </SelectContent>
         </Select>
       </div>
+      )}
 
       <div className="space-y-1.5">
         <Label htmlFor="reports-widget-artifact">

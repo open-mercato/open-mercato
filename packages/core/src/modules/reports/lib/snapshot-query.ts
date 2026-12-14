@@ -229,7 +229,7 @@ function assertSupported(req: Pick<AggregateRequest, 'computed' | 'crossFilters'
   }
 }
 
-function sortRowsBy(rows: Row[], sort: readonly { alias: string; dir: 'asc' | 'desc' }[]): Row[] {
+function sortRowsBy(rows: Row[], sort: readonly { alias: string; dir: 'asc' | 'desc' | 'defined' }[]): Row[] {
   if (!sort.length) return rows
   return [...rows].sort((a, b) => {
     for (const entry of sort) {
@@ -259,7 +259,7 @@ function keptKeys(row: Row, keyCount: number): number {
   return Number(level)
 }
 
-function compareNullsLast(left: unknown, right: unknown, dir: 'asc' | 'desc'): number {
+function compareNullsLast(left: unknown, right: unknown, dir: 'asc' | 'desc' | 'defined'): number {
   if (left === right) return 0
   if (left === null || left === undefined) return 1
   if (right === null || right === undefined) return -1
@@ -279,7 +279,7 @@ function rollupSnapshotRows(
   projected: readonly Row[],
   aliases: string[],
   measures: AggregatorMeasure[],
-  sort: readonly { alias: string; dir: 'asc' | 'desc' }[],
+  sort: readonly { alias: string; dir: 'asc' | 'desc' | 'defined' }[],
   passesHaving: (row: Row) => boolean,
   limit: number,
 ): Pick<AggregateResponse, 'rows' | 'groupCount' | 'truncatedGroups'> {

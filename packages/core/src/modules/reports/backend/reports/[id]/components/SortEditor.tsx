@@ -34,8 +34,8 @@ export type SortEditorProps = {
  * Sorting + limit editor for the Filters & Sorting tab. Flat lists sort by
  * sortable dataset fields, grouped reports by group keys or measure aliases
  * (multiple keys, reorderable). Charts expose only the row limit — their
- * schema has no sort. Enum group keys explain that ascending follows the
- * declared option order, which is how the executor sorts them.
+ * schema has no sort. Enum group keys with a defined order (`orderSource`
+ * or options) also offer `defined`, which sorts them in that order.
  */
 export function SortEditor({ definition, fields, fieldByKey, canEdit, onChange, t }: SortEditorProps) {
   const candidates = React.useMemo(
@@ -81,7 +81,7 @@ export function SortEditor({ definition, fields, fieldByKey, canEdit, onChange, 
           {sort.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {definition.type === 'grouped'
-                ? t('reports.detail.sort.emptyGrouped', 'No sorting — rows follow the first group key (enum keys in their declared order).')
+                ? t('reports.detail.sort.emptyGrouped', 'No sorting — rows follow the group keys (enum keys in their defined order).')
                 : t('reports.detail.sort.empty', 'No sorting — the dataset default order applies.')}
             </p>
           ) : (
@@ -109,7 +109,11 @@ export function SortEditor({ definition, fields, fieldByKey, canEdit, onChange, 
             size="sm"
             variant="outline"
             disabled={!canEdit || !addCandidate}
-            onClick={() => { if (addCandidate) setSort([...sort, { field: addCandidate.key, dir: 'asc' }]) }}
+            onClick={() => {
+              if (!addCandidate) return
+              const dir = definition.type === 'grouped' && addCandidate.definedOrder ? 'defined' : 'asc'
+              setSort([...sort, { field: addCandidate.key, dir }])
+            }}
           >
             <Plus className="size-3.5" aria-hidden />
             <span>{t('reports.detail.sort.add', 'Add sort key')}</span>
@@ -152,6 +156,12 @@ export function SortEditor({ definition, fields, fieldByKey, canEdit, onChange, 
   )
 }
 
+function parseSortDirection(value: string, definedOrder: boolean): Sort['dir'] {
+  if (value === 'desc') return 'desc'
+  if (value === 'defined' && definedOrder) return 'defined'
+  return 'asc'
+}
+
 type SortRowProps = {
   entry: Sort
   index: number
@@ -168,14 +178,8 @@ type SortRowProps = {
 
 function SortRow({ entry, index, count, candidate, options, showEnumOrder, canEdit, onChange, onMove, onRemove, t }: SortRowProps) {
   const label = candidate?.label ?? entry.field
-  const enumOrder = showEnumOrder ? candidate?.enumOrder : undefined
-  const ascLabel = enumOrder
-    ? t('reports.detail.sort.ascEnum', 'Option order')
-    : t('reports.detail.fields.sortAsc', 'Ascending')
-  const descLabel = enumOrder
-    ? t('reports.detail.sort.descEnum', 'Reverse option order')
-    : t('reports.detail.fields.sortDesc', 'Descending')
-  const orderedValues = enumOrder ? (entry.dir === 'desc' ? [...enumOrder].reverse() : enumOrder) : null
+  const definedOrder = showEnumOrder && candidate?.definedOrder === true
+  const orderedValues = definedOrder && entry.dir === 'defined' && candidate?.enumOrder ? candidate.enumOrder : null
   return (
     <li className="rounded-md border border-border bg-background px-2 py-1.5" data-testid="reports-sort-row">
       <div className="flex flex-wrap items-center gap-2">
@@ -195,12 +199,13 @@ function SortRow({ entry, index, count, candidate, options, showEnumOrder, canEd
         <select
           aria-label={t('reports.detail.fields.sortDir', 'Direction')}
           value={entry.dir}
-          onChange={(e) => onChange({ ...entry, dir: e.target.value === 'desc' ? 'desc' : 'asc' })}
+          onChange={(e) => onChange({ ...entry, dir: parseSortDirection(e.target.value, definedOrder) })}
           disabled={!canEdit}
           className={`${SELECT_CLASS} w-auto min-w-32`}
         >
-          <option value="asc">{ascLabel}</option>
-          <option value="desc">{descLabel}</option>
+          {definedOrder ? <option value="defined">{t('reports.detail.sort.defined', 'Defined order')}</option> : null}
+          <option value="asc">{t('reports.detail.fields.sortAsc', 'Ascending')}</option>
+          <option value="desc">{t('reports.detail.fields.sortDesc', 'Descending')}</option>
         </select>
         <div className="ml-auto flex items-center gap-1">
           <IconButton
@@ -238,6 +243,10 @@ function SortRow({ entry, index, count, candidate, options, showEnumOrder, canEd
       {orderedValues ? (
         <p className="mt-1 pl-7 text-xs text-muted-foreground" data-testid="reports-sort-enum-order">
           {t('reports.detail.sort.enumOrder', 'Order: {values}', { values: orderedValues.join(' → ') })}
+        </p>
+      ) : definedOrder && entry.dir === 'defined' ? (
+        <p className="mt-1 pl-7 text-xs text-muted-foreground" data-testid="reports-sort-enum-order">
+          {t('reports.detail.sort.definedHint', 'Values follow their configured order; values outside it come last.')}
         </p>
       ) : null}
     </li>

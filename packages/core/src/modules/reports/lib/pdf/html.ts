@@ -69,7 +69,8 @@ export type PdfTable = {
   headers: string[]
   /** Right-align these column indexes (numbers, money). */
   numericColumns: number[]
-  rows: Array<{ cells: string[]; emphasis?: boolean; tones?: Array<ConditionalFormatTone | null> }>
+  /** `detail`: a grouped Details row, printed indented under its group. */
+  rows: Array<{ cells: string[]; emphasis?: boolean; detail?: boolean; tones?: Array<ConditionalFormatTone | null> }>
   shown: number
   total: number
 }
@@ -135,6 +136,8 @@ th { text-align: left; font-weight: 600; background: #f9fafb; border-bottom: 1px
 td { border-bottom: 1px solid #f3f4f6; padding: 3px 6px; vertical-align: top; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr.emphasis td { font-weight: 600; background: #f9fafb; }
+tr.detail td { color: #4b5563; font-size: 0.95em; }
+tr.detail td:not(.num) { padding-left: 18px; }
 .capped { color: #4b5563; margin-top: 6px; }
 .empty { color: #6b7280; padding: 8px 0; }
 .metrics { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -164,7 +167,8 @@ export function renderTable(table: PdfTable, labels: PdfLabels): string {
           return `<td${numeric.has(i) ? ' class="num"' : ''}${style}>${escapeHtml(cell)}</td>`
         })
         .join('')
-      return `<tr${row.emphasis ? ' class="emphasis"' : ''}>${cells}</tr>`
+      const classes = [row.emphasis ? 'emphasis' : '', row.detail ? 'detail' : ''].filter(Boolean).join(' ')
+      return `<tr${classes ? ` class="${classes}"` : ''}>${cells}</tr>`
     })
     .join('')
   const capped =

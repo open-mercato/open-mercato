@@ -66,7 +66,8 @@ const customFieldsBindable = { path: 'customFields.*', labelKey: 'reports.embedS
 /**
  * Record pages that can host report / dashboard embeds (reports spec
  * `2026-12-02-reports-record-page-embeds.md`). Plain data, collected by the
- * reports generator; `spotId` is the after-header spot id stored on embeds.
+ * reports generator. `spotId` is the identity key stored on embeds (legacy
+ * `:after-header` naming); embeds render in the v2 pages' footer spot.
  */
 export const reportEmbedHosts = defineReportEmbedHosts([
   {
@@ -75,11 +76,7 @@ export const reportEmbedHosts = defineReportEmbedHosts([
     entityId: 'customers:customer_entity',
     labelKey: 'reports.embedSpots.customersPerson',
     label: 'Customer — person',
-    placements: {
-      'after-header': 'detail:customers.person:after-header',
-      tab: extensionPoints.hosts.personTabs.spotId,
-      sidebar: extensionPoints.hosts.personSidebar.spotId,
-    },
+    placements: { bottom: extensionPoints.hosts.personFooter.spotId },
     sampleListPath: '/api/customers/people?pageSize=10',
     sampleDetailPath: '/api/customers/people/{id}',
     displayNamePath: 'person.displayName',
@@ -104,11 +101,7 @@ export const reportEmbedHosts = defineReportEmbedHosts([
     entityId: 'customers:customer_entity',
     labelKey: 'reports.embedSpots.customersCompany',
     label: 'Customer — company',
-    placements: {
-      'after-header': 'detail:customers.company:after-header',
-      tab: extensionPoints.hosts.companyTabs.spotId,
-      sidebar: extensionPoints.hosts.companySidebar.spotId,
-    },
+    placements: { bottom: extensionPoints.hosts.companyFooter.spotId },
     sampleListPath: '/api/customers/companies?pageSize=10',
     sampleDetailPath: '/api/customers/companies/{id}',
     displayNamePath: 'company.displayName',
@@ -132,11 +125,7 @@ export const reportEmbedHosts = defineReportEmbedHosts([
     entityId: 'customers:customer_deal',
     labelKey: 'reports.embedSpots.customersDeal',
     label: 'Customer — deal',
-    placements: {
-      'after-header': 'detail:customers.deal:after-header',
-      tab: extensionPoints.hosts.dealTabs.spotId,
-      sidebar: extensionPoints.hosts.dealSidebar.spotId,
-    },
+    placements: { bottom: extensionPoints.hosts.dealFooter.spotId },
     sampleListPath: '/api/customers/deals?pageSize=10',
     sampleDetailPath: '/api/customers/deals/{id}?view=lite',
     displayNamePath: 'deal.title',

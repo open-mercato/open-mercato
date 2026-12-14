@@ -27,6 +27,7 @@ const scheduleFormSchema = z.object({
   recipientRoleIds: z.array(z.string()).optional(),
   params: z.record(z.string(), z.unknown()).optional(),
   formats: z.array(z.enum(SCHEDULE_FORMATS)).min(1, { message: 'reports.schedules.new.error.noFormats' }),
+  exportDetails: z.boolean().optional(),
   enabled: z.boolean().optional(),
   runAsOwner: z.boolean().optional(),
   condition: alertConditionSchema.nullable().optional(),
@@ -43,6 +44,7 @@ export type ScheduleRecord = {
   recipients: ScheduleRecipient[]
   params?: Record<string, unknown>
   formats?: string[]
+  exportDetails?: boolean
   runAs?: 'owner' | 'recipient'
   condition?: AlertCondition | null
   enabled: boolean
@@ -85,6 +87,7 @@ export function scheduleToFormValues(schedule: ScheduleRecord): Partial<Schedule
     recipientRoleIds: recipients.flatMap((r) => (r.type === 'role' ? [r.roleId] : [])),
     params: schedule.params ?? {},
     formats: (schedule.formats ?? ['csv']).filter(isScheduleFormat),
+    exportDetails: schedule.exportDetails === true,
     enabled: schedule.enabled,
     runAsOwner: schedule.runAs === 'owner',
     condition: schedule.condition ?? null,
@@ -236,6 +239,12 @@ export function ScheduleForm(props: ScheduleFormProps) {
       ),
     },
     {
+      id: 'exportDetails',
+      label: t('reports.schedules.form.exportDetails', 'With details'),
+      type: 'checkbox',
+      description: t('reports.schedules.form.exportDetailsHint', 'Grouped reports with Details fields: the files list the records of each group under it.'),
+    },
+    {
       id: 'condition',
       label: t('reports.schedules.alert.title', 'Alert condition'),
       type: 'custom',
@@ -296,6 +305,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
       recipients,
       params: values.params ?? {},
       formats,
+      exportDetails: values.exportDetails === true,
       ...(isAdmin ? { runAs: values.runAsOwner ? 'owner' : 'recipient' } : {}),
     }
     try {
@@ -344,6 +354,7 @@ export function ScheduleForm(props: ScheduleFormProps) {
           recipientRoleIds: [],
           params: {},
           formats: ['csv'],
+          exportDetails: false,
           enabled: true,
           runAsOwner: false,
           condition: null,

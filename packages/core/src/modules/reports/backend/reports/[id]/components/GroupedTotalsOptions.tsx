@@ -14,9 +14,9 @@ type GroupedTotalsOptionsProps = {
   t: TranslateFn
 }
 
-type ToggleKey = 'showSubtotals' | 'showGrandTotal' | 'hideDetails'
+type ToggleKey = 'showSubtotals' | 'showGrandTotal' | 'subtotalsOnly'
 
-/** Subtotals / Grand total / Hide details toggles of a grouped report. */
+/** Subtotals / Grand total / Subtotals only toggles of a grouped report. */
 export function GroupedTotalsOptions({ definition, canEdit, onChange, t }: GroupedTotalsOptionsProps) {
   const multiLevel = definition.groupBy.length >= 2
   const toggles: Array<{ key: ToggleKey; label: string; hint: string; disabled?: boolean }> = [
@@ -32,9 +32,9 @@ export function GroupedTotalsOptions({ definition, canEdit, onChange, t }: Group
       hint: t('reports.authoring.totals.grandTotalHint', 'One total row over every group.'),
     },
     {
-      key: 'hideDetails',
-      label: t('reports.authoring.totals.hideDetails', 'Hide details'),
-      hint: t('reports.authoring.totals.hideDetailsHint', 'Show only subtotal and total rows (needs 2+ group keys).'),
+      key: 'subtotalsOnly',
+      label: t('reports.authoring.totals.subtotalsOnly', 'Subtotals only'),
+      hint: t('reports.authoring.totals.subtotalsOnlyHint', 'Show only subtotal and total rows, without the innermost groups (needs 2+ group keys).'),
       disabled: !multiLevel,
     },
   ]
@@ -62,7 +62,7 @@ export function GroupedTotalsOptions({ definition, canEdit, onChange, t }: Group
       </ul>
       {!multiLevel ? (
         <p className="text-xs text-muted-foreground">
-          {t('reports.authoring.totals.multiLevelHint', 'Subtotals and Hide details need at least two group keys.')}
+          {t('reports.authoring.totals.multiLevelHint', 'Subtotals and Subtotals only need at least two group keys.')}
         </p>
       ) : null}
     </section>

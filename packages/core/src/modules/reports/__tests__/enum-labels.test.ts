@@ -45,7 +45,7 @@ describe('enum labels from a label source', () => {
     }))
     expect(labels).toEqual({ [enumLabelKey('status', 'in_progress')]: 'In progress', [enumLabelKey('status', 'open')]: 'Open' })
     expect(formatReportValue('in_progress', { key: 'status', kind: 'enum' }, { locale: 'en', fkLabels: labels })).toBe('In progress')
-    expect(formatReportValue('lost', { key: 'status', kind: 'enum' }, { locale: 'en', fkLabels: labels })).toBe('lost')
+    expect(formatReportValue('lost', { key: 'status', kind: 'enum' }, { locale: 'en', fkLabels: labels })).toBe('Lost')
   })
 
   it('never throws: a failed lookup keeps raw values', async () => {

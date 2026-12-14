@@ -89,7 +89,13 @@ export type FilterExpr =
   | RelativeDateFilter
   | { kind: 'group'; op: 'and' | 'or'; children: FilterExpr[] }
 
-export type Sort = { field: string; dir: 'asc' | 'desc' }
+/**
+ * `defined` sorts an enum field in its defined order (`orderSource`, else
+ * the static `options` order), values outside the order last, alphabetically.
+ * On fields without a defined order it sorts ascending.
+ */
+export type SortDirection = 'asc' | 'desc' | 'defined'
+export type Sort = { field: string; dir: SortDirection }
 
 export type MeasureExpr = {
   field: string
@@ -135,11 +141,43 @@ export type DatasetEnumField = DatasetFieldBase & {
   /** Static enum options, when not backed by a dictionary. */
   options?: Array<string | number | { value: string | number; labelKey?: string }>
   /**
-   * Labels read at run time from an entity (e.g. a tenant dictionary): rows of `entityType`
-   * matching `where` whose `valueField` equals the cell value show their `labelField`.
+   * Labels read at run time in the run's tenant / organization scope.
+   * - No `kind`: rows of `entityType` matching `where` whose `valueField` equals
+   *   the cell value show their `labelField`.
+   * - `dictionary`: entries of the `dictionaries` module's dictionary `dictionaryKey`.
    */
-  labelSource?: { entityType: string; valueField: string; labelField: string; where?: Record<string, string> }
+  labelSource?: EnumLabelSource
+  /**
+   * Defined order of the enum values, read at run time in the run's tenant /
+   * organization scope. Group keys of this field sort in this order unless
+   * the report sorts explicitly. Precedence: `orderSource`, then `options`.
+   */
+  orderSource?: EnumOrderSource
 }
+
+/**
+ * Where an enum's display labels come from (see `DatasetEnumField.labelSource`).
+ * `where` keys are column names of `entityType`.
+ */
+export type EnumLabelSource =
+  | { kind?: undefined; entityType: string; valueField: string; labelField: string; where?: Record<string, string> }
+  | { kind: 'dictionary'; dictionaryKey: string }
+
+/**
+ * Where an enum's defined order comes from.
+ * - `value`: rows of `entityType` (matching `where`) whose `valueField` equals
+ *   the enum value carry the position in `orderField` (mirrors `labelSource`).
+ * - `foreignKey`: the dataset row has a sibling fk `field` to `entityType`,
+ *   ordered by `orderField`. Use it when the enum value itself has no order
+ *   row (e.g. deals store a dictionary value next to a pipeline stage id).
+ * - `dictionary`: entries of the `dictionaries` module's dictionary
+ *   `dictionaryKey`, by entry `position`, then `label`.
+ * `valueField`, `orderField` and `where` keys are column names of the entity.
+ */
+export type EnumOrderSource =
+  | { kind: 'value'; entityType: string; valueField: string; orderField: string; where?: Record<string, string> }
+  | { kind: 'foreignKey'; field: string; entityType: string; orderField: string }
+  | { kind: 'dictionary'; dictionaryKey: string }
 
 export type DatasetFkField = DatasetFieldBase & {
   kind: 'fk'
@@ -269,6 +307,23 @@ export function defineDataset(spec: Dataset): Dataset {
   if (!spec.moduleId) throw new Error(`defineDataset(${spec.id}): moduleId is required`)
   if (!spec.entityType) throw new Error(`defineDataset(${spec.id}): entityType is required`)
   if (!spec.fields?.length) throw new Error(`defineDataset(${spec.id}): at least one field is required`)
+  for (const field of spec.fields) {
+    const orderSource = field.kind === 'enum' ? (field as DatasetEnumField).orderSource : undefined
+    if (!orderSource) continue
+    if (orderSource.kind === 'dictionary') {
+      if (!orderSource.dictionaryKey) throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs dictionaryKey`)
+      continue
+    }
+    if (!orderSource.entityType || !orderSource.orderField) {
+      throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs entityType and orderField`)
+    }
+    if (orderSource.kind === 'value' && !orderSource.valueField) {
+      throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs valueField`)
+    }
+    if (orderSource.kind === 'foreignKey' && !spec.fields.some((entry) => entry.key === orderSource.field)) {
+      throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' references unknown field '${orderSource.field}'`)
+    }
+  }
   if (!spec.fields.some((field) => field.encrypted === true)) return spec
   return {
     ...spec,
@@ -370,6 +425,8 @@ export type ReportColumnDescriptor = {
   aggregation?: Aggregation
   /** Date bucket of a group-key column; values are `YYYY-MM-DD` bucket starts in the report timezone. */
   granularity?: DateGranularity
+  /** Values of an ordered enum group key in their defined order (chart "Stack by" series order). */
+  definedOrder?: string[]
 }
 
 // ---------- Report definition shape (shared between server + UI) ----------
@@ -438,7 +495,7 @@ export type ReportSummaryAuthoring = {
   summaryFormulas?: FormulaDef[]
 }
 
-export type ChartKind = 'bar' | 'line' | 'pie' | 'area' | 'donut' | 'scatter' | 'combo'
+export type ChartKind = 'bar' | 'line' | 'pie' | 'area' | 'donut' | 'scatter' | 'combo' | 'funnel'
 
 export type ChartSpec = {
   type: ChartKind
@@ -446,6 +503,11 @@ export type ChartSpec = {
   xField: string
   /** Measure aliases plotted as Y series. Must be produced by `measures[]` when declared. */
   yFields: string[]
+  /**
+   * Group key whose values break the single Y measure into series (bar / line /
+   * area only, "Stack by"). Must be a `groupBy` key other than `xField`.
+   */
+  seriesField?: string
   stacked?: boolean
   showLegend?: boolean
   /** Reserved for richer styling later (axis labels, palette overrides). */
@@ -480,8 +542,8 @@ export type ReportDefinition = ReportAuthoring & (
       showSubtotals?: boolean
       /** Grand total row (ROLLUP). Overrides `rollup` when set. */
       showGrandTotal?: boolean
-      /** With 2+ group keys: return only subtotal / total rows (innermost groups hidden). */
-      hideDetails?: boolean
+      /** With 2+ group keys: return only subtotal / total rows (innermost groups hidden). Stored as `hideDetails` before; mapped on read. */
+      subtotalsOnly?: boolean
       summaryFormulas?: FormulaDef[]
       measures: MeasureExpr[]
       filters: FilterExpr[]

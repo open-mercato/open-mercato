@@ -14,7 +14,11 @@
  * travel to the browser through `GET /api/reports/embeds/hosts`.
  */
 
-export const REPORT_EMBED_PLACEMENTS = ['after-header', 'tab', 'sidebar'] as const
+/**
+ * Embeds render in one full-width "Analytics" section at the bottom of the
+ * record page (reports review feedback round 2, D-8).
+ */
+export const REPORT_EMBED_PLACEMENTS = ['bottom'] as const
 
 export type ReportEmbedPlacement = (typeof REPORT_EMBED_PLACEMENTS)[number]
 
@@ -37,8 +41,9 @@ export type ReportEmbedBindableField = {
 
 export type ReportEmbedHostDeclaration = {
   /**
-   * Canonical host id stored on embeds (`reports_embeds.host_spot_id`). By
-   * convention the id of the host's after-header injection spot.
+   * Canonical host id stored on embeds (`reports_embeds.host_spot_id`). It is
+   * only an identity key (existing ids end in `:after-header` for history);
+   * the spot actually rendered comes from `placements.bottom`.
    */
   spotId: string
   /** Older ids stored embeds may still carry; resolved to this host. */
@@ -49,8 +54,8 @@ export type ReportEmbedHostDeclaration = {
   entityId?: string
   labelKey?: string
   label?: string
-  /** Injection spot per supported placement. `after-header` is required. */
-  placements: Partial<Record<ReportEmbedPlacement, string>> & { 'after-header': string }
+  /** Injection spot per supported placement. `bottom` (an existing bottom-of-page spot) is required. */
+  placements: Partial<Record<ReportEmbedPlacement, string>> & { bottom: string }
   bindableFields: readonly ReportEmbedBindableField[]
   /** List endpoint used to pick a sample record for the admin configurator preview. */
   sampleListPath?: string
@@ -67,8 +72,8 @@ export function defineReportEmbedHosts<const T extends readonly ReportEmbedHostD
     if (!host.spotId || !host.hostEntityId) {
       throw new Error('[internal] report embed hosts require spotId and hostEntityId')
     }
-    if (!host.placements?.['after-header']) {
-      throw new Error(`[internal] report embed host '${host.spotId}' must declare an after-header placement`)
+    if (!host.placements?.bottom) {
+      throw new Error(`[internal] report embed host '${host.spotId}' must declare a bottom placement`)
     }
   }
   return hosts

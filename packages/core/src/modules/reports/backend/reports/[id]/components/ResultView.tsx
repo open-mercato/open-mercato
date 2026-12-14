@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ChevronDown, ChevronRight, ListTree, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react'
 import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import {
@@ -152,6 +152,7 @@ function columnHeaderLabel(
 }
 
 const NUMERIC_FORMAT_KINDS = new Set(['integer', 'float', 'money', 'pivot_cell'])
+const LINK_KINDS = new Set(['text'])
 const DATE_FORMAT_KINDS = new Set(['date', 'datetime'])
 
 function formatEditorKind(column: ReportColumnDescriptor | undefined): 'numeric' | 'date' | null {
@@ -281,18 +282,50 @@ export type ResultTableProps = {
   onConditionalFormatChange?: (key: string, rules: ConditionalFormatRule[]) => void
   /** Grouped results: group keys (enables subtotal styling and collapsing). */
   groupKeys?: readonly string[]
-  /** Grouped results: per-group "Show records" action; return `false` when the row has no records to show. */
-  onShowRecords?: (row: Record<string, unknown>) => void
-  canShowRecords?: (row: Record<string, unknown>) => boolean
-  /** Flat lists: the dataset record page (`{id}` placeholder); rows with an id link to it. */
+  /** Grouped results run with details: each group's Details rows, shown indented under it. */
+  details?: ResultDetails | null
+  /** The dataset record page (`{id}` placeholder): flat rows and Details rows with an id link to it. */
   recordHref?: string | null
-  /** Hide the raw `id` column (the "Show records" list picks its own columns). */
-  hideIdColumn?: boolean
   t: TranslateFn
+}
+
+/** `details` of a grouped run / preview response: rows carry `_group` (index of their group row) and `id`. */
+export type ResultDetails = {
+  rows: Record<string, unknown>[]
+  fields: string[]
+  columns?: ReportColumnDescriptor[]
+  truncated?: boolean
+  cap?: number
+  hiddenFields?: string[]
+}
+
+/** The `details` block of a run / preview response, when it has the expected shape. */
+export function readResultDetails(raw: unknown): ResultDetails | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  if (!Array.isArray(record.rows) || !Array.isArray(record.fields)) return null
+  return {
+    rows: record.rows.filter((row): row is Record<string, unknown> => !!row && typeof row === 'object'),
+    fields: record.fields.filter((field): field is string => typeof field === 'string'),
+    columns: Array.isArray(record.columns) ? (record.columns as ReportColumnDescriptor[]) : undefined,
+    truncated: record.truncated === true,
+    cap: typeof record.cap === 'number' ? record.cap : undefined,
+    hiddenFields: Array.isArray(record.hiddenFields) ? record.hiddenFields.filter((field): field is string => typeof field === 'string') : undefined,
+  }
 }
 
 const INTERNAL_COLUMNS = new Set(['_level'])
 const NO_GROUP_KEYS: readonly string[] = []
+const DETAIL_COLUMN_PREFIX = 'detail:'
+const NO_DETAIL_ROWS: readonly Record<string, unknown>[] = []
+
+type ResultHeader = {
+  key: string
+  label: string
+  column: ReportColumnDescriptor | undefined
+  /** Details column: the field it shows on Details rows (empty on group rows). */
+  detailField?: string
+}
 
 export function ResultTable({
   rows,
@@ -307,10 +340,8 @@ export function ResultTable({
   conditionalFormats,
   onConditionalFormatChange,
   groupKeys,
-  onShowRecords,
-  canShowRecords,
+  details,
   recordHref,
-  hideIdColumn,
   t,
 }: ResultTableProps) {
   const locale = useOptionalLocale() ?? 'en'
@@ -330,24 +361,65 @@ export function ResultTable({
     const indexed = rows.map((row, index) => ({ row, index }))
     return hasRollup ? indexed.filter(({ row }) => !isRowCollapsed(row, keys, collapsed)) : indexed
   }, [collapsed, hasRollup, keys, rows])
-  const showRecordsColumn = !!onShowRecords && keys.length > 0
   // Flat rows (no group keys) link to their record from the label column.
   const recordPlan = React.useMemo(
     () => planRecordColumns(columnKeys.filter((key) => !INTERNAL_COLUMNS.has(key)), {
       recordHref: keys.length === 0 ? recordHref : null,
-      hideId: keys.length === 0 && hideIdColumn === true,
+      hideId: false,
       kindOf: (key) => findColumn(columns, key)?.kind ?? fieldByKey.get(key)?.kind,
     }),
-    [columnKeys, columns, fieldByKey, hideIdColumn, keys.length, recordHref],
+    [columnKeys, columns, fieldByKey, keys.length, recordHref],
   )
-  const headers = React.useMemo(
-    () => recordPlan.keys.map((key) => ({
+  const detailFields = keys.length > 0 && details && details.fields.length ? details.fields : null
+  const detailColumns = detailFields ? details?.columns : undefined
+  const formatDetail = useReportValueFormatter(detailColumns, definition, t, fkLabels)
+  // Details rows link to their record from the first text Details column.
+  const detailLinkField = detailFields
+    ? detailFields.find((key) => key !== 'id' && LINK_KINDS.has(findColumn(detailColumns, key)?.kind ?? fieldByKey.get(key)?.kind ?? '')) ?? detailFields[0]
+    : null
+  const detailRowsByGroup = React.useMemo(() => {
+    const out = new Map<number, Record<string, unknown>[]>()
+    if (!detailFields || !details) return out
+    for (const row of details.rows) {
+      const group = Number(row._group)
+      if (!Number.isInteger(group)) continue
+      const list = out.get(group)
+      if (list) list.push(row)
+      else out.set(group, [row])
+    }
+    return out
+  }, [detailFields, details])
+  const headers = React.useMemo<ResultHeader[]>(() => {
+    const base: ResultHeader[] = recordPlan.keys.map((key) => ({
       key,
       label: columnHeaderLabel(key, definition, fieldByKey, locale, t, fkLabels, columns),
       column: findColumn(columns, key),
-    })),
-    [columns, definition, fieldByKey, fkLabels, locale, recordPlan.keys, t],
-  )
+    }))
+    if (!detailFields) return base
+    // Layout: group keys | Details fields | measures.
+    const detailHeaders: ResultHeader[] = detailFields.map((field) => ({
+      key: `${DETAIL_COLUMN_PREFIX}${field}`,
+      label: columnHeaderLabel(field, definition, fieldByKey, locale, t, fkLabels, detailColumns),
+      column: findColumn(detailColumns, field),
+      detailField: field,
+    }))
+    return [
+      ...base.filter((header) => keys.includes(header.key)),
+      ...detailHeaders,
+      ...base.filter((header) => !keys.includes(header.key)),
+    ]
+  }, [columns, definition, detailColumns, detailFields, fieldByKey, fkLabels, keys, locale, recordPlan.keys, t])
+  const firstDetailIndex = headers.findIndex((header) => header.detailField !== undefined)
+  const renderDetailCell = (row: Record<string, unknown>, field: string): React.ReactNode => {
+    const text = formatDetail(row[field], field, row)
+    const href = field === detailLinkField ? recordHrefFor(recordHref, row) : null
+    if (!href) return text
+    return (
+      <Link href={href} className="text-primary hover:underline" data-testid="reports-result-detail-link">
+        {text}
+      </Link>
+    )
+  }
   const renderCell = (row: Record<string, unknown>, key: string): React.ReactNode => {
     const text = format(row[key], key, row)
     const href = key === recordPlan.linkKey ? recordHrefFor(recordHref, row) : null
@@ -403,7 +475,6 @@ export function ResultTable({
                 </th>
               )
             })}
-            {showRecordsColumn ? <th className="px-3 py-2" aria-hidden /> : null}
           </tr>
         </thead>
         <tbody>
@@ -416,9 +487,10 @@ export function ResultTable({
               : info.kind === 'subtotal'
                 ? t('reports.authoring.result.subtotal', 'Subtotal')
                 : null
+            const detailRows = detailRowsByGroup.get(idx) ?? NO_DETAIL_ROWS
             return (
+              <React.Fragment key={idx}>
               <tr
-                key={idx}
                 className={cn(
                   'border-b border-border/60 last:border-b-0',
                   info.kind === 'subtotal' ? 'bg-muted/50 font-medium' : '',
@@ -427,7 +499,8 @@ export function ResultTable({
                 data-row-kind={info.kind}
                 data-testid="reports-result-row"
               >
-                {headers.map(({ key, column }, columnIndex) => {
+                {headers.map(({ key, column, detailField }, columnIndex) => {
+                  if (detailField !== undefined) return <td key={key} className="px-3 py-2" />
                   const numeric = column ? NUMERIC_FORMAT_KINDS.has(column.kind) : false
                   const tone = cellTone(formatByColumn.get(key), row[key])
                   const lead = columnIndex === 0 && rowLabel
@@ -462,23 +535,29 @@ export function ResultTable({
                     </td>
                   )
                 })}
-                {showRecordsColumn ? (
-                  <td className="px-3 py-1.5 text-right align-top">
-                    {!canShowRecords || canShowRecords(row) ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => onShowRecords(row)}
-                        data-testid="reports-show-records"
-                      >
-                        <ListTree className="size-3.5" aria-hidden />
-                        <span>{t('reports.authoring.result.showRecords', 'Show records')}</span>
-                      </Button>
-                    ) : null}
-                  </td>
-                ) : null}
               </tr>
+              {detailRows.map((detail, detailIdx) => (
+                <tr
+                  key={`${idx}-d${detailIdx}`}
+                  className="border-b border-border/40 text-muted-foreground last:border-b-0"
+                  data-row-kind="record"
+                  data-testid="reports-result-detail-row"
+                >
+                  {headers.map(({ key, column, detailField }, columnIndex) => {
+                    if (detailField === undefined) return <td key={key} className="px-3 py-1.5" />
+                    const numeric = column ? NUMERIC_FORMAT_KINDS.has(column.kind) : false
+                    return (
+                      <td
+                        key={key}
+                        className={cn('px-3 py-1.5 align-top', numeric ? 'text-right tabular-nums' : '', columnIndex === firstDetailIndex ? 'pl-8' : '')}
+                      >
+                        {renderDetailCell(detail, detailField)}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+              </React.Fragment>
             )
           })}
         </tbody>

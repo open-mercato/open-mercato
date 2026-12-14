@@ -13,13 +13,13 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
  * Data uses the `qa-dash-` prefix and is left in place (shared QA database).
  */
 
-type FolderItem = { id: string; kind: string; ownedByViewer?: boolean }
+type FolderItem = { id: string; kind: string; ownedByViewer?: boolean; parentFolderId?: string | null }
 const suffix = () => Date.now().toString(36)
 
 async function myFolder(request: APIRequestContext, token: string, kind: 'private' | 'public'): Promise<string> {
   const res = await apiRequest(request, 'GET', '/api/reports/folders?pageSize=100', { token })
   const items = ((await res.json()) as { items: FolderItem[] }).items
-  const folder = kind === 'public' ? items.find((f) => f.kind === 'public') : items.find((f) => f.kind === 'private' && f.ownedByViewer)
+  const folder = kind === 'public' ? items.find((f) => f.kind === 'public' && !f.parentFolderId) : items.find((f) => f.kind === 'private' && f.ownedByViewer)
   expect(folder).toBeTruthy()
   return folder!.id
 }

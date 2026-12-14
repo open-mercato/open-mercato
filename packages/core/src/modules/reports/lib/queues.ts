@@ -94,6 +94,8 @@ export type ExportBuildJob = {
   locale?: string
   /** IANA timezone for "As of" and dates in the PDF (default `UTC`). */
   timeZone?: string
+  /** Grouped report exports: include each group's Details rows. */
+  details?: boolean
 }
 
 /**

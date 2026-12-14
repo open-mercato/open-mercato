@@ -16,6 +16,7 @@ import {
 } from 'recharts'
 import { BarChart3 } from 'lucide-react'
 import {
+  FunnelChart,
   PieChart,
   ScatterChart,
   type ScatterSeries,
@@ -150,7 +151,8 @@ function cartesianModel(
       data: display.data,
       series: display.categories.map((key, idx) => ({
         key,
-        alias: raw.categories[idx] ?? key,
+        // A "Stack by" series is a value of the series field; its numbers are the one Y measure.
+        alias: raw.pivot ? raw.pivot.valueField : raw.categories[idx] ?? key,
         label: key,
         kind,
         stackId: raw.stacked && kind !== 'line' ? 'report-stack' : undefined,
@@ -208,6 +210,8 @@ function ChartState({ children, className }: { children: React.ReactNode; classN
 }
 
 const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' }
+/** Below this plot height a funnel uses one-line step labels. */
+const FUNNEL_COMPACT_HEIGHT = 200
 
 /**
  * Discriminating adapter over `spec.type`. Bar / line / area / combo render a
@@ -249,15 +253,23 @@ export function ReportChart({
       }),
     [columnFormats, columns, fkLabels, locale, translateFn],
   )
-  const rawPlan = React.useMemo(() => buildChartRenderPlan(spec, rows, { groupBy }), [groupBy, rows, spec])
+  const seriesOrder = React.useMemo(
+    () => (spec.seriesField ? findColumn(columns, spec.seriesField)?.definedOrder : undefined),
+    [columns, spec.seriesField],
+  )
+  const rawPlan = React.useMemo(() => buildChartRenderPlan(spec, rows, { groupBy, seriesOrder }), [groupBy, rows, seriesOrder, spec])
+  const otherSeriesLabel = translate ? translate('reports.chart.otherSeries', 'Other') : 'Other'
   const plan = React.useMemo(() => {
-    if (!columns || columns.length === 0) return rawPlan
+    if (!columns || columns.length === 0) {
+      return formatChartRenderPlan(rawPlan, rows, spec, { otherSeriesLabel })
+    }
     return formatChartRenderPlan(rawPlan, rows, spec, {
       formatValue,
       // Without explicit labels (dashboard tiles, embeds) a series is named by its column header, not its alias.
       seriesLabel: (key) => seriesLabels?.[key] ?? columnHeaderLabel(key, findColumn(columns, key), translateFn ?? ((_labelKey: string, fallback: string) => fallback)),
+      otherSeriesLabel,
     })
-  }, [columns, formatValue, rawPlan, rows, seriesLabels, spec, translateFn])
+  }, [columns, formatValue, otherSeriesLabel, rawPlan, rows, seriesLabels, spec, translateFn])
   const palette = React.useMemo(() => chartPaletteFor(spec), [spec])
   const sharedYColumn = React.useMemo(() => {
     const yColumns = spec.yFields.map((key) => findColumn(columns, key)).filter((c): c is ReportColumnDescriptor => !!c)
@@ -348,6 +360,26 @@ export function ReportChart({
           emptyMessage={emptyCopy}
           valueFormatter={valueFormatter}
           showTooltip
+        />
+      </div>
+    )
+  }
+  if (plan.kind === 'funnel') {
+    const percentFormat = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 })
+    return (
+      <div className={className} data-testid="report-chart">
+        {heading}
+        <FunnelChart
+          data={plan.data}
+          colors={plan.data.map((_, idx) => chartColorName(palette, idx))}
+          valueFormatter={valueFormatter ?? ((value: number) => value.toLocaleString(locale))}
+          percentFormatter={(ratio) => (ratio === null ? '—' : percentFormat.format(ratio))}
+          ofFirstLabel={translate ? translate('reports.chart.funnel.ofFirst', 'of first') : 'of first'}
+          ofPreviousLabel={translate ? translate('reports.chart.funnel.ofPrevious', 'of previous') : 'of previous'}
+          showLegend={plan.showLegend !== false}
+          height={height}
+          compact={height < FUNNEL_COMPACT_HEIGHT}
+          emptyMessage={emptyCopy}
         />
       </div>
     )

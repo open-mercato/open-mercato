@@ -8,6 +8,7 @@ import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import { Report } from '../data/entities'
 import {
   reportCreateSchema,
+  reportDuplicateSchema,
   reportDeleteSchema,
   reportMoveSchema,
   reportUpdateSchema,
@@ -15,6 +16,7 @@ import {
   type ReportMaterializationUpdateInput,
   type ReportCreateInput,
   type ReportDeleteInput,
+  type ReportDuplicateInput,
   type ReportMoveInput,
   type ReportUpdateInput,
 } from '../data/validators'
@@ -24,7 +26,8 @@ import {
   invalidateReportCache,
   resolveReportsCache,
 } from '../lib/result-cache'
-import { assertDefinitionSavable, loadAclContext, requireTenant } from './shared'
+import { assertDefinitionSavable, loadAclContext, loadCommandAccess, requireTenant } from './shared'
+import { canRunReport, loadScopedReport } from '../lib/report-access'
 import {
   configureReportMaterialization,
   invalidateReportMaterializations,
@@ -285,6 +288,46 @@ const moveReportCommand: CommandHandler<ReportMoveInput, { reportId: string }> =
   ...reportUndo.forChange('Move report', rawInputId, (result: { reportId: string }) => result.reportId),
 }
 
+/**
+ * Copy a report the caller can view into a folder they can edit ("Save
+ * as…", Duplicate). Copies the description, dataset, definition (column
+ * formats included) and parameters; `definition` / `parameters` in the
+ * input replace the source's (the builder's unsaved draft). Never copies
+ * schedules, snapshots, embeds, materialization, cache settings or shares:
+ * the copy is a new report owned by the caller. Undo deletes the copy.
+ */
+const duplicateReportCommand: CommandHandler<ReportDuplicateInput, { reportId: string }> = {
+  id: 'reports.report.duplicate',
+  async execute(rawInput, ctx) {
+    const input = reportDuplicateSchema.parse(rawInput)
+    const { tenantId, organizationId } = requireTenant(ctx)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const source = await loadScopedReport(em, input.id, { tenantId, organizationId })
+    if (!source) throw new CrudHttpError(404, { error: 'Report not found' })
+    const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
+    if (!(await canRunReport(em, source, access))) throw new CrudHttpError(403, { error: 'Forbidden — source report' })
+    const definition = input.definition ?? source.definitionJson
+    const definitionType = (definition as { type?: unknown } | null)?.type
+    const createInput = reportCreateSchema.safeParse({
+      folderId: input.folderId,
+      name: input.name,
+      description: source.description ?? null,
+      type: typeof definitionType === 'string' ? definitionType : source.type,
+      datasetId: source.datasetId,
+      definition,
+      parameters: input.parameters ?? (Array.isArray(source.parametersJson) ? source.parametersJson : []),
+    })
+    if (!createInput.success) {
+      throw new CrudHttpError(400, {
+        error: 'The report definition cannot be copied',
+        issues: createInput.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+      })
+    }
+    return createReportCommand.execute(createInput.data, ctx)
+  },
+  ...reportUndo.forCreate('Duplicate report', (result: { reportId: string }) => result.reportId),
+}
+
 const updateMaterializationCommand: CommandHandler<ReportMaterializationUpdateInput, { reportId: string; materializationIds: string[] }> = {
   id: 'reports.report.materialization.update',
   async execute(rawInput, ctx) {
@@ -329,9 +372,10 @@ const updateMaterializationCommand: CommandHandler<ReportMaterializationUpdateIn
 }
 
 registerCommand(createReportCommand)
+registerCommand(duplicateReportCommand)
 registerCommand(updateMaterializationCommand)
 registerCommand(updateReportCommand)
 registerCommand(deleteReportCommand)
 registerCommand(moveReportCommand)
 
-export { createReportCommand, updateReportCommand, deleteReportCommand, moveReportCommand, updateMaterializationCommand, enqueueMaterializationRefresh }
+export { createReportCommand, duplicateReportCommand, updateReportCommand, deleteReportCommand, moveReportCommand, updateMaterializationCommand, enqueueMaterializationRefresh }

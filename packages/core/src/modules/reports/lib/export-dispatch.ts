@@ -34,6 +34,8 @@ export async function dispatchExport(input: {
   viewAsUserId?: string
   locale?: string
   timeZone?: string
+  /** Grouped report exports: include each group's Details rows. */
+  details?: boolean
   container?: { resolve: <T = unknown>(name: string) => T }
 }): Promise<ExportDispatchResult> {
   const { access, target } = input
@@ -86,15 +88,21 @@ export async function dispatchExport(input: {
     requestedByUserId: access.userId,
     locale: input.locale,
     timeZone: input.timeZone,
+    ...(input.details ? { details: true } : {}),
   })
   return { executionId: execution.id, progressJobId }
 }
 
 /** Params alone, unless the run also carries dashboard filters or a view-as user (they change the data). */
-function exportHashInput(input: { params: Record<string, unknown>; filters?: Record<string, unknown>; viewAsUserId?: string }): Record<string, unknown> {
+function exportHashInput(input: { params: Record<string, unknown>; filters?: Record<string, unknown>; viewAsUserId?: string; details?: boolean }): Record<string, unknown> {
   const filters = input.filters && Object.keys(input.filters).length ? input.filters : null
-  if (!filters && !input.viewAsUserId) return input.params
-  return { params: input.params, ...(filters ? { filters } : {}), ...(input.viewAsUserId ? { viewAsUserId: input.viewAsUserId } : {}) }
+  if (!filters && !input.viewAsUserId && !input.details) return input.params
+  return {
+    params: input.params,
+    ...(filters ? { filters } : {}),
+    ...(input.viewAsUserId ? { viewAsUserId: input.viewAsUserId } : {}),
+    ...(input.details ? { details: true } : {}),
+  }
 }
 
 /** Sync exports stay in the request only when they fit one page and this many bytes. */

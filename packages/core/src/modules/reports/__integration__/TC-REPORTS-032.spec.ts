@@ -13,7 +13,7 @@ import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integratio
  *  3. Cross filters (with / without related records, with a condition) save and run.
  *  4. Bucket, row formula and summary formula dialogs: Escape cancels, Cmd/Ctrl+Enter submits,
  *     invalid input is reported, the saved definition and the run agree.
- *  5. Subtotals, group collapse, Show records / Back to groups, Hide details.
+ *  5. Subtotals, group collapse, Show details (Details rows, `?details=1`), Subtotals only.
  *  6. Conditional formatting from the column menu colours the cell and fills the XLSX cell.
  *  7. Type switch A -> B -> A without edits restores A exactly and warns about what B drops.
  *  8. Parameters: key validation in the Parameters tab, the run parameter bar and `parameter_required`.
@@ -241,8 +241,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     })
     await login(page, 'admin')
     await openBuilder(page, id)
-    await page.getByRole('tab', { name: /Computed fields/ }).click()
-    const panel = page.getByTestId('reports-computed-panel')
+    const panel = page.getByTestId('reports-computed-section')
 
     // Escape cancels without adding anything.
     await page.getByTestId('reports-add-bucket').click()
@@ -319,7 +318,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     expect(Number(won?.half_total)).toBe(600)
   })
 
-  test('subtotals, collapse, Show records / Back to groups and Hide details', async ({ page, request }) => {
+  test('subtotals, collapse, Show details and Subtotals only', async ({ page, request }) => {
     const id = await create(request, 'totals', 'customers.deals', {
       type: 'grouped',
       fields: ['status', 'value_currency'],
@@ -331,7 +330,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await login(page, 'admin')
     await openBuilder(page, id)
     await page.getByRole('tab', { name: 'Totals' }).click()
-    await page.getByRole('switch', { name: 'Subtotals' }).click()
+    await page.getByRole('switch', { name: 'Subtotals', exact: true }).click()
     await save(page)
     expect((await read(request, id)).definition.showSubtotals).toBe(true)
 
@@ -344,19 +343,20 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await toggle.click()
     await expect(resultRows(page, 'detail')).toHaveCount(4)
 
-    const eurRow = resultRows(page, 'detail').filter({ hasText: 'EUR' })
-    await eurRow.getByTestId('reports-show-records').click()
-    await expect(page.getByTestId('reports-run-drill-notice')).toContainText('Showing the records behind the selected group (2 filters).')
-    await expect(resultRows(page)).toHaveCount(1)
+    // The per-group "Show records" button is gone: the Details zone lists the records instead.
     await expect(page.getByTestId('reports-show-records')).toHaveCount(0)
-    await page.getByTestId('reports-run-drill-clear').click()
-    await expect(page.getByTestId('reports-run-drill-notice')).toHaveCount(0)
+    await page.getByTestId('reports-show-details-toggle').click()
+    await expect(page).toHaveURL(/[?&]details=1/)
+    await expect.poll(() => page.getByTestId('reports-result-detail-row').count(), { timeout: 20_000 }).toBeGreaterThanOrEqual(4)
     await expect(resultRows(page, 'subtotal')).toHaveCount(3)
     await expect(resultRows(page, 'detail')).toHaveCount(4)
+    await page.getByTestId('reports-show-details-toggle').click()
+    await expect(page.getByTestId('reports-result-detail-row')).toHaveCount(0, { timeout: 20_000 })
+    await expect(page).not.toHaveURL(/[?&]details=1/)
 
     await page.getByRole('tab', { name: 'Configure', exact: true }).click()
     await page.getByRole('tab', { name: 'Totals' }).click()
-    await page.getByRole('switch', { name: 'Hide details' }).click()
+    await page.getByRole('switch', { name: 'Subtotals only', exact: true }).click()
     await save(page)
     await runInUi(page)
     await expect(resultRows(page, 'subtotal')).toHaveCount(3)

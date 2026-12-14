@@ -22,10 +22,11 @@ import { mapWithConcurrency, mergeTileParams } from './dashboard-params'
 import { loadDataset } from './datasets-registry'
 import { executeReport, readBackgroundAggregateTimeoutMs, type ExecutionResult } from './execute'
 import { isReportFileFormat, PDF_CONTENT_TYPE, reportExportFilename, type ReportFileFormat } from './export'
-import { buildReportRowsFile, ExportCancelledError, streamFlatListPages, type ExportRunInput } from './export-build'
+import { buildReportRowsFile, ExportCancelledError, exportDetailsOption, streamFlatListPages, type ExportRunInput } from './export-build'
 import { ExportStorageError, storeExportFile } from './export-storage'
 import { releaseExportBody, type ExportBody } from './export-writers'
 import { FieldAclDeniedError } from './field-redact'
+import { redactDetailFieldsForRun } from './group-details'
 import { notifyReportsUser } from './notify'
 import { buildDashboardPdfHtml, buildReportPdfHtml, pageSizeForLocale, type DashboardPdfTile } from './pdf/html'
 import { renderReportPdf, ReportPdfError, tryResolvePdfRenderer } from './pdf/render'
@@ -143,10 +144,12 @@ type BuiltFile = {
 /** Rows for a PDF: keyset pages up to the print cap (flat lists) or the full aggregate. */
 async function readPdfResult(input: ExportRunInput, maxRows: number): Promise<{ result: ExecutionResult; total: number }> {
   if (input.definition.type !== 'flat_list') {
+    const { details, ...rest } = input
     const result = await executeReport(input.queryEngine, {
-      ...input,
+      ...rest,
       readAllPages: true,
       resolveFkLabels: true,
+      ...exportDetailsOption(input.definition, details, maxRows),
     })
     return { result, total: result.total }
   }
@@ -186,9 +189,12 @@ async function buildReportFile(args: {
   signal: AbortSignal
   isCancelled: () => Promise<boolean>
   onProgress: (processed: number, estimate: number | null) => Promise<void>
+  details?: boolean
 }): Promise<BuiltFile> {
   const { report, access } = args
-  const definition = report.definitionJson as ReportDefinition
+  const saved = report.definitionJson as ReportDefinition
+  // A file with details stores the definition it was built from (Details fields the requester may not see left out): downloads re-check exactly those columns.
+  const definition = args.details ? (await redactDetailFieldsForRun(saved, args.dataset, access.userFeatures)).definition : saved
   const parameterDefs = (report.parametersJson as ParameterDef[] | undefined) ?? undefined
   const now = new Date()
   const input: ExportRunInput = {
@@ -206,6 +212,7 @@ async function buildReportFile(args: {
     timeoutMs: Math.max(readBackgroundAggregateTimeoutMs(), readTierConfig().asyncTimeoutMs),
     signal: args.signal,
     timezone: args.timeZone,
+    details: args.details === true,
   }
   if (args.format !== 'pdf') {
     const file = await buildReportRowsFile(input, args.format, {
@@ -215,7 +222,7 @@ async function buildReportFile(args: {
       isCancelled: args.isCancelled,
       timeZone: args.timeZone,
     })
-    return { ...file, meta: { definition } }
+    return { ...file, meta: { definition, ...(args.details ? { details: true } : {}) } }
   }
   const maxRows = readPdfMaxRows()
   const { result, total } = await readPdfResult(input, maxRows)
@@ -242,7 +249,7 @@ async function buildReportFile(args: {
     rowCount: result.rows.length,
     total,
     chartsUnavailable: rendered.chartsUnavailable,
-    meta: { definition },
+    meta: { definition, ...(args.details ? { details: true } : {}) },
   }
 }
 
@@ -609,6 +616,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
         signal: abort.signal,
         isCancelled,
         onProgress: (processed, estimate) => tracker.update(processed, estimate),
+        details: payload.details === true,
       })
     } else {
       if (format !== 'pdf') throw new ExportJobError('dashboard_format_unsupported')

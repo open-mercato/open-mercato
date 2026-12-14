@@ -12,6 +12,7 @@ import { beginPreviewSession, combineSignals, previewSessionKey } from '../../li
 import { readTierConfig } from '../../lib/tiers'
 import { capPreviewRows, withPreviewLimit } from '../../lib/preview-limit'
 import { reportTimeZone } from '../../lib/report-timezone'
+import { readDetailRowsMax, remapDetailGroups } from '../../lib/group-details'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 export const metadata = {
@@ -86,6 +87,7 @@ export async function POST(req: Request) {
   // are capped at `limit` groups.
   const isFlat = rawDefinition.type === 'flat_list'
   const definition = (isFlat ? rawDefinition : withPreviewLimit(rawDefinition, limit)) as ReportDefinition
+  const wantsDetails = parsed.data.details === true && definition.type === 'grouped' && definition.fields.length > 0
 
   // A new preview of the same builder session aborts the previous one.
   const session = beginPreviewSession(previewSessionKey(access.tenantId, access.userId, req.headers.get('x-report-session')))
@@ -108,6 +110,7 @@ export async function POST(req: Request) {
         aggregateDeps: { em, container },
         signal: combineSignals(req.signal, session.signal),
         timezone: reportTimeZone(parsed.data.timeZone),
+        ...(wantsDetails ? { details: { maxRows: readDetailRowsMax() } } : {}),
       },
       execute: (attempt) => executeReport(queryEngine, attempt),
     })
@@ -123,11 +126,13 @@ export async function POST(req: Request) {
     }
     const out = outcome.result
     const rows = Array.isArray(out.rows) ? (isFlat ? out.rows : capPreviewRows(out.rows, limit)) : []
+    const details = out.details ? remapDetailGroups(out.details, out.rows, rows) : undefined
     return NextResponse.json({
       status: 'ok',
       mode: 'sync',
       rows,
       total: out.total,
+      ...(details ? { details } : {}),
       meta: {
         ...out.meta,
         previewLimit: limit,
@@ -169,7 +174,7 @@ export const openApi = {
     POST: {
       summary: 'Run an ad-hoc definition without persisting',
       description:
-        'Executes a builder-supplied report definition in the `interactive` tier and returns a small result. Aggregates over budget re-run as a sample (`meta.mode: "sample"`), then answer `status: "too_heavy"` with `meta.estimateRows`. Flat lists return one keyset page (`meta.nextCursor`). Send `X-Report-Session` so a newer preview cancels the previous one. Busy tenants get 429 `reports_busy`. `timeZone` (IANA, default UTC) is the report timezone for date buckets, relative dates and `TODAY()`.',
+        'Executes a builder-supplied report definition in the `interactive` tier and returns a small result. Aggregates over budget re-run as a sample (`meta.mode: "sample"`), then answer `status: "too_heavy"` with `meta.estimateRows`. Flat lists return one keyset page (`meta.nextCursor`). Send `X-Report-Session` so a newer preview cancels the previous one. Busy tenants get 429 `reports_busy`. `timeZone` (IANA, default UTC) is the report timezone for date buckets, relative dates and `TODAY()`. `details: true` (grouped definitions with Details fields) adds `details: { rows, truncated, cap, fields, columns, hiddenFields? }` with the record rows of the returned groups (`_group` = index into `rows`), capped at `OM_REPORTS_DETAIL_ROWS_MAX`.',
       tags: [reportsTag],
       responses: [
         { status: 200, description: 'Preview rows + meta' },

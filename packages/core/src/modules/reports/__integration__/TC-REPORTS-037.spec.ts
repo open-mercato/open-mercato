@@ -5,14 +5,15 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
+import { reportsRowTenantId, tickScheduleRunner } from './helpers/schedulerTicks'
 
 /**
  * TC-REPORTS-037: results reach people without them opening the report.
  *
  * Serial journeys, driven from the UI wherever a UI exists, checked on the end
- * result (captured email, bell, list, downloaded file), on the real scheduler
- * tick (local scheduler + "Reports schedule runner" every 60 s) and the real
- * queue workers.
+ * result (captured email, bell, list, downloaded file), on a "Reports schedule
+ * runner" tick and the real queue workers (the ephemeral app runs no scheduler, so
+ * a due schedule is followed by the tick the scheduler would send, `helpers/schedulerTicks.ts`).
  *
  *  1. Scheduled email: the author creates a schedule in the New schedule form
  *     (daily, Europe/Warsaw, an external address and a user, CSV + PDF, send as
@@ -93,7 +94,7 @@ async function executionStatuses(scheduleId: string): Promise<string[]> {
   })
 }
 
-/** Due one minute ago, truncated to milliseconds (the worker claims the run by comparing `next_run_at`). */
+/** Due one minute ago, truncated to milliseconds (the worker claims the run by comparing `next_run_at`), then one runner tick. */
 async function makeDue(ids: readonly string[], extraSet = ''): Promise<void> {
   await withClient((client) =>
     client.query(
@@ -101,6 +102,7 @@ async function makeDue(ids: readonly string[], extraSet = ''): Promise<void> {
       [ids],
     ),
   )
+  await tickScheduleRunner(await reportsRowTenantId('reports_schedules', ids[0]))
 }
 
 async function waitForRuns(ids: readonly string[], since: Date): Promise<void> {
@@ -319,7 +321,7 @@ test.describe.serial('TC-REPORTS-037: results reach people without opening the r
     await expect(row).not.toContainText(UUID)
   })
 
-  test('1b. the real scheduler delivers it: subject, preview table, attachments, link', async () => {
+  test('1b. the runner tick delivers it: subject, preview table, attachments, link', async () => {
     const since = new Date()
     await makeDue([scheduleIds.delivery])
     await waitForRuns([scheduleIds.delivery], since)

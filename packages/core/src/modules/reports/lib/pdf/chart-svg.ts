@@ -1,5 +1,5 @@
 import type { Row } from '../aggregator'
-import { chartColorName, shouldShowDataLabels, truncateAxisLabel, type ChartRenderPlan } from '../chart-spec'
+import { chartColorName, shouldShowDataLabels, truncateAxisLabel, type ChartRenderPlan, type FunnelStep } from '../chart-spec'
 import { escapeHtml } from './html'
 
 /**
@@ -18,6 +18,10 @@ export type ChartSvgOptions = {
   /** Axis titles set by the report author (cartesian charts). */
   xAxisTitle?: string
   yAxisTitle?: string
+  /** Funnel percentage label (ratio, 1 = 100%; null shows "—"). */
+  formatPercent?: (ratio: number | null) => string
+  /** Localized suffixes of the funnel percentages ("of first", "of previous"). */
+  funnelLabels?: { ofFirst: string; ofPrevious: string }
 }
 
 const PADDING = { top: 16, right: 16, bottom: 56, left: 64 }
@@ -257,6 +261,44 @@ function scatterSvg(
   return parts.join('')
 }
 
+const FUNNEL_LABEL_SHARE = 0.38
+
+function defaultPercent(ratio: number | null): string {
+  return ratio === null ? '—' : `${(ratio * 100).toFixed(1)}%`
+}
+
+/** Funnel as centered horizontal bars of decreasing width, step labels on the left. */
+function funnelSvg(
+  steps: readonly FunnelStep[],
+  options: Required<Pick<ChartSvgOptions, 'width' | 'height'>> & ChartSvgOptions,
+): string {
+  if (!steps.length) return ''
+  const { width, height, palette } = options
+  const format = options.formatNumber ?? fmt
+  const percent = options.formatPercent ?? defaultPercent
+  const ofFirst = options.funnelLabels?.ofFirst ?? 'of first'
+  const ofPrevious = options.funnelLabels?.ofPrevious ?? 'of previous'
+  const max = Math.max(0, ...steps.map((step) => step.value))
+  const top = PADDING.top
+  const rowHeight = Math.max(16, (height - top * 2) / steps.length)
+  const labelWidth = width * FUNNEL_LABEL_SHARE
+  const plotLeft = labelWidth + 8
+  const plotWidth = Math.max(40, width - plotLeft - PADDING.right)
+  const centerX = plotLeft + plotWidth / 2
+  const parts: string[] = []
+  steps.forEach((step, index) => {
+    const y = top + rowHeight * index
+    const barHeight = Math.max(8, rowHeight - 6)
+    const barWidth = max > 0 ? Math.max(2, (Math.max(0, step.value) / max) * plotWidth) : 2
+    parts.push(`<rect x="${centerX - barWidth / 2}" y="${y + 3}" width="${barWidth}" height="${barHeight}" rx="2" fill="${color(palette, index)}"/>`)
+    const detail = [format(step.value), `${percent(step.pctOfFirst)} ${ofFirst}`]
+    if (index > 0) detail.push(`${percent(step.pctOfPrevious)} ${ofPrevious}`)
+    parts.push(`<text x="8" y="${y + rowHeight / 2 - 2}" class="legend">${escapeHtml(truncateAxisLabel(step.name, 40))}</text>`)
+    parts.push(`<text x="8" y="${y + rowHeight / 2 + 10}" class="tick">${escapeHtml(detail.join(' · '))}</text>`)
+  })
+  return parts.join('')
+}
+
 function categoryLabels(data: readonly Row[], index: string): string[] {
   return data.map((row) => {
     const value = row[index]
@@ -270,6 +312,8 @@ export function renderChartSvg(plan: ChartRenderPlan, options: ChartSvgOptions):
   let body = ''
   if (plan.kind === 'pie' || plan.kind === 'donut') {
     body = pieSvg(plan.data, plan.kind === 'donut', sized)
+  } else if (plan.kind === 'funnel') {
+    body = funnelSvg(plan.data, sized)
   } else if (plan.kind === 'scatter') {
     body = scatterSvg(plan, sized)
   } else if (plan.kind === 'combo') {

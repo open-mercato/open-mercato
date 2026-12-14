@@ -20,7 +20,7 @@ import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integratio
  * metric tiles: the time entry count, and a deal count.
  *
  *  1. Viewer mode: the employee sees their own time entry count, and no run-as banner.
- *  2. The admin sets "Run dashboard as" = the admin, in the dashboard's edit mode.
+ *  2. The admin sets "Run dashboard as" = the admin, in the dashboard settings dialog.
  *  3. The employee opens the dashboard again: a banner names the admin and the tile shows the
  *     admin's (larger) time entry count.
  *  4. Run-as never widens dataset access: a user whose role has `reports.view` only still gets
@@ -155,21 +155,17 @@ test.describe('TC-REPORTS-023: dashboard run-as with a second user', () => {
     await expect(page.getByTestId('dashboard-run-as-banner')).toHaveCount(0)
   })
 
-  test('the admin sets the dashboard to run as the admin in edit mode', async ({ page, request }) => {
+  test('the admin sets the dashboard to run as the admin in the settings dialog', async ({ page, request }) => {
     await login(page, 'admin')
     await page.goto(`/backend/reports/dashboards/${dashboardId}`)
-    await page.getByRole('button', { name: 'Edit', exact: true }).click()
-    await expect(async () => {
-      await page.keyboard.press('Escape')
-      await page.getByRole('combobox', { name: 'Run dashboard as' }).click()
-      await page.getByRole('option', { name: 'A specified user' }).click({ timeout: 2_000 })
-    }).toPass({ timeout: 30_000 })
-    await expect(async () => {
-      await page.keyboard.press('Escape')
-      await page.getByRole('combobox', { name: 'User', exact: true }).click()
-      await page.getByRole('option', { name: adminLabel, exact: true }).click({ timeout: 2_000 })
-    }).toPass({ timeout: 30_000 })
-    await page.getByRole('button', { name: 'Apply identity' }).click()
+    await page.getByTestId('dashboard-settings-open').click()
+    const dialog = page.getByTestId('dashboard-settings-dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('combobox', { name: 'Run dashboard as' }).click()
+    await page.getByRole('option', { name: 'A specified user' }).click()
+    await dialog.getByRole('combobox', { name: 'User', exact: true }).click()
+    await page.getByRole('option', { name: adminLabel, exact: true }).click()
+    await dialog.getByRole('button', { name: 'Apply identity' }).click()
     await expect.poll(async () => {
       const response = await apiRequest(request, 'GET', `/api/reports/dashboards/${dashboardId}/run-as`, { token })
       const body = (await response.json()) as { mode?: string; runAsUserId?: string | null }

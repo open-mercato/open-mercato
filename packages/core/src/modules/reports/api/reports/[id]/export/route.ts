@@ -20,13 +20,13 @@ import {
   type ReportFileFormat,
   type ReportSerializedExport,
 } from '../../../../lib/export'
-import { EXPORT_PAGE_SIZE } from '../../../../lib/export-build'
+import { EXPORT_PAGE_SIZE, exportDetailsOption } from '../../../../lib/export-build'
 import { dispatchExport, SYNC_EXPORT_MAX_BYTES } from '../../../../lib/export-dispatch'
 import { executeReport } from '../../../../lib/execute'
 import type { ReportsAccess } from '../../../../lib/access'
 import type { AggregateDeps } from '../../../../lib/sql/aggregate'
 import { isAggregateUserError } from '../../../../lib/sql/errors'
-import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../../../../lib/field-redact'
+import { FieldAclDeniedError, redactHiddenDetailFields, validateDefinitionAgainstAcl } from '../../../../lib/field-redact'
 import { runErrorResponse } from '../../../../lib/run-errors'
 import { canRunReport, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
@@ -43,6 +43,8 @@ const exportBodySchema = z.object({
   mode: z.enum(['auto', 'async']).optional(),
   /** IANA timezone for "As of" and dates in the PDF. */
   timeZone: z.string().trim().max(64).optional(),
+  /** Grouped reports with Details fields: export each group's Details rows under it. */
+  details: z.boolean().optional(),
 })
 
 function isValidTimeZone(value: string | undefined): value is string {
@@ -106,6 +108,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     params: parsed.data.params ?? {},
     mode: parsed.data.mode,
     timeZone: isValidTimeZone(parsed.data.timeZone) ? parsed.data.timeZone : 'UTC',
+    details: parsed.data.details === true,
   })
 }
 
@@ -120,7 +123,7 @@ function reportNotFound(): NextResponse {
  */
 async function exportReport(
   req: Request,
-  input: { reportId: string; format: RouteExportFormat; params: Record<string, unknown>; mode?: 'auto' | 'async'; timeZone: string },
+  input: { reportId: string; format: RouteExportFormat; params: Record<string, unknown>; mode?: 'auto' | 'async'; timeZone: string; details?: boolean },
 ): Promise<Response> {
   const { format, params, timeZone } = input
   const resolved = await resolveReportsRequestAccess(req)
@@ -146,7 +149,8 @@ async function exportReport(
   const locale = await detectLocale()
 
   try {
-    validateDefinitionAgainstAcl(definition, dataset, access.userFeatures)
+    // Details fields the caller may not see are left out of the file, not refused.
+    validateDefinitionAgainstAcl(redactHiddenDetailFields(definition, dataset, access.userFeatures), dataset, access.userFeatures)
     if (format !== 'pdf' && (input.mode !== 'async' || !isReportFileFormat(format))) {
       const small = await trySmallSyncExport({
         queryEngine: container.resolve('queryEngine') as QueryEngine,
@@ -161,6 +165,7 @@ async function exportReport(
         sheetName: report.name,
         translate: createFallbackTranslator(await loadDictionary(locale)),
         timeZone,
+        details: input.details === true,
       })
       if (small) {
         await markArtifactExecuted(em, 'report', report.id, access)
@@ -216,6 +221,7 @@ async function exportReport(
     params,
     locale,
     timeZone,
+    details: input.details === true && definition.type === 'grouped' && definition.fields.length > 0,
     container,
   })
   await markArtifactExecuted(em, 'report', report.id, access)
@@ -240,6 +246,7 @@ async function trySmallSyncExport(input: {
   sheetName: string
   translate: ExportTranslate
   timeZone: string
+  details?: boolean
 }): Promise<ReportSerializedExport | null> {
   const result = await executeReport(input.queryEngine, {
     dataset: input.dataset,
@@ -255,6 +262,7 @@ async function trySmallSyncExport(input: {
     readAllPages: input.definition.type !== 'flat_list',
     aggregateDeps: { em: input.em, container: input.container },
     timezone: input.timeZone,
+    ...exportDetailsOption(input.definition, input.details),
   })
   if (result.meta.nextCursor || result.meta.truncated || result.rows.length > EXPORT_PAGE_SIZE) return null
   const serialized = serializeReportResult(input.definition, result, input.format, {
@@ -297,7 +305,7 @@ export const openApi = {
     POST: {
       summary: 'Export a report to CSV / XLSX / JSON / PDF / XML / Markdown',
       description:
-        'Primary export route. Body `{ format: "csv" | "xlsx" | "json" | "pdf" | "xml" | "markdown", params?, mode?: "auto" | "async", timeZone? }`. Small CSV / XLSX / JSON / XML / Markdown results (one page and at most 1 MB) return the file (200, `x-om-report-mode: sync`). Larger CSV / XLSX / JSON results, and every PDF, return 202 `{ mode: "async", executionId, progressJobId }`: the `reports-export-build` worker reads flat lists with keyset pages, writes the file with a streaming writer (CSV with BOM, DEFLATE XLSX split into sheets above 1 048 575 rows, NDJSON for flat-list JSON), stores it in attachments and notifies `reports.export_ready`. Download with `GET /api/reports/executions/:id/download`. XML and Markdown have no background writer: larger results answer 400 `REPORT_EXPORT_TOO_LARGE`.',
+        'Primary export route. Body `{ format: "csv" | "xlsx" | "json" | "pdf" | "xml" | "markdown", params?, mode?: "auto" | "async", timeZone?, details? }`. `details: true` (grouped reports with Details fields) exports each group followed by its Details rows (columns: group keys | Details fields | measures): XLSX merges the group-key cells down across the detail rows, CSV / XML / Markdown leave the group-key and measure cells of detail rows empty, JSON / XML add `rowType: "group" | "detail"`, PDF indents the detail rows; detail rows are capped at the export row limit and Details fields the caller may not see are left out. Small CSV / XLSX / JSON / XML / Markdown results (one page and at most 1 MB) return the file (200, `x-om-report-mode: sync`). Larger CSV / XLSX / JSON results, and every PDF, return 202 `{ mode: "async", executionId, progressJobId }`: the `reports-export-build` worker reads flat lists with keyset pages, writes the file with a streaming writer (CSV with BOM, DEFLATE XLSX split into sheets above 1 048 575 rows, NDJSON for flat-list JSON), stores it in attachments and notifies `reports.export_ready`. Download with `GET /api/reports/executions/:id/download`. XML and Markdown have no background writer: larger results answer 400 `REPORT_EXPORT_TOO_LARGE`.',
       tags: [reportsTag],
       responses: [
         { status: 200, description: 'Small export served synchronously (Content-Disposition: attachment)' },

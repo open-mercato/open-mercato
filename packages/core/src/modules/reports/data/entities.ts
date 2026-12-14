@@ -187,9 +187,9 @@ export class ReportEmbed {
   @Property({ name: 'position', type: 'int', default: 0 })
   position: number = 0
 
-  /** `after-header` | `tab` | `sidebar` (record-page embeds spec §2). */
-  @Property({ name: 'placement', type: 'text', default: 'after-header' })
-  placement: 'after-header' | 'tab' | 'sidebar' = 'after-header'
+  /** Always `bottom`: the record page's "Analytics" section (reports review feedback round 2, D-8). */
+  @Property({ name: 'placement', type: 'text', default: 'bottom' })
+  placement: 'bottom' = 'bottom'
 
   /** `compact` | `normal` | `tall`. */
   @Property({ name: 'size', type: 'text', default: 'normal' })
@@ -262,6 +262,10 @@ export class ReportSchedule {
   /** `recipient`: run once per recipient with their own live ACL; `owner`: run once as the owner (reports.admin only). */
   @Property({ name: 'run_as', type: 'text', default: 'recipient' })
   runAs: 'recipient' | 'owner' = 'recipient'
+
+  /** Grouped reports: deliver the files with each group's Details rows. */
+  @Property({ name: 'export_details', type: 'boolean', default: false })
+  exportDetails: boolean = false
 
   @Property({ type: 'boolean', default: true })
   enabled: boolean = true

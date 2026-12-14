@@ -14,7 +14,7 @@ jest.mock('../lib/field-redact', () => {
     code = 'FIELD_ACL_DENIED'
     fields: string[] = []
   }
-  return { FieldAclDeniedError, validateDefinitionAgainstAcl: jest.fn() }
+  return { FieldAclDeniedError, validateDefinitionAgainstAcl: jest.fn(), redactHiddenDetailFields: jest.fn((definition: unknown) => definition) }
 })
 jest.mock('../lib/export-storage', () => ({
   ...jest.requireActual('../lib/export-storage'),

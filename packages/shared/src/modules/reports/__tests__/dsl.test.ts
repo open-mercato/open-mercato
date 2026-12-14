@@ -84,3 +84,66 @@ describe('reports DSL', () => {
     expect(ds.fieldAcl?.['customer.email']).toEqual(['customers.view_pii'])
   })
 })
+
+describe('enum orderSource', () => {
+  const base = {
+    id: 'customers.deals',
+    moduleId: 'customers',
+    labelKey: 'x',
+    entityType: 'customers:customer_deal',
+  }
+
+  test('accepts the value and foreignKey forms', () => {
+    const ds = defineDataset({
+      ...base,
+      fields: [
+        { key: 'pipeline_stage_id', labelKey: 'x', kind: 'fk', joinTo: 'stage' },
+        {
+          key: 'pipeline_stage',
+          labelKey: 'x',
+          kind: 'enum',
+          orderSource: { kind: 'foreignKey', field: 'pipeline_stage_id', entityType: 'customers:customer_pipeline_stage', orderField: 'position' },
+        },
+        {
+          key: 'status',
+          labelKey: 'x',
+          kind: 'enum',
+          orderSource: { kind: 'value', entityType: 'customers:customer_dictionary_entry', valueField: 'value', orderField: 'position', where: { kind: 'deal_status' } },
+        },
+      ],
+    })
+    expect(ds.fields).toHaveLength(3)
+  })
+
+  test('rejects a foreignKey order source pointing at an unknown field', () => {
+    expect(() =>
+      defineDataset({
+        ...base,
+        fields: [
+          {
+            key: 'pipeline_stage',
+            labelKey: 'x',
+            kind: 'enum',
+            orderSource: { kind: 'foreignKey', field: 'missing_id', entityType: 'customers:customer_pipeline_stage', orderField: 'position' },
+          },
+        ],
+      }),
+    ).toThrow(/unknown field 'missing_id'/)
+  })
+
+  test('rejects an order source without an order field', () => {
+    expect(() =>
+      defineDataset({
+        ...base,
+        fields: [
+          {
+            key: 'status',
+            labelKey: 'x',
+            kind: 'enum',
+            orderSource: { kind: 'value', entityType: 'customers:customer_dictionary_entry', valueField: 'value', orderField: '' },
+          },
+        ],
+      }),
+    ).toThrow(/needs entityType and orderField/)
+  })
+})

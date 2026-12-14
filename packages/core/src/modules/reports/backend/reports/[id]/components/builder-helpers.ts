@@ -1,5 +1,5 @@
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { measureAlias, type Sort } from '@open-mercato/shared/modules/reports/dsl'
+import { measureAlias, type Aggregation, type Sort } from '@open-mercato/shared/modules/reports/dsl'
 import type {
   BuilderDefinition,
   BuilderFilter,
@@ -8,8 +8,9 @@ import type {
 import { measureLabel, resultFieldLabel, type ResultField } from './ResultView'
 import { pruneConditionalFormats, type OutputColumnsSource } from '../../../../lib/conditional-format'
 import { browserTimeZone } from '../../../../lib/report-timezone'
+import { measureFieldGroup, type MeasureFieldGroup } from '../../../../lib/authoring'
 
-export type BuilderField = ResultField & { sortable?: boolean }
+export type BuilderField = ResultField & { sortable?: boolean; orderSource?: unknown }
 
 export type BuilderParameter = {
   key: string
@@ -60,6 +61,7 @@ export function buildPreviewRequestBody(
   definition: BuilderDefinition,
   parameters: readonly BuilderParameter[],
   limit = 10,
+  details = false,
 ): string {
   return JSON.stringify({
     datasetId,
@@ -68,6 +70,7 @@ export function buildPreviewRequestBody(
     parameters: previewParameters(definition.filters, parameters),
     limit,
     timeZone: browserTimeZone(),
+    ...(details ? { details: true } : {}),
   })
 }
 
@@ -85,6 +88,15 @@ export function filterFieldsByQuery<T extends { key: string; labelKey: string; l
   })
 }
 
+export type MeasureFieldGroups<T> = Record<MeasureFieldGroup, T[]>
+
+/** Split measure candidates into the picker groups (numbers, dates, count only), keeping their order. */
+export function partitionMeasureFields<T extends { kind: string; aggregations?: readonly Aggregation[] }>(fields: readonly T[]): MeasureFieldGroups<T> {
+  const groups: MeasureFieldGroups<T> = { numbers: [], dates: [], count_only: [] }
+  for (const field of fields) groups[measureFieldGroup(field.kind, field.aggregations)].push(field)
+  return groups
+}
+
 export type SortCandidate = {
   key: string
   label: string
@@ -92,6 +104,13 @@ export type SortCandidate = {
   enumOrder?: string[]
   /** True when the key comes from a measure alias rather than a dataset field. */
   isMeasure?: boolean
+  /** Enum group key with a defined order (`orderSource` or options): offers `dir: 'defined'`. */
+  definedOrder?: boolean
+}
+
+function hasDefinedOrder(field: BuilderField | undefined): boolean {
+  if (!field || field.kind !== 'enum') return false
+  return Boolean(field.orderSource) || (Array.isArray(field.options) && field.options.length > 0)
 }
 
 /** Report types whose definition schema carries a `sort` list. */
@@ -142,6 +161,7 @@ export function sortCandidates(
         key,
         label: field ? resultFieldLabel(field, translate) : key,
         enumOrder: enumOrderFor(field, translate),
+        ...(hasDefinedOrder(field) ? { definedOrder: true } : {}),
       })
     }
     for (const measure of definition.measures) {

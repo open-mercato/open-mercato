@@ -14,6 +14,7 @@ import { hashParams } from '../lib/async-run'
 import { loadDataset } from '../lib/datasets-registry'
 import { buildEmailAttachments } from '../lib/email-attachments'
 import { executeReport, readBackgroundAggregateTimeoutMs, type ExecutionResult } from '../lib/execute'
+import { exportDetailsOption } from '../lib/export-build'
 import {
   humanizeHeader,
   isReportExportFormat,
@@ -245,6 +246,7 @@ export default async function handle(
         timeoutMs: readBackgroundAggregateTimeoutMs(),
         // The schedule's own zone, like snapshot capture: buckets and relative dates match the email.
         timezone: reportTimeZone(schedule.timezone),
+        ...exportDetailsOption(definition, schedule.exportDetails === true),
       })
 
     const dict = await loadDictionary(defaultLocale)

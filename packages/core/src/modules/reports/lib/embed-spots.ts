@@ -56,14 +56,10 @@ export type EmbedHostSpot = {
 }
 
 export const EMBED_HOST_WIDGET_ID = 'reports.injection.record-embed-host'
-export const EMBED_TAB_WIDGET_ID = 'reports.injection.record-embed-tab'
-export const EMBED_SIDEBAR_WIDGET_ID = 'reports.injection.record-embed-sidebar'
 
-/** Widget rendering each placement (one host widget per declared placement). */
+/** Widget rendering each placement (the host widget renders the bottom "Analytics" section). */
 export const EMBED_PLACEMENT_WIDGET_IDS: Record<ReportEmbedPlacement, string> = {
-  'after-header': EMBED_HOST_WIDGET_ID,
-  tab: EMBED_TAB_WIDGET_ID,
-  sidebar: EMBED_SIDEBAR_WIDGET_ID,
+  bottom: EMBED_HOST_WIDGET_ID,
 }
 
 export const EMBED_SIZES = ['compact', 'normal', 'tall'] as const

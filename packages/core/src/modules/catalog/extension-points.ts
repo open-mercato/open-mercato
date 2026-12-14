@@ -25,7 +25,7 @@ export const extensionPoints = defineModuleExtensionPoints({
 
 /**
  * The product page is a `CrudForm`, so report embeds use the form's stacked
- * injection spot (rendered right below the form header). Reports spec
+ * injection spot (unchanged by the move to bottom placements). Reports spec
  * `2026-12-02-reports-record-page-embeds.md`.
  */
 export const reportEmbedHosts = defineReportEmbedHosts([
@@ -35,7 +35,7 @@ export const reportEmbedHosts = defineReportEmbedHosts([
     entityId: 'catalog:catalog_product',
     labelKey: 'reports.embedSpots.catalogProduct',
     label: 'Catalog — product',
-    placements: { 'after-header': extensionPoints.hosts.productForm.spotId },
+    placements: { bottom: extensionPoints.hosts.productForm.spotId },
     sampleListPath: '/api/catalog/products?pageSize=10',
     sampleDetailPath: '/api/catalog/products?id={id}&page=1&pageSize=1',
     sampleDetailShape: 'list-item',

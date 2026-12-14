@@ -292,6 +292,8 @@ function resultCacheKey(
   const page = input.definition.type === 'flat_list' ? `|c:${input.cursor ?? ''}|p:${input.page ?? 1}|s:${input.pageSize ?? ''}` : ''
   // Date buckets and relative dates resolve in the report timezone.
   const zone = input.timezone && input.timezone !== 'UTC' ? `|tz:${input.timezone}` : ''
+  // Grouped Details are part of the cached result.
+  const details = input.details && input.definition.type === 'grouped' ? `|d:${input.details.maxRows}` : ''
   return buildReportCacheKey({
     reportId: options.reportId,
     tenantId: input.tenantId,
@@ -299,7 +301,7 @@ function resultCacheKey(
     definition: input.definition,
     params: input.params,
     parameterDefs: input.parameterDefs,
-    userFeatureFingerprint: `${visibility}|m:${mode}${page}${zone}`,
+    userFeatureFingerprint: `${visibility}|m:${mode}${page}${zone}${details}`,
   })
 }
 

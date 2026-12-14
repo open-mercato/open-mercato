@@ -1,5 +1,11 @@
 import {
+  CHART_TILE_MIN_SIZE,
   clampRect,
+  commitDrag,
+  dragTargetRect,
+  embeddedBreakpointForWidth,
+  keyboardRect,
+  valueTextClassForHeight,
   findFreeSlot,
   gridRowCount,
   pixelDeltaToCells,
@@ -52,5 +58,55 @@ describe('dashboard grid helpers', () => {
 
   it('counts occupied rows', () => {
     expect(gridRowCount([{ x: 0, y: 2, w: 1, h: 3 }, { x: 0, y: 0, w: 1, h: 1 }])).toBe(5)
+  })
+})
+
+describe('dashboard grid drag commit (round 2, #10)', () => {
+  const metrics = { colWidth: 60, rowHeight: 80, gap: 8 }
+  const tiles = [
+    { id: 'a', x: 0, y: 0, w: 4, h: 4 },
+    { id: 'b', x: 4, y: 0, w: 4, h: 4 },
+  ]
+
+  it('computes the drop target from the pointer delta without touching other tiles', () => {
+    expect(dragTargetRect(tiles[0], 'move', { x: 140, y: 90 }, metrics, 12)).toEqual({ x: 2, y: 1, w: 4, h: 4 })
+    expect(dragTargetRect(tiles[0], 'resize', { x: 68, y: -500 }, metrics, 12)).toEqual({ x: 0, y: 0, w: 5, h: 1 })
+    expect(tiles[1]).toEqual({ id: 'b', x: 4, y: 0, w: 4, h: 4 })
+  })
+
+  it('keeps chart tiles at least 3x3 while resizing, and a move never enlarges a tile', () => {
+    expect(dragTargetRect(tiles[0], 'resize', { x: -500, y: -500 }, metrics, 12, CHART_TILE_MIN_SIZE)).toEqual({ x: 0, y: 0, w: 3, h: 3 })
+    const small = { x: 0, y: 0, w: 2, h: 2 }
+    expect(dragTargetRect(small, 'move', { x: 68, y: 0 }, metrics, 12, CHART_TILE_MIN_SIZE)).toEqual({ x: 1, y: 0, w: 2, h: 2 })
+    expect(keyboardRect({ x: 0, y: 0, w: 3, h: 3 }, 'ArrowLeft', true, 12, CHART_TILE_MIN_SIZE)).toBeNull()
+    expect(clampRect({ x: 0, y: 0, w: 1, h: 1 }, 12, CHART_TILE_MIN_SIZE)).toEqual({ x: 0, y: 0, w: 3, h: 3 })
+  })
+
+  it('commits the layout only on a real change and pushes colliding tiles down', () => {
+    expect(commitDrag(tiles, 'a', { x: 0, y: 0, w: 4, h: 4 }, 12)).toBeNull()
+    expect(commitDrag(tiles, 'missing', { x: 0, y: 0, w: 4, h: 4 }, 12)).toBeNull()
+    expect(commitDrag(tiles, 'a', { x: 2, y: 0, w: 4, h: 4 }, 12)).toEqual([
+      { id: 'a', x: 2, y: 0, w: 4, h: 4 },
+      { id: 'b', x: 4, y: 4, w: 4, h: 4 },
+    ])
+  })
+})
+
+describe('embedded dashboard sizing (round 2, #14)', () => {
+  it('picks the breakpoint layout by the measured width', () => {
+    expect(embeddedBreakpointForWidth(0)).toBe('lg')
+    expect(embeddedBreakpointForWidth(320)).toBe('sm')
+    expect(embeddedBreakpointForWidth(700)).toBe('md')
+    expect(embeddedBreakpointForWidth(1200)).toBe('lg')
+  })
+
+  it('scales headline values with the tile body height using DS text sizes', () => {
+    expect(valueTextClassForHeight(0)).toBe('text-3xl')
+    expect(valueTextClassForHeight(0, 'text-2xl')).toBe('text-2xl')
+    expect(valueTextClassForHeight(40)).toBe('text-sm')
+    expect(valueTextClassForHeight(70)).toBe('text-base')
+    expect(valueTextClassForHeight(100)).toBe('text-xl')
+    expect(valueTextClassForHeight(140)).toBe('text-2xl')
+    expect(valueTextClassForHeight(300)).toBe('text-3xl')
   })
 })

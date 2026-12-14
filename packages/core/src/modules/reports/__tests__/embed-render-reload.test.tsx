@@ -20,22 +20,22 @@ jest.mock('next/link', () => ({ __esModule: true, default: () => null }))
 
 import { notifyEmbedsChanged, useEmbedRender } from '../widgets/injection/record-embed-host/widget.client'
 
-const renderCalls = (placement: string) =>
-  apiCallMock.mock.calls.filter(([url]) => String(url).includes(`placement=${placement}`)).length
+const renderCalls = (recordId: string) =>
+  apiCallMock.mock.calls.filter(([url]) => String(url).includes(`recordId=${recordId}`)).length
 
-describe('embed spots reload together', () => {
+describe('embed hosts reload together', () => {
   beforeEach(() => apiCallMock.mockClear())
 
-  it('a save in one placement re-renders every placement of the same record, not other records', async () => {
-    renderHook(() => useEmbedRender('customers:company', 'after-header', 'rec-1'))
-    renderHook(() => useEmbedRender('customers:company', 'sidebar', 'rec-1'))
-    renderHook(() => useEmbedRender('customers:company', 'sidebar', 'rec-2'))
+  it('a save re-renders every host of the same record, not other records', async () => {
+    renderHook(() => useEmbedRender('customers:company', 'bottom', 'rec-1'))
+    renderHook(() => useEmbedRender('customers:company', 'bottom', 'rec-1'))
+    renderHook(() => useEmbedRender('customers:company', 'bottom', 'rec-2'))
     await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(3))
+    expect(apiCallMock.mock.calls.every(([url]) => String(url).includes('placement=bottom'))).toBe(true)
 
     act(() => notifyEmbedsChanged('customers:company', 'rec-1'))
 
-    await waitFor(() => expect(renderCalls('sidebar')).toBe(3))
-    expect(renderCalls('after-header')).toBe(2)
-    expect(apiCallMock.mock.calls.filter(([url]) => String(url).includes('recordId=rec-2'))).toHaveLength(1)
+    await waitFor(() => expect(renderCalls('rec-1')).toBe(4))
+    expect(renderCalls('rec-2')).toBe(1)
   })
 })

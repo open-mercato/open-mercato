@@ -17,6 +17,8 @@ import { bindFiltersToParameters, resolveParameters } from './parameters'
 import { translateFlatList } from './query-translator'
 import { readDeferredJoinColumns } from './deferred-join-columns'
 import { resolveEnumLabels, resolveFkLabels } from './fk-labels'
+import { createDictionarySourceReader, type DictionarySourceReader } from './dictionary-source'
+import { applySummaryFormulaCurrency, rowFormulaCurrency } from './formula-currency'
 import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
 import { assertKnownFieldRefs, collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
@@ -40,12 +42,15 @@ import { logicalFilters } from './filter-logic'
 import { assertEncryptedFiltersSupported } from './encrypted-filters'
 import { isSnapshotDatasetId } from './snapshots'
 import { listSnapshotRows, readSnapshotDatasetRows, runSnapshotAggregate } from './snapshot-query'
+import { detailFieldsOf, redactDetailFieldsForRun, runGroupDetails, type GroupDetails } from './group-details'
 import { UnsupportedFilterError } from './query-translator'
 import { readTierConfig, type CostEstimate } from './tiers'
 import { DatasetNotAggregatableError, ReportTimeoutError } from './sql/errors'
 import { isEncryptedLikeField } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { definedOrderValues, rankLookupsFromRows, resolveEnumOrders } from './enum-order'
 import {
+  groupOrderRankKey,
   readEncryptedFieldSet,
   readMaxGroups,
   runAggregate,
@@ -119,6 +124,11 @@ export type ExecutionInput = {
   cursor?: string
   /** Flat-list page size (≤ 100). */
   pageSize?: number
+  /**
+   * Grouped reports: also read the Details rows of the returned groups, up
+   * to `maxRows` (`result.details`). Ignored for other report types.
+   */
+  details?: { maxRows: number }
 }
 
 export type ExecutionResult = {
@@ -152,6 +162,8 @@ export type ExecutionResult = {
     /** Flat lists: page size used. */
     pageSize?: number
   }
+  /** Grouped reports run with `details`: the record rows under each returned group. */
+  details?: GroupDetails
 }
 
 export type AsyncDispatch = {
@@ -422,6 +434,32 @@ export function currencyCompanionFields(input: Pick<ExecutionInput, 'dataset' | 
   const out = new Set<string>()
   for (const key of selected) {
     const currencyField = declared.get(key)?.kind === 'money' ? declared.get(key)?.currencyField : undefined
+    if (!currencyField || chosen.has(currencyField) || !declared.has(currencyField)) continue
+    if (!isFieldVisible(currencyField, input.dataset.fieldAcl, input.userFeatures).allowed) continue
+    out.add(currencyField)
+  }
+  return [...out]
+}
+
+/**
+ * Per-row currency columns of the money formulas a SQL-paged flat list shows:
+ * the base field each formula inherits its currency from, read with the row
+ * unless the list selects it already or the viewer may not read it.
+ */
+function formulaCurrencyCompanions(
+  input: Pick<ExecutionInput, 'dataset' | 'userFeatures'>,
+  definition: Extract<ReportDefinition, { type: 'flat_list' }>,
+  joinedDatasets: Readonly<Record<string, Dataset>>,
+  selected: readonly string[],
+): string[] {
+  const declared = new Set(input.dataset.fields.map((field) => field.key))
+  const chosen = new Set(selected)
+  const out = new Set<string>()
+  for (const key of definition.fields) {
+    const formula = findFormula(definition, key)
+    if (!formula) continue
+    const money = rowFormulaCurrency(formula, input.dataset, joinedDatasets)
+    const currencyField = money.status === 'single' ? money.currency.currencyField : undefined
     if (!currencyField || chosen.has(currencyField) || !declared.has(currencyField)) continue
     if (!isFieldVisible(currencyField, input.dataset.fieldAcl, input.userFeatures).allowed) continue
     out.add(currencyField)
@@ -853,7 +891,13 @@ export async function executeReport(
   queryEngine: QueryEngine,
   input: ExecutionInput,
 ): Promise<ExecutionResult> {
-  const out = await executeReportRows(queryEngine, input)
+  const dictionaries = createDictionarySourceReader(queryEngine, {
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    userId: input.userId,
+    userFeatures: input.userFeatures,
+  })
+  const out = await executeReportRows(queryEngine, input, dictionaries)
   if (input.resolveFkLabels === false) return out
   const labelContext = {
     dataset: input.dataset,
@@ -864,9 +908,12 @@ export async function executeReport(
     tenantId: input.tenantId,
     organizationId: input.organizationId,
   }
+  const detailContext = out.details?.rows.length ? { ...labelContext, columns: out.details.columns, rows: out.details.rows } : null
   const fkLabels = {
     ...(await resolveFkLabels(queryEngine, labelContext)),
-    ...(await resolveEnumLabels(queryEngine, labelContext)),
+    ...(await resolveEnumLabels(queryEngine, labelContext, dictionaries)),
+    ...(detailContext ? await resolveFkLabels(queryEngine, detailContext) : {}),
+    ...(detailContext ? await resolveEnumLabels(queryEngine, detailContext, dictionaries) : {}),
   }
   return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
 }
@@ -964,14 +1011,19 @@ function applyCurrencyInfo(
 async function executeReportRows(
   queryEngine: QueryEngine,
   input: ExecutionInput,
+  dictionaries: DictionarySourceReader,
 ): Promise<ExecutionResult> {
   if (input.definition.type === 'flat_list') {
     const out = await executeFlatList(queryEngine, input)
     return { ...out, meta: { ...out.meta, fields: input.definition.fields } }
   }
 
+  // Details fields the running user may not see are left out, not refused.
+  const redacted = await redactDetailFieldsForRun(input.definition, input.dataset, input.userFeatures)
+  if (redacted.hidden.length) input = { ...input, definition: redacted.definition }
   const profiler = createReportsProfiler(input.definition, input.dataset)
   const definition = input.definition
+  if (definition.type === 'flat_list') throw new Error('[internal] executeReportRows: flat lists run through executeFlatList')
   try {
     const joinedDatasets = await profiler.measure('field-acl', () => assertRunnable(input))
     const now = input.now ?? new Date()
@@ -982,8 +1034,24 @@ async function executeReportRows(
     }
 
     const shape = buildAggregateShape(definition)
+    const snapshotRun = isSnapshotDatasetId(input.dataset.id)
+    if (!snapshotRun) {
+      const ordered = shape.dimensions.filter((dimension) => !dimension.granularity).map((dimension) => dimension.field)
+      const orders = ordered.length
+        ? await profiler.measure('enum-order', () => resolveEnumOrders(queryEngine, input.dataset, ordered, {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+          userFeatures: input.userFeatures,
+        }, dictionaries))
+        : new Map()
+      shape.dimensions = shape.dimensions.map((dimension) => {
+        const order = dimension.granularity ? undefined : orders.get(dimension.field)
+        return order ? { ...dimension, order } : dimension
+      })
+    }
     const started = Date.now()
-    const aggregateRun = isSnapshotDatasetId(input.dataset.id)
+    const aggregateRun = snapshotRun
       ? (req: AggregateRequest) => runSnapshotAggregate((input.aggregateDeps as AggregateDeps).em, req, readMaxGroups(), now)
       : (req: AggregateRequest) => runAggregate(input.aggregateDeps as AggregateDeps, req)
     const aggregate = await profiler.measure('sql.aggregate', () =>
@@ -1006,6 +1074,17 @@ async function executeReportRows(
     )
 
     const enumOrder = buildEnumOrderMap(input.dataset)
+    const orderedAliases = shape.dimensions.filter((dimension) => dimension.order).map((dimension) => dimension.alias)
+    if (orderedAliases.length) {
+      for (const [alias, lookup] of rankLookupsFromRows(aggregate.rows, orderedAliases, groupOrderRankKey)) enumOrder.set(alias, lookup)
+      const stripRanks = (row: Row): Row => {
+        const out: Row = { ...row }
+        for (const alias of orderedAliases) delete out[groupOrderRankKey(alias)]
+        return out
+      }
+      aggregate.rows = aggregate.rows.map(stripRanks)
+      if (aggregate.otherRow) aggregate.otherRow = stripRanks(aggregate.otherRow)
+    }
     let rows: Row[] = aggregate.rows
     let outFields: string[] = []
     let pivotValueAlias: string | undefined
@@ -1065,7 +1144,12 @@ async function executeReportRows(
       }
       if (pivotHasOther && column.key === PIVOT_OTHER_COLUMN) column.labelKey = 'reports.pivot.otherColumn'
     }
+    const seriesField = definition.type === 'chart' ? definition.chart.seriesField : undefined
+    const seriesRank = seriesField ? enumOrder.get(seriesField) : undefined
+    const seriesColumn = seriesField ? columns.find((column) => column.key === seriesField) : undefined
+    if (seriesField && seriesRank && seriesColumn) seriesColumn.definedOrder = definedOrderValues(rows, seriesField, seriesRank)
     const mixedCurrencyColumns = applyCurrencyInfo(columns, aggregate.currencies, definitionGroupKeys(definition), pivotValueAlias)
+    applySummaryFormulaCurrency(columns, summaryFormulas)
     const warnings = indexWarnings(definition, input.dataset)
     const duration_ms = Date.now() - started
     const cap = readMaxGroups()
@@ -1073,8 +1157,30 @@ async function executeReportRows(
     // (top N) or the preview adds (first rows) is the shape asked for, not a cut.
     const ownLimit = typeof shape.limit === 'number' && shape.limit > 0 ? shape.limit : undefined
     const truncated = aggregate.truncatedGroups && (ownLimit === undefined || ownLimit >= cap)
+    const details = definition.type === 'grouped' && input.details && !snapshotRun && detailFieldsOf(definition).length
+      ? await profiler.measure('sql.details', () => runGroupDetails(queryEngine, {
+        dataset: input.dataset,
+        definition,
+        joinedDatasets,
+        filters: boundFilters,
+        crossFilters,
+        dimensions: shape.dimensions,
+        groupRows: rows,
+        maxRows: (input.details as { maxRows: number }).maxRows,
+        hiddenFields: redacted.hidden,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: input.userId,
+        userFeatures: input.userFeatures,
+        timezone: input.timezone ?? 'UTC',
+        timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+        signal: input.signal,
+        deps: input.aggregateDeps as AggregateDeps,
+      }))
+      : undefined
     profiler.end({ rows: rows.length, groups: aggregate.groupCount, truncated })
     return {
+      ...(details ? { details } : {}),
       mode: 'sync',
       rows,
       total: rows.length,
@@ -1128,6 +1234,8 @@ const DEFAULT_EXPLAIN_TIMEOUT_MS = 2_000
 export async function estimateReportCost(input: ExecutionInput): Promise<CostEstimate | null> {
   if (isSnapshotDatasetId(input.dataset.id)) return null
   const deps = requireAggregateDeps(input)
+  const redacted = await redactDetailFieldsForRun(input.definition, input.dataset, input.userFeatures)
+  if (redacted.hidden.length) input = { ...input, definition: redacted.definition }
   const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
   const shape =
     input.definition.type === 'flat_list'
@@ -1239,7 +1347,8 @@ function refineColumns(
     if (column.aggregation) {
       const source = column.sourceField ? findFormula(definition, column.sourceField) : undefined
       if (source?.kind === 'money' && column.aggregation !== 'count' && column.aggregation !== 'count_distinct' && column.aggregation !== 'avg') {
-        return { ...column, kind: 'money' }
+        const money = rowFormulaCurrency(source, dataset, joinedDatasets)
+        return { ...column, kind: 'money', ...(money.status === 'single' ? money.currency : {}) }
       }
       return column
     }
@@ -1278,8 +1387,11 @@ async function executeFlatListSql(
     const isBase = (field: string) => baseKeys.has(field) && !isComputedRef(definition, field)
     const sqlColumns = definition.fields.filter((field) => !isBase(field))
     const baseFields = definition.fields.filter(isBase)
-    const currencyKeys = currencyCompanionFields(input, baseFields)
-    const sort = (definition.sort?.length ? definition.sort : input.dataset.defaultSort ?? []).map((entry) => ({ field: entry.field, dir: entry.dir }))
+    const currencyKeys = Array.from(new Set([
+      ...currencyCompanionFields(input, baseFields),
+      ...formulaCurrencyCompanions(input, definition, joinedDatasets, baseFields),
+    ]))
+    const sort = (definition.sort?.length ? definition.sort : input.dataset.defaultSort ?? []).map((entry) => ({ field: entry.field, dir: entry.dir === 'desc' ? 'desc' as const : 'asc' as const }))
 
     const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
     const limit = typeof definition.limit === 'number' && definition.limit > 0 ? definition.limit : undefined
@@ -1288,7 +1400,7 @@ async function executeFlatListSql(
     const maxRows = input.readAllPages ? Math.min(cap, limit ?? cap) : limit ?? Number.POSITIVE_INFINITY
 
     const hydrate = async (ids: string[]): Promise<Map<string, Record<string, unknown>>> => {
-      if (!baseFields.length || !ids.length) return new Map()
+      if ((!baseFields.length && !currencyKeys.length) || !ids.length) return new Map()
       const result = await queryEngine.query(input.dataset.entityType, {
         fields: Array.from(new Set([...baseFields, ...currencyKeys, KEYSET_TIEBREAKER])),
         filters: [{ field: KEYSET_TIEBREAKER, op: 'in', value: ids }],
@@ -1343,7 +1455,7 @@ async function executeFlatListSql(
       }
       const base = await profiler.measure('query.hydrate', () => hydrate(page.rows.map((row) => row.id)))
       for (const entry of page.rows) {
-        const source = baseFields.length ? base.get(entry.id) : {}
+        const source = baseFields.length || currencyKeys.length ? base.get(entry.id) : {}
         if (!source) continue
         const row: Record<string, unknown> = {}
         for (const field of definition.fields) row[field] = field in entry.values ? entry.values[field] : source[field] ?? null

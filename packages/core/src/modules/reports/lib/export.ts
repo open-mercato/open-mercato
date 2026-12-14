@@ -16,6 +16,7 @@ import { executeReport, type ExecutionResult } from './execute'
 import type { AggregateDeps } from './sql/aggregate'
 import { measureAlias } from './aggregator'
 import { zoneOffset } from './relative-dates'
+import { detailMergeDown, expandResultWithDetails, hasDetailRows, ROW_TYPE_KEY } from './group-details'
 
 export type ReportExportInput = {
   dataset: Dataset
@@ -328,14 +329,25 @@ export type ReportSerializedExport = {
   fileExtension: string
 }
 
-/** Serialize an already-computed result (no re-execution). */
+/**
+ * Machine-readable formats (JSON, XML) of a result exported with details get
+ * a `rowType` column (`group` / `detail`); people-facing formats show the
+ * layout itself (blank cells, merged group keys).
+ */
+export function withRowTypeColumn(columns: CrudExportColumn[], result: Pick<ExecutionResult, 'rows'>, format: string): CrudExportColumn[] {
+  if ((format !== 'json' && format !== 'xml') || !hasDetailRows(result)) return columns
+  return [...columns, { field: ROW_TYPE_KEY, header: ROW_TYPE_KEY }]
+}
+
+/** Serialize an already-computed result (no re-execution). A result run with `details` is exported with its detail rows. */
 export function serializeReportResult(
   definition: ReportDefinition,
-  result: ExecutionResult,
+  computed: ExecutionResult,
   format: ReportExportFormat,
   options: { sheetName?: string; translate?: ExportTranslate; timeZone?: string } = {},
 ): ReportSerializedExport {
-  const baseColumns = pickExportColumns(definition, result)
+  const result = expandResultWithDetails(definition, computed)
+  const baseColumns = withRowTypeColumn(pickExportColumns(definition, result), result, format)
   const fkLabels = exportShowsFkLabels(format) ? result.meta.fkLabels : undefined
   const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate, options.timeZone, fkLabels, rollupGroupKeys(definition))
   if (format === 'xlsx') {
@@ -343,6 +355,7 @@ export function serializeReportResult(
       sheetName: options.sheetName,
       columns: xlsxColumnsFor(columns, result.meta.columns, definition.conditionalFormats, options.timeZone),
       rows,
+      mergeDown: detailMergeDown(definition, result),
     })
     return { body, contentType: XLSX_CONTENT_TYPE, fileExtension: 'xlsx' }
   }

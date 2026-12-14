@@ -9,7 +9,7 @@ import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integratio
  *  2. NOT over a non-invertible operator (`contains`) is refused at run time, not only at save.
  *  3. An OR group with a child bound to an unset optional parameter is dropped; AND siblings stay.
  *  4. Value buckets compare as text: `10` and `'30'` both match an integer field.
- *  5. `hideDetails` needs 2+ group keys: with one key the detail rows stay.
+ *  5. `subtotalsOnly` needs 2+ group keys: with one key the detail rows stay.
  *  6. Drilling a subtotal row on its key prefix returns exactly that subtotal's records.
  *  7. Metric "same period last year" moves 29 Feb to 28 Feb (and not to 1 Mar).
  *  8. Distinct values refuse date and encrypted fields.
@@ -171,7 +171,7 @@ test.describe('TC-REPORTS-035: engine corner cases', () => {
     expect(Object.fromEntries(out.body.rows!.map((row) => [row.band, Number(row.n)]))).toEqual({ low: 3, other: 2 })
   })
 
-  test('hideDetails with one group key keeps the detail rows', async () => {
+  test('subtotalsOnly with one group key keeps the detail rows', async () => {
     const out = await preview({
       type: 'grouped',
       fields: ['status'],
@@ -181,7 +181,7 @@ test.describe('TC-REPORTS-035: engine corner cases', () => {
       sort: [],
       showSubtotals: true,
       showGrandTotal: true,
-      hideDetails: true,
+      subtotalsOnly: true,
     })
     expect(out.status, JSON.stringify(out.body)).toBe(200)
     const details = out.body.rows!.filter((row) => (row._level ?? 0) === 0)

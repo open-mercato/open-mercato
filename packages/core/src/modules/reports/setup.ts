@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { InitSetupContext, ModuleSetupConfig, TenantSetupContext } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ReportFolder, ReportSchedule } from './data/entities'
 import { REPORTS_MATERIALIZE_REFRESH_QUEUE, REPORTS_SCHEDULE_RUNNER_QUEUE } from './lib/queues'
 import { REPORTS_EXECUTIONS_PRUNE_QUEUE } from './lib/prune'
@@ -166,9 +167,23 @@ async function seedDefaults(ctx: InitSetupContext): Promise<void> {
   await registerSchedulerJobs(ctx)
 }
 
+async function seedExamples(ctx: InitSetupContext): Promise<void> {
+  await ensurePublicRoot(ctx)
+  const { seedReportExamples } = await import('./lib/seed-examples')
+  const { translate } = await resolveTranslations()
+  await seedReportExamples({
+    em: ctx.em as EntityManager,
+    container: ctx.container,
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    translate: (key, fallback) => translate(key, fallback),
+  })
+}
+
 export const setup: ModuleSetupConfig = {
   onTenantCreated: ensurePublicRoot,
   seedDefaults,
+  seedExamples,
   defaultRoleFeatures: {
     admin: [
       'reports.view',

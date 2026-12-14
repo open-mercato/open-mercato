@@ -25,7 +25,7 @@ import { submitOnModEnter } from './FormulaEditorDialog'
 
 export const BUCKET_MAX_ENTRIES = 20
 
-export type BucketSourceField = { key: string; labelKey: string; label?: string; kind: string }
+export type BucketSourceField = { key: string; labelKey: string; label?: string; kind: string; currency?: string; currencyField?: string }
 
 const RANGE_KINDS = new Set(['integer', 'float', 'money'])
 

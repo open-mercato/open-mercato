@@ -30,7 +30,6 @@ type EmbedRow = {
   displayTitle: string | null
   position: number
   enabled: boolean
-  placement?: 'after-header' | 'tab' | 'sidebar'
   createdAt: string | null
   updatedAt: string | null
 }
@@ -211,12 +210,7 @@ export default function EmbedsListPage() {
         cell: ({ row }) => {
           const spot = getEmbedHostSpot(hosts, row.original.hostSpotId)
           return spot
-            ? (
-              <div className="flex flex-col">
-                <span>{t(spot.labelKey, spot.label)}</span>
-                <span className="text-xs text-muted-foreground">{t(`reports.embed.placement.${row.original.placement ?? 'after-header'}`, row.original.placement ?? 'after-header')}</span>
-              </div>
-            )
+            ? <span>{t(spot.labelKey, spot.label)}</span>
             : (
               <span className="text-status-warning-text" title={row.original.hostSpotId}>
                 {t('reports.embeds.list.unknownSpot', 'Unsupported page')}

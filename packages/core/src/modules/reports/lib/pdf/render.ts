@@ -168,7 +168,7 @@ export async function buildFallbackPdf(content: FallbackPdfContent): Promise<Uin
         newPage()
         drawHeader()
       }
-      drawRow(row.cells, row.emphasis ? bold : font, row.tones)
+      drawRow(row.detail ? indentFirstCell(row.cells) : row.cells, row.emphasis ? bold : font, row.tones)
     }
     if (table.total > table.shown) {
       y -= 4
@@ -225,4 +225,11 @@ export async function renderReportPdf(input: {
   }
   const bytes = await buildFallbackPdf(input.fallback)
   return { body: Buffer.from(bytes), chartsUnavailable: true }
+}
+
+/** A Details row prints indented: its first filled cell gets a lead-in. */
+function indentFirstCell(cells: string[]): string[] {
+  const first = cells.findIndex((cell) => cell.trim().length > 0)
+  if (first < 0) return cells
+  return cells.map((cell, index) => (index === first ? `    ${cell}` : cell))
 }

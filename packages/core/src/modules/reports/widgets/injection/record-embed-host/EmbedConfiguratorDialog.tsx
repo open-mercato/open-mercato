@@ -30,7 +30,6 @@ import { Plus, Trash2 } from 'lucide-react'
 import {
   EMBED_CUSTOM_FIELD_PREFIX,
   EMBED_SIZES,
-  REPORT_EMBED_PLACEMENTS,
   draftsToBindings,
   findUnindexedBindingFields,
   readParameterDefs,
@@ -40,7 +39,6 @@ import {
   type EmbedConfigIssue,
   type EmbedHostSpot,
   type EmbedSize,
-  type ReportEmbedPlacement,
 } from '../../../lib/embed-spots'
 import { EMBED_CONDITION_OPS, type EmbedConditionOp } from '../../../lib/embed-visibility'
 import {
@@ -75,7 +73,6 @@ export type EmbedConfiguratorDialogProps = {
   open: boolean
   host: EmbedHostSpot
   hostData: unknown
-  defaultPlacement: ReportEmbedPlacement
   /** Embed being edited; `null` creates a new one. */
   embed: EmbedRenderItem | null
   onClose: () => void
@@ -96,11 +93,11 @@ function toOptions(items: ArtifactListItem[] | undefined, type: ArtifactType): A
 /**
  * "Customise analytics" dialog on a record page (record-page embeds spec §2):
  * pick a report or dashboard, map its parameters to fields of this record or
- * fixed values, choose placement / size / collapsed default / title, set
+ * fixed values, choose size / collapsed default / title, set
  * visibility rules, and preview against the current record. Saves through the
  * embed commands (undoable). Cmd/Ctrl+Enter saves, Escape cancels.
  */
-export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement, embed, onClose, onSaved }: EmbedConfiguratorDialogProps) {
+export function EmbedConfiguratorDialog({ open, host, hostData, embed, onClose, onSaved }: EmbedConfiguratorDialogProps) {
   const t = useT()
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({ contextId: 'reports.embed.record-configurator' })
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -114,7 +111,6 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
   const [artifactId, setArtifactId] = React.useState<string>(embed?.artifactId ?? '')
   const [drafts, setDrafts] = React.useState<Record<string, EmbedBindingDraft>>({})
   const [title, setTitle] = React.useState(embed?.displayTitle ?? '')
-  const [placement, setPlacement] = React.useState<ReportEmbedPlacement>(embed?.placement ?? defaultPlacement)
   const [size, setSize] = React.useState<EmbedSize>(embed?.size ?? 'normal')
   const [collapsed, setCollapsed] = React.useState(embed?.collapsed ?? false)
   const [collapsedTouched, setCollapsedTouched] = React.useState(Boolean(embed))
@@ -235,10 +231,10 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
       hostSpotId: host.spotId,
       paramBindings: bindings,
       parameters: artifact.parameters,
-      placement,
+      placement: 'bottom',
       condition: visibility?.condition ?? null,
     })
-  }, [artifact, bindings, host, placement, visibility?.condition])
+  }, [artifact, bindings, host, visibility?.condition])
   const allIssues = [...issues, ...serverIssues]
 
   const issueMessage = React.useCallback(
@@ -257,7 +253,7 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
       artifactId: artifact.id,
       paramBindings: bindings,
       displayTitle: title,
-      placement,
+      placement: 'bottom',
       size,
       collapsed,
       visibility,
@@ -283,7 +279,7 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
     } finally {
       setIsSaving(false)
     }
-  }, [artifact, bindings, collapsed, embed, host.spotId, isSaving, issues.length, onSaved, placement, runMutation, size, t, title, visibility])
+  }, [artifact, bindings, collapsed, embed, host.spotId, isSaving, issues.length, onSaved, runMutation, size, t, title, visibility])
 
   const handleDelete = React.useCallback(async () => {
     if (!embed) return
@@ -412,17 +408,6 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
               <div className="space-y-1">
                 <Label htmlFor="reports-embed-title">{t('reports.embeds.new.fields.displayTitle', 'Display title')}</Label>
                 <Input id="reports-embed-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={artifact?.name ?? ''} />
-              </div>
-              <div className="space-y-1">
-                <Label>{t('reports.embed.configurator.placement', 'Placement')}</Label>
-                <Select value={placement} onValueChange={(value) => setPlacement(value as ReportEmbedPlacement)}>
-                  <SelectTrigger aria-label={t('reports.embed.configurator.placement', 'Placement')}><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {REPORT_EMBED_PLACEMENTS.filter((value) => host.placements[value]).map((value) => (
-                      <SelectItem key={value} value={value}>{t(`reports.embed.placement.${value}`, value)}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               </div>
               <div className="space-y-1">
                 <Label>{t('reports.embed.configurator.size', 'Size')}</Label>

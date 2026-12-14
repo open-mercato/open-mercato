@@ -1,8 +1,10 @@
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
-import { executeReport, type ExecutionResult } from './execute'
+import { executeReport, readEnvCap, type ExecutionResult } from './execute'
+import { detailMergeDown, expandResultWithDetails } from './group-details'
 import {
   pickExportColumns,
+  withRowTypeColumn,
   exportShowsFkLabels,
   planExportColumns,
   rollupGroupKeys,
@@ -49,6 +51,14 @@ export type ExportRunInput = {
   signal?: AbortSignal
   /** Report timezone (the requester's `timeZone`; default UTC). */
   timezone?: string
+  /** Grouped reports: export each group's Details rows under it (export row cap: `OM_REPORTS_INMEMORY_CAP`). */
+  details?: boolean
+}
+
+/** `ExecutionInput.details` of an export: the export row cap, grouped reports with Details only. */
+export function exportDetailsOption(definition: ReportDefinition, details: boolean | undefined, maxRows?: number): { details: { maxRows: number } } | Record<string, never> {
+  if (details !== true || definition.type !== 'grouped' || definition.fields.length === 0) return {}
+  return { details: { maxRows: maxRows ?? readEnvCap() } }
 }
 
 export type ExportProgress = (processed: number, estimate: number | null) => Promise<void> | void
@@ -127,6 +137,7 @@ function createRowWriter(
     return createXlsxFileWriter(xlsxColumnsFor(plan.columns, result.meta.columns, definition?.conditionalFormats, options.timeZone), {
       sheetName: options.sheetName,
       maxRowsPerSheet: options.maxRowsPerSheet,
+      mergeDown: definition ? detailMergeDown(definition, result) : undefined,
     })
   }
   const sink = options.sink ?? createTempFileSink()
@@ -189,7 +200,7 @@ export async function buildReportRowsFile(
     }
   }
 
-  const result = await executeReport(input.queryEngine, {
+  const computed = await executeReport(input.queryEngine, {
     dataset: input.dataset,
     definition: input.definition,
     userFeatures: input.userFeatures,
@@ -205,8 +216,10 @@ export async function buildReportRowsFile(
     timeoutMs: input.timeoutMs,
     signal: input.signal,
     resolveFkLabels: exportShowsFkLabels(format),
+    ...exportDetailsOption(input.definition, input.details),
   })
-  const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate, { timeZone: options.timeZone, groupKeys: rollupGroupKeys(input.definition) })
+  const result = expandResultWithDetails(input.definition, computed)
+  const plan = planExportColumns(withRowTypeColumn(pickExportColumns(input.definition, result), result, format), result.meta.columns, options.translate, { timeZone: options.timeZone, groupKeys: rollupGroupKeys(input.definition) })
   const writer = createRowWriter(format, plan, result, false, options, input.definition)
   try {
     const labels = exportShowsFkLabels(format) ? result.meta.fkLabels : undefined

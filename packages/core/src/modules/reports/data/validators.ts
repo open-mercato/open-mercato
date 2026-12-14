@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { normalizeGroupByEntries } from '../lib/definition-migrate'
+import { normalizeStoredDefinition } from '../lib/definition-migrate'
 import { measureAlias, type FilterExpr } from '@open-mercato/shared/modules/reports/dsl'
 import { embedVisibilitySchema } from '../lib/embed-visibility'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
@@ -91,6 +91,12 @@ const filterOpSchema = z.enum([
 const sortSchema = z.object({
   field: z.string().min(1),
   dir: z.enum(['asc', 'desc']),
+})
+
+/** Report sorts also accept `defined`: an enum group key in its defined order (`orderSource` / `options`). */
+const definitionSortSchema = z.object({
+  field: z.string().min(1),
+  dir: z.enum(['asc', 'desc', 'defined']),
 })
 
 const dateRangeTokenSchema = z.enum([
@@ -390,7 +396,7 @@ const flatListDefinitionSchema = z
     fields: z.array(z.string().min(1)).min(1).max(100),
     filters: z.array(filterSchema).max(FILTER_LOGIC_MAX_FILTERS).default([]),
     columnFormats: columnFormatsSchema.optional(),
-    sort: z.array(sortSchema).default([]),
+    sort: z.array(definitionSortSchema).default([]),
     limit: z.number().int().min(1).max(100_000).optional(),
     ...authoringShape,
   })
@@ -411,6 +417,7 @@ export const chartTypeSchema = z.enum([
   'area',
   'scatter',
   'combo',
+  'funnel',
 ])
 export type ChartTypeInput = z.infer<typeof chartTypeSchema>
 
@@ -419,6 +426,7 @@ export const chartSpecSchema = z
     type: chartTypeSchema,
     xField: z.string().min(1),
     yFields: z.array(z.string().min(1)).min(1).max(20),
+    seriesField: z.string().min(1).optional(),
     stacked: z.boolean().optional(),
     showLegend: z.boolean().optional(),
     xAxisLabel: z.string().trim().max(120).optional(),
@@ -433,12 +441,35 @@ export const chartSpecSchema = z
         message: `${spec.type} charts require exactly one yField`,
       })
     }
-    if (spec.type === 'scatter' && spec.yFields.length !== 1) {
+    if ((spec.type === 'scatter' || spec.type === 'funnel') && spec.yFields.length !== 1) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['yFields'],
-        message: 'scatter charts require exactly one yField',
+        message: `${spec.type} charts require exactly one yField`,
       })
+    }
+    if (spec.seriesField !== undefined) {
+      if (spec.type !== 'bar' && spec.type !== 'line' && spec.type !== 'area') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['seriesField'],
+          message: `chart.seriesField is only supported on bar, line and area charts, not ${spec.type}`,
+        })
+      }
+      if (spec.seriesField === spec.xField) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['seriesField'],
+          message: 'chart.seriesField must differ from chart.xField',
+        })
+      }
+      if (spec.yFields.length !== 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['yFields'],
+          message: 'a chart with seriesField requires exactly one yField',
+        })
+      }
     }
   })
 export type ChartSpecInput = z.infer<typeof chartSpecSchema>
@@ -476,13 +507,13 @@ const groupedDefinitionSchema = z
     measures: measuresListSchema,
     filters: z.array(filterSchema).default([]),
     columnFormats: columnFormatsSchema.optional(),
-    sort: z.array(sortSchema).default([]),
+    sort: z.array(definitionSortSchema).default([]),
     limit: z.number().int().min(1).max(100_000).optional(),
     granularity: granularitySchema.optional(),
     rollup: z.boolean().optional(),
     showSubtotals: z.boolean().optional(),
     showGrandTotal: z.boolean().optional(),
-    hideDetails: z.boolean().optional(),
+    subtotalsOnly: z.boolean().optional(),
     having: havingSchema.optional(),
     otherBucket: z.boolean().optional(),
     summaryFormulas: summaryFormulasSchema,
@@ -560,6 +591,14 @@ const chartDefinitionSchema = z
         message: `chart.xField '${xField}' must be one of the groupBy keys when groupBy is set`,
       })
     }
+    const seriesField = def.chart.seriesField
+    if (seriesField !== undefined && !(def.groupBy ?? []).includes(seriesField)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['chart', 'seriesField'],
+        message: `chart.seriesField '${seriesField}' must be one of the groupBy keys`,
+      })
+    }
     if (def.measures && def.measures.length > 0) {
       const aliases = new Set([...def.measures.map((m) => measureAlias(m)), ...(def.summaryFormulas ?? []).map((f) => f.alias)])
       for (const y of yFields) {
@@ -586,7 +625,7 @@ const summaryDefinitionSchema = z
   .superRefine((def, ctx) => authoringIssues(def, ctx))
 
 export const reportDefinitionSchema = z.preprocess(
-  normalizeGroupByEntries,
+  normalizeStoredDefinition,
   z.discriminatedUnion('type', [
     flatListDefinitionSchema,
     groupedDefinitionSchema,
@@ -649,6 +688,20 @@ export const reportMoveSchema = z.object({
 })
 export type ReportMoveInput = z.infer<typeof reportMoveSchema>
 
+/**
+ * Duplicate ("Save as…") a report into a folder the caller can edit. A
+ * `definition` / `parameters` pair replaces the source's (the builder's
+ * unsaved draft) and is validated like a create.
+ */
+export const reportDuplicateBodySchema = z.object({
+  name: nameSchema,
+  folderId: uuid(),
+  definition: reportDefinitionSchema.optional(),
+  parameters: z.array(parameterDefSchema).optional(),
+})
+export const reportDuplicateSchema = reportDuplicateBodySchema.extend({ id: uuid() })
+export type ReportDuplicateInput = z.infer<typeof reportDuplicateSchema>
+
 // ---------- Run ----------
 
 export const reportRunSchema = z.object({
@@ -672,6 +725,8 @@ export const reportRunSchema = z.object({
    * (aggregated reports only; keyset paged like any flat list).
    */
   records: z.boolean().optional(),
+  /** Grouped reports: also return the Details rows of every returned group (`details`). */
+  details: z.boolean().optional(),
   /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
   timeZone: requestTimeZoneSchema.optional(),
 })
@@ -702,6 +757,8 @@ export const reportPreviewSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   /** Flat lists: keyset cursor of the next preview page. */
   cursor: z.string().min(1).max(4096).optional(),
+  /** Grouped reports: also return the Details rows of every returned group (`details`). */
+  details: z.boolean().optional(),
   /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
   timeZone: requestTimeZoneSchema.optional(),
 })
@@ -940,6 +997,14 @@ export const dashboardMoveSchema = z.object({
 })
 export type DashboardMoveInput = z.infer<typeof dashboardMoveSchema>
 
+/** Duplicate a dashboard (layout, tiles, parameters, filters, auto-refresh) into a folder the caller can edit. */
+export const dashboardDuplicateBodySchema = z.object({
+  name: nameSchema,
+  folderId: uuid(),
+})
+export const dashboardDuplicateSchema = dashboardDuplicateBodySchema.extend({ id: uuid() })
+export type DashboardDuplicateInput = z.infer<typeof dashboardDuplicateSchema>
+
 export const dashboardFilterValuesSchema = z.record(z.string().min(1).max(80), z.unknown())
 
 export const dashboardRunSchema = z.object({
@@ -1010,7 +1075,7 @@ const embedParamBindingSchema = z.union([
  */
 const embedSpotSchema = z.string().min(1).max(200)
 
-export const embedPlacementSchema = z.enum(['after-header', 'tab', 'sidebar'])
+export const embedPlacementSchema = z.enum(['bottom'])
 export const embedSizeSchema = z.enum(['compact', 'normal', 'tall'])
 
 export const embedCreateSchema = z.object({
@@ -1138,6 +1203,8 @@ export const scheduleCreateSchema = z.object({
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
   runAs: scheduleRunAsSchema.optional(),
+  /** Grouped reports: attach the files with the Details rows under each group. */
+  exportDetails: z.boolean().optional(),
   condition: alertConditionSchema.nullable().optional(),
 })
 export type ScheduleCreateInput = z.infer<typeof scheduleCreateSchema>
@@ -1152,6 +1219,8 @@ export const scheduleUpdateSchema = z.object({
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
   runAs: scheduleRunAsSchema.optional(),
+  /** Grouped reports: attach the files with the Details rows under each group. */
+  exportDetails: z.boolean().optional(),
   condition: alertConditionSchema.nullable().optional(),
 })
 export type ScheduleUpdateInput = z.infer<typeof scheduleUpdateSchema>

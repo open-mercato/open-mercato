@@ -105,6 +105,8 @@ type FormulaEditorDialogProps = {
   identifiers: readonly FormulaIdentifier[]
   measures?: readonly MeasureExpr[]
   summaryAliases?: readonly string[]
+  /** Currency a `money` expression would inherit; `mixed` shows a hint that it is shown without a symbol. */
+  moneyCurrencyStatus?: (expr: string) => 'single' | 'mixed' | 'none'
   onSubmit: (formula: FormulaDef) => void
   t: TranslateFn
 }
@@ -119,6 +121,7 @@ export function FormulaEditorDialog({
   identifiers,
   measures,
   summaryAliases,
+  moneyCurrencyStatus,
   onSubmit,
   t,
 }: FormulaEditorDialogProps) {
@@ -157,6 +160,8 @@ export function FormulaEditorDialog({
     const nextExpr = `${draft.expr.slice(0, start)}${name}${draft.expr.slice(end)}`
     setDraft((prev) => ({ ...prev, expr: nextExpr }))
   }
+
+  const mixedCurrency = draft.kind === 'money' && draft.expr.trim().length > 0 && moneyCurrencyStatus?.(draft.expr) === 'mixed'
 
   const aliasIssue = !local.ok && local.issue.startsWith('alias') && draft.alias.length > 0
     ? t(`reports.authoring.formula.issue.${local.issue}`, local.issue)
@@ -242,6 +247,11 @@ export function FormulaEditorDialog({
                     : validation.message
                   : t('reports.authoring.formula.empty', 'Type an expression to check it.')}
           </p>
+          {mixedCurrency ? (
+            <p className="text-xs text-muted-foreground" data-testid="reports-formula-mixed-currency">
+              {t('reports.authoring.formula.mixedCurrency', 'Mixed currencies: shown without a symbol.')}
+            </p>
+          ) : null}
           {identifiers.length > 0 ? (
             <div className="space-y-1">
               <span className="text-xs font-medium text-muted-foreground">

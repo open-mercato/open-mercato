@@ -3,8 +3,11 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { TruncatedCell } from '@open-mercato/ui/backend/TruncatedCell'
 import { parseMarkdown, type MarkdownInline } from '../../../../lib/markdown'
 import type { DashboardTone, GaugeSegment } from '../../../../lib/dashboard-tiles'
+import { useElementSize, type ElementSize } from './useElementSize'
 
 export type MetricView = {
   value: number | null
@@ -89,20 +92,24 @@ export function MarkdownView({ source }: { source: string }) {
   )
 }
 
-export function MetricTileView({ metric, onDrill }: { metric: MetricView; onDrill?: () => void }) {
+/**
+ * Metric tile. `valueClassName` is the DS text size of the value, scaled by
+ * the tile height (`valueTextClassForHeight`); `text-3xl` by default.
+ */
+export function MetricTileView({ metric, onDrill, valueClassName = 'text-3xl' }: { metric: MetricView; onDrill?: () => void; valueClassName?: string }) {
   const t = useT()
   const format = useNumberFormat()
   const deltaTone: DashboardTone = metric.delta === null || metric.delta === 0 ? 'neutral' : metric.delta > 0 ? 'success' : 'error'
   const value = (
-    <span className={`text-3xl font-semibold ${TONE_TEXT[metric.tone]}`} data-testid="dashboard-metric-value">
+    <span className={`truncate font-semibold ${valueClassName} ${TONE_TEXT[metric.tone]}`} data-testid="dashboard-metric-value">
       {format(metric.value)}
     </span>
   )
   return (
-    <div className="flex h-full flex-col justify-center gap-1">
-      {metric.label ? <span className="text-xs text-muted-foreground">{metric.label}</span> : null}
+    <div className="flex h-full min-w-0 flex-col justify-center gap-1">
+      {metric.label ? <span className="truncate text-xs text-muted-foreground">{metric.label}</span> : null}
       {onDrill ? (
-        <button type="button" className="w-fit text-left hover:underline" onClick={onDrill}>{value}</button>
+        <Button type="button" variant="ghost" className="h-auto w-fit max-w-full justify-start p-0 text-left hover:bg-transparent hover:underline" onClick={onDrill}>{value}</Button>
       ) : value}
       {metric.target !== null ? (
         <span className="text-xs text-muted-foreground">
@@ -154,7 +161,7 @@ function dialArc(from: number, to: number): string {
  * bands, a needle at the value (pinned to the end when the value is out of
  * range), the band limits around the arc and the value under it.
  */
-export function GaugeTileView({ gauge }: { gauge: GaugeView }) {
+export function GaugeTileView({ gauge, valueClassName = 'text-2xl' }: { gauge: GaugeView; valueClassName?: string }) {
   const t = useT()
   const format = useNumberFormat()
   const compact = React.useCallback((value: number) => format(value, { notation: 'compact', maximumFractionDigits: 1 }), [format])
@@ -167,8 +174,8 @@ export function GaugeTileView({ gauge }: { gauge: GaugeView }) {
   const outOfRange = gauge.value !== null && (gauge.value > gauge.max || gauge.value < gauge.min)
   const limits = segments.slice(0, -1).map((segment) => ({ fraction: segment.to, value: segment.upTo }))
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-1">
-      <svg viewBox="0 0 100 60" className="w-full max-w-64" role="img" aria-label={format(gauge.value)}>
+    <div className="flex h-full min-h-0 flex-col items-center justify-center gap-1">
+      <svg viewBox="0 0 100 60" className="min-h-0 w-full max-w-64 flex-1" role="img" aria-label={format(gauge.value)}>
         {segments.map((segment, index) => (
           <path
             key={index}
@@ -199,7 +206,7 @@ export function GaugeTileView({ gauge }: { gauge: GaugeView }) {
         <text x={GAUGE_CX - GAUGE_R} y={GAUGE_CY + 8} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 4.2 }}>{compact(gauge.min)}</text>
         <text x={GAUGE_CX + GAUGE_R} y={GAUGE_CY + 8} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 4.2 }}>{compact(gauge.max)}</text>
       </svg>
-      <span className={`text-2xl font-semibold tabular-nums ${TONE_TEXT[gauge.tone]}`}>{format(gauge.value)}</span>
+      <span className={`font-semibold tabular-nums ${valueClassName} ${TONE_TEXT[gauge.tone]}`}>{format(gauge.value)}</span>
       {outOfRange ? (
         <span className="text-xs text-muted-foreground">
           {gauge.value !== null && gauge.value > gauge.max
@@ -217,22 +224,26 @@ export function RecordListTileView({
   recordHref,
   columnLabel,
   formatValue,
+  compact = false,
 }: {
   rows: Record<string, unknown>[]
   columns: string[]
   recordHref: string | null
   columnLabel: (column: string) => string
   formatValue: (value: unknown, column: string, row: Record<string, unknown>) => string
+  /** Dashboard tile density: fixed columns, truncated cells with a tooltip, no horizontal scroll. */
+  compact?: boolean
 }) {
   const t = useT()
   if (!rows.length) return <p className="text-sm text-muted-foreground">{t('reports.embed.empty', 'No data.')}</p>
+  const cell = (content: React.ReactNode) => (compact ? <TruncatedCell maxWidth="100%">{content}</TruncatedCell> : content)
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
+    <div className={compact ? 'overflow-hidden' : 'overflow-x-auto'}>
+      <table className={compact ? 'w-full table-fixed text-xs' : 'w-full text-sm'}>
         <thead>
           <tr className="border-b border-border">
             {columns.map((column) => (
-              <th key={column} className="px-2 py-1.5 text-left text-xs font-medium text-muted-foreground">{columnLabel(column)}</th>
+              <th key={column} className={compact ? 'px-2 py-1 text-left text-xs font-medium text-muted-foreground' : 'px-2 py-1.5 text-left text-xs font-medium text-muted-foreground'}>{cell(columnLabel(column))}</th>
             ))}
           </tr>
         </thead>
@@ -243,10 +254,10 @@ export function RecordListTileView({
             return (
               <tr key={id ?? index} className="border-b border-border/60 last:border-b-0">
                 {columns.map((column, columnIndex) => (
-                  <td key={column} className="px-2 py-1.5 align-top">
-                    {href && columnIndex === 0 ? (
+                  <td key={column} className={compact ? 'px-2 py-1 align-top' : 'px-2 py-1.5 align-top'}>
+                    {cell(href && columnIndex === 0 ? (
                       <Link href={href} className="text-primary hover:underline">{formatValue(row[column], column, row)}</Link>
-                    ) : formatValue(row[column], column, row)}
+                    ) : formatValue(row[column], column, row))}
                   </td>
                 ))}
               </tr>
@@ -254,6 +265,37 @@ export function RecordListTileView({
           })}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+export type TileFit = 'chart' | 'scroll' | 'scale'
+
+const TILE_FIT_CLASSES: Record<TileFit, string> = {
+  chart: 'overflow-hidden',
+  scroll: 'overflow-y-auto overflow-x-hidden',
+  scale: 'overflow-hidden',
+}
+
+/**
+ * Body of a dashboard tile (reports review feedback round 2, #11). Measures
+ * its own height (whole pixels, rAF-batched) and hands it to `children`, so
+ * charts fill the body (`chart`: never scrolls), tables scroll vertically only
+ * (`scroll`), and metric / gauge / summary values scale their text (`scale`).
+ */
+export function TileBody({
+  fit,
+  className,
+  children,
+}: {
+  fit: TileFit
+  className?: string
+  children: (size: ElementSize) => React.ReactNode
+}) {
+  const [ref, size] = useElementSize<HTMLDivElement>()
+  return (
+    <div ref={ref} className={`min-h-0 min-w-0 flex-1 ${TILE_FIT_CLASSES[fit]} ${className ?? ''}`.trim()} data-tile-fit={fit}>
+      {children(size)}
     </div>
   )
 }

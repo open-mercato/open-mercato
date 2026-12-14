@@ -48,7 +48,7 @@ describe('formatReportValue', () => {
     expect(formatReportValue(false, { key: 'b', kind: 'boolean' }, { locale: 'de', translate })).toBe('Nein')
     const enumColumn = { key: 's', kind: 'enum' as const, options: [{ value: 'open', labelKey: 'x.open' }] }
     expect(formatReportValue('open', enumColumn, { locale: 'de', translate })).toBe('Offen')
-    expect(formatReportValue('closed', enumColumn, { locale: 'de', translate })).toBe('closed')
+    expect(formatReportValue('closed', enumColumn, { locale: 'de', translate })).toBe('Closed')
     expect(formatReportValue('uuid-1', { key: 'f', kind: 'fk' }, { locale: 'en', fkLabels: { 'uuid-1': 'Acme' } })).toBe('Acme')
     expect(formatReportValue('uuid-2', { key: 'f', kind: 'fk' }, { locale: 'en' })).toBe('uuid-2')
   })
@@ -64,8 +64,29 @@ describe('formatReportValue date buckets', () => {
     expect(formatReportValue('2024-10-01', bucket('quarter'), ctx)).toBe('Q4 2024')
     expect(formatReportValue('2024-04-01', bucket('quarter', 'date'), ctx)).toBe('Q2 2024')
     expect(formatReportValue('2024-10-01', bucket('month'), ctx)).toBe('Oct 2024')
-    expect(formatReportValue('2024-10-07', bucket('week'), ctx)).toBe('Week of Oct 7, 2024')
+    expect(formatReportValue('2024-10-07', bucket('week'), { ...ctx, now: new Date('2024-06-01T12:00:00') })).toBe('W41 (10/07–10/13)')
     expect(formatReportValue('2024-10-07', bucket('day'), ctx)).toBe('Oct 7, 2024')
+  })
+
+  it('labels weeks with the ISO week number and the Monday–Sunday range', () => {
+    const now = new Date('2026-12-11T12:00:00')
+    expect(formatReportValue('2026-11-30', bucket('week'), { locale: 'pl-PL', now })).toBe('W49 (30.11–06.12)')
+    expect(formatReportValue('2026-11-30', bucket('week'), { locale: 'en-US', now })).toBe('W49 (11/30–12/06)')
+    expect(formatReportValue('2025-12-01', bucket('week'), { locale: 'pl-PL', now })).toBe('W49 2025 (01.12–07.12)')
+  })
+
+  it('numbers weeks across the year boundary by ISO week-year', () => {
+    const now = new Date('2026-06-15T12:00:00')
+    expect(formatReportValue('2025-12-29', bucket('week'), { locale: 'pl-PL', now })).toBe('W01 (29.12–04.01)')
+    expect(formatReportValue('2026-12-28', bucket('week'), { locale: 'pl-PL', now })).toBe('W53 (28.12–03.01)')
+    expect(formatReportValue('2021-01-04', bucket('week'), { locale: 'pl-PL', now })).toBe('W01 2021 (04.01–10.01)')
+    expect(formatReportValue('2020-12-28', bucket('week'), { locale: 'pl-PL', now })).toBe('W53 2020 (28.12–03.01)')
+  })
+
+  it('uses the translated week template', () => {
+    const now = new Date('2026-12-11T12:00:00')
+    const translate = (key: string, fallback: string) => (key === 'reports.format.week' ? '{week}주 ({from}–{to})' : fallback)
+    expect(formatReportValue('2026-11-30', bucket('week'), { locale: 'pl-PL', now, translate })).toBe('49주 (30.11–06.12)')
   })
 
   it('uses translated bucket patterns', () => {

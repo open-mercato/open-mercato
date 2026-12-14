@@ -17,6 +17,7 @@ jest.mock('../lib/execute', () => ({
   definitionGroupKeys: jest.requireActual('../lib/execute').definitionGroupKeys,
   executeReport: (...a: unknown[]) => executeReportMock(...a),
   readBackgroundAggregateTimeoutMs: () => 300_000,
+  readEnvCap: () => 50_000,
 }))
 jest.mock('@open-mercato/shared/lib/email/send', () => ({ sendEmail: (...a: unknown[]) => sendEmailMock(...a) }))
 jest.mock('../lib/notify', () => ({ notifyReportsUser: (...a: unknown[]) => notifyMock(...a) }))
@@ -116,6 +117,16 @@ describe('F-A5 — schedules run per recipient with live ACL', () => {
     expect(Buffer.from(attachments[0].content, 'base64').toString('utf8')).toContain('o1')
     expect(created[0]).toMatchObject({ status: 'completed', requestedByUserId: 'owner_1' })
     expect(row.failureCount).toBe(0)
+  })
+
+  test('a schedule with exportDetails runs grouped reports with their Details rows', async () => {
+    const definitionJson = { type: 'grouped', fields: ['title'], groupBy: ['status'], measures: [{ field: 'id', aggregation: 'count' }], filters: [], sort: [] }
+    loadScopedReportMock.mockResolvedValue({ id: 'rep_1', name: 'Revenue', ownerUserId: 'author', datasetId: 'sales.orders', definitionJson })
+    await handle(job, makeContext(schedule({ exportDetails: true })).ctx)
+    expect(executeReportMock.mock.calls[0][1].details).toEqual({ maxRows: 50_000 })
+    executeReportMock.mockClear()
+    await handle(job, makeContext(schedule()).ctx)
+    expect(executeReportMock.mock.calls[0][1].details).toBeUndefined()
   })
 
   test('each recipient runs separately on a per-user dataset', async () => {

@@ -350,7 +350,10 @@ test.describe.serial('TC-REPORTS-036: an analyst builds a report and hands it to
     await pickFieldByLabel(groupBy, 'Add field', 'Status')
     await expect(groupBy.getByRole('button', { name: 'Remove Status', exact: true })).toBeVisible()
     await pickFieldByLabel(measures, 'Add measure', 'Value')
-    await pickFieldByLabel(measures, 'Add measure', 'Deal ID')
+    // Fields that can only be counted sit in the collapsed "Count only" group of the measure picker.
+    await measures.getByRole('button', { name: 'Add measure', exact: true }).first().click()
+    await measures.getByTestId('reports-measure-group-count_only-toggle').click()
+    await measures.locator('ul li button').filter({ has: author.getByText('Deal ID', { exact: true }) }).first().click()
     const aggregations = measures.locator('select')
     await expect(aggregations).toHaveCount(2)
     await expect(aggregations.nth(0)).toHaveValue('sum')

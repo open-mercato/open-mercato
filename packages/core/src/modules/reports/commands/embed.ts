@@ -158,7 +158,7 @@ export function snapshotEmbed(embed: ReportEmbed): EmbedSnapshot {
     displayTitle: embed.displayTitle ?? null,
     position: embed.position,
     enabled: embed.enabled,
-    placement: embed.placement ?? 'after-header',
+    placement: embed.placement ?? 'bottom',
     size: embed.size ?? 'normal',
     collapsed: embed.collapsed === true,
     visibility: visibility.requiredFeatures || visibility.condition ? visibility : null,
@@ -272,7 +272,7 @@ const createEmbedCommand: CommandHandler<EmbedCreateInput, { embedId: string; co
       artifactType: input.artifactType,
       artifactId: input.artifactId,
       paramBindings: input.paramBindings ?? {},
-      placement: input.placement ?? 'after-header',
+      placement: input.placement ?? 'bottom',
       condition: visibility?.condition ?? null,
     })
     const collapsed = input.collapsed ?? target.unindexedFields.length > 0
@@ -288,7 +288,7 @@ const createEmbedCommand: CommandHandler<EmbedCreateInput, { embedId: string; co
       displayTitle: input.displayTitle ?? null,
       position: input.position ?? 0,
       enabled: input.enabled ?? true,
-      placement: input.placement ?? 'after-header',
+      placement: input.placement ?? 'bottom',
       size: input.size ?? 'normal',
       collapsed,
       visibilityJson: visibility,
@@ -358,7 +358,7 @@ const updateEmbedCommand: CommandHandler<EmbedUpdateInput, { embedId: string }> 
         artifactType: input.artifactType ?? embed.artifactType,
         artifactId: input.artifactId ?? embed.artifactId,
         paramBindings: input.paramBindings ?? (embed.paramBindingsJson as EmbedBindings | null) ?? {},
-        placement: input.placement ?? embed.placement ?? 'after-header',
+        placement: input.placement ?? embed.placement ?? 'bottom',
         condition: nextVisibility?.condition ?? null,
       })
       embed.hostSpotId = target.host?.spotId ?? nextSpotId

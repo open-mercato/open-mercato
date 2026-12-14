@@ -4,7 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { formatCsvCell, type CrudExportColumn } from '@open-mercato/shared/lib/crud/exporters'
 import { formatReportCsvCell, NDJSON_CONTENT_TYPE } from './export'
-import { createXlsxStreamWriter, XLSX_CONTENT_TYPE, type XlsxColumn } from './xlsx'
+import { createXlsxStreamWriter, XLSX_CONTENT_TYPE, type XlsxColumn, type XlsxMergeDown } from './xlsx'
 
 /**
  * Streaming export writers for background exports. Rows arrive page by
@@ -217,8 +217,8 @@ export function createJsonFileWriter(columns: readonly CrudExportColumn[], sink:
   }
 }
 
-export function createXlsxFileWriter(columns: readonly XlsxColumn[], options: { sheetName?: string; maxRowsPerSheet?: number } = {}): RowFileWriter {
-  const writer = createXlsxStreamWriter({ columns, sheetName: options.sheetName, maxRowsPerSheet: options.maxRowsPerSheet })
+export function createXlsxFileWriter(columns: readonly XlsxColumn[], options: { sheetName?: string; maxRowsPerSheet?: number; mergeDown?: XlsxMergeDown } = {}): RowFileWriter {
+  const writer = createXlsxStreamWriter({ columns, sheetName: options.sheetName, maxRowsPerSheet: options.maxRowsPerSheet, mergeDown: options.mergeDown })
   return {
     contentType: XLSX_CONTENT_TYPE,
     fileExtension: 'xlsx',

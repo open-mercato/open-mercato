@@ -27,7 +27,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
  *     tile, a "Deal status" filter mapped to the 4 data tiles) and saves. The viewer opens it from the
  *     dashboards list: every tile shows the seeded numbers, the filter narrows the mapped tiles, a grouped
  *     row and a bar drill with the clicked status (the drilled runs count the seeded records; the drilled
- *     report page is checked as the viewer, "Show records" and its record links as the report author), the dashboard
+ *     report page is checked as the viewer, "Show details" and its record links as the report author), the dashboard
  *     PDF is a real PDF, and the layout is read-only for the viewer.
  *  2. Embed, admin to sales rep: the admin adds an owner-bound compact card on a deal page through
  *     "Customise analytics". The rep sees each deal's own owner pipeline on two deals, no customise
@@ -74,11 +74,17 @@ async function pickOption(page: Page, combobox: Locator, option: string | RegExp
   }).toPass({ timeout: 30_000 })
 }
 
-/** A grouped row `status | n | v`: one row, the count in the 2nd cell and the value in the 3rd. */
-async function expectCells(row: Locator, count: number, value: number) {
+/**
+ * A grouped row `status | n | v`: one row, the count in the 2nd cell and the value in the 3rd. With
+ * "Show details" on, the Details columns sit between the group key and the measures and stay empty on
+ * the group row (`status | title | n | v`): pass `detailColumns` to skip them.
+ */
+async function expectCells(row: Locator, count: number, value: number, detailColumns = 0) {
   await expect(row).toHaveCount(1, { timeout: 30_000 })
-  await expect(row.locator('td').nth(1)).toHaveText(String(count))
-  await expect(row.locator('td').nth(2)).toHaveText(amount(value))
+  const cells = row.locator('td')
+  for (let index = 1; index <= detailColumns; index += 1) await expect(cells.nth(index)).toHaveText('')
+  await expect(cells.nth(1 + detailColumns)).toHaveText(String(count))
+  await expect(cells.nth(2 + detailColumns)).toHaveText(amount(value))
 }
 
 function encodeDrillParam(filters: unknown[]): string {
@@ -327,7 +333,7 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     }
     await createReport(managerToken, 'grouped', groupedName, folderId, {
       type: 'grouped',
-      fields: ['status'],
+      fields: ['title'],
       groupBy: ['status'],
       measures: [{ field: 'id', aggregation: 'count', alias: 'n' }, { field: 'value_amount', aggregation: 'sum', alias: 'v' }],
       filters: [sourceFilter],
@@ -402,14 +408,19 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     dashboardId = page.url().split('/').pop()!
     await expect(page.getByRole('heading', { level: 1, name: dashboardName })).toBeVisible()
 
+    // The filter first (dashboard settings dialog), so every tile settings dialog can map it.
+    await page.getByTestId('dashboard-settings-open').click()
+    const dashboardSettings = page.getByTestId('dashboard-settings-dialog')
+    await expect(dashboardSettings).toBeVisible()
+    await dashboardSettings.getByRole('button', { name: 'Add filter' }).click()
+    await dashboardSettings.getByRole('textbox', { name: 'Label', exact: true }).first().fill('Deal status')
+    await pickOption(page, dashboardSettings.getByRole('combobox', { name: 'Values from dataset' }).first(), 'Deals')
+    await pickOption(page, dashboardSettings.getByRole('combobox', { name: 'Field', exact: true }).first(), 'Status')
+    await dashboardSettings.getByTestId('dashboard-settings-save').click()
+    await expect(dashboardSettings).toBeHidden({ timeout: 30_000 })
+
     await page.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'Tile kind' })).toBeVisible()
-
-    // The filter first, so every tile settings dialog can map it.
-    await page.getByRole('button', { name: 'Add filter' }).click()
-    await page.getByRole('textbox', { name: 'Label', exact: true }).first().fill('Deal status')
-    await pickOption(page, page.getByRole('combobox', { name: 'Values from dataset' }).first(), 'Deals')
-    await pickOption(page, page.getByRole('combobox', { name: 'Field', exact: true }).first(), 'Status')
 
     const settingsDialog = page.getByRole('dialog').filter({ hasText: 'Tile settings' })
     const mapStatus = async (tileId: string) => {
@@ -595,29 +606,29 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     await expect(page.getByTestId('reports-result-row')).toHaveCount(1, { timeout: 20_000 })
   })
 
-  test('the drilled report page shows the open group and its records (as the report author)', async ({ page }) => {
+  test('the drilled report page shows the open group and its Details records (as the report author)', async ({ page }) => {
     const openDeals = byStatus('open')
-    await openAs(page, manager, `/backend/reports/${reportIds.grouped}?drill=${openDrill()}`)
+    await openAs(page, manager, `/backend/reports/${reportIds.grouped}?drill=${openDrill()}&details=1`)
     await expect(page.getByTestId('reports-run-drill-notice')).toBeVisible({ timeout: 30_000 })
     const result = page.getByTestId('reports-result-row')
-    await expectCells(result, openDeals.length, sum(openDeals))
-    await result.first().getByTestId('reports-show-records').click()
-    await expect(page.getByTestId('reports-run-drill-notice')).toContainText('records behind the selected group')
-    await expect(page.getByTestId('reports-result-row')).toHaveCount(openDeals.length, { timeout: 30_000 })
-    for (const deal of openDeals) await expect(page.getByTestId('reports-result-row').filter({ hasText: `TC038 ${deal.key} open ${stamp}` })).toHaveCount(1)
-    // Names, not ids: the records list hides the raw deal id column.
+    const details = page.getByTestId('reports-result-detail-row')
+    await expect(details).toHaveCount(openDeals.length, { timeout: 30_000 })
+    // `?details=1`: status | title (Details, empty on the group row) | n | v.
+    await expectCells(result, openDeals.length, sum(openDeals), 1)
+    await expect(page.getByTestId('reports-show-records')).toHaveCount(0)
+    for (const deal of openDeals) await expect(details.filter({ hasText: `TC038 ${deal.key} open ${stamp}` })).toHaveCount(1)
+    // Names, not ids: the Details rows show the deal title only.
     const shown = await page.locator('main table').first().innerText()
-    for (const id of Object.values(dealIds)) expect(shown, 'no raw deal id in the records list').not.toContain(id)
+    for (const id of Object.values(dealIds)) expect(shown, 'no raw deal id in the Details rows').not.toContain(id)
   })
 
-  test('drilled records link to the deal record page', async ({ page }) => {
-    await openAs(page, manager, `/backend/reports/${reportIds.grouped}?drill=${openDrill()}`)
-    const result = page.getByTestId('reports-result-row')
-    await expect(result).toHaveCount(1, { timeout: 30_000 })
-    await result.first().getByTestId('reports-show-records').click()
-    await expect(page.getByTestId('reports-result-row')).toHaveCount(byStatus('open').length, { timeout: 30_000 })
-    const link = page.locator('main a[href^="/backend/customers/deals/"]').first()
+  test('Details records link to the deal record page', async ({ page }) => {
+    await openAs(page, manager, `/backend/reports/${reportIds.grouped}?drill=${openDrill()}&details=1`)
+    await expect(page.getByTestId('reports-result-row')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.getByTestId('reports-result-detail-row')).toHaveCount(byStatus('open').length, { timeout: 30_000 })
+    const link = page.getByTestId('reports-result-detail-link').first()
     await expect(link).toBeVisible({ timeout: 10_000 })
+    await expect(link).toHaveAttribute('href', /^\/backend\/customers\/deals\/[0-9a-f-]{36}$/)
     // The link sits on the deal title.
     await expect(link).toContainText(/^TC038 /)
     await link.click()
@@ -736,6 +747,9 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     const managerPipeline = sum(seed.filter((deal) => deal.owner === 'manager'))
     await openAs(page, rep, `/backend/customers/deals/${dealIds.d3}`)
     const card = embedCard(page, embedTitle)
+    await expect(card).toBeVisible({ timeout: 30_000 })
+    // The card sits in the Analytics section at the bottom of the page and runs when it scrolls into view.
+    await card.scrollIntoViewIfNeeded()
     await expect(card.getByTestId('reports-embed-compact')).toBeVisible({ timeout: 30_000 })
     const link = card.getByRole('link', { name: 'View report' })
     viewReportHref = (await link.getAttribute('href')) ?? ''
@@ -791,7 +805,7 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     expect(stored.enabled).toBe(false)
 
     const repPage = await newPageAs(browser, rep, '/backend')
-    const rendered = repPage.waitForResponse((res) => res.url().includes('/api/reports/embeds/render') && res.url().includes('after-header'), { timeout: 60_000 })
+    const rendered = repPage.waitForResponse((res) => res.url().includes('/api/reports/embeds/render') && res.url().includes('placement=bottom'), { timeout: 60_000 })
     await repPage.goto(`/backend/customers/deals/${dealIds.d1}`)
     const renderBody = (await (await rendered).json()) as { embeds?: Array<{ id: string }> }
     expect((renderBody.embeds ?? []).map((embed) => embed.id)).not.toContain(embedId)

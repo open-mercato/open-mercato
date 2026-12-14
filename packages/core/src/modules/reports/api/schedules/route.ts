@@ -129,6 +129,7 @@ export async function GET(req: Request) {
       recipients: s.recipientsJson ?? [],
       params: s.paramsJson ?? {},
       formats: s.formatsJson ?? ['csv'],
+      exportDetails: s.exportDetails === true,
       runAs: s.runAs ?? 'recipient',
       condition: s.conditionJson ?? null,
       /** Display name of the condition's measure (author alias, else "aggregation · field"). */

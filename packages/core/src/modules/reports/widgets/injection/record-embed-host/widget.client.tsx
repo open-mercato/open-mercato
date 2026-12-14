@@ -9,6 +9,7 @@ import { Skeleton } from '@open-mercato/ui/primitives/skeleton'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { ChevronDown, ChevronRight, Pencil, RotateCw, Settings2 } from 'lucide-react'
 import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { ChartSpec } from '../../../lib/chart-spec'
@@ -25,7 +26,7 @@ import {
 } from '../../../lib/embed-spots'
 import { evaluateEmbedCondition } from '../../../lib/embed-visibility'
 import { buildDrillHref } from '../../../lib/drill'
-import type { EmbedRenderDashboard, EmbedRenderItem } from '../../../lib/embed-render'
+import { toEmbedDashboardView, type EmbedRenderDashboard, type EmbedRenderItem } from '../../../lib/embed-render'
 import { GaugeTileView, MetricTileView, type GaugeView, type MetricView } from '../../../backend/reports/dashboards/[id]/TileKinds'
 import { ReportResultView, readRunMeta } from './ReportResultView'
 import { EmbeddedDashboard } from './EmbeddedDashboard'
@@ -49,10 +50,10 @@ import { browserTimeZone } from '../../../lib/report-timezone'
 /**
  * Record-page embed hosts (spec F17 + record-page embeds spec).
  *
- * One host widget per placement (`after-header`, `tab`, `sidebar`). Each host
- * makes ONE batched call to `GET /api/reports/embeds/render` for its spot and
- * placement, evaluates every embed's visibility condition on the record the
- * page already loaded, and renders lazy cards: a card runs (interactive tier)
+ * One host widget renders the "Analytics" section in the host's bottom-of-page
+ * spot. It makes ONE batched call to `GET /api/reports/embeds/render`,
+ * evaluates every embed's visibility condition on the record the page already
+ * loaded, and renders lazy cards: a card runs (interactive tier)
  * only once it scrolls into view, and a collapsed card only once expanded.
  * `InjectionSpot` does not pass its spot id to widgets, so the host is found
  * from the page's `context.resourceKind` (e.g. `customers.company`).
@@ -145,16 +146,13 @@ export function filterEmbedsForRecord(embeds: readonly EmbedRenderItem[], hostDa
 const EMBEDS_CHANGED_EVENT = 'om:reports:embeds-changed'
 type EmbedsChangedDetail = { entity: string; recordId: string }
 
-/**
- * Every embed spot of the record re-renders: a card saved from one placement
- * may land in another (header, tab, sidebar), which has its own render request.
- */
+/** Every embed host of the record re-renders after the configurator saves. */
 export function notifyEmbedsChanged(entity: string, recordId: string): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent<EmbedsChangedDetail>(EMBEDS_CHANGED_EVENT, { detail: { entity, recordId } }))
 }
 
-/** One batched render request per host spot + placement. */
+/** One batched render request per host spot. */
 export function useEmbedRender(entity: string | null, placement: ReportEmbedPlacement, recordId: string | null) {
   const [state, setState] = React.useState<{ loading: boolean; error: boolean; data: EmbedRenderResponse | null }>({
     loading: Boolean(entity && recordId),
@@ -207,18 +205,25 @@ export type RecordEmbedHostProps = {
 
 type ConfiguratorState = { open: false } | { open: true; embed: EmbedRenderItem | null }
 
+/** Report embeds sit two per row from `xl`; dashboards and tall reports take the full width. */
+export function embedSpansFullWidth(embed: Pick<EmbedRenderItem, 'artifactType' | 'size'>): boolean {
+  return embed.artifactType === 'dashboard' || embed.size === 'tall'
+}
+
 /**
- * Renders the embeds of one placement. `after-header` also shows the
- * "Customise analytics" entry point to `reports.embed.manage` holders; the
- * Analytics tab shows an empty state with the same entry point.
+ * The record page's "Analytics" section, rendered in the host's bottom-of-page
+ * spot (reports review feedback round 2, D-8). Managers (`reports.embed.manage`)
+ * get "Customise analytics" in the section header, or a one-line empty state
+ * when the page has no embeds yet; other users see nothing without embeds.
  */
-export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmbedHostProps & { placement: ReportEmbedPlacement }) {
+export function RecordEmbedAnalyticsSection({ context, data }: RecordEmbedHostProps) {
   const t = useT()
   const entity = resolveHostEntity(context)
   const recordId = inferRecordId(data, context)
   const hostData = React.useMemo(() => withHostRecordId(data, recordId), [data, recordId])
-  const render = useEmbedRender(entity, placement, recordId)
+  const render = useEmbedRender(entity, 'bottom', recordId)
   const [configurator, setConfigurator] = React.useState<ConfiguratorState>({ open: false })
+  const headingId = React.useId()
 
   const host = render.data?.host ?? null
   const canManage = render.data?.canManage === true && host !== null
@@ -227,15 +232,8 @@ export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmb
     [render.data?.embeds, hostData],
   )
 
-  if (render.loading && placement !== 'sidebar') {
-    return (
-      <div className="flex items-center justify-center py-6">
-        <Spinner className="size-5" />
-      </div>
-    )
-  }
+  if (render.loading) return null
   if (render.error) {
-    if (placement === 'sidebar') return null
     return (
       <div className="rounded-md border border-status-error-border bg-status-error-bg px-4 py-3 text-sm text-status-error-text">
         {t('reports.embed.error.load', 'Failed to load embeds.')}
@@ -243,6 +241,7 @@ export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmb
     )
   }
   if (!host) return null
+  if (visible.length === 0 && !canManage) return null
 
   const customiseButton = canManage ? (
     <Button
@@ -262,7 +261,6 @@ export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmb
       open
       host={host}
       hostData={hostData}
-      defaultPlacement={placement}
       embed={configurator.embed}
       onClose={() => setConfigurator({ open: false })}
       onSaved={() => {
@@ -273,35 +271,31 @@ export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmb
     />
   ) : null
 
-  const gridClass = placement === 'sidebar' ? 'space-y-4' : 'grid grid-cols-1 gap-4 lg:grid-cols-2'
-
   if (visible.length === 0) {
-    if (placement === 'tab') {
-      return (
-        <section className="space-y-3" data-testid="reports-embed-tab-empty">
-          <p className="text-sm text-muted-foreground">{t('reports.embed.tabEmpty', 'No analytics on this page yet.')}</p>
-          {customiseButton}
-          {dialog}
-        </section>
-      )
-    }
-    if (placement === 'after-header' && customiseButton) {
-      return (
-        <div className="flex justify-end">
-          {customiseButton}
-          {dialog}
-        </div>
-      )
-    }
-    return null
+    return (
+      <section aria-labelledby={headingId} data-testid="reports-embed-analytics-empty">
+        <h2 id={headingId} className="sr-only">{t('reports.embed.analytics', 'Analytics')}</h2>
+        <EmptyState
+          size="sm"
+          variant="outlined"
+          className="flex-row justify-between gap-3 py-3 text-left"
+          title={t('reports.embed.analyticsEmpty', 'No analytics on this page yet.')}
+          actions={customiseButton}
+        />
+        {dialog}
+      </section>
+    )
   }
 
   return (
-    <section className="space-y-2" data-testid={`reports-embed-host-${placement}`}>
-      {customiseButton && placement !== 'sidebar' ? <div className="flex justify-end">{customiseButton}</div> : null}
-      <div className={gridClass}>
+    <section className="space-y-3" aria-labelledby={headingId} data-testid="reports-embed-analytics">
+      <header className="flex items-center justify-between gap-3">
+        <h2 id={headingId} className="text-base font-semibold text-foreground">{t('reports.embed.analytics', 'Analytics')}</h2>
+        {customiseButton}
+      </header>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {visible.map((embed) => (
-          <div key={embed.id} className={embed.size === 'tall' && placement !== 'sidebar' ? 'lg:col-span-2' : undefined}>
+          <div key={embed.id} className={embedSpansFullWidth(embed) ? 'min-w-0 xl:col-span-2' : 'min-w-0'}>
             <EmbedCard
               embedId={embed.id}
               artifactType={embed.artifactType}
@@ -325,7 +319,7 @@ export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmb
 }
 
 export default function RecordEmbedHostWidget(props: RecordEmbedHostProps) {
-  return <RecordEmbedPlacementHost {...props} placement="after-header" />
+  return <RecordEmbedAnalyticsSection {...props} />
 }
 
 export type EmbedCardProps = {
@@ -351,6 +345,59 @@ export type EmbedCardProps = {
   /** Run only once the card scrolls into view. */
   lazy?: boolean
   onEdit?: () => void
+  /** Row height of the dashboard grid (home widget: taller rows than record pages). */
+  dashboardRowHeight?: number
+}
+
+type DashboardListItem = { id?: string; name?: string; layout?: unknown; parameters?: unknown }
+type ReportListItem = { name?: string; definition?: ReportDefinition | null }
+
+/**
+ * Tile layout of a dashboard rendered outside the embed render endpoint (home
+ * widgets, configurator preview): the dashboard row plus the name and
+ * definition of each tile report the viewer can open. `dashboard` stays null
+ * when the layout cannot be read, so the caller falls back to a plain run.
+ */
+function useDashboardLayout(dashboardId: string | null): { loading: boolean; dashboard: EmbedRenderDashboard | null } {
+  const [state, setState] = React.useState<{ id: string | null; dashboard: EmbedRenderDashboard | null }>({ id: null, dashboard: null })
+  React.useEffect(() => {
+    if (!dashboardId) return
+    let cancelled = false
+    async function load(id: string) {
+      const call = await apiCall<{ items?: DashboardListItem[] }>(
+        `/api/reports/dashboards?id=${encodeURIComponent(id)}&pageSize=1`,
+        undefined,
+        { fallback: { items: [] } },
+      )
+      const item = call.ok && Array.isArray(call.result?.items) ? call.result!.items![0] : undefined
+      const view = item && item.layout && typeof item.layout === 'object'
+        ? toEmbedDashboardView({ id, name: item.name ?? '', parametersJson: item.parameters, layoutJson: item.layout })
+        : null
+      if (!view || view.tiles.length === 0) {
+        if (!cancelled) setState({ id, dashboard: null })
+        return
+      }
+      const reportIds = Array.from(new Set(view.tiles.map((tile) => tile.reportId).filter((reportId): reportId is string => Boolean(reportId))))
+      const loaded = await Promise.all(reportIds.map(async (reportId) => {
+        const reportCall = await apiCall<{ items?: ReportListItem[] }>(
+          `/api/reports/reports?id=${encodeURIComponent(reportId)}&pageSize=1`,
+          undefined,
+          { fallback: { items: [] } },
+        )
+        const report = reportCall.ok && Array.isArray(reportCall.result?.items) ? reportCall.result!.items![0] : undefined
+        return report ? [reportId, { name: report.name ?? '', definition: report.definition ?? null }] as const : null
+      }))
+      const reports: EmbedRenderDashboard['reports'] = {}
+      for (const entry of loaded) if (entry) reports[entry[0]] = entry[1]
+      if (!cancelled) setState({ id, dashboard: { ...view, reports } })
+    }
+    load(dashboardId).catch(() => {
+      if (!cancelled) setState({ id: dashboardId, dashboard: null })
+    })
+    return () => { cancelled = true }
+  }, [dashboardId])
+  if (!dashboardId) return { loading: false, dashboard: null }
+  return { loading: state.id !== dashboardId, dashboard: state.id === dashboardId ? state.dashboard : null }
 }
 
 /** True once the element has intersected the viewport (always true without `IntersectionObserver`). */
@@ -400,6 +447,7 @@ export function EmbedCard({
   defaultCollapsed = false,
   lazy = false,
   onEdit,
+  dashboardRowHeight,
 }: EmbedCardProps) {
   const t = useT()
   const tRef = React.useRef(t)
@@ -424,7 +472,9 @@ export function EmbedCard({
   const [asOf, setAsOf] = React.useState<string | null>(null)
 
   const active = seen && !collapsed
-  const usesTileGrid = artifactType === 'dashboard' && Boolean(dashboard)
+  const loadedDashboard = useDashboardLayout(artifactType === 'dashboard' && !dashboard ? artifactId : null)
+  const gridDashboard = dashboard ?? loadedDashboard.dashboard
+  const usesTileGrid = artifactType === 'dashboard' && (Boolean(gridDashboard) || loadedDashboard.loading)
   const hasPreloaded = Boolean(preloaded)
 
   React.useEffect(() => {
@@ -560,9 +610,15 @@ export function EmbedCard({
       )
     }
     if (collapsed) return null
-    if (usesTileGrid && dashboard) {
-      return seen ? (
-        <EmbeddedDashboard dashboard={dashboard} embedId={embedId} params={params} refreshToken={refreshToken + localRefresh} />
+    if (usesTileGrid) {
+      return seen && gridDashboard ? (
+        <EmbeddedDashboard
+          dashboard={gridDashboard}
+          embedId={embedId}
+          params={params}
+          refreshToken={refreshToken + localRefresh}
+          {...(dashboardRowHeight ? { rowHeight: dashboardRowHeight } : {})}
+        />
       ) : (
         <Skeleton className="h-24 w-full" />
       )

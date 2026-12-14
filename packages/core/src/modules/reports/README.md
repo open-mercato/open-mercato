@@ -49,6 +49,7 @@ Useful knobs: `OM_REPORTS_INMEMORY_CAP` (default 25 000, lower it to e.g. `50` t
 | 3.4 | Hover a private folder under *My Reports* → click the share icon → *Role* → pick a role the employee has → *Can view* → **Share**. | The share is listed under *Who has access*; the employee sees the folder under *Shared with me* and can run its reports. Removing it (trash icon) revokes access immediately. Sharing needs `reports.share`; public folders have no share icon because everyone already sees them. |
 | 3.5 | Remove `customers.view_pii` (or another field-ACL feature) from a user and run a report using that field. | 403 "references fields you may not see"; saving such a report is also refused. |
 | 3.6 | As super-admin pick "All organizations" in the organization switcher and open Reports. | You only see reports of your own organization (or a "Select an organization" message when switched to another tenant) — never a mix of organizations. |
+| 3.7 | Run a report, change a record it reads (e.g. an order status), open the report again, then click **Run**. | Opening the report may still show the cached result: data changes invalidate cached results, debounced 30 s per tenant, so a burst of edits costs one invalidation. **Run** always recomputes (`refresh: true`) and replaces the cached entry. |
 
 ## 4. Dashboards
 
@@ -59,6 +60,7 @@ Useful knobs: `OM_REPORTS_INMEMORY_CAP` (default 25 000, lower it to e.g. `50` t
 | 4.3 | Change a dashboard parameter (e.g. a date range). | All tiles re-run; a tile with its own binding override keeps its value. |
 | 4.4 | Click **Edit**, move/resize tiles, save, reload. | Layout persists. Viewers without edit permission do not see **Edit**. |
 | 4.5 | **Open report** on a tile. | Navigates to the underlying report. |
+| 4.6 | In **Edit**, click the collapse icon in the *Add tile* panel header, then reload. | The panel shrinks to a rail and the grid takes the full width; the choice is remembered in this browser. The rail's expand icon brings the panel back. |
 
 ## 5. Embeds and the home screen
 

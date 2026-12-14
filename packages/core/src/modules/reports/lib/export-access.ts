@@ -3,7 +3,7 @@ import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { ReportExecution } from '../data/entities'
 import type { ReportsAccess } from './access'
 import { loadDataset } from './datasets-registry'
-import { FieldAclDeniedError, validateDefinitionAgainstAcl } from './field-redact'
+import { FieldAclDeniedError, redactHiddenDetailFields, validateDefinitionAgainstAcl } from './field-redact'
 import { canRunReport, canViewDashboard, loadScopedDashboard, loadScopedReport } from './report-access'
 import { resolveDashboardRunIdentity } from './dashboard-request'
 
@@ -43,7 +43,7 @@ export function dashboardExportRunAs(execution: Pick<ReportExecution, 'resultMet
  * `viewer` (run-as dashboards) the viewer must also see the dataset and the
  * fields, as on screen (field ACL is the intersection of both).
  */
-async function canStillSeeReport(em: EntityManager, reportId: string, access: ReportsAccess, definition?: ReportDefinition, viewer: ReportsAccess = access): Promise<boolean> {
+async function canStillSeeReport(em: EntityManager, reportId: string, access: ReportsAccess, definition?: ReportDefinition, viewer: ReportsAccess = access, withDetails = false): Promise<boolean> {
   const report = await loadScopedReport(em, reportId, access)
   if (!report || !(await canRunReport(em, report, access))) return false
   const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
@@ -52,8 +52,10 @@ async function canStillSeeReport(em: EntityManager, reportId: string, access: Re
   if (differentViewer && !(await loadDataset(report.datasetId, viewer.userFeatures, { em, access: viewer }))) return false
   try {
     const checked = definition ?? (report.definitionJson as ReportDefinition)
-    validateDefinitionAgainstAcl(checked, dataset, access.userFeatures)
-    if (differentViewer) validateDefinitionAgainstAcl(checked, dataset, viewer.userFeatures)
+    // A file with Details rows holds its Details columns (the stored definition is the one exported): all must stay visible.
+    const forUser = (features: ReadonlySet<string>) => (withDetails ? checked : redactHiddenDetailFields(checked, dataset, features))
+    validateDefinitionAgainstAcl(forUser(access.userFeatures), dataset, access.userFeatures)
+    if (differentViewer) validateDefinitionAgainstAcl(forUser(viewer.userFeatures), dataset, viewer.userFeatures)
     return true
   } catch (err) {
     if (err instanceof FieldAclDeniedError) return false
@@ -78,8 +80,8 @@ export async function canDownloadExecutionFile(
 ): Promise<boolean> {
   if (!isExecutionFileOwner(execution, access.userId)) return false
   if (execution.reportId) {
-    const meta = execution.resultMetaJson as { definition?: ReportDefinition } | null | undefined
-    return canStillSeeReport(em, execution.reportId, access, meta?.definition)
+    const meta = execution.resultMetaJson as { definition?: ReportDefinition; details?: boolean } | null | undefined
+    return canStillSeeReport(em, execution.reportId, access, meta?.definition, access, meta?.details === true)
   }
   if (execution.dashboardId) {
     const dashboard = await loadScopedDashboard(em, execution.dashboardId, access)

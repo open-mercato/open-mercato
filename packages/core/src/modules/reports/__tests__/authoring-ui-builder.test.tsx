@@ -101,7 +101,8 @@ describe('builder page: authoring definition', () => {
     renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
     const sidebar = await screen.findByTestId('reports-fields-sidebar')
     const groups = within(sidebar).getAllByTestId('reports-fields-group').map((node) => node.textContent)
-    expect(groups).toEqual(['customer', 'Computed fields'])
+    expect(groups).toEqual(['customer'])
+    expect(within(screen.getByTestId('reports-computed-section')).getByText('Deal size')).toBeTruthy()
     // Under its group heading a joined field shows its own name; chips keep the full label.
     expect(within(sidebar).getByText('name')).toBeTruthy()
     expect(within(sidebar).queryByText('customer › name')).toBeNull()
@@ -118,7 +119,7 @@ describe('builder page: authoring definition', () => {
     expect(screen.getByTestId('reports-filter-logic-error').textContent).toContain('Filter 3 does not exist')
     fireEvent.change(logic, { target: { value: '1 OR 2' } })
 
-    fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
     await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalled())
     const body = JSON.parse(String((apiCallOrThrowMock.mock.calls[0][1] as { body: string }).body))
     expect(body.definition).toEqual(DEFINITION)

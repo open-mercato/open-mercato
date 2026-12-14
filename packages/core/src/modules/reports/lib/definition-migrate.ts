@@ -11,7 +11,7 @@ import {
   type ReportType,
   type Sort,
 } from '@open-mercato/shared/modules/reports/dsl'
-import { limitChartYFields, resolveChartXField, syncChartYFields } from './chart-spec'
+import { limitChartYFields, resolveChartXField, supportsSeriesField, syncChartYFields } from './chart-spec'
 
 /**
  * Builder-side report definition shapes. They mirror `ReportDefinition` from
@@ -24,7 +24,7 @@ export type BuilderParameterFilter = { kind: 'parameter'; field: string; op: Fil
 export type BuilderDateRangeFilter = { kind: 'date_range'; field: string; token: DateRangeToken; from?: string; to?: string }
 export type BuilderFilter = BuilderLiteralFilter | BuilderParameterFilter | BuilderDateRangeFilter
 
-export type BuilderChartSpec = Pick<ChartSpec, 'type' | 'xField' | 'yFields' | 'stacked' | 'showLegend' | 'xAxisLabel' | 'yAxisLabel'>
+export type BuilderChartSpec = Pick<ChartSpec, 'type' | 'xField' | 'yFields' | 'seriesField' | 'stacked' | 'showLegend' | 'xAxisLabel' | 'yAxisLabel'>
 
 type BuilderCommon = {
   filters: BuilderFilter[]
@@ -62,7 +62,7 @@ export type BuilderDefinition =
 export const REPORT_TYPES: readonly ReportType[] = ['flat_list', 'grouped', 'pivot', 'chart', 'summary']
 
 /** Chart kinds that plot exactly one Y series (the server validator enforces it). */
-export const SINGLE_SERIES_CHART_KINDS: ReadonlySet<ChartKind> = new Set<ChartKind>(['pie', 'donut', 'scatter'])
+export const SINGLE_SERIES_CHART_KINDS: ReadonlySet<ChartKind> = new Set<ChartKind>(['pie', 'donut', 'scatter', 'funnel'])
 /**
  * Chart types whose X axis may be a measure. A scatter over grouped rows needs a
  * numeric X: a group key is a category or a date, so X is a measure and each
@@ -273,6 +273,32 @@ export function normalizeGroupByEntries(raw: unknown): unknown {
   return next
 }
 
+/**
+ * Stored-definition upgrade: grouped reports saved `hideDetails` for "show
+ * only subtotal and total rows". The key is `subtotalsOnly` now (Details is
+ * the grouped report's record columns); the old key is mapped on read and
+ * dropped. An explicit `subtotalsOnly` wins. Unknown input passes through.
+ */
+export function migrateLegacyDefinitionKeys(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const def = raw as Record<string, unknown>
+  if (!('hideDetails' in def)) return raw
+  const { hideDetails, ...rest } = def
+  if (rest.subtotalsOnly === undefined && typeof hideDetails === 'boolean') rest.subtotalsOnly = hideDetails
+  return rest
+}
+
+/** Stored-definition read shim: group-key entries and legacy keys, in one pass. */
+export function normalizeStoredDefinition(raw: unknown): unknown {
+  return migrateLegacyDefinitionKeys(normalizeGroupByEntries(raw))
+}
+
+/** `subtotalsOnly` of a grouped definition, reading the legacy `hideDetails` key too. */
+export function subtotalsOnlyOf(definition: object): boolean {
+  const migrated = migrateLegacyDefinitionKeys(definition) as { subtotalsOnly?: unknown }
+  return migrated.subtotalsOnly === true
+}
+
 function migrateSlots(prev: BuilderDefinition, nextType: ReportType): MigrationResult {
   const slots = extractSlots(prev)
   const common: BuilderCommon = {
@@ -412,17 +438,30 @@ export function reconcileChartDefinition(prev: BuilderDefinition, next: BuilderD
   const prevMeasures = prev.type === 'chart' ? prev.measures : next.measures
   const aliases = next.measures.map((m) => measureAlias(m))
   const summaryAliases = summaryFormulaAliases(next)
+  const xField = resolveChartXField(next.chart.xField, next.groupBy, MEASURE_X_CHART_KINDS.has(next.chart.type) ? aliases : [])
+  const seriesField = keptSeriesField(next.chart.type, next.chart.seriesField, xField, next.groupBy)
+  const limits = { xField, seriesField }
   const synced = prevMeasures === next.measures
-    ? limitChartYFields(next.chart.type, next.chart.yFields, [...aliases, ...summaryAliases])
+    ? limitChartYFields(next.chart.type, next.chart.yFields, [...aliases, ...summaryAliases], limits)
     : [
-        ...syncChartYFields(next.chart, prevMeasures, next.measures),
+        ...syncChartYFields({ ...next.chart, ...limits }, prevMeasures, next.measures),
         ...next.chart.yFields.filter((y) => summaryAliases.includes(y)),
       ]
-  const yFields = SINGLE_SERIES_CHART_KINDS.has(next.chart.type) ? synced.slice(0, 1) : synced
-  const xField = resolveChartXField(next.chart.xField, next.groupBy, MEASURE_X_CHART_KINDS.has(next.chart.type) ? aliases : [])
+  const yFields = SINGLE_SERIES_CHART_KINDS.has(next.chart.type) || seriesField ? synced.slice(0, 1) : synced
   const unchanged = xField === next.chart.xField
+    && seriesField === next.chart.seriesField
     && yFields.length === next.chart.yFields.length
     && yFields.every((y, idx) => y === next.chart.yFields[idx])
   if (unchanged) return next
-  return { ...next, chart: { ...next.chart, xField, yFields } }
+  const chart: BuilderChartSpec = { ...next.chart, xField, yFields }
+  if (seriesField) chart.seriesField = seriesField
+  else delete chart.seriesField
+  return { ...next, chart }
+}
+
+/** A "Stack by" field survives only on bar / line / area, as a group key other than X. */
+function keptSeriesField(type: ChartKind, seriesField: string | undefined, xField: string, groupBy: readonly string[]): string | undefined {
+  if (!seriesField || !supportsSeriesField(type)) return undefined
+  if (seriesField === xField || !groupBy.includes(seriesField)) return undefined
+  return seriesField
 }

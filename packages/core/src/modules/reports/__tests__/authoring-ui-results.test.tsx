@@ -33,7 +33,7 @@ jest.mock('next/navigation', () => ({
 
 import { ResultTable } from '../backend/reports/[id]/components/ResultView'
 import { ReportResultView, visibleRows } from '../widgets/injection/record-embed-host/ReportResultView'
-import { buildRunRequestBody, showRecordsDrill } from '../backend/reports/[id]/components/authoring-helpers'
+import { buildRunRequestBody, readDetailsParam, withDetailsParam } from '../backend/reports/[id]/components/authoring-helpers'
 import { defaultDefinition, type BuilderDefinition } from '../lib/definition-migrate'
 import ReportBuilderPage from '../backend/reports/[id]/page'
 
@@ -105,13 +105,42 @@ describe('result table authoring features', () => {
     expect(screen.getAllByTestId('reports-result-row')).toHaveLength(6)
   })
 
-  it('offers "Show records" per drillable group row', () => {
-    const onShowRecords = jest.fn()
-    renderTable({ onShowRecords, canShowRecords: (row) => showRecordsDrill(row, ['region', 'status']) !== null })
-    const rows = screen.getAllByTestId('reports-result-row')
-    expect(within(rows[5]).queryByTestId('reports-show-records')).toBeNull()
-    fireEvent.click(within(rows[2]).getByTestId('reports-show-records'))
-    expect(onShowRecords).toHaveBeenCalledWith(ROLLUP_ROWS[2])
+  it('lists Details rows indented under their group, linked to the record', () => {
+    renderTable({
+      recordHref: '/backend/customers/deals/{id}',
+      details: {
+        rows: [
+          { _group: 0, id: 'd1', title: 'Deal A', amount: 100 },
+          { _group: 0, id: 'd2', title: 'Deal B', amount: 50 },
+          { _group: 3, id: 'd3', title: 'Deal C', amount: 50 },
+        ],
+        fields: ['title', 'amount'],
+        columns: [{ key: 'title', kind: 'text' }, { key: 'amount', kind: 'float' }],
+      },
+    })
+    const headers = screen.getAllByRole('columnheader').map((cell) => cell.textContent)
+    expect(headers).toEqual(['region', 'status', 'title', 'amount', 'sum · amount'])
+    const body = screen.getAllByRole('row').slice(1)
+    expect(body.map((row) => row.getAttribute('data-testid'))).toEqual([
+      'reports-result-row',
+      'reports-result-detail-row',
+      'reports-result-detail-row',
+      'reports-result-row',
+      'reports-result-row',
+      'reports-result-row',
+      'reports-result-detail-row',
+      'reports-result-row',
+      'reports-result-row',
+    ])
+    const links = screen.getAllByTestId('reports-result-detail-link')
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/backend/customers/deals/d1',
+      '/backend/customers/deals/d2',
+      '/backend/customers/deals/d3',
+    ])
+    expect(within(body[1]).getAllByRole('cell')[0].textContent).toBe('')
+    expect(within(body[0]).getAllByRole('cell')[2].textContent).toBe('')
+    expect(screen.queryByTestId('reports-show-records')).toBeNull()
   })
 
   it('opens the conditional format editor from the column menu', () => {
@@ -130,21 +159,24 @@ describe('result table authoring features', () => {
   })
 })
 
-describe('show records helpers', () => {
-  it('drills detail rows on every key and subtotal rows on their prefix', () => {
-    expect(showRecordsDrill(ROLLUP_ROWS[0], ['region', 'status'])).toEqual([
-      { field: 'region', op: 'eq', value: 'EU' },
-      { field: 'status', op: 'eq', value: 'open' },
-    ])
-    expect(showRecordsDrill(ROLLUP_ROWS[2], ['region', 'status'])).toEqual([{ field: 'region', op: 'eq', value: 'EU' }])
-    expect(showRecordsDrill(ROLLUP_ROWS[5], ['region', 'status'])).toBeNull()
-    expect(showRecordsDrill({ region: 'EU', sum_amount: 1 }, ['region'])).toEqual([{ field: 'region', op: 'eq', value: 'EU' }])
+describe('details helpers', () => {
+  it('builds the run body with drill and details', () => {
+    expect(buildRunRequestBody({ mode: 'sync', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], details: true, cursor: 'c1' }))
+      .toEqual({ mode: 'sync', tier: 'run', timeZone: expect.any(String), cursor: 'c1', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], details: true })
+    expect(buildRunRequestBody({ mode: 'async', params: { a: 1 }, drill: [] })).toEqual({ mode: 'async', tier: 'run', timeZone: expect.any(String), params: { a: 1 } })
   })
 
-  it('builds the run body with drill and records', () => {
-    expect(buildRunRequestBody({ mode: 'sync', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], records: true, cursor: 'c1' }))
-      .toEqual({ mode: 'sync', tier: 'run', timeZone: expect.any(String), cursor: 'c1', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], records: true })
-    expect(buildRunRequestBody({ mode: 'async', params: { a: 1 }, drill: [] })).toEqual({ mode: 'async', tier: 'run', timeZone: expect.any(String), params: { a: 1 } })
+  it('asks for a fresh result only when the Run button sets refresh', () => {
+    expect(buildRunRequestBody({ mode: 'sync', params: {}, refresh: true })).toMatchObject({ refresh: true })
+    expect(buildRunRequestBody({ mode: 'sync', params: {}, refresh: false })).not.toHaveProperty('refresh')
+    expect(buildRunRequestBody({ mode: 'sync', params: {} })).not.toHaveProperty('refresh')
+  })
+
+  it('keeps "Show details" in the details URL parameter', () => {
+    expect(readDetailsParam('?view=run&details=1')).toBe(true)
+    expect(readDetailsParam('?details=0')).toBe(false)
+    expect(withDetailsParam('/backend/reports/r1', '?view=run', true)).toBe('/backend/reports/r1?view=run&details=1')
+    expect(withDetailsParam('/backend/reports/r1', '?details=1', false)).toBe('/backend/reports/r1')
   })
 })
 
@@ -192,7 +224,7 @@ describe('embed result view totals', () => {
   })
 })
 
-describe('builder page: show records', () => {
+describe('builder page: show details', () => {
   const REPORT_ID = '22222222-2222-4222-8222-222222222222'
   const REPORT = {
     id: REPORT_ID,
@@ -204,7 +236,7 @@ describe('builder page: show records', () => {
     permission: 'view',
     definition: {
       type: 'grouped',
-      fields: [],
+      fields: ['title'],
       groupBy: ['region'],
       measures: [{ field: 'amount', aggregation: 'sum' }],
       filters: [{ kind: 'relative_date', field: 'created_at', op: 'within', anchor: 'today', offset: -7, unit: 'day' }],
@@ -246,9 +278,6 @@ describe('builder page: show records', () => {
       if (url === '/api/auth/feature-check') return { ok: true, status: 200, result: { granted: ['reports.view'] } }
       if (url.endsWith('/run')) {
         const body = JSON.parse(String(init?.body ?? '{}'))
-        if (body.records) {
-          return { ok: true, status: 200, result: { mode: 'sync', rows: [{ title: 'Big deal', region: 'EU' }], total: 1, meta: { fields: ['title', 'region'] } } }
-        }
         return {
           ok: true,
           status: 200,
@@ -260,6 +289,9 @@ describe('builder page: show records', () => {
             ],
             total: 2,
             meta: { fields: ['region', 'sum_amount'] },
+            ...(body.details
+              ? { details: { rows: [{ _group: 0, id: 'deal-1', title: 'Big deal' }], fields: ['title'], columns: [{ key: 'title', kind: 'text' }], truncated: false, cap: 2000 } }
+              : {}),
           },
         }
       }
@@ -269,29 +301,18 @@ describe('builder page: show records', () => {
     })
   })
 
-  it('re-runs the group with drill + records and goes back to the groups', async () => {
+  it('"Show details" re-runs with details, lists the records and keeps ?details=1', async () => {
     renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
-    // Opening the report runs it once.
-    const showRecords = await screen.findAllByTestId('reports-show-records')
-    expect(runBodies()).toHaveLength(1)
-    expect(showRecords).toHaveLength(1)
-    fireEvent.click(showRecords[0])
+    // Opening the report runs it once, aggregated.
+    const toggle = await screen.findByTestId('reports-show-details-toggle')
+    await waitFor(() => expect(runBodies()).toHaveLength(1))
+    expect(runBodies()[0].details).toBeUndefined()
+    expect(screen.queryByTestId('reports-show-records')).toBeNull()
+    fireEvent.click(toggle)
     await screen.findByText('Big deal')
     const bodies = runBodies()
-    expect(bodies[bodies.length - 1]).toEqual({
-      mode: 'sync',
-      tier: 'run',
-      timeZone: expect.any(String),
-      params: {},
-      drill: [{ field: 'region', op: 'eq', value: 'EU' }],
-      records: true,
-    })
-    const notice = screen.getByTestId('reports-run-drill-notice')
-    expect(notice.textContent).toContain('Showing the records behind the selected group (1 filters).')
-    expect(screen.queryByTestId('reports-show-records')).toBeNull()
-    fireEvent.click(within(notice).getByRole('button', { name: 'Back to groups' }))
-    await waitFor(() => expect(runBodies()).toHaveLength(3))
-    expect(runBodies()[2]).toEqual({ mode: 'sync', tier: 'run', timeZone: expect.any(String), params: {} })
-    await screen.findAllByTestId('reports-show-records')
+    expect(bodies[bodies.length - 1]).toEqual({ mode: 'sync', tier: 'run', timeZone: expect.any(String), params: {}, details: true })
+    expect(routerReplace).toHaveBeenCalledWith(expect.stringContaining('details=1'))
+    expect(screen.getAllByTestId('reports-result-detail-row')).toHaveLength(1)
   })
 })

@@ -32,80 +32,33 @@
  *   list snapshots with their trend dataset ids, and create a schedule that
  *   sends only when a condition on a measure holds (mutation, approval required).
  *
+ * - Report builder (spec `2026-12-11-reports-review-feedback-round-2.md` #15,
+ *   `lib/ai-builder-tools.ts`): `reports.list_datasets`, `reports.list_reports`,
+ *   `reports.preview_report` and the approval-gated `reports.create_report`,
+ *   `reports.update_report`, `reports.create_dashboard`,
+ *   `reports.add_dashboard_tile`, used by the `reports.report_builder` agent.
+ *
  * Every tool calls the module's own HTTP routes in-process through the AI API
  * operation runner, so folder ACL, field ACL, the tier budgets, concurrency
  * limits and the mutation guards apply exactly as they do for the UI.
  */
 import { z } from 'zod'
-import type { AwilixContainer } from 'awilix'
 import {
-  createAiApiOperationRunner,
-  type AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+  AI_RESULT_ROW_LIMIT,
+  apiRunner,
+  capRows,
+  failure,
+  requireTenant,
+  setReportsAiRunnerFactory,
+  withToolContext,
+  type ReportsAiToolDefinition,
+  type ReportsToolContext,
+  type ReportsToolLoadBeforeSingleRecord,
+} from './lib/ai-tool-runtime'
+import { reportBuilderAiTools } from './lib/ai-builder-tools'
 
-export interface ReportsToolContext {
-  tenantId: string | null
-  organizationId: string | null
-  userId: string | null
-  container: AwilixContainer
-  userFeatures: string[]
-  isSuperAdmin: boolean
-  apiKeySecret?: string
-  sessionId?: string
-}
-
-export interface ReportsToolLoadBeforeSingleRecord {
-  recordId: string
-  entityType: string
-  recordVersion: string | null
-  before: Record<string, unknown>
-}
-
-export interface ReportsAiToolDefinition<TInput = unknown, TOutput = unknown> {
-  name: string
-  displayName?: string
-  description: string
-  inputSchema: z.ZodType<TInput>
-  requiredFeatures?: string[]
-  tags?: string[]
-  isMutation?: boolean
-  handler: (input: TInput, context: ReportsToolContext) => Promise<TOutput>
-  loadBeforeRecord?: (input: TInput, context: ReportsToolContext) => Promise<ReportsToolLoadBeforeSingleRecord | null>
-}
-
-/** Rows handed back to the model are capped; the full result stays in the app. */
-export const AI_RESULT_ROW_LIMIT = 50
-
-type ApiRunner = { run: ReturnType<typeof createAiApiOperationRunner>['run'] }
-
-function requireTenant(ctx: ReportsToolContext): void {
-  if (!ctx.tenantId) throw new Error('Tenant context is required for reports.* tools')
-}
-
-function defaultRunner(ctx: ReportsToolContext): ApiRunner {
-  return createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
-}
-
-let runnerFactory: (ctx: ReportsToolContext) => ApiRunner = defaultRunner
-
-/** Test seam: swap the in-process API runner. */
-export function setReportsAiRunnerFactory(factory: ((ctx: ReportsToolContext) => ApiRunner) | null): void {
-  runnerFactory = factory ?? defaultRunner
-}
-
-function failure(response: { error?: string; statusCode: number; details?: unknown }, fallback: string): Error {
-  const error = new Error(response.error ?? fallback) as Error & { code?: string; status?: number }
-  const code = (response.details as { error?: { code?: unknown }; code?: unknown } | undefined)
-  const resolved = typeof code?.code === 'string' ? code.code : typeof code?.error?.code === 'string' ? code.error.code : undefined
-  if (resolved) error.code = resolved
-  error.status = response.statusCode
-  return error
-}
-
-function capRows(rows: unknown): { rows: Record<string, unknown>[]; truncatedForModel: boolean } {
-  const list = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
-  return { rows: list.slice(0, AI_RESULT_ROW_LIMIT), truncatedForModel: list.length > AI_RESULT_ROW_LIMIT }
-}
+export { AI_RESULT_ROW_LIMIT, setReportsAiRunnerFactory }
+export type { ReportsAiToolDefinition, ReportsToolContext, ReportsToolLoadBeforeSingleRecord }
 
 const runReportInput = z.object({
   reportId: z.string().uuid().describe('Id of the saved report to run.'),
@@ -158,7 +111,7 @@ const runReportTool: ReportsAiToolDefinition<RunReportInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = runReportInput.parse(rawInput)
-    const response = await runnerFactory(ctx).run<RunBody>({
+    const response = await apiRunner(ctx).run<RunBody>({
       method: 'POST',
       path: `/reports/reports/${encodeURIComponent(input.reportId)}/run`,
       body: { mode: input.background ? 'async' : 'sync', tier: 'run', params: input.params ?? {} },
@@ -197,7 +150,7 @@ const exportReportTool: ReportsAiToolDefinition<ExportReportInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = exportReportInput.parse(rawInput)
-    const response = await runnerFactory(ctx).run<{ executionId?: string; progressJobId?: string | null; format?: string }>({
+    const response = await apiRunner(ctx).run<{ executionId?: string; progressJobId?: string | null; format?: string }>({
       method: 'POST',
       path: `/reports/reports/${encodeURIComponent(input.reportId)}/export`,
       body: { format: input.format, mode: 'async', params: input.params ?? {} },
@@ -224,7 +177,7 @@ const exportDashboardTool: ReportsAiToolDefinition<ExportDashboardInput> = {
     const body: Record<string, unknown> = { format: 'pdf', params: input.params ?? {}, filters: input.filters ?? {} }
     if (input.viewAsUserId) body.viewAsUserId = input.viewAsUserId
     if (input.timeZone) body.timeZone = input.timeZone
-    const response = await runnerFactory(ctx).run<{ executionId?: string; progressJobId?: string | null; format?: string }>({
+    const response = await apiRunner(ctx).run<{ executionId?: string; progressJobId?: string | null; format?: string }>({
       method: 'POST',
       path: `/reports/dashboards/${encodeURIComponent(input.dashboardId)}/export`,
       body,
@@ -267,7 +220,7 @@ const getExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = executionInput.parse(rawInput)
-    const runner = runnerFactory(ctx)
+    const runner = apiRunner(ctx)
     const statusResponse = await runner.run<ExecutionStatus>({
       method: 'GET',
       path: `/reports/executions/${encodeURIComponent(input.executionId)}`,
@@ -311,7 +264,7 @@ const cancelExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
   loadBeforeRecord: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = executionInput.parse(rawInput)
-    const response = await runnerFactory(ctx).run<ExecutionStatus>({
+    const response = await apiRunner(ctx).run<ExecutionStatus>({
       method: 'GET',
       path: `/reports/executions/${encodeURIComponent(input.executionId)}`,
     })
@@ -326,7 +279,7 @@ const cancelExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = executionInput.parse(rawInput)
-    const response = await runnerFactory(ctx).run<{ status?: string }>({
+    const response = await apiRunner(ctx).run<{ status?: string }>({
       method: 'POST',
       path: `/reports/executions/${encodeURIComponent(input.executionId)}/cancel`,
     })
@@ -352,6 +305,7 @@ type DashboardListBody = {
     filters?: { filters?: Array<{ id: string; label: string; mode: string }> }
     runAsMode?: string
     refreshIntervalMinutes?: number | null
+    updatedAt?: string | null
   }>
   total?: number
 }
@@ -360,7 +314,7 @@ const listDashboardsTool: ReportsAiToolDefinition<ListDashboardsInput> = {
   name: 'reports.list_dashboards',
   displayName: 'List dashboards',
   description:
-    'Lists dashboards the caller can open (folder access applied), each with its tiles (id, kind, title, report id), its filters (id, label, mode) and whether it runs as the viewer or as a specified user. Use the tile ids with `reports.run_dashboard_tile`.',
+    'Lists dashboards the caller can open (folder access applied), each with its tiles (id, kind, title, report id), its filters (id, label, mode), whether it runs as the viewer or as a specified user, its permission (`view` / `edit`) and `updatedAt` (the version `reports.add_dashboard_tile` checks). Use the tile ids with `reports.run_dashboard_tile`.',
   inputSchema: listDashboardsInput as z.ZodType<ListDashboardsInput>,
   requiredFeatures: ['reports.view'],
   tags: ['read', 'reports'],
@@ -371,7 +325,7 @@ const listDashboardsTool: ReportsAiToolDefinition<ListDashboardsInput> = {
     const query: Record<string, string> = { pageSize: '50' }
     if (input.q) query.q = input.q
     if (input.folderId) query.folderId = input.folderId
-    const response = await runnerFactory(ctx).run<DashboardListBody>({ method: 'GET', path: '/reports/dashboards', query })
+    const response = await apiRunner(ctx).run<DashboardListBody>({ method: 'GET', path: '/reports/dashboards', query })
     if (!response.success) throw failure(response, 'Failed to list dashboards')
     const items = response.data?.items ?? []
     return {
@@ -383,6 +337,7 @@ const listDashboardsTool: ReportsAiToolDefinition<ListDashboardsInput> = {
         permission: item.permission ?? null,
         runAsMode: item.runAsMode ?? 'viewer',
         refreshIntervalMinutes: item.refreshIntervalMinutes ?? null,
+        updatedAt: item.updatedAt ?? null,
         tiles: (item.layout?.tiles ?? []).map((tile) => ({ id: tile.id, kind: tile.kind ?? 'report', title: tile.title ?? null, reportId: tile.reportId ?? null })),
         filters: (item.filters?.filters ?? []).map((filter) => ({ id: filter.id, label: filter.label, mode: filter.mode })),
       })),
@@ -425,7 +380,7 @@ const runDashboardTileTool: ReportsAiToolDefinition<RunDashboardTileInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = runDashboardTileInput.parse(rawInput)
-    const response = await runnerFactory(ctx).run<TileBody>({
+    const response = await apiRunner(ctx).run<TileBody>({
       method: 'POST',
       path: `/reports/dashboards/${encodeURIComponent(input.dashboardId)}/tiles/${encodeURIComponent(input.tileId)}/run`,
       body: { tier: 'run', params: input.params ?? {}, filters: input.filters ?? {} },
@@ -488,7 +443,7 @@ const listRecordEmbedsTool: ReportsAiToolDefinition<ListRecordEmbedsInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = listRecordEmbedsInput.parse(rawInput)
-    const runner = runnerFactory(ctx)
+    const runner = apiRunner(ctx)
     const query: Record<string, string> = { pageSize: '100' }
     if (input.spot) query.spot = input.spot
     const [hostsResponse, embedsResponse] = await Promise.all([
@@ -516,7 +471,7 @@ const listRecordEmbedsTool: ReportsAiToolDefinition<ListRecordEmbedsInput> = {
         artifactId: item.artifactId,
         title: item.displayTitle ?? null,
         paramBindings: item.paramBindings ?? {},
-        placement: item.placement ?? 'after-header',
+        placement: item.placement ?? 'bottom',
         size: item.size ?? 'normal',
         collapsed: item.collapsed === true,
         enabled: item.enabled !== false,
@@ -537,7 +492,7 @@ const createRecordEmbedInput = z.object({
   artifactId: z.string().uuid().describe('Id of the report or dashboard to embed.'),
   paramBindings: z.record(z.string(), embedBindingInput).optional().describe('Parameter key → binding to a record field or a fixed value.'),
   title: z.string().trim().max(200).optional(),
-  placement: z.enum(['after-header', 'tab', 'sidebar']).optional(),
+  placement: z.enum(['bottom']).optional(),
   size: z.enum(['compact', 'normal', 'tall']).optional(),
   collapsed: z.boolean().optional().describe('Omit to let the index guard decide (collapsed for unindexed filters on large datasets).'),
   requiredFeatures: z.array(z.string().min(1).max(200)).max(20).optional().describe('Only users holding every listed feature see the embed.'),
@@ -562,12 +517,12 @@ const createRecordEmbedTool: ReportsAiToolDefinition<CreateRecordEmbedInput> = {
       artifactId: input.artifactId,
       paramBindings: input.paramBindings ?? {},
       displayTitle: input.title ?? null,
-      placement: input.placement ?? 'after-header',
+      placement: input.placement ?? 'bottom',
       size: input.size ?? 'normal',
       ...(input.collapsed !== undefined ? { collapsed: input.collapsed } : {}),
       ...(input.requiredFeatures?.length ? { visibility: { requiredFeatures: input.requiredFeatures } } : {}),
     }
-    const response = await runnerFactory(ctx).run<{ id?: string; collapsed?: boolean; unindexedFields?: string[] }>({
+    const response = await apiRunner(ctx).run<{ id?: string; collapsed?: boolean; unindexedFields?: string[] }>({
       method: 'POST',
       path: '/reports/embeds',
       body,
@@ -619,7 +574,7 @@ const listSnapshotsTool: ReportsAiToolDefinition<ListSnapshotsInput> = {
     const input = listSnapshotsInput.parse(rawInput)
     const query: Record<string, string> = { pageSize: '100' }
     if (input.reportId) query.reportId = input.reportId
-    const response = await runnerFactory(ctx).run<SnapshotListBody>({ method: 'GET', path: '/reports/snapshots', query })
+    const response = await apiRunner(ctx).run<SnapshotListBody>({ method: 'GET', path: '/reports/snapshots', query })
     if (!response.success) throw failure(response, 'Failed to list snapshots')
     const items = response.data?.items ?? []
     return {
@@ -680,7 +635,7 @@ const createAlertTool: ReportsAiToolDefinition<CreateAlertInput> = {
       ...(input.roleIds ?? []).map((roleId) => ({ type: 'role' as const, roleId })),
     ]
     if (!recipients.length && ctx.userId) recipients.push({ type: 'user', userId: ctx.userId })
-    const response = await runnerFactory(ctx).run<{ id?: string }>({
+    const response = await apiRunner(ctx).run<{ id?: string }>({
       method: 'POST',
       path: '/reports/schedules',
       body: {
@@ -706,7 +661,17 @@ const describeDatasetInput = z.object({
 })
 type DescribeDatasetInput = z.infer<typeof describeDatasetInput>
 
-type DatasetFieldBody = { key: string; labelKey?: string; kind: string; groupable?: boolean; aggregatable?: boolean; aggregations?: string[]; encrypted?: boolean }
+type DatasetFieldBody = {
+  key: string
+  labelKey?: string
+  kind: string
+  groupable?: boolean
+  aggregatable?: boolean
+  aggregations?: string[]
+  encrypted?: boolean
+  orderSource?: unknown
+  options?: unknown[]
+}
 type DatasetDetailBody = {
   id: string
   labelKey?: string
@@ -723,13 +688,14 @@ const slimField = (field: DatasetFieldBody) => ({
   ...(field.groupable === false ? { groupable: false } : {}),
   ...(field.aggregatable === false ? { aggregatable: false } : {}),
   ...(field.encrypted ? { encrypted: true } : {}),
+  ...(field.kind === 'enum' && (field.orderSource || (Array.isArray(field.options) && field.options.length)) ? { definedOrder: true } : {}),
 })
 
 const describeDatasetTool: ReportsAiToolDefinition<DescribeDatasetInput> = {
   name: 'reports.describe_dataset',
   displayName: 'Describe a report dataset',
   description:
-    'Describes a reports dataset for authoring: its fields (only those the caller may see), its many-to-one joins (use `<joinId>.<field>` as a column, group key or filter field), its one-to-many relations (use as `crossFilters: [{ relation, with, filters }]` — "with / without related records"), and the functions formulas may call. Report definitions also accept `filterLogic` (e.g. `1 AND (2 OR 3)` over the 1-based filter positions), `relative_date` filters, `buckets`, row `formulas` (fields only) and `summaryFormulas` (measure aliases only), `showSubtotals` / `showGrandTotal` / `hideDetails` and `conditionalFormats`.',
+    'Describes a reports dataset for authoring: its fields (only those the caller may see), its many-to-one joins (use `<joinId>.<field>` as a column, group key or filter field), its one-to-many relations (use as `crossFilters: [{ relation, with, filters }]` — "with / without related records"), and the functions formulas may call. Enum fields with `definedOrder: true` sort in their business order with `sort: [{ field, dir: "defined" }]`. Report definitions also accept `filterLogic` (e.g. `1 AND (2 OR 3)` over the 1-based filter positions), `relative_date` filters, `buckets`, row `formulas` (fields only) and `summaryFormulas` (measure aliases only), `showSubtotals` / `showGrandTotal` / `subtotalsOnly`, grouped `fields` (Details: the records listed under each group with `details: true` on run / preview / export) and `conditionalFormats`.',
   inputSchema: describeDatasetInput as z.ZodType<DescribeDatasetInput>,
   requiredFeatures: ['reports.view', 'reports.author'],
   tags: ['read', 'reports'],
@@ -737,7 +703,7 @@ const describeDatasetTool: ReportsAiToolDefinition<DescribeDatasetInput> = {
   handler: async (rawInput, ctx) => {
     requireTenant(ctx)
     const input = describeDatasetInput.parse(rawInput)
-    const response = await runnerFactory(ctx).run<DatasetDetailBody>({ method: 'GET', path: `/reports/datasets/${encodeURIComponent(input.datasetId)}` })
+    const response = await apiRunner(ctx).run<DatasetDetailBody>({ method: 'GET', path: `/reports/datasets/${encodeURIComponent(input.datasetId)}` })
     if (!response.success) throw failure(response, 'Failed to describe dataset')
     const body = response.data
     return {
@@ -766,6 +732,7 @@ export const aiTools: ReportsAiToolDefinition[] = [
   describeDatasetTool as ReportsAiToolDefinition,
   listSnapshotsTool as ReportsAiToolDefinition,
   createAlertTool as ReportsAiToolDefinition,
-]
+  ...reportBuilderAiTools,
+].map((definition) => withToolContext(definition))
 
 export default aiTools

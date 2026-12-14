@@ -59,8 +59,13 @@ async function pdfText(bytes: Uint8Array): Promise<string> {
     const content = await (await doc.getPage(n)).getTextContent()
     pages.push(content.items.map((item) => item.str ?? '').join(' '))
   }
-  // Normalise the narrow no-break spaces used as thousands separators.
-  return pages.join('\n').replace(/[  ]/g, ' ').replace(/[ \t]+/g, ' ')
+  // Normalise the narrow no-break spaces used as thousands separators, and the separate text runs
+  // recent Chromium builds emit for parentheses ("( UTC )" → "(UTC)").
+  return pages
+    .join('\n')
+    .replace(/[  ]/g, ' ').replace(/[ \t]+/g, ' ')
+    .replace(/\( +/g, '(')
+    .replace(/ +\)/g, ')')
 }
 
 async function exportPdf(request: APIRequestContext, token: string, path: string): Promise<ReadPdf> {

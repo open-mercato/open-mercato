@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { DndContext } from '@dnd-kit/core'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { BucketDef, FormulaDef, RelativeDateFilter } from '@open-mercato/shared/modules/reports/dsl'
@@ -18,7 +19,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 import { FilterLogicInput, RelativeDateEditor } from '../backend/reports/[id]/components/FilterAuthoring'
 import { BucketEditorDialog } from '../backend/reports/[id]/components/BucketEditorDialog'
 import { FormulaEditorDialog, FORMULA_VALIDATE_DEBOUNCE_MS } from '../backend/reports/[id]/components/FormulaEditorDialog'
-import { ComputedFieldsPanel } from '../backend/reports/[id]/components/ComputedFieldsPanel'
+import { ComputedPaletteSection } from '../backend/reports/[id]/components/ComputedPalette'
 import { ComputedFieldEditorsProvider } from '../backend/reports/[id]/components/ComputedFieldEditors'
 import {
   bucketFromDraft,
@@ -265,34 +266,88 @@ describe('formula editor', () => {
   })
 })
 
-describe('computed fields panel', () => {
-  it('removes a bucket together with its column and sort references', () => {
-    const onChange = jest.fn()
+describe('computed section of the field palette', () => {
+  beforeAll(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.setAttribute('open', '') },
+    })
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.removeAttribute('open') },
+    })
+  })
+
+  const renderPalette = (definition: AuthoringDefinition, onChange = jest.fn()) => {
+    renderWithProviders(
+      <DndContext>
+        <ComputedFieldEditorsProvider definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={onChange} measureLabel={(m) => m.field} t={t}>
+          <ComputedPaletteSection query="" />
+        </ComputedFieldEditorsProvider>
+      </DndContext>,
+    )
+    return onChange
+  }
+
+  it('asks before removing a bucket the report uses, then strips every reference', async () => {
     const definition = {
-      type: 'flat_list',
-      fields: ['amount', 'size'],
-      filters: [],
+      type: 'grouped',
+      fields: [],
+      groupBy: ['size'],
+      measures: [{ field: 'size', aggregation: 'count_distinct' }, { field: 'amount', aggregation: 'sum' }],
+      filters: [{ kind: 'literal', field: 'size', op: 'eq', value: 'S' }, { kind: 'literal', field: 'amount', op: 'gt', value: 1 }],
+      filterLogic: '1 AND 2',
       sort: [{ field: 'size', dir: 'asc' }],
       buckets: [{ alias: 'size', field: 'amount', kind: 'ranges', ranges: [{ upTo: 10, label: 'S' }] }],
       conditionalFormats: [{ column: 'size', rules: [{ op: 'eq', value: 'S', tone: 'info' }] }],
     } as AuthoringDefinition
-    renderWithProviders(
-      <ComputedFieldEditorsProvider definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={onChange} measureLabel={(m) => m.field} t={t}>
-        <ComputedFieldsPanel />
-      </ComputedFieldEditorsProvider>,
-    )
-    expect(screen.queryByTestId('reports-summary-formulas')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove size' }))
-    expect(onChange).toHaveBeenCalledWith({ type: 'flat_list', fields: ['amount'], filters: [], sort: [] })
+    const onChange = renderPalette(definition)
+    expect(screen.queryByTestId('reports-add-summary-formula')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete size' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('used in 5 places')
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({
+      type: 'grouped',
+      fields: [],
+      groupBy: [],
+      measures: [{ field: 'amount', aggregation: 'sum' }],
+      filters: [{ kind: 'literal', field: 'amount', op: 'gt', value: 1 }],
+      sort: [],
+    }))
+  })
+
+  it('removes an unused formula without asking', async () => {
+    const onChange = renderPalette({
+      type: 'flat_list',
+      fields: ['amount'],
+      filters: [],
+      sort: [],
+      formulas: [{ alias: 'double', kind: 'number', expr: 'amount * 2' }],
+    } as AuthoringDefinition)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete double' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'flat_list', fields: ['amount'], filters: [], sort: [] }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('lists buckets and formulas as draggable entries with edit actions', () => {
+    renderPalette({
+      type: 'flat_list',
+      fields: [],
+      filters: [],
+      sort: [],
+      formulas: [{ alias: 'double', label: 'Double', kind: 'number', expr: 'amount * 2' }],
+    } as AuthoringDefinition)
+    const rows = screen.getAllByTestId('reports-computed-row')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('amount * 2')
+    expect(screen.getByRole('button', { name: 'Edit Double' })).toBeTruthy()
+    expect(screen.queryByTestId('reports-add-summary-formula')).toBeNull()
   })
 
   it('offers summary formulas for aggregated reports only once measures exist', () => {
-    const definition = { type: 'summary', measures: [], filters: [] } as AuthoringDefinition
-    renderWithProviders(
-      <ComputedFieldEditorsProvider definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={jest.fn()} measureLabel={(m) => m.field} t={t}>
-        <ComputedFieldsPanel />
-      </ComputedFieldEditorsProvider>,
-    )
+    renderPalette({ type: 'summary', measures: [], filters: [] } as AuthoringDefinition)
     expect((screen.getByTestId('reports-add-summary-formula') as HTMLButtonElement).disabled).toBe(true)
   })
 

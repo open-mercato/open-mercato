@@ -177,7 +177,7 @@ test.describe('TC-REPORTS-009: SQL aggregation engine', () => {
     expect(grand?.n).toBe(SEED.length)
     const wonSubtotal = full.body.rows!.find((row) => row._level === 1 && row.status === 'won')
     expect(wonSubtotal?.n).toBe(SEED.filter((deal) => deal.status === 'won').length)
-    const hidden = await preview(ctx, { ...base, showSubtotals: true, showGrandTotal: true, hideDetails: true }, { limit: 100 })
+    const hidden = await preview(ctx, { ...base, showSubtotals: true, showGrandTotal: true, subtotalsOnly: true }, { limit: 100 })
     expect(hidden.body.rows!.every((row) => row._level !== 0)).toBe(true)
   })
 

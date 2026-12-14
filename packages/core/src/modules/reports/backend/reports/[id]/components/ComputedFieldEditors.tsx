@@ -4,15 +4,19 @@ import * as React from 'react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { measureAlias, type BucketDef, type FormulaDef, type MeasureExpr } from '@open-mercato/shared/modules/reports/dsl'
 import { AUTHORING_LIMITS } from '../../../../data/validators'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   SUMMARY_FORMULA_TYPES,
   claimedAliases,
+  computedFieldReferenceCount,
+  removeComputedField,
   replaceAliasReferences,
   withExtra,
   type AuthoringDefinition,
 } from './authoring-helpers'
 import { BucketEditorDialog, type BucketSourceField } from './BucketEditorDialog'
 import { FormulaEditorDialog, measureIdentifiers, type FormulaIdentifier } from './FormulaEditorDialog'
+import { formulaMoneyCurrency } from '../../../../lib/formula-currency'
 
 export type ComputedKind = 'buckets' | 'formulas' | 'summaryFormulas'
 
@@ -29,7 +33,8 @@ export type ComputedFieldEditors = {
   canAdd: (kind: ComputedKind) => boolean
   /** Opens the editor for a new entry (`editing` null) or an existing one. */
   open: (kind: ComputedKind, editing: BucketDef | FormulaDef | null, onCreated?: ComputedCreatedHandler) => void
-  remove: (kind: ComputedKind, alias: string) => void
+  /** Removes the field; when the report still uses it, asks first and then strips every reference. */
+  remove: (kind: ComputedKind, alias: string) => Promise<void>
   t: TranslateFn
 }
 
@@ -67,8 +72,9 @@ const LIMITS: Record<ComputedKind, number> = {
 
 /**
  * Owns the bucket / formula / summary formula editors so any part of the
- * builder can open them: the computed fields tab, and "Add computed field"
- * in a zone's field picker (which then adds the new field to that zone).
+ * builder can open them: the Computed section of the field palette, the
+ * edit action of a computed chip, and "Add computed field" in a zone's
+ * field picker (which then adds the new field to that zone).
  */
 export function ComputedFieldEditorsProvider({ definition, datasetId, fields, canEdit, onChange, measureLabel, t, children }: ProviderProps) {
   const buckets = React.useMemo(() => definition.buckets ?? [], [definition.buckets])
@@ -77,6 +83,7 @@ export function ComputedFieldEditorsProvider({ definition, datasetId, fields, ca
   const measures = definitionMeasures(definition)
   const supportsSummary = SUMMARY_FORMULA_TYPES.has(definition.type)
   const [editor, setEditor] = React.useState<EditorState>(null)
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const lists: Record<ComputedKind, ReadonlyArray<{ alias: string }>> = { buckets, formulas, summaryFormulas }
 
   const bucketSources = React.useMemo(() => {
@@ -90,6 +97,10 @@ export function ComputedFieldEditorsProvider({ definition, datasetId, fields, ca
       .filter((field) => !computed.has(field.key) && field.kind !== 'json')
       .map((field) => ({ name: field.key, label: field.label ?? t(field.labelKey, field.key) }))
   }, [buckets, fields, formulas, t])
+  const moneyCurrencyStatus = React.useCallback((expr: string) => {
+    const byKey = new Map(fields.map((field) => [field.key, field]))
+    return formulaMoneyCurrency(expr, (name) => byKey.get(name)).status
+  }, [fields])
   const summaryIdentifiers = React.useMemo(() => measureIdentifiers(measures, measureLabel), [measureLabel, measures])
   const editingSummary = editor?.kind === 'summaryFormulas' ? editor.editing : null
   const editingSummaryIndex = editingSummary ? summaryFormulas.findIndex((entry) => entry.alias === editingSummary.alias) : summaryFormulas.length
@@ -124,9 +135,21 @@ export function ComputedFieldEditorsProvider({ definition, datasetId, fields, ca
       && lists[kind].length < LIMITS[kind]
       && (kind !== 'summaryFormulas' || (supportsSummary && measures.length > 0)),
     open: (kind, editing, onCreated) => setEditor({ kind, editing, onCreated }),
-    remove: (kind, alias) => {
-      const next = withExtra(definition, kind, lists[kind].filter((item) => item.alias !== alias) as never)
-      onChange(replaceAliasReferences(next, alias, null))
+    remove: async (kind, alias) => {
+      const references = computedFieldReferenceCount(definition, alias)
+      if (references > 0) {
+        const entry = lists[kind].find((item) => item.alias === alias) as { alias: string; label?: string } | undefined
+        const name = entry?.label || alias
+        const confirmed = await confirm({
+          title: t('reports.authoring.computed.removeConfirm.title', 'Remove {name}?', { name }),
+          text: t('reports.authoring.computed.removeConfirm.text', '{name} is used in {count} places of this report. Removing it also removes it from columns, group keys, measures, sorting, filters and formatting.', { name, count: references }),
+          confirmText: t('reports.authoring.computed.removeConfirm.confirm', 'Remove'),
+          cancelText: t('reports.authoring.computed.removeConfirm.cancel', 'Cancel'),
+          variant: 'destructive',
+        })
+        if (!confirmed) return
+      }
+      onChange(removeComputedField(definition, kind, alias))
     },
     t,
   }
@@ -136,6 +159,7 @@ export function ComputedFieldEditorsProvider({ definition, datasetId, fields, ca
   return (
     <ComputedFieldEditorsContext.Provider value={value}>
       {children}
+      {ConfirmDialogElement}
       <BucketEditorDialog
         open={editor?.kind === 'buckets'}
         onOpenChange={close}
@@ -153,6 +177,7 @@ export function ComputedFieldEditorsProvider({ definition, datasetId, fields, ca
         datasetId={datasetId}
         takenAliases={taken(editor?.kind === 'formulas' ? editor.editing?.alias : undefined)}
         identifiers={rowIdentifiers}
+        moneyCurrencyStatus={moneyCurrencyStatus}
         onSubmit={(formula) => upsert('formulas', editor?.editing as FormulaDef | null, formula)}
         t={t}
       />

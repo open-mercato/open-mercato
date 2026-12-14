@@ -19,7 +19,7 @@ const renderQuerySchema = z.object({
   /** Resource kind of the host page (`customers.company`), used when `spot` is absent. */
   entity: z.string().min(1).max(120).optional(),
   /** Only embeds of this placement; all placements when omitted. */
-  placement: z.enum(['after-header', 'tab', 'sidebar']).optional(),
+  placement: z.enum(['bottom']).optional(),
   /** Record id (informational; bindings resolve on the record the page already loaded). */
   recordId: z.string().max(200).optional(),
 })

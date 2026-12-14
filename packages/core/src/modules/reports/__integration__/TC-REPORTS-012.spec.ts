@@ -16,7 +16,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__inte
  *  7. A dashboard filter mapped to an encrypted field must not silently return 0 rows.
  */
 
-type FolderItem = { id: string; kind: string; ownedByViewer?: boolean; permission?: string }
+type FolderItem = { id: string; kind: string; ownedByViewer?: boolean; permission?: string; parentFolderId?: string | null }
 type TileResult = {
   tileId: string
   status: string
@@ -36,7 +36,7 @@ async function folders(request: APIRequestContext, token: string) {
   const items = ((await res.json()) as { items: FolderItem[] }).items
   return {
     mine: items.find((f) => f.kind === 'private' && f.ownedByViewer)!,
-    pub: items.find((f) => f.kind === 'public')!,
+    pub: items.find((f) => f.kind === 'public' && !f.parentFolderId)!,
   }
 }
 

@@ -4,9 +4,12 @@ import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integratio
 import { createApiKeyFixture } from '@open-mercato/core/modules/core/__integration__/helpers/apiKeysFixtures'
 
 /**
- * TC-REPORTS-033: the 11 `reports.*` AI tools, called live.
+ * TC-REPORTS-033: the `reports.*` AI tools, called live.
  *
- *  1. The tool list follows the caller's ACL (the employee has no `reports.embed.manage`).
+ *  1. The tool list follows the caller's ACL (the employee has no `reports.embed.manage`). The
+ *     report-builder tools (`.ai/specs/2026-12-11-reports-review-feedback-round-2.md`, P4.1) need
+ *     `reports.view` (list_datasets, list_reports) or `reports.view` + `reports.author` (preview_report
+ *     and the create / update / dashboard mutations); both roles hold them, so both lists include them.
  *  2. The 8 read tools run through `POST /api/ai_assistant/tools/execute`:
  *     run_report (sync and background), get_execution, export_report, list_dashboards,
  *     run_dashboard_tile, list_record_embeds, describe_dataset, list_snapshots.
@@ -160,9 +163,11 @@ test.describe('TC-REPORTS-033: reports AI tools', () => {
       return ((await response.json()) as { tools: Array<{ name: string }> }).tools.map((entry) => entry.name).filter((name) => name.startsWith('reports.')).sort()
     }
     const all = [
-      'reports.cancel_execution', 'reports.create_alert', 'reports.create_record_embed', 'reports.describe_dataset',
-      'reports.export_dashboard', 'reports.export_report', 'reports.get_execution', 'reports.list_dashboards', 'reports.list_record_embeds',
-      'reports.list_snapshots', 'reports.run_dashboard_tile', 'reports.run_report',
+      'reports.add_dashboard_tile', 'reports.cancel_execution', 'reports.create_alert', 'reports.create_dashboard',
+      'reports.create_record_embed', 'reports.create_report', 'reports.describe_dataset', 'reports.export_dashboard',
+      'reports.export_report', 'reports.get_execution', 'reports.list_dashboards', 'reports.list_datasets',
+      'reports.list_record_embeds', 'reports.list_reports', 'reports.list_snapshots', 'reports.preview_report',
+      'reports.run_dashboard_tile', 'reports.run_report', 'reports.update_report',
     ]
     expect(await list(ctx.admin)).toEqual(all)
     expect(await list(ctx.employee)).toEqual(all.filter((name) => name !== 'reports.create_record_embed'))
@@ -257,13 +262,13 @@ test.describe('TC-REPORTS-033: reports AI tools', () => {
     const hosts = (await tool<{ hosts: Array<{ spotId: string }> }>('reports.list_record_embeds', {})).body.result!.hosts
     const spot = hosts.find((host) => host.spotId.startsWith('detail:customers.company'))!.spotId
     const title = `TC033 embed ${ctx.source}`
-    const embed = await mcpCall('reports.create_record_embed', { hostSpotId: spot, artifactType: 'report', artifactId: ctx.reportId, title, placement: 'tab', size: 'compact' }, ctx.admin)
+    const embed = await mcpCall('reports.create_record_embed', { hostSpotId: spot, artifactType: 'report', artifactId: ctx.reportId, title, placement: 'bottom', size: 'compact' }, ctx.admin)
     expect(embed.isError, embed.text).toBe(false)
     const embedId = embed.data!.embedId as string
     cleanup.push({ path: '/api/reports/embeds', id: embedId })
     const embeds = await apiRequest(ctx.request, 'GET', `/api/reports/embeds?spot=${encodeURIComponent(spot)}&pageSize=100`, { token: ctx.admin })
     const stored = ((await embeds.json()) as { items: Array<{ id: string; displayTitle: string | null; placement: string; size: string }> }).items.find((item) => item.id === embedId)
-    expect(stored).toEqual(expect.objectContaining({ displayTitle: title, placement: 'tab', size: 'compact' }))
+    expect(stored).toEqual(expect.objectContaining({ displayTitle: title, placement: 'bottom', size: 'compact' }))
 
     const alertName = `TC033 alert ${ctx.source}`
     const alert = await mcpCall('reports.create_alert', {

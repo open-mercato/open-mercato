@@ -18,5 +18,12 @@ export {
   type ComboSeries,
   type ComboSeriesKind,
 } from './ComboChart'
+export {
+  FunnelChart,
+  computeFunnelSteps,
+  type FunnelChartProps,
+  type FunnelChartDataItem,
+  type FunnelChartStep,
+} from './FunnelChart'
 export { TopNTable, type TopNTableProps, type TopNTableColumn } from './TopNTable'
 export { ChartContainer, ChartTooltipContent, CHART_COLORS, getChartColor, type ChartConfig } from './ChartUtils'

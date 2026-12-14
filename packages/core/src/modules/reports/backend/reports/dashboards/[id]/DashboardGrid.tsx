@@ -9,11 +9,24 @@ import {
   useSensor,
   useSensors,
   type DragMoveEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { GripVertical, MoveDiagonal2 } from 'lucide-react'
-import { clampRect, gridRowCount, keyboardRect, pixelDeltaToCells, placeTile, type GridRect, type GridTile } from './grid'
+import { useElementSize } from './useElementSize'
+import {
+  DEFAULT_TILE_MIN_SIZE,
+  commitDrag,
+  dragTargetRect,
+  gridRowCount,
+  keyboardRect,
+  placeTile,
+  type DragKind,
+  type GridRect,
+  type GridTile,
+  type TileMinSize,
+} from './grid'
 
 export type GridMetrics = { cols: number; rowHeight: number; gap: number }
 
@@ -23,9 +36,13 @@ type DashboardGridProps<T extends GridTile> = {
   editing: boolean
   onLayoutChange: (tiles: T[]) => void
   renderTile: (tile: T, handles: { moveHandle: React.ReactNode }) => React.ReactNode
+  /** Smallest size a tile may be resized to (chart tiles 3 × 3); 1 × 1 by default. */
+  minSizeFor?: (tile: T) => TileMinSize
 }
 
-type DragPreview = { id: string; rect: GridRect }
+export { nextElementSize, useElementSize, useElementWidth, type ElementSize } from './useElementSize'
+
+type DragPreview = { id: string; kind: DragKind; rect: GridRect }
 
 /** Empty rows drawn below the layout in edit mode, so a tile can be dropped under the last one. */
 const GUIDE_SPARE_ROWS = 2
@@ -59,7 +76,7 @@ function GridGuides({ cols, rows, active, target }: { cols: number; rows: number
   return <>{cells}</>
 }
 
-function parseDragId(raw: string | number): { kind: 'move' | 'resize'; tileId: string } | null {
+function parseDragId(raw: string | number): { kind: DragKind; tileId: string } | null {
   const id = String(raw)
   if (id.startsWith('move:')) return { kind: 'move', tileId: id.slice(5) }
   if (id.startsWith('resize:')) return { kind: 'resize', tileId: id.slice(7) }
@@ -67,89 +84,93 @@ function parseDragId(raw: string | number): { kind: 'move' | 'resize'; tileId: s
 }
 
 /**
- * Width of an element, tracked with `ResizeObserver` (0 until measured). A
- * callback ref, so the observer attaches whenever the element mounts, also
- * when it appears after the first render (e.g. behind a loading state).
- */
-export function useElementWidth<T extends HTMLElement>(): [(node: T | null) => void, number] {
-  const [width, setWidth] = React.useState(0)
-  const observerRef = React.useRef<ResizeObserver | null>(null)
-  const ref = React.useCallback((node: T | null) => {
-    observerRef.current?.disconnect()
-    observerRef.current = null
-    if (!node || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (entry) setWidth(entry.contentRect.width)
-    })
-    observer.observe(node)
-    observerRef.current = observer
-  }, [])
-  React.useEffect(() => () => observerRef.current?.disconnect(), [])
-  return [ref, width]
-}
-
-/**
  * Renders tiles at their `x/y/w/h` for the active breakpoint (`grid.cols`
  * columns: 12 desktop, 6 tablet, 1 phone). In edit mode the tile header
- * handle moves a tile and the corner handle resizes it; positions snap to
- * grid cells while dragging and colliding tiles are pushed down. In edit
- * mode the empty grid cells are drawn behind the tiles and, while dragging,
- * the cells the tile will take are marked and its size is shown. With the
- * move handle focused, arrow keys move the tile and Shift + arrow keys resize
- * it; with the resize handle focused, arrow keys resize it (keyboard
- * alternative to dragging).
+ * handle moves a tile and the corner handle resizes it. While dragging, every
+ * tile keeps its committed rect and a placeholder outline (with its "w × h")
+ * marks the target cells; the move or resize is committed on drop, when
+ * colliding tiles are pushed down. Tile content is memoized per tile, so a
+ * drag does not re-render it. In edit mode the empty grid cells are drawn
+ * behind the tiles. With the move handle focused, arrow keys move the tile
+ * and Shift + arrow keys resize it; with the resize handle focused, arrow keys
+ * resize it (keyboard alternative to dragging).
  */
-export function DashboardGrid<T extends GridTile>({ tiles, grid, editing, onLayoutChange, renderTile }: DashboardGridProps<T>) {
-  const containerRef = React.useRef<HTMLDivElement | null>(null)
-  const [width, setWidth] = React.useState(0)
-  const [preview, setPreview] = React.useState<DragPreview | null>(null)
-
-  React.useEffect(() => {
-    const node = containerRef.current
-    if (!node || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (entry) setWidth(entry.contentRect.width)
-    })
-    observer.observe(node)
-    return () => observer.disconnect()
+export function DashboardGrid<T extends GridTile>({ tiles, grid, editing, onLayoutChange, renderTile, minSizeFor }: DashboardGridProps<T>) {
+  const [containerRef, containerSize] = useElementSize<HTMLDivElement>()
+  const [preview, setPreviewState] = React.useState<DragPreview | null>(null)
+  const previewRef = React.useRef<DragPreview | null>(null)
+  const setPreview = React.useCallback((next: DragPreview | null) => {
+    previewRef.current = next
+    setPreviewState(next)
   }, [])
+  const dragMetricsRef = React.useRef<{ colWidth: number; rowHeight: number; gap: number } | null>(null)
+
+  const latest = React.useRef({ tiles, grid, onLayoutChange, minSizeFor })
+  latest.current = { tiles, grid, onLayoutChange, minSizeFor }
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor),
   )
 
-  const colWidth = width > 0 ? (width - grid.gap * (grid.cols - 1)) / grid.cols : 0
+  const minSizeOf = React.useCallback((tile: T): TileMinSize => latest.current.minSizeFor?.(tile) ?? DEFAULT_TILE_MIN_SIZE, [])
+
+  const handleDragStart = React.useCallback((event: DragStartEvent) => {
+    const parsed = parseDragId(event.active.id)
+    if (!parsed) return
+    const tile = latest.current.tiles.find((candidate) => candidate.id === parsed.tileId)
+    if (!tile) return
+    const { cols, gap, rowHeight } = latest.current.grid
+    const colWidth = containerSize.width > 0 ? (containerSize.width - gap * (cols - 1)) / cols : 0
+    dragMetricsRef.current = { colWidth, rowHeight, gap }
+    setPreview({ id: tile.id, kind: parsed.kind, rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h } })
+  }, [containerSize.width, setPreview])
 
   const handleDragMove = React.useCallback((event: DragMoveEvent) => {
     const parsed = parseDragId(event.active.id)
-    if (!parsed) return
-    const tile = tiles.find((candidate) => candidate.id === parsed.tileId)
+    const metrics = dragMetricsRef.current
+    if (!parsed || !metrics) return
+    const tile = latest.current.tiles.find((candidate) => candidate.id === parsed.tileId)
     if (!tile) return
-    const { dx, dy } = pixelDeltaToCells(event.delta, { colWidth, rowHeight: grid.rowHeight, gap: grid.gap })
-    const rect = parsed.kind === 'move'
-      ? { x: tile.x + dx, y: tile.y + dy, w: tile.w, h: tile.h }
-      : { x: tile.x, y: tile.y, w: tile.w + dx, h: tile.h + dy }
-    setPreview({ id: tile.id, rect: clampRect(rect, grid.cols) })
-  }, [colWidth, grid.cols, grid.gap, grid.rowHeight, tiles])
+    const rect = dragTargetRect(tile, parsed.kind, event.delta, metrics, latest.current.grid.cols, minSizeOf(tile))
+    const previous = previewRef.current
+    if (previous && previous.id === tile.id && previous.rect.x === rect.x && previous.rect.y === rect.y && previous.rect.w === rect.w && previous.rect.h === rect.h) return
+    setPreview({ id: tile.id, kind: parsed.kind, rect })
+  }, [minSizeOf, setPreview])
 
   const handleDragEnd = React.useCallback(() => {
-    if (preview) onLayoutChange(placeTile(tiles, preview.id, preview.rect, grid.cols))
+    const current = previewRef.current
+    dragMetricsRef.current = null
     setPreview(null)
-  }, [grid.cols, onLayoutChange, preview, tiles])
+    if (!current) return
+    const tile = latest.current.tiles.find((candidate) => candidate.id === current.id)
+    const next = tile ? commitDrag(latest.current.tiles, current.id, current.rect, latest.current.grid.cols, minSizeOf(tile)) : null
+    if (next) latest.current.onLayoutChange(next)
+  }, [minSizeOf, setPreview])
 
-  const displayTiles = React.useMemo(
-    () => (preview ? placeTile(tiles, preview.id, preview.rect, grid.cols) : [...tiles]),
-    [grid.cols, preview, tiles],
-  )
+  const handleDragCancel = React.useCallback(() => {
+    dragMetricsRef.current = null
+    setPreview(null)
+  }, [setPreview])
+
+  const handleKeyboard = React.useCallback((tileId: string, key: string, resize: boolean) => {
+    const { tiles: current, grid: metrics, onLayoutChange: commit } = latest.current
+    const tile = current.find((candidate) => candidate.id === tileId)
+    if (!tile) return false
+    const minSize = minSizeOf(tile)
+    const rect = keyboardRect(tile, key, resize, metrics.cols, minSize)
+    if (rect) commit(placeTile(current, tile.id, rect, metrics.cols, minSize))
+    return rect !== null
+  }, [minSizeOf])
+
   // In edit mode the empty cells are drawn behind the tiles, with spare rows
-  // below the layout, so a moved or resized tile shows where it lands.
-  const guideRows = editing ? gridRowCount(displayTiles) + GUIDE_SPARE_ROWS : 0
+  // below the layout (and below the drag target), so a moved or resized tile
+  // shows where it lands.
+  const layoutRows = gridRowCount(tiles)
+  const guideRows = editing ? Math.max(layoutRows, preview ? preview.rect.y + preview.rect.h : 0) + GUIDE_SPARE_ROWS : 0
 
   return (
-    <DndContext sensors={sensors} onDragMove={handleDragMove} onDragEnd={handleDragEnd} onDragCancel={() => setPreview(null)}>
+    <DndContext id="reports-dashboard-grid" sensors={sensors} onDragStart={handleDragStart} onDragMove={handleDragMove} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
       <div
         ref={containerRef}
         className="grid"
@@ -158,50 +179,49 @@ export function DashboardGrid<T extends GridTile>({ tiles, grid, editing, onLayo
           gridAutoRows: `${grid.rowHeight}px`,
           gap: `${grid.gap}px`,
         }}
+        data-testid="dashboard-grid"
       >
         {guideRows > 0 ? (
           <GridGuides cols={grid.cols} rows={guideRows} active={preview !== null} target={preview?.rect ?? null} />
         ) : null}
-        {displayTiles.map((tile) => (
+        {tiles.map((tile) => (
           <GridCell
             key={tile.id}
             tile={tile}
             editing={editing}
             dragging={preview?.id === tile.id}
-            sizeLabel={preview?.id === tile.id ? `${tile.w} × ${tile.h}` : null}
             rowHeight={grid.rowHeight}
             gap={grid.gap}
             renderTile={renderTile}
-            onKeyboard={(key, resize) => {
-              const rect = keyboardRect(tile, key, resize, grid.cols)
-              if (rect) onLayoutChange(placeTile(tiles, tile.id, rect, grid.cols))
-              return rect !== null
-            }}
+            onKeyboard={handleKeyboard}
           />
         ))}
+        {preview ? (
+          <div
+            aria-hidden
+            className="pointer-events-none relative z-30 rounded-md border-2 border-dashed border-primary bg-primary/5"
+            style={{ gridColumn: `${preview.rect.x + 1} / span ${preview.rect.w}`, gridRow: `${preview.rect.y + 1} / span ${preview.rect.h}` }}
+            data-testid="dashboard-tile-placeholder"
+          >
+            <span
+              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-foreground px-2 py-1 text-xs font-medium tabular-nums text-background shadow"
+              data-testid="dashboard-tile-size"
+            >
+              {`${preview.rect.w} × ${preview.rect.h}`}
+            </span>
+          </div>
+        ) : null}
       </div>
     </DndContext>
   )
 }
 
-type GridCellProps<T extends GridTile> = {
-  tile: T
-  editing: boolean
-  dragging: boolean
-  /** "w × h" shown on the tile while it is moved or resized. */
-  sizeLabel: string | null
-  rowHeight: number
-  gap: number
-  renderTile: DashboardGridProps<T>['renderTile']
-  onKeyboard: (key: string, resize: boolean) => boolean
-}
+type KeyboardHandler = (tileId: string, key: string, resize: boolean) => boolean
 
-function GridCell<T extends GridTile>({ tile, editing, dragging, sizeLabel, rowHeight, gap, renderTile, onKeyboard }: GridCellProps<T>) {
+function TileMoveHandle({ tileId, onKeyboard }: { tileId: string; onKeyboard: KeyboardHandler }) {
   const t = useT()
-  const move = useDraggable({ id: `move:${tile.id}`, disabled: !editing })
-  const resize = useDraggable({ id: `resize:${tile.id}`, disabled: !editing })
-
-  const moveHandle = editing ? (
+  const move = useDraggable({ id: `move:${tileId}` })
+  return (
     <IconButton
       ref={move.setNodeRef}
       variant="ghost"
@@ -212,7 +232,7 @@ function GridCell<T extends GridTile>({ tile, editing, dragging, sizeLabel, rowH
       {...move.attributes}
       {...move.listeners}
       onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) => {
-        if (event.key.startsWith('Arrow') && onKeyboard(event.key, event.shiftKey)) {
+        if (event.key.startsWith('Arrow') && onKeyboard(tileId, event.key, event.shiftKey)) {
           event.preventDefault()
           event.stopPropagation()
           return
@@ -222,27 +242,44 @@ function GridCell<T extends GridTile>({ tile, editing, dragging, sizeLabel, rowH
     >
       <GripVertical className="size-4 text-muted-foreground" aria-hidden />
     </IconButton>
-  ) : null
+  )
+}
+
+type GridCellProps<T extends GridTile> = {
+  tile: T
+  editing: boolean
+  dragging: boolean
+  rowHeight: number
+  gap: number
+  renderTile: DashboardGridProps<T>['renderTile']
+  onKeyboard: KeyboardHandler
+}
+
+function GridCell<T extends GridTile>({ tile, editing, dragging, rowHeight, gap, renderTile, onKeyboard }: GridCellProps<T>) {
+  const t = useT()
+  const resize = useDraggable({ id: `resize:${tile.id}`, disabled: !editing })
+
+  const moveHandle = React.useMemo(
+    () => (editing ? <TileMoveHandle tileId={tile.id} onKeyboard={onKeyboard} /> : null),
+    [editing, onKeyboard, tile.id],
+  )
+  // dnd-kit re-renders every draggable on each pointer move; the tile content
+  // only re-renders when the tile (its committed rect) or the page renderer changes.
+  const content = React.useMemo(() => renderTile(tile, { moveHandle }), [moveHandle, renderTile, tile])
 
   return (
     <div
-      className={dragging ? 'relative z-10 opacity-90 ring-2 ring-primary rounded-md shadow-lg' : 'relative z-[1]'}
+      className={dragging ? 'relative z-20 rounded-md opacity-80 ring-2 ring-primary/40' : 'relative z-10'}
       style={{
         gridColumn: `${tile.x + 1} / span ${tile.w}`,
         gridRow: `${tile.y + 1} / span ${tile.h}`,
         minHeight: `${tile.h * rowHeight + (tile.h - 1) * gap}px`,
       }}
+      data-testid="dashboard-tile-cell"
       data-tile-id={tile.id}
+      data-tile-size={`${tile.w}x${tile.h}`}
     >
-      {renderTile(tile, { moveHandle })}
-      {sizeLabel ? (
-        <span
-          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md bg-foreground px-2 py-1 text-xs font-medium tabular-nums text-background shadow"
-          data-testid="dashboard-tile-size"
-        >
-          {sizeLabel}
-        </span>
-      ) : null}
+      {content}
       {editing ? (
         <IconButton
           ref={resize.setNodeRef}
@@ -255,7 +292,7 @@ function GridCell<T extends GridTile>({ tile, editing, dragging, sizeLabel, rowH
           {...resize.attributes}
           {...resize.listeners}
           onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) => {
-            if (event.key.startsWith('Arrow') && onKeyboard(event.key, true)) {
+            if (event.key.startsWith('Arrow') && onKeyboard(tile.id, event.key, true)) {
               event.preventDefault()
               event.stopPropagation()
               return
@@ -269,4 +306,3 @@ function GridCell<T extends GridTile>({ tile, editing, dragging, sizeLabel, rowH
     </div>
   )
 }
-

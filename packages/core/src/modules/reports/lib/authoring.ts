@@ -14,6 +14,8 @@ import {
   type Sort,
 } from '@open-mercato/shared/modules/reports/dsl'
 import { describeField, resolveFieldKind } from './columns'
+import { subtotalsOnlyOf } from './definition-migrate'
+import { rowFormulaCurrency } from './formula-currency'
 import { hasOrGroup, logicalFilters } from './filter-logic'
 import {
   datasetIdentifierResolver,
@@ -157,6 +159,11 @@ export function describeRef(
   if (formula) {
     const descriptor: ReportColumnDescriptor = { key, kind: formulaColumnKind(formula.kind), ...(formula.label ? { label: formula.label } : {}) }
     if (formula.kind === 'percent') descriptor.format = { percent: true }
+    const money = rowFormulaCurrency(formula, dataset, joinedDatasets)
+    if (money.status === 'single') {
+      if (money.currency.currency) descriptor.currency = money.currency.currency
+      if (money.currency.currencyField) descriptor.currencyField = money.currency.currencyField
+    }
     return descriptor
   }
   if (isJoinRef(dataset, key)) {
@@ -229,7 +236,7 @@ export function effectiveRollup(definition: GroupedDefinition): boolean {
 
 /**
  * Which ROLLUP rows a grouped report returns: subtotals (`_level > 0`), the
- * grand total (`_level = -1`) and, unless `hideDetails` with 2+ group keys,
+ * grand total (`_level = -1`) and, unless `subtotalsOnly` with 2+ group keys,
  * the innermost groups (`_level = 0`). Without the explicit flags, `rollup`
  * keeps every row (legacy behaviour).
  */
@@ -238,12 +245,12 @@ export function applyRollupVisibility(rows: Record<string, unknown>[], definitio
   const explicit = definition.showSubtotals !== undefined || definition.showGrandTotal !== undefined
   const showSubtotals = explicit ? definition.showSubtotals === true : true
   const showGrandTotal = explicit ? definition.showGrandTotal === true : true
-  const hideDetails = definition.hideDetails === true && definition.groupBy.length >= 2
+  const subtotalsOnly = subtotalsOnlyOf(definition) && definition.groupBy.length >= 2
   return rows.filter((row) => {
     const level = typeof row._level === 'number' ? row._level : 0
     if (level === -1) return showGrandTotal
     if (level > 0) return showSubtotals
-    return !hideDetails
+    return !subtotalsOnly
   })
 }
 
@@ -424,10 +431,60 @@ function refKind(
  * counts rows and fits any field.
  */
 function allowedAggregations(info: RefInfo): ReadonlySet<Aggregation> {
-  if (info.declared?.aggregations?.length) return new Set<Aggregation>(['count', ...info.declared.aggregations])
-  if (NUMERIC_KINDS.has(info.kind)) return new Set<Aggregation>(['count', 'count_distinct', 'sum', 'avg', 'min', 'max'])
-  if (ORDERED_KINDS.has(info.kind)) return new Set<Aggregation>(['count', 'count_distinct', 'min', 'max'])
+  return aggregationsAllowedFor(info.kind, info.declared?.aggregations)
+}
+
+const AGGREGATION_ORDER: readonly Aggregation[] = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max']
+
+/** The save-time rule behind `allowedAggregations`, by field kind and declared aggregations. */
+export function aggregationsAllowedFor(kind: string, declared?: readonly Aggregation[]): ReadonlySet<Aggregation> {
+  if (declared?.length) return new Set<Aggregation>(['count', ...declared])
+  if (NUMERIC_KINDS.has(kind as DatasetFieldKind)) return new Set<Aggregation>(AGGREGATION_ORDER)
+  if (ORDERED_KINDS.has(kind as DatasetFieldKind)) return new Set<Aggregation>(['count', 'count_distinct', 'min', 'max'])
   return new Set<Aggregation>(['count', 'count_distinct'])
+}
+
+/**
+ * Measure picker groups (spec 2026-12-11 #1): numbers (numeric and money
+ * fields, numeric formulas) take every aggregation, dates take count / count
+ * distinct / min / max, every other field is counted only.
+ */
+export type MeasureFieldGroup = 'numbers' | 'dates' | 'count_only'
+
+const GROUP_AGGREGATIONS: Record<MeasureFieldGroup, ReadonlySet<Aggregation>> = {
+  numbers: new Set<Aggregation>(AGGREGATION_ORDER),
+  dates: new Set<Aggregation>(['count', 'count_distinct', 'min', 'max']),
+  count_only: new Set<Aggregation>(['count', 'count_distinct']),
+}
+
+export function measureFieldGroup(kind: string, declared?: readonly Aggregation[]): MeasureFieldGroup {
+  if (declared?.length) {
+    if (declared.some((aggregation) => aggregation === 'sum' || aggregation === 'avg')) return 'numbers'
+    if (TEMPORAL_KINDS.has(kind as DatasetFieldKind)) return 'dates'
+    return 'count_only'
+  }
+  if (NUMERIC_KINDS.has(kind as DatasetFieldKind)) return 'numbers'
+  if (TEMPORAL_KINDS.has(kind as DatasetFieldKind)) return 'dates'
+  return 'count_only'
+}
+
+/** Aggregations the measure picker offers for a field: what it allows, within its group. */
+export function measureAggregationOptions(kind: string, declared?: readonly Aggregation[]): Aggregation[] {
+  const allowed = aggregationsAllowedFor(kind, declared)
+  const group = GROUP_AGGREGATIONS[measureFieldGroup(kind, declared)]
+  return AGGREGATION_ORDER.filter((aggregation) => allowed.has(aggregation) && group.has(aggregation))
+}
+
+/** Aggregation of a measure picked from a group: sum for numbers, max ("latest") for dates, count distinct for the rest. */
+export function defaultMeasureAggregation(kind: string, declared?: readonly Aggregation[], key?: string): Aggregation {
+  const options = measureAggregationOptions(kind, declared)
+  const group = measureFieldGroup(kind, declared)
+  const preferred: Aggregation[] = group === 'numbers'
+    ? ['sum', 'avg', 'max', 'min']
+    : group === 'dates'
+      ? ['max', 'min']
+      : kind === 'id' || key === 'id' ? ['count'] : ['count_distinct']
+  return preferred.find((aggregation) => options.includes(aggregation)) ?? options.find((aggregation) => aggregation !== 'count') ?? 'count'
 }
 
 function assertMeasuresValid(definition: ReportDefinition, dataset: Dataset, joinedDatasets: Readonly<Record<string, Dataset>>): void {

@@ -13,7 +13,7 @@ import {
   reportExportFilename,
   serializeReportResult,
 } from '../../../../lib/export'
-import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../../../../lib/field-redact'
+import { FieldAclDeniedError, redactHiddenDetailFields, validateDefinitionAgainstAcl } from '../../../../lib/field-redact'
 import { canRunReport, loadScopedReport } from '../../../../lib/report-access'
 import { canDownloadExecutionFile, isExecutionFileOwner } from '../../../../lib/export-access'
 import { readExportFile } from '../../../../lib/export-storage'
@@ -105,12 +105,13 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const report = await loadScopedReport(em, execution.reportId, access)
   if (!report || !(await canRunReport(em, report, access))) return notFound()
 
-  const meta = execution.resultMetaJson as ExecutionResult['meta'] & { definition?: ReportDefinition; total?: number }
+  const meta = execution.resultMetaJson as ExecutionResult['meta'] & { definition?: ReportDefinition; total?: number; details?: boolean }
   const definition = meta.definition ?? (report.definitionJson as ReportDefinition)
   const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) return notFound()
   try {
-    validateDefinitionAgainstAcl(definition, dataset, access.userFeatures)
+    // A file with Details rows holds the Details columns: the caller must still see them all.
+    validateDefinitionAgainstAcl(meta.details ? definition : redactHiddenDetailFields(definition, dataset, access.userFeatures), dataset, access.userFeatures)
   } catch (err) {
     if (err instanceof FieldAclDeniedError) {
       return NextResponse.json(

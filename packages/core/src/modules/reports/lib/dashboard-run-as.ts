@@ -4,7 +4,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { hasReportFeature } from './feature-access'
-import { validateDefinitionAgainstAcl } from './field-redact'
+import { redactHiddenDetailFields, validateDefinitionAgainstAcl } from './field-redact'
 import type { ReportsAccess } from './access'
 
 /**
@@ -97,7 +97,7 @@ export function assertViewerFieldAcl(
   identity: { runUserId: string; viewer: Pick<ReportsAccess, 'userId' | 'userFeatures'> },
 ): void {
   if (identity.runUserId === identity.viewer.userId) return
-  validateDefinitionAgainstAcl(definition, dataset, identity.viewer.userFeatures)
+  validateDefinitionAgainstAcl(redactHiddenDetailFields(definition, dataset, identity.viewer.userFeatures), dataset, identity.viewer.userFeatures)
 }
 
 type Scope = { tenantId: string; organizationId: string }

@@ -204,6 +204,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: s
       recipientsJson: input.recipients as unknown,
       paramsJson: (input.params ?? {}) as unknown,
       formatsJson: (input.formats ?? ['csv']) as unknown,
+      exportDetails: input.exportDetails === true,
       runAs,
       enabled: input.enabled ?? true,
       conditionJson: input.condition ?? null,
@@ -277,6 +278,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: s
     if (input.recipients !== undefined) schedule.recipientsJson = input.recipients
     if (input.params !== undefined) schedule.paramsJson = input.params
     if (input.formats !== undefined) schedule.formatsJson = input.formats
+    if (input.exportDetails !== undefined) schedule.exportDetails = input.exportDetails
     if (input.runAs !== undefined) schedule.runAs = input.runAs
     if (input.condition !== undefined) {
       if (input.condition && report) assertConditionValid(input.condition, report)

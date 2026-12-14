@@ -1,4 +1,4 @@
-import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
+import type { Dataset, DatasetEnumField } from '@open-mercato/shared/modules/reports/dsl'
 
 const DATA_ACTIONS = new Set(['created', 'updated', 'deleted', 'restored'])
 
@@ -8,9 +8,9 @@ export function parseDataChangeEvent(eventName: string): { module: string; entit
   if (parts.length < 3) return null
   const action = parts[parts.length - 1]
   if (!DATA_ACTIONS.has(action)) return null
-  const module = parts[0]
-  if (module === 'reports' || module === 'query_index' || module === 'search' || module === 'progress') return null
-  return { module, entity: parts.slice(1, -1).join('_') }
+  const moduleId = parts[0]
+  if (moduleId === 'reports' || moduleId === 'query_index' || moduleId === 'search' || moduleId === 'progress') return null
+  return { module: moduleId, entity: parts.slice(1, -1).join('_') }
 }
 
 function entityMatches(entityType: string, change: { module: string; entity: string }): boolean {
@@ -31,11 +31,30 @@ export function datasetsAffectedByEvent(eventName: string, datasets: readonly Da
   const byId = new Map(datasets.map((dataset) => [dataset.id, dataset]))
   return datasets.filter((dataset) => {
     if (entityMatches(dataset.entityType, change)) return true
+    if (enumSourceEntities(dataset).some((entityType) => entityMatches(entityType, change))) return true
     return (dataset.joins ?? []).some((join) => {
       const target = byId.get(join.dataset)
       return target ? entityMatches(target.entityType, change) : false
     })
   })
+}
+
+const DICTIONARY_ENTRY_ENTITY = 'dictionaries:dictionary_entry'
+
+/**
+ * Entities an enum `orderSource` or dictionary `labelSource` reads: editing
+ * them changes the dataset's group order or labels. A dictionary source maps
+ * to every dictionary entry (the event carries no dictionary key).
+ */
+function enumSourceEntities(dataset: Dataset): string[] {
+  const out = new Set<string>()
+  for (const field of dataset.fields ?? []) {
+    if (field.kind !== 'enum') continue
+    const { orderSource, labelSource } = field as DatasetEnumField
+    if (orderSource) out.add(orderSource.kind === 'dictionary' ? DICTIONARY_ENTRY_ENTITY : orderSource.entityType)
+    if (labelSource?.kind === 'dictionary') out.add(DICTIONARY_ENTRY_ENTITY)
+  }
+  return [...out]
 }
 
 export type Debouncer = {

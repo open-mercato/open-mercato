@@ -41,11 +41,40 @@ describe('SortEditor', () => {
     sort: [{ field: 'status', dir: 'asc' }, { field: 'sum_amount', dir: 'desc' }],
   } as BuilderDefinition
 
-  it('shows grouped sort keys with the enum declared order', () => {
-    renderEditor(grouped)
+  it('offers the defined order for an ordered enum group key and previews it', () => {
+    const onChange = renderEditor({ ...grouped, sort: [{ field: 'status', dir: 'defined' }, { field: 'sum_amount', dir: 'desc' }] } as BuilderDefinition)
     expect(screen.getAllByTestId('reports-sort-row')).toHaveLength(2)
     expect(screen.getByTestId('reports-sort-enum-order').textContent).toBe('Order: open → won → lost')
-    expect(screen.getByRole('option', { name: 'Option order' })).toBeTruthy()
+    expect(screen.getAllByRole('option', { name: 'Defined order' })).toHaveLength(1)
+    const [firstDir] = screen.getAllByRole('combobox', { name: 'Direction' })
+    fireEvent.change(firstDir, { target: { value: 'asc' } })
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      sort: [{ field: 'status', dir: 'asc' }, { field: 'sum_amount', dir: 'desc' }],
+    }))
+  })
+
+  it('offers the defined order for an enum with an order source, without a preview list', () => {
+    const fields: BuilderField[] = [
+      { key: 'stage', labelKey: 'stage', kind: 'enum', orderSource: { kind: 'foreignKey', field: 'stage_id', entityType: 'x:y', orderField: 'position' } },
+      { key: 'amount', labelKey: 'f.amount', kind: 'money' },
+    ]
+    renderWithProviders(
+      <SortEditor
+        definition={{ ...defaultDefinition('grouped'), groupBy: ['stage'], measures: [{ field: 'amount', aggregation: 'sum' }], sort: [{ field: 'stage', dir: 'defined' }] } as BuilderDefinition}
+        fields={fields}
+        fieldByKey={new Map(fields.map((f) => [f.key, f]))}
+        canEdit
+        onChange={jest.fn()}
+        t={t}
+      />,
+    )
+    expect(screen.getByRole('option', { name: 'Defined order' })).toBeTruthy()
+    expect(screen.getByTestId('reports-sort-enum-order').textContent).toContain('configured order')
+  })
+
+  it('plain ascending on an enum shows no order preview', () => {
+    renderEditor(grouped)
+    expect(screen.queryByTestId('reports-sort-enum-order')).toBeNull()
   })
 
   it('reorders, flips direction and removes keys', () => {

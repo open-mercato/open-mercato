@@ -69,10 +69,30 @@ describe('embed host-spot registry', () => {
     }
   })
 
-  it('declares after-header on every host and canonical ids equal to the after-header spot', () => {
+  it('renders every host in an existing bottom-of-page spot and keeps the legacy spot id as the identity key', () => {
+    expect(REPORT_EMBED_PLACEMENTS).toEqual(['bottom'])
+    const bottomSpots = Object.fromEntries(EMBED_HOST_SPOTS.map((spot) => [spot.spotId, spot.placements.bottom]))
+    expect(bottomSpots).toEqual({
+      'detail:customers.person:after-header': 'detail:customers.person:footer',
+      'detail:customers.company:after-header': 'detail:customers.company:footer',
+      'detail:customers.deal:after-header': 'detail:customers.deal:footer',
+      'detail:sales.order:after-header': 'sales.document.detail.order:details',
+      'detail:sales.quote:after-header': 'sales.document.detail.quote:details',
+      'crud-form:catalog.product': 'crud-form:catalog.product',
+    })
     for (const spot of EMBED_HOST_SPOTS) {
-      expect(spot.placements['after-header']).toBe(spot.spotId)
+      expect(Object.keys(spot.placements)).toEqual(['bottom'])
     }
+  })
+
+  it('injects only the host widget: no after-header, tab or sidebar spots, no tab / sidebar widgets', () => {
+    const spots = Object.keys(injectionTable)
+    expect(spots.some((spot) => spot.endsWith(':after-header') || spot.endsWith(':tabs') || spot.endsWith(':sidebar'))).toBe(false)
+    const widgetIds = new Set(Object.values(injectionTable).flatMap((slots) => {
+      const list = Array.isArray(slots) ? slots : [slots]
+      return list.map((slot) => (typeof slot === 'string' ? slot : slot.widgetId))
+    }))
+    expect([...widgetIds]).toEqual(['reports.injection.record-embed-host'])
   })
 
   it('gives every spot a label key, a host entity and labelled host fields', () => {
@@ -214,7 +234,9 @@ describe('embed schemas', () => {
     expect(embedCreateSchema.safeParse({ ...base, hostSpotId: 'detail:customers.task:after-header' }).success).toBe(true)
     expect(embedCreateSchema.safeParse({ ...base, hostSpotId: '' }).success).toBe(false)
     expect(embedCreateSchema.safeParse({ ...base, placement: 'footer' }).success).toBe(false)
-    expect(embedCreateSchema.safeParse({ ...base, placement: 'tab', size: 'tall', collapsed: true }).success).toBe(true)
+    expect(embedCreateSchema.safeParse({ ...base, placement: 'tab' }).success).toBe(false)
+    expect(embedCreateSchema.safeParse({ ...base, placement: 'after-header' }).success).toBe(false)
+    expect(embedCreateSchema.safeParse({ ...base, placement: 'bottom', size: 'tall', collapsed: true }).success).toBe(true)
     expect(embedUpdateSchema.safeParse({ id: ARTIFACT_ID, size: 'huge' }).success).toBe(false)
     expect(embedUpdateSchema.safeParse({ id: ARTIFACT_ID, visibility: null }).success).toBe(true)
     expect(embedCreateSchema.safeParse({
@@ -392,7 +414,7 @@ describe('host registry normalization', () => {
     const [declaration] = defineReportEmbedHosts([{
       spotId: 'detail:example.thing:after-header',
       hostEntityId: 'example.thing',
-      placements: { 'after-header': 'detail:example.thing:after-header', tab: 'detail:example.thing:tabs' },
+      placements: { bottom: 'detail:example.thing:footer' },
       bindableFields: [
         { path: 'id', kind: 'id' },
         { path: 'customFields.*', kind: 'custom_field' },
@@ -403,7 +425,7 @@ describe('host registry normalization', () => {
       spotId: 'detail:example.thing:after-header',
       aliases: [],
       labelKey: 'reports.embedSpots.example.thing',
-      placements: { 'after-header': 'detail:example.thing:after-header', tab: 'detail:example.thing:tabs' },
+      placements: { bottom: 'detail:example.thing:footer' },
       sampleDetailShape: 'record',
       sampleListPath: null,
       allowsCustomFields: true,
@@ -412,23 +434,23 @@ describe('host registry normalization', () => {
     expect(sampleDetailUrl(host, 'x')).toBeNull()
   })
 
-  it('rejects a declaration without an after-header placement', () => {
+  it('rejects a declaration without a bottom placement', () => {
     expect(() => defineReportEmbedHosts([{
       spotId: 'a',
       hostEntityId: 'example.thing',
-      placements: { tab: 'b' } as never,
+      placements: { 'after-header': 'b' } as never,
       bindableFields: [],
     }])).toThrow('[internal]')
   })
 
   it('keeps the first declaration of a spot and resolves aliases and placement spots', () => {
     const list = buildEmbedHostList(defineReportEmbedHosts([
-      { spotId: 's1', aliases: ['legacy:s1'], hostEntityId: 'example.a', placements: { 'after-header': 's1', sidebar: 's1:sidebar' }, bindableFields: [] },
-      { spotId: 's1', hostEntityId: 'example.dup', placements: { 'after-header': 's1' }, bindableFields: [] },
+      { spotId: 's1', aliases: ['legacy:s1'], hostEntityId: 'example.a', placements: { bottom: 's1:footer' }, bindableFields: [] },
+      { spotId: 's1', hostEntityId: 'example.dup', placements: { bottom: 's1' }, bindableFields: [] },
     ]))
     expect(list).toHaveLength(1)
     expect(getHost(list, 'legacy:s1')?.hostEntityId).toBe('example.a')
-    expect(getHost(list, 's1:sidebar')?.spotId).toBe('s1')
+    expect(getHost(list, 's1:footer')?.spotId).toBe('s1')
     expect(resolveEmbedHost(list, { spot: 'nope', entity: 'example.a' })?.spotId).toBe('s1')
     expect(resolveEmbedHost(list, { spot: null, entity: null })).toBeUndefined()
   })
@@ -439,14 +461,16 @@ describe('host registry normalization', () => {
 })
 
 describe('placement and condition validation', () => {
-  it('rejects a placement the host does not declare', () => {
+  it('accepts the bottom placement on every host and rejects a removed one', () => {
+    for (const spot of EMBED_HOST_SPOTS) {
+      expect(validateEmbedConfig({ hostSpotId: spot.spotId, parameters: [], placement: 'bottom' })).toEqual([])
+    }
     const issues = validateEmbedConfig({
       hostSpotId: 'crud-form:catalog.product',
       parameters: [],
-      placement: 'tab',
+      placement: 'tab' as never,
     })
     expect(issues).toEqual([expect.objectContaining({ code: 'unsupported_placement', param: 'tab' })])
-    expect(validateEmbedConfig({ hostSpotId: COMPANY_SPOT, parameters: [], placement: 'sidebar' })).toEqual([])
   })
 
   it('rejects condition fields the host does not expose, allowing custom fields', () => {

@@ -16,6 +16,8 @@ export type FormatContext = {
   override?: FieldFormat
   /** Labels for `fk` values, keyed by raw id. */
   fkLabels?: Readonly<Record<string, string>>
+  /** Clock for "current week-year" in week bucket labels. Defaults to now. */
+  now?: Date
 }
 
 export const NULL_DISPLAY = '—'
@@ -98,15 +100,56 @@ function formatDateOnly(value: unknown, locale: string, dateStyle: FieldFormat['
   return new Intl.DateTimeFormat(locale, { dateStyle: dateStyle ?? 'medium', timeZone: 'UTC' }).format(d)
 }
 
+const DAY_MS = 86_400_000
+
+/** ISO 8601 week number and week-year of a UTC calendar day (weeks start on Monday). */
+export function isoWeekOf(day: Date): { week: number; year: number } {
+  const date = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()))
+  const weekday = date.getUTCDay() || 7
+  date.setUTCDate(date.getUTCDate() + 4 - weekday)
+  const year = date.getUTCFullYear()
+  const firstDay = Date.UTC(year, 0, 1)
+  const week = Math.ceil(((date.getTime() - firstDay) / DAY_MS + 1) / 7)
+  return { week, year }
+}
+
+/**
+ * Week bucket label: ISO week number and its Monday–Sunday range, with the
+ * week-year when it is not the current one ("W49 (30.11–06.12)",
+ * "W49 2025 (01.12–07.12)"). Day / month order follows the locale.
+ */
+function formatWeekBucket(
+  bucketStart: Date,
+  locale: string,
+  translate: (key: string, fallback: string) => string,
+  now: Date,
+): string {
+  const weekday = bucketStart.getUTCDay() || 7
+  const monday = new Date(bucketStart.getTime() - (weekday - 1) * DAY_MS)
+  const sunday = new Date(monday.getTime() + 6 * DAY_MS)
+  const { week, year } = isoWeekOf(monday)
+  const current = isoWeekOf(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())))
+  const dayMonth = new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit', timeZone: 'UTC' })
+  const template = year === current.year
+    ? translate('reports.format.week', 'W{week} ({from}–{to})')
+    : translate('reports.format.weekWithYear', 'W{week} {year} ({from}–{to})')
+  return template
+    .replace('{week}', String(week).padStart(2, '0'))
+    .replace('{year}', String(year))
+    .replace('{from}', dayMonth.format(monday))
+    .replace('{to}', dayMonth.format(sunday))
+}
+
 /**
  * Label of a date bucket (`YYYY-MM-DD` bucket start in the report timezone):
- * "2024", "Q4 2024", "Oct 2024", "Week of Oct 7, 2024" or the day itself.
+ * "2024", "Q4 2024", "Oct 2024", "W41 (07.10–13.10)" or the day itself.
  */
 function formatDateBucket(
   value: unknown,
   granularity: DateGranularity,
   locale: string,
   translate: (key: string, fallback: string) => string,
+  now: Date,
 ): string | null {
   if (typeof value !== 'string') return null
   const match = DATE_ONLY_RE.exec(value.trim().slice(0, 10))
@@ -124,8 +167,7 @@ function formatDateBucket(
     case 'month':
       return new Intl.DateTimeFormat(locale, { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(utc)
     case 'week':
-      return translate('reports.format.weekOf', 'Week of {date}')
-        .replace('{date}', new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(utc))
+      return formatWeekBucket(utc, locale, translate, now)
     default:
       return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(utc)
   }
@@ -148,6 +190,19 @@ function formatDateTime(
   }
 }
 
+const LOWER_SNAKE_CASE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/
+
+/**
+ * Display text of an enum value with no label from any source (spec
+ * 2026-12-12 D-3): lower snake case reads as a sentence (`in_fulfillment` →
+ * `In fulfillment`); anything else (`USD`, `PL-01`, mixed case) is unchanged.
+ */
+export function humanizeEnumValue(raw: string): string {
+  if (!LOWER_SNAKE_CASE.test(raw)) return raw
+  const spaced = raw.replace(/_/g, ' ')
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1)
+}
+
 function enumLabel(value: unknown, column: ReportColumnDescriptor, ctx: FormatContext): string {
   const raw = String(value)
   // Dictionary labels resolved at run time (`resolveEnumLabels`), carried in `fkLabels`.
@@ -160,7 +215,7 @@ function enumLabel(value: unknown, column: ReportColumnDescriptor, ctx: FormatCo
       }
     }
   }
-  return raw
+  return humanizeEnumValue(raw)
 }
 
 function resolveCurrency(column: ReportColumnDescriptor, row: Record<string, unknown> | undefined): string | null {
@@ -202,7 +257,7 @@ export function formatReportValue(
   const kind = column?.kind
   const translate = ctx.translate ?? ((_key: string, fallback: string) => fallback)
   if (column?.granularity && (kind === 'date' || kind === 'datetime')) {
-    const bucket = formatDateBucket(value, column.granularity, ctx.locale, translate)
+    const bucket = formatDateBucket(value, column.granularity, ctx.locale, translate, ctx.now ?? new Date())
     if (bucket !== null) return bucket
   }
   switch (kind) {
