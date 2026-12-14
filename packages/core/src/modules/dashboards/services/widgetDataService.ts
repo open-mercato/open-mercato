@@ -240,7 +240,7 @@ export function buildWidgetDataCachePartitionKey(input: {
   isSuperAdmin?: boolean | null
 }): string {
   const normalizedFeatures = Array.isArray(input.userFeatures)
-    ? [...new Set(input.userFeatures)].sort()
+    ? [...new Set(input.userFeatures)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     : []
   return createHash('sha256')
     .update(JSON.stringify({

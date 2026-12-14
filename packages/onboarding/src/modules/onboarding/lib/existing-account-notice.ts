@@ -147,9 +147,21 @@ export async function sendExistingAccountNotice(
     // Release the window the same way the verification branch clears `lastEmailSentAt` on a
     // failed send, so a retry behaves identically on both branches of a broken-mail instance.
     if (claimedInDb && connection) {
-      await connection
-        .execute(RELEASE_NOTICE_WINDOW_SQL, [new Date(), emailHash, now], 'run')
-        .catch(() => {})
+      try {
+        await connection.execute(RELEASE_NOTICE_WINDOW_SQL, [new Date(), emailHash, now], 'run')
+      } catch (releaseError) {
+        logger.warn('Failed to release existing account notice window after email delivery failure', {
+          err: releaseError,
+        })
+        try {
+          getTelemetryRuntime()?.reportError(releaseError, {
+            module: 'onboarding',
+            code: 'onboarding.existing_account_notice_release_failed',
+          })
+        } catch {
+          // Never let telemetry failures mask the original email delivery error.
+        }
+      }
     }
     throw error
   }

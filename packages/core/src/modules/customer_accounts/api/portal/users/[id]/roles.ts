@@ -1,3 +1,4 @@
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -10,7 +11,9 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import {
   checkPortalRoleAssignmentCeiling,
   findActiveTargetUserRoles,
+  resolvePortalUserMutationDenialMessage,
 } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -45,7 +48,11 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   if (params.id === auth.sub) {
     const callerAcl = await getCallerAcl()
     if (!callerAcl.isPortalAdmin) {
-      return NextResponse.json({ ok: false, error: 'Cannot modify your own roles' }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_own_roles', translate) },
+        { status: 403 },
+      )
     }
   }
 
@@ -61,7 +68,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     return NextResponse.json({ ok: false, error: 'Validation failed' }, { status: 400 })
   }
 
-  const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+  const em = container.resolve('em') as EntityManager
 
   // Verify target user belongs to same company
   const targetUser = await findOneWithDecryption(em, CustomerUser, {
@@ -126,15 +133,27 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const callerAcl = await getCallerAcl()
   if (!callerAcl.isPortalAdmin) {
     if (targetHasProtectedRole) {
-      return NextResponse.json({ ok: false, error: 'Cannot modify roles of a user with protected roles' }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_protected_user_roles', translate) },
+        { status: 403 },
+      )
     }
     const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
     if (targetAcl.isPortalAdmin) {
-      return NextResponse.json({ ok: false, error: 'Cannot modify roles of a Portal Admin' }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_portal_admin_roles', translate) },
+        { status: 403 },
+      )
     }
-    const ceilingError = await checkPortalRoleAssignmentCeiling(em, callerAcl, validatedRoles, rbacScope)
-    if (ceilingError) {
-      return NextResponse.json({ ok: false, error: ceilingError }, { status: 403 })
+    const denialCode = await checkPortalRoleAssignmentCeiling(em, callerAcl, validatedRoles, rbacScope)
+    if (denialCode) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage(denialCode, translate) },
+        { status: 403 },
+      )
     }
   }
 
@@ -142,19 +161,17 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // non-assignable roles, other-organization roles, and soft-deleted rows (#2337, #9121).
   const preservedIds = Array.from(preservedRoleIds)
   await em.transactional(async (tx) => {
-    await tx.nativeDelete(
-      CustomerUserRole,
-      preservedIds.length > 0
-        ? ({ user: targetUser.id as any, deletedAt: null, role: { $nin: preservedIds as any } } as any)
-        : ({ user: targetUser.id as any, deletedAt: null } as any),
-    )
+    const deleteWhere: FilterQuery<CustomerUserRole> = preservedIds.length > 0
+      ? { user: targetUser.id, deletedAt: null, role: { $nin: preservedIds } }
+      : { user: targetUser.id, deletedAt: null }
+    await tx.nativeDelete(CustomerUserRole, deleteWhere)
     for (const role of validatedRoles) {
       if (preservedRoleIds.has(role.id)) continue
       const userRole = tx.create(CustomerUserRole, {
         user: targetUser,
         role,
         createdAt: new Date(),
-      } as any)
+      })
       tx.persist(userRole)
     }
   })

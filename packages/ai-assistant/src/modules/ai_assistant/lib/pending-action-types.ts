@@ -36,10 +36,7 @@ export const AI_PENDING_ACTION_APPROVE_FEATURE = 'ai_assistant.pending_actions.a
  *
  * ```
  *     pending ──┬─▶ confirmed ──▶ executing ──┬─▶ failed
- *        ▲      │                             ├─▶ confirmed (terminal success with executionResult)
- *        │      │                             ├─▶ expired (stale executing past expiresAt)
- *        │      │                             └─▶ pending (stale executing reclaimed before expiresAt)
- *        └──────┼─────────────────────────────┘
+ *               │                             └─▶ confirmed (terminal success with executionResult)
  *               ├─▶ cancelled
  *               └─▶ expired
  * ```
@@ -52,7 +49,7 @@ export const AI_PENDING_ACTION_ALLOWED_TRANSITIONS: Record<
 > = {
   pending: ['confirmed', 'cancelled', 'expired'],
   confirmed: ['executing'],
-  executing: ['confirmed', 'failed', 'pending', 'expired'],
+  executing: ['confirmed', 'failed'],
   cancelled: [],
   expired: [],
   failed: [],
@@ -211,21 +208,6 @@ export function resolveAiPendingActionTtlSeconds(
   const parsed = Number.parseInt(String(raw), 10)
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return AI_PENDING_ACTION_DEFAULT_TTL_SECONDS
-  }
-  return parsed
-}
-
-export const AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS = 300
-export const AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR = 'AI_PENDING_ACTION_EXECUTING_STALE_SECONDS'
-
-export function resolveAiPendingActionExecutingStaleSeconds(
-  env: NodeJS.ProcessEnv = process.env,
-): number {
-  const raw = env[AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR]
-  if (raw == null) return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
-  const parsed = Number.parseInt(String(raw), 10)
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
   }
   return parsed
 }

@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
@@ -17,22 +17,77 @@ export type PortalCallerAcl = {
   features: string[]
 }
 
+export type PortalRoleAssignmentDenialCode =
+  | 'portal_admin_role_forbidden'
+  | 'role_permissions_exceed_caller'
+
+export type PortalUserMutationDenialCode =
+  | PortalRoleAssignmentDenialCode
+  | 'cannot_modify_own_roles'
+  | 'cannot_modify_protected_user_roles'
+  | 'cannot_modify_portal_admin_roles'
+  | 'cannot_delete_protected_user'
+  | 'cannot_delete_portal_admin'
+
+const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
+  PortalUserMutationDenialCode,
+  { key: string; fallback: string }
+> = {
+  portal_admin_role_forbidden: {
+    key: 'customer_accounts.portal.users.errors.cannotAssignPortalAdmin',
+    fallback: 'Cannot assign a Portal Admin role',
+  },
+  role_permissions_exceed_caller: {
+    key: 'customer_accounts.portal.users.errors.cannotAssignHigherPermissions',
+    fallback: 'Cannot assign a role with permissions you do not hold',
+  },
+  cannot_modify_own_roles: {
+    key: 'customer_accounts.portal.users.errors.cannotModifyOwnRoles',
+    fallback: 'Cannot modify your own roles',
+  },
+  cannot_modify_protected_user_roles: {
+    key: 'customer_accounts.portal.users.errors.cannotModifyProtectedUserRoles',
+    fallback: 'Cannot modify roles of a user with protected roles',
+  },
+  cannot_modify_portal_admin_roles: {
+    key: 'customer_accounts.portal.users.errors.cannotModifyPortalAdminRoles',
+    fallback: 'Cannot modify roles of a Portal Admin',
+  },
+  cannot_delete_protected_user: {
+    key: 'customer_accounts.portal.users.errors.cannotDeleteProtectedUser',
+    fallback: 'Cannot delete a user with protected roles',
+  },
+  cannot_delete_portal_admin: {
+    key: 'customer_accounts.portal.users.errors.cannotDeletePortalAdmin',
+    fallback: 'Cannot delete a Portal Admin',
+  },
+}
+
+export function resolvePortalUserMutationDenialMessage(
+  code: PortalUserMutationDenialCode,
+  translate: (key: string, fallback?: string) => string,
+): string {
+  const entry = PORTAL_USER_MUTATION_DENIAL_COPY[code]
+  return translate(entry.key, entry.fallback)
+}
+
 export async function findActiveTargetUserRoles(
   em: EntityManager,
   targetUserId: string,
   scope: PortalRbacScope,
 ): Promise<CustomerUserRole[]> {
+  const where: FilterQuery<CustomerUserRole> = {
+    user: targetUserId,
+    role: {
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    deletedAt: null,
+  }
   return findWithDecryption(
     em,
     CustomerUserRole,
-    {
-      user: targetUserId as any,
-      role: {
-        tenantId: scope.tenantId,
-        deletedAt: null,
-      },
-      deletedAt: null,
-    } as any,
+    where,
     { populate: ['role'] },
     scope,
   )
@@ -44,39 +99,40 @@ export async function findActiveTargetUserRoles(
  * - Rejects any role whose CustomerRoleAcl grants `isPortalAdmin`.
  * - Enforces a wildcard-aware feature ceiling against `callerAcl.features`.
  *
- * Returns an error string when forbidden, or `null` when allowed.
+ * Returns a stable denial code when forbidden, or `null` when allowed.
  */
 export async function checkPortalRoleAssignmentCeiling(
   em: EntityManager,
   callerAcl: PortalCallerAcl,
   requestedRoles: ReadonlyArray<InstanceType<typeof CustomerRole>>,
   scope: PortalRbacScope,
-): Promise<string | null> {
+): Promise<PortalRoleAssignmentDenialCode | null> {
   if (callerAcl.isPortalAdmin || requestedRoles.length === 0) {
     return null
   }
 
   for (const role of requestedRoles) {
     if (role.slug === 'portal_admin') {
-      return 'Cannot assign a Portal Admin role'
+      return 'portal_admin_role_forbidden'
     }
   }
 
   // Match CustomerRbacService.loadAcl() predicate (no deletedAt filter on CustomerRoleAcl).
+  const roleAclWhere: FilterQuery<CustomerRoleAcl> = {
+    tenantId: scope.tenantId,
+    role: { $in: requestedRoles.map((role) => role.id) },
+  }
   const requestedRoleAcls = await findWithDecryption(
     em,
     CustomerRoleAcl,
-    {
-      tenantId: scope.tenantId,
-      role: { $in: requestedRoles.map((role) => role.id) as any },
-    } as any,
+    roleAclWhere,
     undefined,
     scope,
   )
 
   for (const roleAcl of requestedRoleAcls) {
     if (roleAcl.isPortalAdmin) {
-      return 'Cannot assign a Portal Admin role'
+      return 'portal_admin_role_forbidden'
     }
     const roleFeatures = Array.isArray(roleAcl.featuresJson)
       ? roleAcl.featuresJson.filter((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)
@@ -88,7 +144,7 @@ export async function checkPortalRoleAssignmentCeiling(
         unrestricted: false,
       })
     ) {
-      return 'Cannot assign a role with permissions you do not hold'
+      return 'role_permissions_exceed_caller'
     }
   }
 

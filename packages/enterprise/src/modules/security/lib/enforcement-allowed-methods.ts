@@ -59,11 +59,37 @@ export function findUnsupportedEnforcementAllowedMethods(
   return unsupported
 }
 
+export const UNSUPPORTED_ALLOWED_METHODS_ERROR_KEY =
+  'security.api.errors.unsupportedAllowedMethodsForAudience' as const
+
+export type UnsupportedAllowedMethodsErrorDescriptor = {
+  code: 'unsupported_allowed_methods_for_audience'
+  key: typeof UNSUPPORTED_ALLOWED_METHODS_ERROR_KEY
+  params: {
+    audience: EnforcementAudience
+    methods: string
+  }
+  fallback: string
+}
+
+export function buildUnsupportedAllowedMethodsError(
+  audience: EnforcementAudience,
+  unsupported: string[],
+): UnsupportedAllowedMethodsErrorDescriptor {
+  const methods = unsupported.join(', ')
+  return {
+    code: 'unsupported_allowed_methods_for_audience',
+    key: UNSUPPORTED_ALLOWED_METHODS_ERROR_KEY,
+    params: { audience, methods },
+    fallback: `Unsupported MFA method(s) for audience '${audience}': ${methods}`,
+  }
+}
+
 export function formatUnsupportedAllowedMethodsMessage(
   audience: EnforcementAudience,
   unsupported: string[],
 ): string {
-  return `Unsupported MFA method(s) for audience '${audience}': ${unsupported.join(', ')}`
+  return buildUnsupportedAllowedMethodsError(audience, unsupported).fallback
 }
 
 export function tryResolveMfaProviderRegistry(

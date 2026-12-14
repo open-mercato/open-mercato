@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   attachOperationMetadataHeader,
@@ -40,16 +41,22 @@ export async function POST(
     const tenantId = auth.tenantId
     const organizationId = auth.orgId
     if (!tenantId || !organizationId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('checkout.api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
     const allowed = await userHasCheckoutFeature(container, auth, 'checkout.edit')
     if (!allowed) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('checkout.api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
     const resolvedParams = await params
     const parsedParams = pathParamsSchema.safeParse(resolvedParams)
     if (!parsedParams.success) {
-      return NextResponse.json({ error: 'Invalid pay link identifier' }, { status: 400 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('checkout.api.errors.invalidLinkId', 'Invalid pay link identifier') },
+        { status: 400 },
+      )
     }
     const linkId = parsedParams.data.id
     const guardResult = await runRouteMutationGuards({

@@ -20,20 +20,17 @@ LLM-driven writes fail differently from scripted writes — prompt injection, ha
 ```
                    ┌─────────────┐
    AI tool call    │  pending    │  ── expires_at passes ──▶  expired
-   (isMutation) ──▶│  ▲          │        (TTL worker)          ▲
-                   └──┼──┬────┬──┘                              │
-                      │  │    │                                 │
-               user   │  │    │  user                           │ stale executing
-            cancels   │  │    │  confirms                       │ past expires_at
-                      ▼  │    ▼                                 │
-                 cancelled    executing ────────────────────────┘
-                      ▲       │  │    │
-   stale executing ───┘       │  │    │ failure
-   (reclaimed to pending)     │  │    ▼
-                              │  │  failed
-                       success│  └─▶ (reclaimed to pending when still within TTL)
-                              ▼
-                        confirmed
+   (isMutation) ──▶│             │        (TTL worker)
+                   └──┬───────┬──┘
+                      │       │
+               user   │       │  user
+            cancels   │       │  confirms
+                      ▼       ▼
+                 cancelled  executing ──┬─▶ failed
+                                        │
+                                 success│
+                                        ▼
+                                   confirmed
 ```
 
 Terminal states: `cancelled`, `expired`, `failed`, and `confirmed` (with `executionResult`).
@@ -102,14 +99,9 @@ Fires from `POST /api/ai/actions/:id/cancel`. Atomic `pending → cancelled`, wr
 
 ## TTL cleanup worker
 
-The `ai_assistant:pending-action-cleanup` worker runs every 5 minutes (system-scope interval registered by `setup.ts`). It performs two race-safe sweeps per tenant under the repository state-machine guard:
+The `ai_assistant:pending-action-cleanup` worker runs every 5 minutes (system-scope interval registered by `setup.ts`). It scans for rows where `status = 'pending' AND expires_at < now()` and atomically transitions each row to `expired` with an `expectedStatus: 'pending'` guard, emitting `ai.action.expired` and clearing pending-action notifications.
 
-1. **Pending TTL expiry** — scans for `status = 'pending' AND expires_at < now()` and transitions each row to `expired`, emitting `ai.action.expired` and clearing pending-action notifications.
-2. **Stale `executing` reclaim** — if a process crashes after winning the `pending → confirmed → executing` claim, the row would otherwise remain wedged in `executing`. The worker scans for `status = 'executing'` rows whose claim timestamp (`coalesce(resolved_at, created_at)`) is older than `AI_PENDING_ACTION_EXECUTING_STALE_SECONDS` (default `300` seconds / 5 minutes):
-   - If the row is still within its TTL (`expires_at > now()`), the worker reclaims it via `executing → pending` and clears `resolved_at` / `resolved_by_user_id`, restoring the row to a clean `pending` state from which the operator can either **cancel** or **confirm** it again.
-   - If `expires_at <= now()`, the worker transitions it directly via `executing → expired`, emits `ai.action.expired`, and clears notifications.
-
-Both sweeps are race-safe: any row that concurrently moved to `confirmed`, `failed`, or `cancelled` throws `AiPendingActionStateError` (checked with `expectedStatus: 'executing'` on the reclaim path) and is skipped without overwriting the outcome or emitting a duplicate event. Fresh in-flight `executing` rows inside the staleness window are never touched.
+Rows in `executing` are **never** reaped back to `pending` or `expired` based on age alone: an interrupted or long-running execution has an unknown external/database outcome and could otherwise replay a committed mutation. Unresolved `executing` rows retain their `idempotency_key` even after `expires_at` (including for raw tool invocations); operators must reconcile against target audit records before retrying.
 
 Run manually (useful when debugging):
 

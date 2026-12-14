@@ -206,27 +206,33 @@ export class AiPendingActionRepository {
       ) {
         return { row: existing, reused: true }
       }
-      // A `confirmed`/`executing` row represents a mutation that already
-      // ran (or is running). Inserting a fresh row with the same key would
-      // collide with the unique `(tenantId, organizationId,
-      // idempotencyKey)` index — this happens whenever the model repeats
-      // the same tool call with the same arguments after it already
-      // succeeded. Return the existing row instead of inserting; the
+      // An unresolved `executing` row represents an in-flight or crashed
+      // mutation whose external/database outcome is unknown. Never supersede
+      // or re-key its idempotency key — even after `expiresAt` and even for
+      // raw tool rows — so a slow handler or post-commit crash cannot be
+      // silently replayed until reconciled against target audit records.
+      if (existing && existing.status === 'executing') {
+        return { row: existing, reused: true }
+      }
+      // A `confirmed` row represents a mutation that already ran. Inserting a
+      // fresh row with the same key would collide with the unique `(tenantId,
+      // organizationId, idempotencyKey)` index — this happens whenever the
+      // model repeats the same tool call with the same arguments after it
+      // already succeeded. Return the existing row instead of inserting; the
       // caller (`prepareMutation`) uses `reused` to tell the model the
       // operation already ran rather than re-queuing it.
       //
       // This only holds within the row's own dedupe/TTL window
-      // (`now < expiresAt`, per the spec's "within the TTL" dedupe
-      // promise). Outside it, treat the row as stale: a legitimate repeat
-      // of the same arguments later on would otherwise be refused forever,
-      // and a process that died mid-execution would leave every retry
-      // stuck reading a dead `executing` row.
+      // (`now < expiresAt`, per the spec's "within the TTL" dedupe promise).
+      // Outside it, treat a completed `confirmed` row as stale so a
+      // legitimate repeat of the same arguments later on is not refused
+      // forever.
       const isRawToolRow =
         (input.channel ?? 'agent') !== 'agent' && input.agentId === AI_RAW_TOOL_AGENT_ID
       if (
         existing &&
         !isRawToolRow &&
-        (existing.status === 'confirmed' || existing.status === 'executing') &&
+        existing.status === 'confirmed' &&
         now.getTime() < existing.expiresAt.getTime()
       ) {
         return { row: existing, reused: true }
@@ -454,25 +460,14 @@ export class AiPendingActionRepository {
         throw new AiPendingActionStateError(existing.status, nextStatus)
       }
       const now = extra?.now ?? new Date()
-      const previousStatus = existing.status
       existing.status = nextStatus
-      if (nextStatus === 'pending') {
-        // Reclaiming a wedged `executing` row back to `pending` clears the
-        // prior claim metadata so both cancel and a fresh confirm retry work
-        // cleanly and get a fresh claim timestamp.
-        existing.resolvedAt = null
-        existing.resolvedByUserId = null
-        existing.failedRecords = null
-      } else if (
+      if (
         nextStatus === 'confirmed' ||
         nextStatus === 'cancelled' ||
         nextStatus === 'expired' ||
         nextStatus === 'failed'
       ) {
-        existing.resolvedAt =
-          previousStatus === 'executing' && nextStatus === 'expired'
-            ? now
-            : (existing.resolvedAt ?? now)
+        existing.resolvedAt = existing.resolvedAt ?? now
         if (extra && Object.prototype.hasOwnProperty.call(extra, 'resolvedByUserId')) {
           existing.resolvedByUserId = extra.resolvedByUserId ?? null
         } else if (nextStatus === 'expired') {
@@ -508,37 +503,6 @@ export class AiPendingActionRepository {
       } as any,
       {
         orderBy: { expiresAt: 'asc' } as any,
-        limit: capped,
-      },
-      {
-        tenantId: ctx.tenantId ?? null,
-        organizationId: ctx.organizationId ?? null,
-      },
-    )
-    return rows
-  }
-
-  async listStaleExecuting(
-    ctx: AiPendingActionContext,
-    staleBefore: Date,
-    limit: number = 100,
-  ): Promise<AiPendingAction[]> {
-    if (!ctx?.tenantId) return []
-    const capped = Math.max(1, Math.min(Math.floor(limit), 500))
-    const rows = await findWithDecryption<AiPendingAction>(
-      this.em,
-      AiPendingAction,
-      {
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId ?? null,
-        status: 'executing',
-        $or: [
-          { resolvedAt: { $lt: staleBefore } },
-          { resolvedAt: null, createdAt: { $lt: staleBefore } },
-        ],
-      } as any,
-      {
-        orderBy: { resolvedAt: 'asc', createdAt: 'asc' } as any,
         limit: capped,
       },
       {

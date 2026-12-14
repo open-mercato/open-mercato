@@ -221,6 +221,42 @@ describe('sendExistingAccountNotice — persisted DB-backed window (#5692)', () 
     expect(sendEmail).toHaveBeenCalledTimes(2)
   })
 
+  it('reports release-window failure via telemetry without masking the original email delivery error', async () => {
+    const reportError = jest.fn()
+    const telemetry = await import('@open-mercato/shared/lib/telemetry/runtime')
+    const telemetrySpy = jest.spyOn(telemetry, 'getTelemetryRuntime').mockReturnValue({
+      reportError,
+    } as never)
+    const execute = jest.fn()
+      .mockResolvedValueOnce([{ id: 'notice-1', last_notice_sent_at: new Date('2026-12-14T10:00:00.000Z') }])
+      .mockRejectedValueOnce(new Error('db release write failed'))
+    const container = makeContainer({ getConnection: () => ({ execute }) })
+    sendEmail.mockRejectedValueOnce(new Error('smtp down'))
+
+    try {
+      await expect(
+        sendExistingAccountNotice({
+          container,
+          email: VICTIM_EMAIL,
+          loginUrl: 'https://app.example.com/login',
+          subject: 'About your Open Mercato account',
+          copy,
+          now: new Date('2026-12-14T10:00:00.000Z'),
+        }),
+      ).rejects.toThrow('smtp down')
+
+      expect(reportError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'db release write failed' }),
+        expect.objectContaining({
+          module: 'onboarding',
+          code: 'onboarding.existing_account_notice_release_failed',
+        }),
+      )
+    } finally {
+      telemetrySpy.mockRestore()
+    }
+  })
+
   it('fails open when no EntityManager is registered in the container', async () => {
     const emptyContainer = {
       resolve: () => {

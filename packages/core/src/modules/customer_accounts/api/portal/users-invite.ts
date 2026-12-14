@@ -18,7 +18,11 @@ import {
 import { readNormalizedEmailFromJsonRequest } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { sendCustomerInvitationEmail } from '@open-mercato/core/modules/customer_accounts/lib/invitationEmail'
 import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
-import { checkPortalRoleAssignmentCeiling } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
+import {
+  checkPortalRoleAssignmentCeiling,
+  resolvePortalUserMutationDenialMessage,
+} from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'portal-users-invite' })
@@ -103,9 +107,13 @@ export async function POST(req: Request) {
   if (validatedRoles.length > 0) {
     const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
     const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope)
-    const ceilingError = await checkPortalRoleAssignmentCeiling(em, callerAcl, validatedRoles, rbacScope)
-    if (ceilingError) {
-      return NextResponse.json({ ok: false, error: ceilingError }, { status: 403 })
+    const denialCode = await checkPortalRoleAssignmentCeiling(em, callerAcl, validatedRoles, rbacScope)
+    if (denialCode) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage(denialCode, translate) },
+        { status: 403 },
+      )
     }
   }
 
