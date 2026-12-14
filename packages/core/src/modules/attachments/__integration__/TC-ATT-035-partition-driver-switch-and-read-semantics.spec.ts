@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { deleteAttachmentIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
@@ -24,6 +25,11 @@ test.describe('TC-ATT-035: Partition storage validation, optimistic locking, and
           requiresOcr: false,
         },
       })
+      if (createRes.status() === 403) {
+        const lockedBody = await readJsonSafe<{ error?: string }>(createRes)
+        expect(lockedBody?.error).toContain('managed by the environment')
+        test.skip(true, 'Attachment partitions are environment-locked in demo/onboarding mode')
+      }
       expect(createRes.status()).toBe(201)
       const created = (await createRes.json()) as { item: { id: string; updatedAt: string } }
       partitionId = created.item.id

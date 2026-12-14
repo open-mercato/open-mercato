@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 
 test.describe('TC-ATT-034: Attachment Partition Settings dynamic storage provider catalog UI', () => {
@@ -23,6 +24,11 @@ test.describe('TC-ATT-034: Attachment Partition Settings dynamic storage provide
           configJson: { secretAccessKey: 'should-never-be-stored' },
         },
       })
+      if (secretRes.status() === 403) {
+        const lockedBody = await readJsonSafe<{ error?: string }>(secretRes)
+        expect(lockedBody?.error).toContain('managed by the environment')
+        test.skip(true, 'Attachment partitions are environment-locked in demo/onboarding mode')
+      }
       expect(secretRes.status()).toBe(400)
 
       // Navigate to Settings -> Storage -> Attachment partitions
