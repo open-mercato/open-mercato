@@ -7,7 +7,7 @@ Enterprise module (`packages/enterprise/src/modules/agent_orchestrator/`, gated 
 `agent_orchestrator` is **Pre-GA** (shipped since 0.8.0):
 
 - **Stacked migrations:** Use standard stacked MikroORM migrations (`yarn db:generate` + updating `migrations/.snapshot-open-mercato.json`, per `packages/core/AGENTS.md`). Legacy `squash-only` / `zero-DDL` rules are retired — do not store new persistent schema fields in JSONB, spans, or module-config stand-ins to avoid DDL.
-- **No BC until GA:** every contract surface this module owns, `modules/agent_orchestrator/**` import paths included, may change or be removed without bridges, upgrade notes, or waivers. Other exports and shared/core contracts follow `BACKWARD_COMPATIBILITY.md`.
+- **No BC until GA:** every contract surface this module owns, `modules/agent_orchestrator/**` import paths included, may change or be removed without bridges or waivers; still add an `upgrade-notes/unreleased/` fragment. Other exports and shared/core contracts follow `BACKWARD_COMPATIBILITY.md`.
 
 ## Always
 
