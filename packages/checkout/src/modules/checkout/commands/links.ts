@@ -744,28 +744,37 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
       status: { $in: ACTIVE_TRANSACTION_STATUSES as Array<CheckoutTransaction['status']> },
     })
 
-    if (remainingActiveCount === 0 && typeof em.execute === 'function') {
-      await em.execute(
-        `
-          UPDATE checkout_links
-          SET active_reservation_count = 0,
-              is_locked = false,
-              updated_at = clock_timestamp()
-          WHERE id = ?
-            AND organization_id = ?
-            AND tenant_id = ?
-            AND deleted_at IS NULL
-            AND NOT EXISTS (
-              SELECT 1
-              FROM checkout_transactions
-              WHERE link_id = checkout_links.id
-                AND organization_id = checkout_links.organization_id
-                AND tenant_id = checkout_links.tenant_id
-                AND status IN ('pending', 'processing')
-            )
-        `,
-        [link.id, scope.organizationId, scope.tenantId],
-      )
+    if (remainingActiveCount === 0) {
+      await em.transactional(async (tx) => {
+        const scopeParams = [link.id, scope.organizationId, scope.tenantId]
+        await tx.execute(
+          `SELECT id FROM checkout_links
+           WHERE id = ? AND organization_id = ? AND tenant_id = ? AND deleted_at IS NULL
+           FOR UPDATE`,
+          scopeParams,
+        )
+        await tx.execute(
+          `
+            UPDATE checkout_links
+            SET active_reservation_count = 0,
+                is_locked = false,
+                updated_at = clock_timestamp()
+            WHERE id = ?
+              AND organization_id = ?
+              AND tenant_id = ?
+              AND deleted_at IS NULL
+              AND NOT EXISTS (
+                SELECT 1
+                FROM checkout_transactions
+                WHERE link_id = checkout_links.id
+                  AND organization_id = checkout_links.organization_id
+                  AND tenant_id = checkout_links.tenant_id
+                  AND status IN ('pending', 'processing')
+              )
+          `,
+          scopeParams,
+        )
+      })
     }
 
     const refreshedLink = await findOneWithDecryption(em, CheckoutLink, {

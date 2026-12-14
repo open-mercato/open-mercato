@@ -8,7 +8,7 @@ import {
   deleteUserIfExists,
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { withClient, type IntegrationDbClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
@@ -44,21 +44,24 @@ type LinkDetailResponse = {
   isLocked?: boolean
 }
 
-async function seedPendingUnpaidReservation(params: {
+async function seedUnpaidReservation(params: {
   linkId: string
   tenantId: string
   organizationId: string
   amount: number
+  status?: 'pending' | 'processing'
+  transactionId?: string
+  connection?: IntegrationDbClient
 }): Promise<string> {
-  const txId = randomUUID()
+  const txId = params.transactionId ?? randomUUID()
   const idempotencyKey = `tc-chkt-050-${txId}`
-  await withClient(async (client) => {
+  const insert = async (client: IntegrationDbClient) => {
     await client.query(
       `INSERT INTO checkout_transactions
          (id, link_id, amount, currency_code, status, payment_status, gateway_transaction_id,
           idempotency_key, organization_id, tenant_id, created_at, updated_at)
-       VALUES ($1, $2, $3, 'USD', 'pending', 'pending', NULL, $4, $5, $6, now(), now())`,
-      [txId, params.linkId, params.amount, idempotencyKey, params.organizationId, params.tenantId],
+       VALUES ($1, $2, $3, 'USD', $7, 'pending', NULL, $4, $5, $6, now(), now())`,
+      [txId, params.linkId, params.amount, idempotencyKey, params.organizationId, params.tenantId, params.status ?? 'pending'],
     )
     await client.query(
       `UPDATE checkout_links
@@ -68,7 +71,9 @@ async function seedPendingUnpaidReservation(params: {
        WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`,
       [params.linkId, params.organizationId, params.tenantId],
     )
-  })
+  }
+  if (params.connection) await insert(params.connection)
+  else await withClient(insert)
   return txId
 }
 
@@ -91,8 +96,8 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       })
       linkId = link.id
 
-      const tx1Id = await seedPendingUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
-      const tx2Id = await seedPendingUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
+      const tx1Id = await seedUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
+      const tx2Id = await seedUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
 
       // Unauthenticated call is denied with 401.
       const baseUrl = process.env.BASE_URL?.trim() || 'http://localhost:3000'
@@ -173,6 +178,67 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       expect(linkDetail?.isLocked).toBe(false)
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
+    }
+  })
+
+  test('preserves a reservation committed while reconciliation waits on the link', async ({ request }) => {
+    const token = await getAuthToken(request)
+    const { tenantId, organizationId } = getTokenScope(token)
+    const link = await createLinkFixture(request, token, createFixedTemplateInput({
+      status: 'active', collectCustomerDetails: false, maxCompletions: 1,
+    }))
+    const transactionId = randomUUID()
+    try {
+      await withClient(async (creator) => {
+        await creator.query('BEGIN')
+        try {
+          await seedUnpaidReservation({
+            linkId: link.id, tenantId, organizationId, amount: 49.99, connection: creator, transactionId, status: 'processing',
+          })
+          const release = apiRequest(request, 'POST', `/api/checkout/links/${link.id}/release-reservations`, {
+            token, retryTransport: false,
+          })
+          const [response] = await Promise.all([
+            release,
+            expect.poll(async () => {
+              const result = await creator.query<{ waiting: boolean }>(
+                `SELECT EXISTS (
+                   SELECT 1 FROM pg_locks
+                   WHERE relation = 'checkout_links'::regclass
+                     AND mode = 'RowShareLock'
+                     AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                 ) AS waiting`,
+              )
+              return result.rows[0].waiting
+            }, { timeout: 15000 }).toBe(true).then(() => creator.query('COMMIT')),
+          ])
+          expect(response.status()).toBe(200)
+          expect(await readJsonSafe(response)).toMatchObject({
+            releasedCount: 0, activeReservationCount: 1, isLocked: true,
+          })
+        } catch (error) {
+          await creator.query('ROLLBACK')
+          throw error
+        }
+      })
+      expect((await readCheckoutTransaction(request, token, transactionId)).status).toBe('processing')
+      expect(await readLink(request, token, link.id)).toMatchObject({ activeReservationCount: 1, isLocked: true })
+      const extra = await submitPayLink(request, link.slug, {
+        customerData: {}, acceptedLegalConsents: {}, amount: 49.99,
+      })
+      expect(extra.status()).toBe(422)
+    } finally {
+      await withClient(async (client) => {
+        await client.query(
+          'DELETE FROM checkout_transactions WHERE id = $1 AND link_id = $2 AND tenant_id = $3 AND organization_id = $4',
+          [transactionId, link.id, tenantId, organizationId],
+        )
+        await client.query(
+          'UPDATE checkout_links SET active_reservation_count = 0, is_locked = false WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
+          [link.id, tenantId, organizationId],
+        )
+      })
+      await deleteCheckoutEntityIfExists(request, token, 'links', link.id)
     }
   })
 
@@ -276,7 +342,7 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       const authGwId = await findGatewayTransactionIdForCheckout(request, token, authTxId)
 
       // 3) Unpaid pending reservation (no gateway session)
-      const unpaidTxId = await seedPendingUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
+      const unpaidTxId = await seedUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
 
       // Release reservations: only the unpaid pending row is expired; captured and authorized stay intact.
       const releaseRes = await apiRequest(

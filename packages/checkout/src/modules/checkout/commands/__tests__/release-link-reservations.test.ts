@@ -91,9 +91,11 @@ function makeHarness(options: {
     .mockResolvedValueOnce(refreshedLink)
   mockFindWithDecryption.mockResolvedValueOnce(options.unpaidReservations ?? [])
 
+  const execute = jest.fn(async (_sql: string, _params: string[]) => [])
   const em = {
+    transactional: jest.fn(async (work: (tx: { execute: typeof execute }) => Promise<void>) => work({ execute })),
     count: jest.fn(async () => options.remainingActiveCount ?? 0),
-    execute: jest.fn(async () => []),
+    execute,
   }
   const commandBus = {
     execute: jest.fn(async () => ({ result: { ok: true } })),
@@ -213,12 +215,18 @@ describe('checkout.link.releaseReservations command (#10697)', () => {
       },
     }))
 
-    // Atomic unlock reconciliation runs with tenant/org scope and NOT EXISTS active transactions guard
-    expect(em.execute).toHaveBeenCalledWith(
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.execute).toHaveBeenNthCalledWith(
+      1,
+      expect.stringMatching(/SELECT id FROM checkout_links[\s\S]*FOR UPDATE/),
+      [LINK_ID, ORG_ID, TENANT_ID],
+    )
+    expect(em.execute).toHaveBeenNthCalledWith(
+      2,
       expect.stringMatching(/is_locked = false/),
       [LINK_ID, ORG_ID, TENANT_ID],
     )
-    const [unlockSql] = em.execute.mock.calls[0] as [string]
+    const [unlockSql] = em.execute.mock.calls[1]
     expect(unlockSql).toMatch(/NOT EXISTS/)
     expect(unlockSql).toMatch(/status IN \('pending', 'processing'\)/)
   })
