@@ -1,8 +1,10 @@
 import { mkdir } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
   createScheduleJob,
   deleteScheduleJob,
@@ -11,7 +13,8 @@ import {
 
 const TRIGGER_STATUS_PATH = '/api/scheduler/trigger-status'
 const SCHEDULED_JOBS_PAGE = '/backend/config/scheduled-jobs'
-const ALLOWED_STATUS_KEYS = new Set(['provider', 'mode', 'state', 'observedAt', 'reasonCode'])
+const INCIDENTS_PATH = '/api/scheduler/incidents'
+const ALLOWED_STATUS_KEYS = new Set(['provider', 'mode', 'state', 'observedAt', 'reasonCode', 'executionBacklog'])
 
 async function maybeCaptureScreenshot(
   page: import('@playwright/test').Page,
@@ -186,6 +189,84 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
       await maybeCaptureScreenshot(page, 'non-superadmin-panel-hidden.png')
     } finally {
       await deleteScheduleJob(request, adminToken, scheduleId)
+    }
+  })
+
+  test('shows a worker backlog independently of clock health and resolves only visible incidents', async ({ page, request }) => {
+    test.setTimeout(120_000)
+    const token = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    const scheduleName = uniqueScheduleName('Scheduler incident QA')
+    const incidentId = randomUUID()
+    const foreignId = randomUUID()
+    const scheduleId = await createScheduleJob(request, token, {
+      name: scheduleName, scopeType: 'tenant', scheduleType: 'interval', scheduleValue: '30m',
+    })
+    try {
+      await withClient((client) => client.query(
+        `insert into scheduled_job_occurrences (
+           id, scheduled_job_id, tenant_id, scope_type, trigger_revision, scheduled_at,
+           delivery_state, execution_state, attempt_count, attention_reason
+         )
+         select $1::uuid, id, tenant_id, 'tenant', trigger_revision, now(),
+           'failed', 'attention_required', 5, 'publish_attempts_exhausted'
+         from scheduled_jobs where id = $2
+         union all
+         select $3::uuid, id, $4::uuid, 'tenant', trigger_revision, now() + interval '1 second',
+           'failed', 'attention_required', 5, 'publish_attempts_exhausted'
+         from scheduled_jobs where id = $2`,
+        [incidentId, scheduleId, foreignId, randomUUID()],
+      ))
+      const requestBody = { id: incidentId, outcome: 'confirmed_no_effect' }
+      expect((await apiRequest(request, 'GET', INCIDENTS_PATH, { token: adminToken })).status()).toBe(403)
+      expect((await apiRequest(request, 'PUT', INCIDENTS_PATH, { token: adminToken, data: requestBody })).status()).toBe(403)
+      expect((await apiRequest(request, 'PUT', INCIDENTS_PATH, {
+        token, data: { ...requestBody, id: foreignId },
+      })).status()).toBe(404)
+
+      await login(page, 'superadmin')
+      await page.route('**/api/scheduler/trigger-status*', async (route) => {
+        await route.fulfill({ json: {
+          provider: 'open-mercato/postgres',
+          mode: 'explicit',
+          state: 'healthy',
+          observedAt: new Date().toISOString(),
+          executionBacklog: { count: 1, oldestAgeMs: 65_000, stalled: true },
+        } })
+      })
+      await page.goto(SCHEDULED_JOBS_PAGE, { waitUntil: 'domcontentloaded' })
+      const panel = page.getByTestId('scheduler-trigger-status-panel')
+      await expect(panel.getByText('Healthy', { exact: true })).toBeVisible()
+      await expect(panel.getByText('Scheduler execution backlog is stalled')).toBeVisible()
+      await expect(panel.getByText('Oldest wait: 65 s')).toBeVisible()
+      await panel.getByRole('button', { name: 'Review scheduler incidents' }).click()
+      const incident = panel.getByRole('listitem').filter({ hasText: incidentId })
+      await expect(incident.getByText('Publish attempts exhausted')).toBeVisible()
+      await expect(incident.getByText(/Failed · 5 publish attempts/)).toBeVisible()
+      await expect(incident.getByText(new RegExp(`occ-${incidentId}`))).toBeVisible()
+      await expect(panel.getByText(new RegExp(foreignId))).toHaveCount(0)
+      await maybeCaptureScreenshot(page, 'postgres-incident-backlog.png')
+
+      await incident.getByRole('button').click()
+      await page.getByRole('menuitem', { name: 'Confirmed no effect' }).click()
+      await page.getByRole('button', { name: 'Resolve incident' }).click()
+      await expect(incident).toHaveCount(0)
+      const repeated = await apiRequest(request, 'PUT', INCIDENTS_PATH, {
+        token, data: { ...requestBody, outcome: 'confirmed_completed' },
+      })
+      expect(repeated.status()).toBe(200)
+      expect(await repeated.json()).toMatchObject({ ok: true, changed: false })
+      const audit = await withClient((client) => client.query(
+        'select execution_state, resolution_outcome, resolved_by_user_id from scheduled_job_occurrences where id = $1',
+        [incidentId],
+      ))
+      expect(audit.rows[0]).toMatchObject({
+        execution_state: 'attention_required', resolution_outcome: 'confirmed_no_effect', resolved_by_user_id: expect.any(String),
+      })
+      await maybeCaptureScreenshot(page, 'postgres-incident-resolved.png')
+    } finally {
+      await withClient((client) => client.query('delete from scheduled_job_occurrences where id in ($1, $2)', [incidentId, foreignId]))
+      await deleteScheduleJob(request, token, scheduleId)
     }
   })
 })

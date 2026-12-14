@@ -158,6 +158,15 @@ export class ScheduledJobOccurrence {
   @Property({ name: 'attention_reason', type: 'text', nullable: true })
   attentionReason?: string | null
 
+  @Property({ name: 'resolved_at', type: Date, nullable: true })
+  resolvedAt?: Date | null
+
+  @Property({ name: 'resolved_by_user_id', type: 'uuid', nullable: true })
+  resolvedByUserId?: string | null
+
+  @Property({ name: 'resolution_outcome', type: 'text', nullable: true })
+  resolutionOutcome?: 'confirmed_completed' | 'confirmed_no_effect' | 'unconfirmed' | null
+
   @Property({ name: 'queue_job_id', type: 'text', nullable: true })
   queueJobId?: string | null
 
@@ -212,6 +221,12 @@ export class SchedulerTriggerHeartbeat {
 
   @Property({ name: 'attention_required_count', type: 'int', default: 0 })
   attentionRequiredCount: number = 0
+
+  @Property({ name: 'unclaimed_count', type: 'int', nullable: true })
+  unclaimedCount?: number | null
+
+  @Property({ name: 'oldest_unclaimed_at', type: Date, nullable: true })
+  oldestUnclaimedAt?: Date | null
 
   @Property({ name: 'last_error_code', type: 'text', nullable: true })
   lastErrorCode?: string | null

@@ -118,6 +118,7 @@ describe('postgresTriggerStore', () => {
       if (sql.includes('attention_required_count')) {
         return [{ oldest_pending_at: null, pending_count: 0, attention_required_count: 0 }]
       }
+      if (sql.includes('returning attempt_count')) return [{ attempt_count: 1 }]
       if (sql.includes("delivery_state = 'accepted'")) return [{ id: 'occ-valid' }]
       return []
     })

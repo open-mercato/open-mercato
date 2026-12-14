@@ -309,6 +309,8 @@ For opt-in cutover, apply the additive Phase 2 migration through the deployment 
 
 ## Changelog
 
+- **2026-12-14** — PostgreSQL publication leases reserve work without charging unvisited rows, and each actual publish entry renews its lease and spends one attempt. The deployment heartbeat reports accepted work awaiting a worker claim separately from trigger health, using the existing delivery-age threshold. The Scheduled Jobs panel links to active incidents visible to live installation superadmins in their session scope. Resolution records the operator, time and reconciled outcome, is safe to repeat and makes the occurrence eligible for settled retention without dispatching work. Real-PostgreSQL interruption and retention cases are covered in `postgresTriggerStore.pg.test.ts`. Browser and API coverage lives in `TC-SCHED-TRIGGER-STATUS.spec.ts`.
+
 - **2026-12-07** — Proposed explicit scheduler trigger providers, BullMQ compatibility, qualified PostgreSQL timing, and operator status.
 - **2026-12-07** — Specification review autofix: pinned module-decoupled live-superadmin seam and `BackendChromePayload.canAccessInstallationAdmin?` / `403` panel hiding, extended `updated_at` preservation to runtime `last_run_at` writes, declared Phase 2 tables in `database.ts` with `global` heartbeat projection for web reads, documented direct `bullmq` / `cli.ts` DB-runtime call sites and active-clock `AUTO_SPAWN_SCHEDULER` behavior under `QUEUE_STRATEGY=async`, specified `attention_required` operator surfaces and batched retention pruning, added `MODIFIED` Delta requirements with `Frozen by:` paths, and completed the Frontend Architecture Contract and Final Compliance Report matrices.
 
