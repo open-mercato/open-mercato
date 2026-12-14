@@ -115,6 +115,7 @@ jobs:
           './packages/customer-groups'
           './packages/ecommerce'
           './packages/enterprise'
+          './packages/event-transport-provider-postgres'
           './packages/events'
           './packages/gateway-stripe'
           './packages/onboarding'

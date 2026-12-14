@@ -109,6 +109,7 @@ COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
 COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
+COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -314,6 +315,7 @@ COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
 COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
+COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -498,6 +500,7 @@ COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/cust
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
+COPY --from=dev-build /app/packages/event-transport-provider-postgres/dist /opt/prebuilt/dist/event-transport-provider-postgres
 COPY --from=dev-build /app/packages/onboarding/dist /opt/prebuilt/dist/onboarding
 COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
 COPY --from=dev-build /app/packages/queue-provider-bullmq/dist /opt/prebuilt/dist/queue-provider-bullmq
