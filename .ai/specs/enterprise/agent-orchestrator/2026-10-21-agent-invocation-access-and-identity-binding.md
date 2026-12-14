@@ -1,5 +1,7 @@
 # Agent Invocation Access & Identity Binding
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Owner:** Patryk Lewczuk · **Created:** 2026-10-21
 > **Module:** `agent_orchestrator` (`packages/enterprise/src/modules/agent_orchestrator/`) · **Touches (additive):** `@open-mercato/shared` (command runtime context), `audit_logs` (index only), `ai_assistant` (optional dispatcher seam), `cli` generator (file-agent frontmatter)
 > **Extends:** [`next/2026-06-19-agent-identity-and-on-behalf-of.md`](./next/2026-06-19-agent-identity-and-on-behalf-of.md) (implemented P1–P4 per `next/IMPLEMENTATION-TRACE.md`). This spec does NOT redesign principals, grants, tokens or the no-bypass invariant; it closes the gaps between "the identity machinery exists" and "every entry point uses it".
@@ -33,7 +35,7 @@ Each has a recommended default that the rest of the spec assumes; answer to over
 - **Q3** — ai-assistant bridge: when an AO-registered agent id is requested on `/api/ai_assistant/ai/run-object` or `/ai/chat`, **delegate** to `agentRuntime.run()` through the optional DI seam `aiAgentRunDispatcher` declared by the MCP spec, or **refuse** with `409 agent_runtime_owned`? **Resolved 2026-10-22: delegate, permanently.** No interim `409`. Phase 1 and the Phase 5 dispatcher ship together in one release, so the run-object side door is never open alone between them.
 - **Q4** — Principal role naming: today the role is `agent:<agentId>` **per tenant** with `organizationsJson` pinned to one org. For declarative provisioning, qualify the role per organization (`agent:<agentId>@<orgId>`, recommended) or keep one tenant role whose org list is unioned?
 - **Q5** — `onBehalfOfUserId` for API-key callers: the key's owning user when resolvable, else null + key id in correlation context (recommended)?
-- **Q6** — Tool ACL mode default: ship `caller` (today) with `intersect` opt-in per agent and env, flip the default in the next minor (recommended)?
+- **Q6** — Tool ACL mode default: ship `caller` (today) with `intersect` opt-in per agent and env, flip the default in the next minor (recommended)? **Resolved 2026-12-10 (#12234): default flipped to `intersect` across all environments (`dev`/`test`/`prod`)**, with fail-closed `AgentPrincipalMissingError` when a declared `principal` is missing at runtime in `intersect` mode, and explicit `effective_mode: 'caller'` + `fallback_reason: 'no_principal'` in `run.manifest` (`om.tool_acl`) when no `principal` is declared. Explicit `OM_AGENT_TOOL_ACL_MODE=caller` and `principal.toolAcl: 'caller'` remain supported.
 - **Q7** — (E) agent-token door: build it here as a dedicated route (recommended, Phase 5, flag-gated) or defer to the dispatch / A2A spec (`next/2026-06-19-agent-dispatch.md`)?
 
 ## Overview

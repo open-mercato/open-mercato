@@ -136,7 +136,7 @@ describe('RunManifestCard', () => {
           span({
             attributes: {
               ...MANIFEST_ATTRIBUTES,
-              'om.tool_acl': { mode: 'intersect', denied_by_principal: [], denied_count: 0 },
+              'om.tool_acl': { mode: 'intersect', effective_mode: 'intersect', denied_by_principal: [], denied_count: 0 },
             },
           }),
         ]}
@@ -145,6 +145,31 @@ describe('RunManifestCard', () => {
     )
     expect(screen.getByText('agent_orchestrator.traces.detail.manifest.toolAclNoneDenied')).not.toBeNull()
     expect(screen.queryByText('agent_orchestrator.traces.detail.manifest.toolAclDenied')).toBeNull()
+  })
+
+  it('shows a fallback badge when intersect fell back to caller because no principal was bound', () => {
+    renderWithProviders(
+      <RunManifestCard
+        spans={[
+          span({
+            attributes: {
+              ...MANIFEST_ATTRIBUTES,
+              'om.tool_acl': {
+                mode: 'intersect',
+                effective_mode: 'caller',
+                fallback_reason: 'no_principal',
+                denied_by_principal: [],
+                denied_count: 0,
+              },
+            },
+          }),
+        ]}
+        agentVersion="4"
+      />,
+    )
+    expect(screen.getByText('intersect → caller')).not.toBeNull()
+    expect(screen.getByText('agent_orchestrator.traces.detail.manifest.toolAclFallbackNoPrincipal')).not.toBeNull()
+    expect(screen.queryByText('agent_orchestrator.traces.detail.manifest.toolAclNoneDenied')).toBeNull()
   })
 
   it('hides the capture row when the manifest carries no capture policy', () => {

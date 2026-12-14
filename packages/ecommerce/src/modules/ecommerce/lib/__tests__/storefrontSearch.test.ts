@@ -12,6 +12,8 @@ import {
   storefrontAvailabilityKey,
 } from '../storefrontCatalogSupport'
 import { resolveStorefrontPrices } from '../storefrontPricing'
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import type { RowAccessDecision } from '@open-mercato/shared/lib/access/types'
 import { buildStorefrontProductFilterClause } from '../storefrontProducts'
 import {
   readStorefrontSearchBackendPreference,
@@ -219,12 +221,14 @@ mediaKysely.execute = async () => {
     .map((product) => ({ id: `media-${product.id}`, mime_type: 'image/jpeg' }))
 }
 
-function makeContainer(searchService: unknown = null): AwilixContainer {
+function makeContainer(searchService: unknown = null, extra: Record<string, unknown> = {}): AwilixContainer {
   return {
-    resolve: (name: string) => {
+    resolve: (name: string, options?: { allowUnregistered?: boolean }) => {
+      if (name in extra) return extra[name]
       if (name === 'em') return { getKysely: () => mediaKysely }
       if (name === 'queryEngine') return queryEngine
       if (name === 'searchService' && searchService) return searchService
+      if (options?.allowUnregistered) return undefined
       throw new Error(`[internal] ${name} is not registered`)
     },
   } as unknown as AwilixContainer
@@ -451,6 +455,51 @@ describe('suggestStorefrontSearch — scope inside the ranking query (R14)', () 
 
     expect(response.products.map((product) => product.id)).toHaveLength(8)
     expect(strategyCalls[0].indexDocFilter?.anyOf).toHaveLength(1)
+  })
+})
+
+describe('suggestStorefrontSearch — record access (S2)', () => {
+  const ownerTerms: RowAccessDecision = {
+    kind: 'terms',
+    terms: [{ op: 'eq', column: 'is_public', value: true }],
+    fingerprint: 'fp-public',
+  }
+  const metadataEm = {
+    getKysely: () => mediaKysely,
+    getMetadata: () => ({
+      find: (name: string) => (name === 'CatalogProduct' ? { tableName: 'catalog_products' } : undefined),
+    }),
+  }
+
+  beforeEach(() => {
+    products = [{ id: 'p-1', title: 'Linen dress', sku: 'L-1', categoryIds: ['c-1'], score: 1 }]
+  })
+
+  it('decides for a storefront system subject and passes the terms to a capable strategy', async () => {
+    const fixture = createRecordAccessFixture({ decisions: { [PRODUCT_ENTITY]: ownerTerms } })
+    const strategy = { ...fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true }), supportsAccessTerms: true }
+    const container = makeContainer(searchRegistry({ strategies: [strategy] }), { accessScopeQueryHook: fixture.queryHook, em: metadataEm })
+
+    await suggest(container, makeContext(), 'dress', 8)
+
+    expect(fixture.decideCalls[0].subject).toEqual({ kind: 'system', tenantId: TENANT_ID, reason: 'storefront' })
+    expect(strategyCalls[0].accessSubject).toEqual({ kind: 'system', tenantId: TENANT_ID, reason: 'storefront' })
+    expect(strategyCalls[0].accessRestrictions).toEqual([
+      { kind: 'terms', entityId: PRODUCT_ENTITY, table: 'catalog_products', terms: ownerTerms.kind === 'terms' ? ownerTerms.terms : [], fingerprint: 'fp-public' },
+    ])
+  })
+
+  it('never hands restricted products to a strategy without access-term support', async () => {
+    const fixture = createRecordAccessFixture({ decisions: { [PRODUCT_ENTITY]: ownerTerms } })
+    const container = makeContainer(
+      searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true })] }),
+      { accessScopeQueryHook: fixture.queryHook, em: metadataEm },
+    )
+
+    await suggest(container, makeContext(), 'dress', 8)
+
+    expect(strategyCalls.some((call) => call.accessRestrictions !== undefined)).toBe(false)
+    expect(counters.strategy).toBe(0)
   })
 })
 

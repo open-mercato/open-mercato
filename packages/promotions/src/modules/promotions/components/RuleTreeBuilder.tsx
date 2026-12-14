@@ -63,7 +63,7 @@ function hasBenefitWithEmptyLabels(group: LocalRuleGroupNode): boolean {
   return group.benefits.some((benefit) => isBenefitLabelsEmpty(benefit.labels)) || group.children.some(hasBenefitWithEmptyLabels)
 }
 
-type TreeValidationIssue = { path?: unknown; message?: unknown }
+type TreeValidationIssue = { path?: unknown; message?: unknown; params?: unknown }
 
 // `handleSave` throws `Object.assign(new Error(...), { status, ...call.result })`, so a
 // 422's `issues` array (one entry per zod issue: `{ path, message }`, see
@@ -88,6 +88,30 @@ export function extractTreeValidationIssues(error: unknown, translate?: Translat
 
 export function issueTouchesPath(issue: TreeValidationIssue, segment: string): boolean {
   return Array.isArray(issue.path) && issue.path.includes(segment)
+}
+
+export function resolveEligibleCurrencyErrorMessage(
+  issues: TreeValidationIssue[],
+  translate: TranslateFn,
+): string | null {
+  const issue = issues.find((entry) => issueTouchesPath(entry, 'eligibleCurrencies'))
+  if (!issue) return null
+  const params = issue.params && typeof issue.params === 'object' ? (issue.params as Record<string, unknown>) : null
+  const reason = typeof params?.reason === 'string' ? params.reason : null
+  const i18nKey = typeof params?.i18nKey === 'string' ? params.i18nKey : null
+  if (
+    reason === 'too_many_currencies' ||
+    i18nKey === 'promotions.tree.errors.eligibleCurrencySingleRequired'
+  ) {
+    return translate(
+      'promotions.tree.errors.eligibleCurrencySingleRequired',
+      "Select only one eligible currency in the promotion's Settings panel and save the promotion before saving a rule or benefit that needs one",
+    )
+  }
+  return translate(
+    'promotions.tree.errors.eligibleCurrencyRequired',
+    "Add an eligible currency in the promotion's Settings panel before saving a rule or benefit that needs one",
+  )
 }
 
 function locateContainer(
@@ -240,14 +264,9 @@ export function RuleTreeBuilder({ promotionId, refreshSignal, onSaved }: RuleTre
     } catch (error) {
       if (surfaceRecordConflict(error, t, { onRefresh: () => setReloadToken((value) => value + 1) })) return
       const issues = extractTreeValidationIssues(error, t)
-      if (issues.some((issue) => issueTouchesPath(issue, 'eligibleCurrencies'))) {
-        flash(
-          t(
-            'promotions.tree.errors.eligibleCurrencyRequired',
-            "Add an eligible currency in the promotion's Settings panel before saving a rule or benefit that needs one",
-          ),
-          'error',
-        )
+      const eligibleCurrencyError = resolveEligibleCurrencyErrorMessage(issues, t)
+      if (eligibleCurrencyError) {
+        flash(eligibleCurrencyError, 'error')
       } else if (issues.length) {
         const messages = issues
           .map((issue) => (typeof issue.message === 'string' ? issue.message : ''))
