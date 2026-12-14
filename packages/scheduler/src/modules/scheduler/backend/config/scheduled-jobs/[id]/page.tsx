@@ -47,7 +47,7 @@ const executionPageSize = 10
 
 type HistoryState =
   | { status: 'loading' | 'error' | 'unsupported' }
-  | { status: 'loaded'; items: ExecutionRun[]; total: number }
+  | { status: 'loaded'; items: ExecutionRun[]; total: number; totalIsCapped: boolean }
 
 export default function ScheduleDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
@@ -113,7 +113,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
     setHistory({ status: 'loading' })
     const loadHistory = async () => {
       try {
-        const { ok, status, result } = await apiCall<{ items?: ExecutionRun[]; total?: number; code?: string }>(
+        const { ok, status, result } = await apiCall<{ items?: ExecutionRun[]; total?: number; totalIsCapped?: boolean; code?: string }>(
           `/api/scheduler/jobs/${scheduleId}/executions?page=${historyPage}&pageSize=${executionPageSize}&view=durable`,
           { signal: controller.signal },
         )
@@ -123,7 +123,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
         } else if (ok && Array.isArray(result?.items) && typeof result.total === 'number') {
           const lastPage = Math.max(1, Math.ceil(result.total / executionPageSize))
           if (historyPage > lastPage) setHistoryPage(lastPage)
-          else setHistory({ status: 'loaded', items: result.items, total: result.total })
+          else setHistory({ status: 'loaded', items: result.items, total: result.total, totalIsCapped: result.totalIsCapped === true })
         } else {
           setHistory({ status: 'error' })
         }
@@ -492,6 +492,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
                     page: historyPage,
                     pageSize: executionPageSize,
                     total: history.total,
+                    totalIsCapped: history.totalIsCapped,
                     totalPages: Math.ceil(history.total / executionPageSize),
                     onPageChange: (page) => {
                       if (page === historyPage) return

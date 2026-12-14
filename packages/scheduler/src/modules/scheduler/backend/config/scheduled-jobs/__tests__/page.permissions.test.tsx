@@ -60,7 +60,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     columns: Array<{ id?: string; accessorKey?: string; cell?: (context: { row: { original: typeof mockSchedule } }) => React.ReactNode }>
     data: Array<typeof mockSchedule>
     rowActions?: (row: typeof mockSchedule) => React.ReactNode
-    pagination?: { page: number; totalPages: number; onPageChange: (page: number) => void }
+    pagination?: { page: number; totalPages: number; totalIsCapped?: boolean; onPageChange: (page: number) => void }
     emptyState: React.ReactNode
   }) => (
     <div>
@@ -72,6 +72,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
           {rowActions?.(row)}
         </div>
       ))}
+      {pagination?.totalIsCapped && <span>Capped total</span>}
       {pagination && pagination.page < pagination.totalPages && (
         <button type="button" onClick={() => pagination.onPageChange(pagination.page + 1)}>Next page</button>
       )}
@@ -147,7 +148,7 @@ describe('Scheduled Jobs controls', () => {
     }
     mockApiCall
       .mockResolvedValueOnce({ status: 500, ok: false, result: { error: 'History read unavailable' } })
-      .mockResolvedValueOnce({ status: 200, ok: true, result: { items: [run], total: 11 } })
+      .mockResolvedValueOnce({ status: 200, ok: true, result: { items: [run], total: 11, totalIsCapped: true } })
       .mockResolvedValueOnce({ status: 200, ok: true, result: { items: [{ ...run, id: 'older', outcome: 'skipped' }], total: 11 } })
 
     render(<ScheduleDetailPage params={{ id: mockSchedule.id }} />)
@@ -156,8 +157,10 @@ describe('Scheduled Jobs controls', () => {
     expect(screen.queryByText('No executions yet')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Retry history' }))
     expect(await screen.findByText('dispatched')).toBeTruthy()
+    expect(screen.getByText('Capped total')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     expect(await screen.findByText('skipped')).toBeTruthy()
+    expect(screen.queryByText('Capped total')).toBeNull()
     expect(mockApiCall.mock.calls.map(([url]) => url)).toEqual([
       '/api/scheduler/jobs/schedule-1/executions?page=1&pageSize=10&view=durable',
       '/api/scheduler/jobs/schedule-1/executions?page=1&pageSize=10&view=durable',
