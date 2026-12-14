@@ -130,6 +130,10 @@ jest.spyOn(fsp, 'mkdir').mockResolvedValue(undefined as any)
 jest.spyOn(fsp, 'writeFile').mockResolvedValue(undefined as any)
 jest.spyOn(fsp, 'rm').mockResolvedValue(undefined as any)
 
+jest.mock('@open-mercato/core/modules/attachments/lib/customerReferenceGuard', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/attachments/lib/customerReferenceGuard'),
+  lockCustomerReferences: jest.fn(async () => {}),
+}))
 jest.mock('@open-mercato/core/modules/attachments/lib/textExtraction', () => ({
   extractAttachmentContent: jest.fn(),
 }))

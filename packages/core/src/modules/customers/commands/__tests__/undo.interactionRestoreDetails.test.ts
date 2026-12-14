@@ -189,6 +189,7 @@ function createFakeEm(kind: Kind, options: { existing?: boolean; interactions?: 
     }),
     find: jest.fn(async (ctor: unknown) => (ctor === CustomerInteraction ? options.interactions ?? [] : [])),
     count: jest.fn(async () => 0),
+    execute: jest.fn(async () => []),
     create: jest.fn((ctor: unknown, data: Record<string, unknown>) => {
       const created = { ...data }
       if (ctor === CustomerEntity) state.entity = created
@@ -308,7 +309,7 @@ describe.each<Kind>(['person', 'company'])('customers %s audit snapshots', (kind
   })
 })
 
-it('retains the company deal and member links used by update undo', async () => {
+it('retains the company deal and member links in the update snapshot but leaves deal links untouched on undo', async () => {
   const { em, state } = createFakeEm('company', { existing: true })
   const deal = { id: 'existing-deal' }
   const createdAt = new Date('2026-09-01T00:00:00.000Z')
@@ -331,7 +332,7 @@ it('retains the company deal and member links used by update undo', async () => 
   expect(before).not.toHaveProperty('members.0.personEntityId')
 
   await handler.undo!({ input, ctx, logEntry: { snapshotBefore: before } } as never)
-  expect(em.persist).toHaveBeenCalledWith({ id: 'existing-link', deal, company: state.entity, createdAt })
+  expect(em.persist).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'existing-link' }))
   expect(member.company).toBe(state.entity)
 })
 
