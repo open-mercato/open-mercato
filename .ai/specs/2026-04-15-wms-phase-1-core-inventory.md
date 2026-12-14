@@ -400,7 +400,7 @@ See [2026-06-13-wms-ledger-integrity.md](2026-06-13-wms-ledger-integrity.md) for
 All validators live in `data/validators.ts`:
 
 - `warehouseCreateSchema`: `name` required, `code` required and unique per organization, `isPrimary` optional with at-most-one enforcement per organization in commands (sibling primaries demoted org-wide via `enforcePrimaryWarehouse`; undo re-promotes a sibling from `demotedPrimariesBefore` only while it is live, active and no other warehouse is primary); rejects `isPrimary=true` when `isActive=false`; deactivating a primary warehouse auto-clears `isPrimary`
-- `locationCreateSchema`: validate hierarchy (`parent_id` must belong to same warehouse), capacity constraints (`capacity_units` / `capacity_weight` non-negative when provided)
+- `locationCreateSchema`: validate hierarchy (`parent_id` must belong to same warehouse and, on update, must not be the location itself or one of its descendants), capacity constraints (`capacity_units` / `capacity_weight` non-negative when provided)
 - `inventoryAdjustSchema`: `reason` required, `delta` must be non-zero
 - `reservationCreateSchema`: `quantity` must be positive, must not exceed `quantity_available` in target buckets
 - `lotCreateSchema`: `expires_at >= best_before_at >= manufactured_at` when dates are provided
@@ -413,6 +413,7 @@ Command rules:
 - `wms.warehouses.delete` (and the undo of `wms.warehouses.create`): refused with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity
 - `wms.locations.create`, `wms.locations.update`, `wms.locations.delete` and their undos: run inside a transaction using deterministic warehouse-first (`PESSIMISTIC_WRITE` in ascending warehouse ID order) then location-row (`PESSIMISTIC_WRITE`, ascending location ID order) lock ordering so concurrent receipts, child creates, moves and archives serialize without deadlocking; return `409 location_moved` when a location changes warehouse before its lock is acquired
 - `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_children` while any non-deleted child location references it as `parent`
+- `wms.locations.update`: refused with `422 location_parent_cycle` when `parentId` is the location itself or one of its descendants; undoing a location update or archive restores the location at the root instead of closing a loop
 
 ### Catalog Integration Contracts
 
@@ -687,6 +688,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-14
+- `wms.locations.update` accepted a `parentId` pointing at the location itself or at one of its descendants, storing a loop that blocked archiving with `409 location_has_children`. It now refuses with `422 location_parent_cycle`, and update/archive undo restores the location at the root when its old parent sits below it. Existing loops are not repaired. Coverage: `configuration.locationParentCycle.test.ts`, `TC-WMS-LOCATION-PARENT-001`.
 
 ### 2026-12-12
 - Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):

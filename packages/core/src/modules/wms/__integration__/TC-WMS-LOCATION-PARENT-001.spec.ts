@@ -97,7 +97,8 @@ test.describe('TC-WMS-LOCATION-PARENT-001: WMS location parent cannot form a cyc
       ])
       expect(raced.map((response) => response.status()).sort((left, right) => left - right)).toEqual([200, 422])
       const loser = raced.find((response) => response.status() === 422)
-      expect((await readJsonSafe<{ code?: string }>(loser!))?.code).toBe('location_parent_cycle')
+      if (!loser) throw new Error('Expected one crossing move to be rejected')
+      expect((await readJsonSafe<{ code?: string }>(loser))?.code).toBe('location_parent_cycle')
       const raceParents = [await readParentId(request, token, raceA), await readParentId(request, token, raceB)]
       expect(raceParents.filter((parentId) => parentId === null)).toHaveLength(1)
     } finally {
