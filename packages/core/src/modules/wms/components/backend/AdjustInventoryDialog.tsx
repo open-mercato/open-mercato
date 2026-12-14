@@ -627,7 +627,9 @@ export function AdjustInventoryDialog({
                   value={form.locationId}
                   onChange={(next) => patchForm({ locationId: next.trim() })}
                   loadSuggestions={async (query) => {
-                    const options = await loadLocationOptions(form.warehouseId, query)
+                    const options = await loadLocationOptions(form.warehouseId, query, {
+                      inactiveLabel: t('wms.common.inactive', 'Inactive'),
+                    })
                     registerOptionLabels(options)
                     return options.map((option) => ({
                       value: option.value,

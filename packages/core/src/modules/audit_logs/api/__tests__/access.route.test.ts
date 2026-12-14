@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/access/route'
 import { accessLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 
@@ -109,6 +112,12 @@ describe('GET /api/audit_logs/audit-logs/access', () => {
       },
     ])
     expect(data.canViewTenant).toBe(false)
+    expect(data.retention).toEqual({
+      coreRetentionDays: 7,
+      nonCoreRetentionHours: 8,
+      coreResourceKinds: ['auth.user', 'auth.role'],
+    })
+    expect(data.retention.rotateIntervalMs).toBeUndefined()
     expect(mockAccess.list).toHaveBeenCalledWith(expect.objectContaining({
       tenantId: 'tenant-1',
       organizationId: 'org-1',
@@ -116,6 +125,39 @@ describe('GET /api/audit_logs/audit-logs/access', () => {
       page: 2,
       pageSize: 25,
     }))
+  })
+
+  it('reflects configured access log retention env overrides without exposing rotateIntervalMs', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const prevDays = process.env.AUDIT_LOGS_CORE_RETENTION_DAYS
+    const prevHours = process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS
+    const prevExtra = process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA
+    process.env.AUDIT_LOGS_CORE_RETENTION_DAYS = '14'
+    process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS = '24'
+    process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA = 'ai_assistant.mcp_tool_call, catalog.product'
+    try {
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.retention).toEqual({
+        coreRetentionDays: 14,
+        nonCoreRetentionHours: 24,
+        coreResourceKinds: ['auth.user', 'auth.role', 'ai_assistant.mcp_tool_call', 'catalog.product'],
+      })
+      expect(data.retention.rotateIntervalMs).toBeUndefined()
+    } finally {
+      if (prevDays === undefined) delete process.env.AUDIT_LOGS_CORE_RETENTION_DAYS
+      else process.env.AUDIT_LOGS_CORE_RETENTION_DAYS = prevDays
+      if (prevHours === undefined) delete process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS
+      else process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS = prevHours
+      if (prevExtra === undefined) delete process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA
+      else process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA = prevExtra
+    }
   })
 
   it('returns 400 (not 500) when a filter fails uuid validation', async () => {
@@ -265,23 +307,25 @@ describe('GET /api/audit_logs/audit-logs/access actor scope and organization sco
     expect(listQuery()).toEqual(expect.objectContaining({ organizationId: undefined, organizationIds: [orgA, orgB], actorUserId: undefined }))
   })
 
-  it('passes an empty organization set (fail closed) when a restricted auditor sees no organizations', async () => {
+  it('returns an empty page without reading (fail closed) when a restricted auditor sees no organizations', async () => {
     await arrange({ canViewTenant: true, organizationId: null, allowedIds: [] })
-    await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access?actorScope=all'))
-    expect(listQuery().organizationIds).toEqual([])
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access?actorScope=all'))
+    expect(res.status).toBe(200)
+    expect(mockAccess.list).not.toHaveBeenCalled()
+    expect((await res.json()).items).toEqual([])
   })
 
   it('applies the same organization restriction to an explicit foreign actorUserId', async () => {
     await arrange({ canViewTenant: true, organizationId: null, allowedIds: [] })
-    await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/access?actorUserId=${otherActorId}`))
-    expect(listQuery()).toEqual(expect.objectContaining({ actorUserId: otherActorId, organizationIds: [] }))
+    const res = await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/access?actorUserId=${otherActorId}`))
+    expect(res.status).toBe(200)
+    expect(mockAccess.list).not.toHaveBeenCalled()
   })
 
-  it('leaves an own-entries read unrestricted by organization set, as before', async () => {
+  it('restricts an own-entries read without an effective organization to the visible organizations (R4a)', async () => {
     await arrange({ canViewTenant: true, organizationId: null, allowedIds: [orgA] })
     await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access'))
-    expect(listQuery().organizationIds).toBeUndefined()
-    expect(listQuery().actorUserId).toBe(viewerId)
+    expect(listQuery()).toEqual(expect.objectContaining({ organizationId: orgA, actorUserId: viewerId }))
   })
 
   it('checks audit_logs.view_tenant against the organization actually queried', async () => {
@@ -308,4 +352,20 @@ describe('GET /api/audit_logs/audit-logs/access actor scope and organization sco
     expect(res.status).toBe(200)
     expect(listQuery()).toEqual(expect.objectContaining({ tenantId: undefined, actorUserId: undefined, organizationIds: undefined }))
   })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/access',
+  handler: GET,
+  kind: 'access',
+  path: 'access',
+  service: mockAccess,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: accessLogListSchema,
 })

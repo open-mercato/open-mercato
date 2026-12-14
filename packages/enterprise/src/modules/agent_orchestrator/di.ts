@@ -1,6 +1,12 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue, asFunction } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  createAgentDelegationsPrivacyHandler,
+  createAgentOrchestratorPrivacyHandler,
+  type WorkflowTerminalDeleter,
+} from './lib/privacy'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import {
   AgentRun,
@@ -44,6 +50,7 @@ import { warnIfAgentInvokeEnforcementDisabled } from './lib/access/agentInvokeAc
 import { warnIfAgentIntegrityShadowMode } from './lib/guardrails/integrity/integritySets'
 import { GuardrailService } from './lib/guardrails/guardrailService'
 import { DbAgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
+import { deleteArtifactBytes } from './lib/runtime/artifactFileStore'
 import { createMcpToolObservationBinder } from './lib/runtime/mcpToolObservationBinder'
 import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-execution-observer'
 import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
@@ -197,6 +204,24 @@ function registerLegacy(container: AppContainer) {
           dispositionService,
         }),
     ).proxy().scoped()).resolve(container)),
+    agentOrchestratorPrivacyHandler: asScopedService((scope) =>
+      createAgentOrchestratorPrivacyHandler(scope.resolve<EntityManager>('em'), {
+        workflowPrivacyService:
+          scope.resolve<WorkflowTerminalDeleter>('workflowPrivacyService', { allowUnregistered: true }) ?? null,
+        artifactStorage: {
+          async remove(artifactScope, storageKey) {
+            if (!artifactScope.organizationId) throw new Error('[internal] agent_artifact_storage_scope_missing')
+            await deleteArtifactBytes(scope, {
+              tenantId: artifactScope.tenantId,
+              organizationId: artifactScope.organizationId,
+            }, storageKey)
+          },
+        },
+      }),
+    ),
+    agentDelegationsPrivacyHandler: asScopedService((scope) =>
+      createAgentDelegationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

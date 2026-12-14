@@ -1,4 +1,7 @@
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  CredentialsEncryptionUnavailableError,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { applyStripeEnvPreset, readStripeEnvPreset } from '../lib/preset'
@@ -98,5 +101,46 @@ describe('gateway_stripe preset', () => {
         apiVersion: '2025-02-24.acacia',
       },
     ])
+  })
+})
+
+describe('gateway_stripe preset over credentials no key opens (D23)', () => {
+  function services(getRaw: jest.Mock) {
+    const save = jest.fn(async () => undefined)
+    return {
+      save,
+      credentialsService: { getRaw, save } as unknown as CredentialsService,
+      integrationStateService: {
+        get: jest.fn().mockResolvedValue(null),
+        upsert: jest.fn(async (_integrationId: string, input: unknown) => input),
+      } as unknown as IntegrationStateService,
+    }
+  }
+  const env = {
+    OM_INTEGRATION_STRIPE_PUBLISHABLE_KEY: 'pk_test_123',
+    OM_INTEGRATION_STRIPE_SECRET_KEY: 'sk_test_123',
+    OM_INTEGRATION_STRIPE_WEBHOOK_SECRET: 'whsec_123',
+  }
+  const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+
+  it('skips without force and leaves the blob unchanged', async () => {
+    const getRaw = jest.fn().mockRejectedValue(new CredentialsEncryptionUnavailableError('tenant-1', 'undecryptable'))
+    const { save, credentialsService, integrationStateService } = services(getRaw)
+
+    const result = await applyStripeEnvPreset({ credentialsService, integrationStateService, scope, env })
+
+    expect(result.status).toBe('skipped')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('still replaces the credentials under force without reading them', async () => {
+    const getRaw = jest.fn().mockRejectedValue(new CredentialsEncryptionUnavailableError('tenant-1', 'undecryptable'))
+    const { save, credentialsService, integrationStateService } = services(getRaw)
+
+    const result = await applyStripeEnvPreset({ credentialsService, integrationStateService, scope, env, force: true })
+
+    expect(result.status).toBe('configured')
+    expect(getRaw).not.toHaveBeenCalled()
+    expect(save).toHaveBeenCalledTimes(1)
   })
 })

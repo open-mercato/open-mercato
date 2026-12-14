@@ -493,12 +493,16 @@ export const ROOT_UNIT_TEST_INFRA_PATHS: readonly (string | RegExp)[] = [
   'jest.dom.setup.ts',
   'scripts/jest-mikroorm-transformer.cjs',
   'scripts/jest-typescript-resolver.cjs',
+  '.github/workflows/ci.yml',
+  'scripts/ci/run-related-unit-tests.mts',
   ROOT_TSCONFIG_PATTERN,
 ]
 const TYPECHECK_FILE_PATTERN =
   /(?:\.(?:[cm]?[tj]sx?|json|css|sql)|(?:^|\/)(?:yarn\.lock|\.yarnrc\.yml))$/i
 const AUTH_RATE_LIMIT_MODULES = new Set(['auth', 'customer_accounts', 'ratelimit_probe'])
 const CONFIGS_OMITTED_MODULES = new Set(['entities', 'configs'])
+const REDIS_TEST_MODULES = new Set(['customer_accounts'])
+const REDIS_TEST_MODULE_PATH_PREFIXES = [...REDIS_TEST_MODULES].map((moduleId) => `packages/core/src/modules/${moduleId}/`)
 
 function isRootUnitTestInfraPath(file: string): boolean {
   return ROOT_UNIT_TEST_INFRA_PATHS.some((entry) => (typeof entry === 'string' ? file === entry : entry.test(file)))
@@ -515,13 +519,17 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
   const isDocsFile = (file: string): boolean => docsPatterns.some((pattern) => pattern.test(file))
   const nonIntegrationFiles = input.changedFiles.filter((file) => !isIntegrationSpecPath(file))
 
-  const hasNonAreaElevation =
-    input.level !== DEFAULT_LEVEL &&
-    (!input.reasons || input.reasons.some((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`)))
+  const fullLevelLabelReason = `label ${CI_LABEL_PREFIX}${fullLevel}`
+  const isExplicitFullSuiteReason = (reason: string): boolean =>
+    reason === fullLevelLabelReason ||
+    reason.startsWith('stabilization branch ') ||
+    (reason.endsWith(' event') && !reason.startsWith('label '))
+  const requestedFullSuite = input.reasons
+    ? input.level === fullLevel && input.reasons.some(isExplicitFullSuiteReason)
+    : input.level !== DEFAULT_LEVEL
 
   const runFullUnitTests =
-    input.level === fullLevel ||
-    hasNonAreaElevation ||
+    requestedFullSuite ||
     input.changedFiles.length === 0 ||
     input.changedFiles.some(isRootUnitTestInfraPath)
 
@@ -532,11 +540,13 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
 
   const runRedisTests =
     runFullUnitTests ||
+    input.areaModules.some((moduleId) => REDIS_TEST_MODULES.has(moduleId)) ||
     nonIntegrationFiles.some(
       (file) =>
         file.startsWith('packages/cache/') ||
         file.startsWith('packages/queue/') ||
         file.startsWith('packages/shared/src/lib/crud/') ||
+        REDIS_TEST_MODULE_PATH_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
         file === 'package.json' ||
         file === 'yarn.lock' ||
         file === 'jest.config.base.cjs',
@@ -614,12 +624,14 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
 
   const allModules = [...input.changedModules, ...input.areaModules]
   const runAuthRateLimit =
+    input.level === fullLevel ||
     runFullUnitTests ||
     allModules.some((moduleId) => AUTH_RATE_LIMIT_MODULES.has(moduleId)) ||
     input.integrationSpecs.some((spec) => spec.includes('TC-AUTH-016'))
 
   const nonIntegrationChangedModules = extractChangedModules(nonIntegrationFiles)
   const runConfigsOmitted =
+    input.level === fullLevel ||
     runFullUnitTests ||
     input.areaModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId)) ||
     nonIntegrationChangedModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId))

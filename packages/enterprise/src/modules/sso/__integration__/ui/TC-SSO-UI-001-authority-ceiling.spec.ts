@@ -322,9 +322,10 @@ for (const locale of ['en', 'pl']) {
         expect((await addResponse.json()).error).toBe(notFoundMessage)
         await expect(page.getByText(notFoundMessage).first()).toBeVisible()
 
-        const domainRow = page.locator('div', { has: page.getByText(existingDomain, { exact: true }) }).last()
+        const domainRow = page.getByTestId(`sso-domain-row-${existingDomain}`)
         const refusedRemove = waitForConfigWrite(page, fixture, '/domains', 'DELETE')
         await domainRow.getByRole('button', { name: dict['common.remove'], exact: true }).click()
+        await page.getByRole('alertdialog').getByRole('button', { name: dict['common.remove'], exact: true }).click()
         const removeResponse = await refusedRemove
         expect(removeResponse.status()).toBe(404)
         expect((await removeResponse.json()).error).toBe(notFoundMessage)

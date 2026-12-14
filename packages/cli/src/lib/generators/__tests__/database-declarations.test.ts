@@ -52,7 +52,7 @@ it.each([false, true])('discovers neutral database declarations without enterpri
   expect(read('database-declarations.generated.ts')).toContain('@fixture/extension/modules/extension/database')
   expect(read('bootstrap-registrations.generated.ts')).toContain('registerDatabaseModuleDeclarations(databaseModuleDeclarations)')
   expect(read('bootstrap-registrations.generated.ts')).not.toContain('@open-mercato/enterprise')
-  expect(JSON.parse(read('dev-supervisor.generated.json')).requiresFullBootstrap).toBe(true)
+  expect(JSON.parse(read('dev-supervisor.generated.json')).requiresFullBootstrap).toBe(false)
   expect(fs.existsSync(path.join(outputDir, 'tenant-boundaries.generated.ts'))).toBe(false)
 
   entries.splice(0, 1)

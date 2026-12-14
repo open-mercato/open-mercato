@@ -260,6 +260,25 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
   })
 
+  test('answers with the submitted e-mail and no name when the stored identity is still sealed (D50)', async () => {
+    const sealed = 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    mockFindByEmail.mockResolvedValueOnce({ id: 'u1', email: sealed, displayName: sealed, isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+    mockVerifyPassword.mockResolvedValueOnce(true)
+    mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
+    mockCreateSession.mockResolvedValueOnce({ rawToken: 'raw-session-token', jwt: 'customer-jwt', session: { id: 's1' } })
+
+    const res = await POST(makeRequest(baseBody()))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.user).toMatchObject({ email: 'probe@example.com', displayName: '' })
+    expect(JSON.stringify(body)).not.toContain(sealed)
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      expect.objectContaining({ email: 'probe@example.com' }),
+    )
+  })
+
   test('offers the password for an opportunistic rehash only after a successful login', async () => {
     const user = { id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() }
     mockFindByEmail.mockResolvedValueOnce(user)

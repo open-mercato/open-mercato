@@ -32,10 +32,13 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
-import { mergeAdvancedFiltersFromQuery } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { consumeAdvancedFilterState, hasDisallowedAdvancedFilterField, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { sanitizeSearchTerm } from '../../helpers'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject } from '../../../data/entities'
@@ -182,18 +185,6 @@ function splitTaskIdList(value: unknown): string[] | null {
     .filter((entry) => UUID_PATTERN.test(entry))
 }
 
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
-}
-
 type ContainerLike = { resolve: (name: string) => unknown }
 
 /** One access decision per request, shared by every filter that needs it. */
@@ -259,6 +250,21 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
 }
 
 /**
+ * The factory merges any `filter[...]` keys still on the query after
+ * `buildFilters`, and it reads a legacy (v1) URL with its own precedence, so the
+ * filter is parsed here and written back in the v2 shape. The factory then
+ * compiles the very same tree and `mergeAdvancedFilterTree` recognises it as
+ * already merged. The keys stay on the query so the access log still records
+ * that an advanced filter was used, and `attachTimeEntryTotals` reads the same
+ * tree when it rebuilds the filters from that query object.
+ */
+function takeAdvancedFilter(query: Record<string, unknown>): AdvancedFilterTree | null {
+  const tree = consumeAdvancedFilterState(query)
+  if (tree) Object.assign(query, serializeTree(tree))
+  return tree
+}
+
+/**
  * Every entry query narrows to what the caller may actually see: entries on the
  * projects they belong to, plus their OWN entries that name no project. A
  * project-less entry has no membership to check, so the only person it can belong
@@ -266,10 +272,29 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
  *
  * Exported so the intersection is testable without standing up the CRUD factory.
  */
+const protectedTimeEntryFields = new Set(['rateoverrideamount', 'ratecurrencycode', 'currencycode', 'cost'])
+
+function canFilterOnTimeEntryField(field: string): boolean {
+  const leaf = field.trim().split('.').at(-1) ?? ''
+  const column = leaf.replace(/^l10n:[^:]+:/i, '').replace(/^cf[:_]/i, '').replaceAll('_', '').toLowerCase()
+  return !protectedTimeEntryFields.has(column)
+}
+
+async function assertTimeEntryRateQuery(query: EntryListQuery, ctx: CrudCtx): Promise<void> {
+  const sortField = query.sortField ?? query.sort
+  const requestsRateField = (typeof sortField === 'string' && !canFilterOnTimeEntryField(sortField))
+    || hasDisallowedAdvancedFilterField(query, canFilterOnTimeEntryField)
+  if (requestsRateField && !await callerHasRatesView(ctx)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+  }
+}
+
 export async function buildScopedTimeEntryListFilters(
   query: EntryListQuery,
   ctx: CrudCtx,
 ): Promise<Record<string, unknown>> {
+  await assertTimeEntryRateQuery(query, ctx)
   const filters = buildTimeEntryListFilters(query)
 
   // The task narrowing is applied before the access branches and never instead of
@@ -325,8 +350,9 @@ export async function buildScopedTimeEntryListFilters(
     filters[F.id] = { $in: entryIds.length > 0 ? entryIds : [IMPOSSIBLE_ID] }
   }
 
+  const advancedFilter = takeAdvancedFilter(query as Record<string, unknown>)
   const access = await resolveListProjectAccess(ctx)
-  if (access.canManageAll) return mergeAdvancedFiltersFromQuery(filters, query as Record<string, unknown>)
+  if (access.canManageAll) return mergeAdvancedFilterTree(filters, advancedFilter)
 
   const branches: Record<string, unknown>[] = []
   if (access.projectIds.length > 0) {
@@ -343,10 +369,10 @@ export async function buildScopedTimeEntryListFilters(
     // A caller with no membership and no staff record gets no row at all — not a
     // redacted one — so an entry's note and its project never leave the server.
     filters[F.id] = { $in: [IMPOSSIBLE_ID] }
-    return mergeAdvancedFiltersFromQuery(filters, query as Record<string, unknown>)
+    return mergeAdvancedFilterTree(filters, advancedFilter)
   }
   filters.$or = branches
-  return mergeAdvancedFiltersFromQuery(filters, query as Record<string, unknown>)
+  return mergeAdvancedFilterTree(filters, advancedFilter)
 }
 
 /**
@@ -389,17 +415,12 @@ export const timeEntryListFields = [
 export type { TimeEntryTagSummary } from '../../../lib/timesheets/timeEntryDecoration'
 
 async function callerHasRatesView(ctx: CrudCtx): Promise<boolean> {
-  const userId = ctx.auth?.sub
-  if (!userId) return false
   const { tenantId, organizationId } = resolveCtxScope(ctx)
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.userHasAllFeatures) return false
-    return await rbac.userHasAllFeatures(userId, [RATES_FEATURE], { tenantId, organizationId })
-  } catch {
-    // Fail closed: an unreadable grant set never opens the money fields.
-    return false
-  }
+  const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
+    tenantId,
+    organizationId,
+  })
+  return access.allowed
 }
 
 /**
@@ -491,6 +512,7 @@ const crud = makeCrudRoute({
     schema: listSchema,
     entityId: 'staff:staff_time_entry',
     fields: [...timeEntryListFields],
+    advancedFilterFields: [F.rate_override_amount, F.rate_currency_code],
     sortFieldMap: {
       date: F.date,
       createdAt: F.created_at,
@@ -499,8 +521,12 @@ const crud = makeCrudRoute({
       roundedMinutes: F.rounded_minutes,
     },
     buildFilters: buildScopedTimeEntryListFilters,
+    cacheScope: async (_query, ctx) => (await resolveListProjectAccess(ctx)).canManageAll
+      ? (await callerHasRatesView(ctx) ? 'time-entry-rates:visible' : 'time-entry-rates:hidden')
+      : null,
   },
   hooks: {
+    beforeList: assertTimeEntryRateQuery,
     afterList: attachTimeEntryTotals,
   },
   actions: {

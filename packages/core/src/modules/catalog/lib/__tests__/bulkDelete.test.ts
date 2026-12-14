@@ -16,13 +16,20 @@ import type { AwilixContainer } from 'awilix'
 import { getCurrentCacheTenant } from '@open-mercato/cache'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { deleteCatalogProductsWithProgress } from '../bulkDelete'
+import { PRODUCT_DELETE_NOT_FOUND } from '../productDeleteNotFound'
+
+const progressScope = { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' }
 
 function buildContainer(execute: jest.Mock) {
   const progressService = {
-    startJob: jest.fn().mockResolvedValue(undefined),
-    updateProgress: jest.fn().mockResolvedValue(undefined),
+    startJob: jest.fn().mockResolvedValue({ status: 'running', processedCount: 0 }),
+    isCancellationRequested: jest.fn().mockResolvedValue(false),
+    markCancelled: jest.fn().mockResolvedValue(undefined),
+    updateProgress: jest.fn().mockResolvedValue({ status: 'running' }),
     completeJob: jest.fn().mockResolvedValue(undefined),
+    failJob: jest.fn().mockResolvedValue(undefined),
   }
   const container = {
     resolve: jest.fn((name: string) => {
@@ -67,23 +74,7 @@ describe('deleteCatalogProductsWithProgress', () => {
 
   it('invalidates the product and price caches after the bulk delete finishes', async () => {
     const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
-    const startJob = jest.fn().mockResolvedValue(undefined)
-    const updateProgress = jest.fn().mockResolvedValue(undefined)
-    const completeJob = jest.fn().mockResolvedValue(undefined)
-
-    const container = {
-      resolve: jest.fn((name: string) => {
-        if (name === 'commandBus') return { execute }
-        if (name === 'progressService') {
-          return {
-            startJob,
-            updateProgress,
-            completeJob,
-          }
-        }
-        return undefined
-      }),
-    } as unknown as AwilixContainer
+    const { container, progressService } = buildContainer(execute)
 
     await deleteCatalogProductsWithProgress({
       container,
@@ -140,7 +131,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       'bulk-delete:catalog.products',
       ['catalog.products', 'catalog.price'],
     )
-    expect(completeJob).toHaveBeenCalledWith(
+    expect(progressService.completeJob).toHaveBeenCalledWith(
       'job-1',
       { resultSummary: { affectedCount: 2 } },
       {
@@ -153,22 +144,10 @@ describe('deleteCatalogProductsWithProgress', () => {
 
   it('invokes cache invalidation inside the correct cache tenant scope so tag deletes match stored entries', async () => {
     const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
-    const startJob = jest.fn().mockResolvedValue(undefined)
-    const updateProgress = jest.fn().mockResolvedValue(undefined)
-    const completeJob = jest.fn().mockResolvedValue(undefined)
-
-    const container = {
-      resolve: jest.fn((name: string) => {
-        if (name === 'commandBus') return { execute }
-        if (name === 'progressService') {
-          return { startJob, updateProgress, completeJob }
-        }
-        return undefined
-      }),
-    } as unknown as AwilixContainer
+    const { container } = buildContainer(execute)
 
     const observedTenants: Array<string | null> = []
-    mockInvalidateCrudCache.mockImplementation(async () => {
+    mockInvalidateCrudCache.mockImplementationOnce(async () => {
       observedTenants.push(getCurrentCacheTenant())
     })
 
@@ -185,6 +164,148 @@ describe('deleteCatalogProductsWithProgress', () => {
 
     expect(mockInvalidateCrudCache).toHaveBeenCalledTimes(1)
     expect(observedTenants).toEqual(['tenant-1'])
+  })
+
+  it('resumes after the third deletion fails and completes the original selection', async () => {
+    const ids = ['prod-1', 'prod-2', 'prod-3']
+    const remainingIds = new Set(ids)
+    const transientError = new Error('Temporary delete failure')
+    let failThirdDelete = true
+    const execute = jest.fn(async (_command: string, { input }: { input: { body: { id: string } } }) => {
+      const { id } = input.body
+      if (id === 'prod-3' && failThirdDelete) {
+        failThirdDelete = false
+        throw transientError
+      }
+      if (!remainingIds.delete(id)) throw new Error('A checkpointed product was replayed')
+      return { result: { productId: id } }
+    })
+    const { container, progressService } = buildContainer(execute)
+    const params = { container, progressJobId: 'job-retry', ids, scope: progressScope }
+
+    await expect(deleteCatalogProductsWithProgress(params)).rejects.toBe(transientError)
+    expect(Array.from(remainingIds)).toEqual(['prod-3'])
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'job-retry', { errorMessage: transientError.message, resultSummary: { affectedCount: 2 } }, progressScope,
+    )
+
+    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(ids.slice(0, 2))
+
+    execute.mockClear()
+    progressService.updateProgress.mockClear()
+    mockInvalidateCrudCache.mockClear()
+    const [, failedAttempt] = progressService.failJob.mock.calls[0]
+    progressService.startJob.mockResolvedValueOnce({
+      status: 'running',
+      processedCount: 1,
+      resultSummary: failedAttempt.resultSummary,
+    })
+
+    await expect(deleteCatalogProductsWithProgress(params)).resolves.toEqual({ affectedCount: 3 })
+    expect(execute.mock.calls.map(([, { input }]) => input.body.id)).toEqual(['prod-3'])
+    expect(Array.from(remainingIds)).toEqual([])
+    expect(progressService.updateProgress.mock.calls.map(([, update]) => update.processedCount)).toEqual([2, 3])
+    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(ids)
+    expect(progressService.completeJob).toHaveBeenCalledWith(
+      'job-retry', { resultSummary: { affectedCount: 3 } }, progressScope,
+    )
+  })
+
+  it('counts an uncheckpointed deletion and still processes live products when the displayed count is ahead', async () => {
+    const alreadyDeleted = new CrudHttpError(404, 'Catalog product not found', { cause: PRODUCT_DELETE_NOT_FOUND })
+    const execute = jest.fn().mockRejectedValueOnce(alreadyDeleted).mockResolvedValueOnce({
+      result: { productId: 'prod-2' },
+    })
+    const { container, progressService } = buildContainer(execute)
+    progressService.startJob.mockResolvedValueOnce({ status: 'running', processedCount: 2 })
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-redelivery',
+      ids: ['prod-1', 'prod-2'],
+      scope: progressScope,
+    })).resolves.toEqual({ affectedCount: 2 })
+
+    expect(execute.mock.calls.map(([, { input }]) => input.body.id)).toEqual(['prod-1', 'prod-2'])
+    expect(progressService.updateProgress.mock.calls.map(([, update]) => update.processedCount)).toEqual([0, 1, 2])
+    expect(progressService.failJob).not.toHaveBeenCalled()
+  })
+
+  it('fails and retains the checkpoint when the command returns an unrelated 404', async () => {
+    const missingDependency = new CrudHttpError(404, 'Related resource not found')
+    const execute = jest.fn().mockRejectedValueOnce(missingDependency)
+    const { container, progressService } = buildContainer(execute)
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-missing-dependency',
+      ids: ['prod-1'],
+      scope: progressScope,
+    })).rejects.toBe(missingDependency)
+
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'job-missing-dependency', { errorMessage: missingDependency.message, resultSummary: { affectedCount: 0 } }, progressScope,
+    )
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+  })
+
+  it('leaves completion to a retry when progress has already been marked failed', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+    const { container, progressService } = buildContainer(execute)
+    progressService.updateProgress.mockResolvedValueOnce({ status: 'running' }).mockResolvedValueOnce({ status: 'failed' })
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-failed',
+      ids: ['prod-1', 'prod-2'],
+      scope: progressScope,
+    })).rejects.toThrow('Catalog bulk delete lost its running progress job')
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['completed', 3],
+    ['cancelled', 1],
+    ['failed', 0],
+  ])('does no work when a %s job is delivered again', async (status, processedCount) => {
+    const execute = jest.fn()
+    const { container, progressService } = buildContainer(execute)
+    progressService.startJob.mockResolvedValueOnce({ status, processedCount })
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-terminal',
+      ids: ['prod-1', 'prod-2', 'prod-3'],
+      scope: progressScope,
+    })).resolves.toEqual({ affectedCount: processedCount })
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(progressService.updateProgress).not.toHaveBeenCalled()
+    expect(mockInvalidateCrudCache).not.toHaveBeenCalled()
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.markCancelled).not.toHaveBeenCalled()
+  })
+
+  it('stops between rows when cancellation is requested and invalidates the processed prefix', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+    const { container, progressService } = buildContainer(execute)
+    progressService.isCancellationRequested.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-cancel',
+      ids: ['prod-1', 'prod-2'],
+      scope: progressScope,
+    })).resolves.toEqual({ affectedCount: 1 })
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(progressService.isCancellationRequested).toHaveBeenCalledWith('job-cancel', 'tenant-1', 'org-1')
+    expect(mockInvalidateCrudCache.mock.calls.map(([, , identifiers]) => identifiers.id)).toEqual(['prod-1'])
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.markCancelled).toHaveBeenCalledWith('job-cancel', progressScope)
   })
 
   it('runs the delete command with an actor bound to the job tenant so tenant scope is enforced', async () => {
@@ -237,7 +358,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     ['user', { organizationId: 'org-1', tenantId: 'tenant-1', userId: null }],
   ])('refuses to delete anything when the job payload has no %s scope', async (_label, scope) => {
     const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
-    const { container } = buildContainer(execute)
+    const { container, progressService } = buildContainer(execute)
 
     await expect(
       deleteCatalogProductsWithProgress({
@@ -248,5 +369,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       }),
     ).rejects.toThrow('[internal] Catalog bulk delete requires tenant, organization and user scope')
     expect(execute).not.toHaveBeenCalled()
+    expect(progressService.startJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledTimes(scope.tenantId && scope.organizationId ? 1 : 0)
   })
 })

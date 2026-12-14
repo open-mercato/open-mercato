@@ -2,15 +2,28 @@ import { randomUUID } from 'crypto'
 import os from 'os'
 import path from 'path'
 import { promises as fs } from 'fs'
+import { Readable } from 'stream'
 import {
   S3Client,
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  ListMultipartUploadsCommand,
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoredFile, ReadFileResult } from '@open-mercato/core/modules/attachments/lib/drivers'
+import type {
+  PrepareFilePayload,
+  StorageDriver,
+  StoreFilePayload,
+  StoreFileStreamPayload,
+  StoredFile,
+  ReadFileResult,
+} from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
   assertSafeS3Endpoint,
   assertStaticallySafeS3Endpoint,
@@ -70,6 +83,29 @@ async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
     stream.on('end', () => resolve(Buffer.concat(chunks)))
     stream.on('error', reject)
   })
+}
+
+export const S3_MULTIPART_CHUNK_BYTES = 16 * 1024 * 1024
+
+async function* fixedSizeChunks(stream: Readable, size: number): AsyncGenerator<Buffer> {
+  let pending: Buffer[] = []
+  let pendingBytes = 0
+  for await (const chunk of stream) {
+    let buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    while (pendingBytes + buffer.length >= size) {
+      const take = size - pendingBytes
+      pending.push(buffer.subarray(0, take))
+      yield Buffer.concat(pending)
+      pending = []
+      pendingBytes = 0
+      buffer = buffer.subarray(take)
+    }
+    if (buffer.length > 0) {
+      pending.push(buffer)
+      pendingBytes += buffer.length
+    }
+  }
+  if (pendingBytes > 0) yield Buffer.concat(pending)
 }
 
 export class S3StorageDriver implements StorageDriver {
@@ -175,6 +211,73 @@ export class S3StorageDriver implements StorageDriver {
     return { storagePath: key }
   }
 
+  async storeStream(payload: StoreFileStreamPayload): Promise<StoredFile> {
+    const key = payload.storagePath ?? this.prepareStoragePath(payload)
+    this.assertPartitionScoped(payload.partitionCode, key)
+    this.assertKeyScoped(key)
+    await this.assertEndpointSafe()
+
+    const created = await this.client.send(
+      new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: key, ContentType: payload.contentType }),
+    )
+    const uploadId = created.UploadId
+    if (!uploadId) throw new Error('[internal] S3 did not return a multipart upload id')
+    const parts: { ETag: string | undefined; PartNumber: number }[] = []
+    try {
+      let partNumber = 0
+      for await (const body of fixedSizeChunks(payload.stream, S3_MULTIPART_CHUNK_BYTES)) {
+        partNumber++
+        const uploaded = await this.client.send(
+          new UploadPartCommand({
+            Bucket: this.bucket,
+            Key: key,
+            UploadId: uploadId,
+            PartNumber: partNumber,
+            Body: body,
+            ContentLength: body.length,
+          }),
+        )
+        parts.push({ ETag: uploaded.ETag, PartNumber: partNumber })
+      }
+      if (parts.length === 0) {
+        const empty = await this.client.send(
+          new UploadPartCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId, PartNumber: 1, Body: Buffer.alloc(0), ContentLength: 0 }),
+        )
+        parts.push({ ETag: empty.ETag, PartNumber: 1 })
+      }
+      await this.client.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: this.bucket,
+          Key: key,
+          UploadId: uploadId,
+          MultipartUpload: { Parts: parts },
+          IfNoneMatch: '*',
+        }),
+      )
+    } catch (error) {
+      await this.client
+        .send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId }))
+        .catch(() => undefined)
+      throw error
+    }
+    return { storagePath: key }
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+    const response = await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
+    )
+    if (!response.Body) {
+      throw new Error(`[internal] S3 object body is empty for key: ${storagePath}`)
+    }
+    const body = response.Body as unknown
+    if (body instanceof Readable) return body
+    return Readable.from(body as AsyncIterable<Uint8Array>)
+  }
+
   async read(partitionCode: string, storagePath: string): Promise<ReadFileResult> {
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
@@ -204,6 +307,38 @@ export class S3StorageDriver implements StorageDriver {
     this.assertKeyAddressable(storagePath)
     await this.assertEndpointSafe()
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: storagePath }))
+  }
+
+  async deletePendingUpload(partitionCode: string, storagePath: string): Promise<void> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+
+    let keyMarker: string | undefined
+    let uploadIdMarker: string | undefined
+    do {
+      const page = await this.client.send(new ListMultipartUploadsCommand({
+        Bucket: this.bucket,
+        Prefix: storagePath,
+        KeyMarker: keyMarker,
+        UploadIdMarker: uploadIdMarker,
+      }))
+      for (const upload of page.Uploads ?? []) {
+        if (upload.Key !== storagePath || !upload.UploadId) continue
+        try {
+          await this.client.send(new AbortMultipartUploadCommand({
+            Bucket: this.bucket, Key: storagePath, UploadId: upload.UploadId,
+          }))
+        } catch (error) {
+          if (!(error instanceof Error) || error.name !== 'NoSuchUpload') throw error
+        }
+      }
+      if (!page.IsTruncated || !page.NextKeyMarker) break
+      keyMarker = page.NextKeyMarker
+      uploadIdMarker = page.NextUploadIdMarker
+    } while (keyMarker)
+
+    await this.deleteStrict(partitionCode, storagePath)
   }
 
   async toLocalPath(

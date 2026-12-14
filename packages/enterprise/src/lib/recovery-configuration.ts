@@ -37,7 +37,7 @@ const nativeIO: RecoveryConfigurationIO = {
   async version(path, signal) {
     if (signal?.aborted) throw new RecoveryConfigurationError('RECOVERY_CONFIGURATION_INTERRUPTED', 'binariesDir')
     return new Promise(resolveVersion => {
-      const child = spawn(path, ['--version'], { env: { PATH: dirname(path), LC_ALL: 'C', TZ: 'UTC' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(path, ['--version'], { env: { PATH: dirname(path), LC_ALL: 'C', TZ: 'UTC' } as unknown as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'] })
       let output = '', size = 0, failed = false
       const stop = () => { failed = true; child.kill('SIGKILL') }
       const timer = setTimeout(stop, 3000); timer.unref()
