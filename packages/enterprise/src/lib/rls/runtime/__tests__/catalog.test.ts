@@ -109,6 +109,16 @@ describe('reviewed table inventory', () => {
     expect(() => assertTenantOrmInventory(manifest, [{ schema: 'public', table: 'unreviewed', tenantColumn: 'tenant_id', tenantType: 'uuid', tenantNullable: false }])).toThrow('unclassified')
   })
 
+  it('classifies pricing tables according to their tenant ownership', async () => {
+    const inventory = await loadTenantTableManifest({ schema: 'public' })
+    expect(inventory.tables).toEqual(expect.arrayContaining([
+      expect.objectContaining({ table: 'agent_model_price_schedules', classification: 'mixed', tenantNullable: true }),
+      expect.objectContaining({ table: 'agent_pricing_discrepancies', classification: 'global', tenantColumn: null }),
+      expect.objectContaining({ table: 'agent_pricing_discrepancy_reviews', classification: 'deferred', tenantNullable: false }),
+      expect.objectContaining({ table: 'agent_pricing_watched_models', classification: 'deferred', tenantNullable: false }),
+    ]))
+  })
+
   it('accepts checkout slug reservations in the default runtime inventory', async () => {
     const defaultManifest = await loadTenantTableManifest({ schema: 'public' })
     const enforcedTables = defaultManifest.tables.filter((entry) => entry.classification === 'enforced')
