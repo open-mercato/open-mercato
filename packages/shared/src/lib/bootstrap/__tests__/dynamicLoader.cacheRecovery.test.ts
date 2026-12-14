@@ -91,6 +91,7 @@ function writeCompiledSibling(generatedDir: string, baseName: string, compiled: 
   fs.writeFileSync(compiledPath, compiled)
   fs.writeFileSync(`${compiledPath}.cache.json`, JSON.stringify({
     version: 6,
+    buildId: 'seeded-build',
     inputHash,
     outputHash: hash(compiled),
     dependencies: {

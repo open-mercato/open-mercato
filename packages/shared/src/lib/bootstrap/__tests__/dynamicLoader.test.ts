@@ -107,7 +107,7 @@ describe('loadBootstrapData esbuild lifecycle', () => {
   })
 
   it('compiles each generated registry separately when shared chunks are switched off', async () => {
-    process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS = 'false'
+    process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS = '0'
     try {
       await loadBootstrapData(appRoot)
     } finally {

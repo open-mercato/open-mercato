@@ -5,6 +5,7 @@ import { defineProcessDiRegistrar } from '../di/process-registrar'
 import { findAppRoot, type AppRoot } from './appResolver'
 import { registerEntityIds } from '../encryption/entityIds'
 import { createLogger } from '../logger'
+import { parseBooleanWithDefault } from '../boolean'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   CacheProviderError,
@@ -91,7 +92,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
-const sharedBootstrapBuilds = new Map<string, Promise<boolean>>()
+const sharedBootstrapBuilds = new Map<string, Promise<Set<string> | null>>()
 let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
@@ -272,6 +273,8 @@ type DynamicLoaderCacheMetadata = {
   outputHash: string
   dependencies: Record<string, string>
   isolated?: boolean
+  buildId?: string
+  chunks?: string[]
 }
 
 function cacheMetadataPath(jsPath: string): string {
@@ -465,6 +468,12 @@ function readCacheMetadata(metadataPath: string): DynamicLoaderCacheMetadata | n
         outputHash: parsed.outputHash,
         dependencies: parsed.dependencies as Record<string, string>,
         ...('isolated' in parsed && parsed.isolated === true ? { isolated: true } : {}),
+        ...('buildId' in parsed && typeof parsed.buildId === 'string' ? { buildId: parsed.buildId } : {}),
+        ...('chunks' in parsed
+          && Array.isArray(parsed.chunks)
+          && parsed.chunks.every((chunk: unknown) => typeof chunk === 'string')
+          ? { chunks: parsed.chunks as string[] }
+          : {}),
       }
     }
   } catch {
@@ -636,7 +645,7 @@ const BOOTSTRAP_GENERATED_ENTRIES = [
 ] as const
 
 const SHARED_CHUNK_DIR = 'chunks'
-const STALE_CHUNK_MIN_AGE_MS = 10 * 60 * 1000
+const STALE_CHUNK_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
 type BootstrapEntry = { source: string; outFile: string }
 
@@ -649,7 +658,7 @@ function appModulesOutFile(generatedDir: string): string {
 }
 
 function sharedChunksEnabled(): boolean {
-  return process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS?.trim().toLowerCase() !== 'false'
+  return parseBooleanWithDefault(process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS, true)
 }
 
 /**
@@ -668,6 +677,28 @@ function collectBootstrapEntries(appDir: string, generatedDir: string): Bootstra
   ].filter((entry) => fs.existsSync(entry.source))
 }
 
+/**
+ * Mark the chunks of the build this process loads as in use. A process imports some chunks only
+ * on first use (lazy subscribers, workers, commands), long after bootstrap, so a chunk must
+ * outlive every process that loaded a build referencing it. Pruning keys off this mtime.
+ */
+function touchChunks(generatedDir: string, chunks: string[]): void {
+  const now = new Date()
+  for (const chunk of chunks) {
+    try {
+      fs.utimesSync(path.join(generatedDir, chunk), now, now)
+    } catch (err) {
+      logger.debug('Could not mark a bootstrap chunk as in use', { chunk, err })
+    }
+  }
+}
+
+/**
+ * Remove chunks that the current build does not reference and that no bootstrap has loaded for
+ * `STALE_CHUNK_MIN_AGE_MS`. A process running longer than that window without a restart, while
+ * another process rebuilds the app, can still miss a lazy chunk; restart long-lived workers
+ * after changing app code.
+ */
 function pruneStaleChunks(generatedDir: string, currentChunks: Set<string>): void {
   const chunkDir = path.join(generatedDir, SHARED_CHUNK_DIR)
   if (!fs.existsSync(chunkDir)) return
@@ -689,18 +720,24 @@ function pruneStaleChunks(generatedDir: string, currentChunks: Set<string>): voi
  * (#8634). Each entry keeps its usual output path and `.cache.json` sidecar; the sidecar also
  * lists the build's chunks, so a missing or changed chunk invalidates it.
  *
- * Resolves `false` when the shared build is disabled or failed. The callers then compile each
+ * Every sidecar of one build carries the same `buildId`, so entries left over from an older build
+ * never pass as current. Resolves the absolute output paths the build covers, or `null` when the
+ * shared build is disabled or failed. The callers then compile each
  * entry on its own, as before, which keeps a broken optional registry from taking the other
  * registries down with it.
  */
-async function buildSharedBootstrapEntries(appDir: string, generatedDir: string): Promise<boolean> {
+async function buildSharedBootstrapEntries(
+  appDir: string,
+  generatedDir: string,
+): Promise<Set<string> | null> {
   const appTsconfig = path.join(appDir, 'tsconfig.json')
-  if (!fs.existsSync(appTsconfig)) return false
+  if (!fs.existsSync(appTsconfig)) return null
 
   ensureMikroOrmV7GeneratedCacheCompatibility(appDir)
 
   const entries = collectBootstrapEntries(appDir, generatedDir)
-  if (entries.length === 0) return false
+  if (entries.length === 0) return null
+  const builtOutputs = new Set(entries.map((entry) => path.resolve(entry.outFile)))
 
   const tsconfigPaths = collectTsconfigPaths(appTsconfig)
   const inputHashes = entries.map((entry) => cacheInputHash(entry.source, appDir, tsconfigPaths))
@@ -712,7 +749,18 @@ async function buildSharedBootstrapEntries(appDir: string, generatedDir: string)
     inputHashes[index],
     { requireShared: true, knownHashes },
   ))
-  if (upToDate) return true
+  const cachedMetadata = upToDate
+    ? entries.map((entry) => readCacheMetadata(cacheMetadataPath(entry.outFile)))
+    : []
+  const cachedBuildId = cachedMetadata[0]?.buildId
+  if (
+    upToDate
+    && cachedBuildId
+    && cachedMetadata.every((metadata) => metadata?.buildId === cachedBuildId)
+  ) {
+    touchChunks(generatedDir, cachedMetadata[0]?.chunks ?? [])
+    return builtOutputs
+  }
 
   try {
     const esbuild = await getEsbuildRuntime()
@@ -743,6 +791,8 @@ async function buildSharedBootstrapEntries(appDir: string, generatedDir: string)
     const chunkPaths = Object.keys(result.metafile.outputs)
       .map((outputPath) => path.resolve(appDir, outputPath))
       .filter((outputPath) => !entries.some((entry) => entry.outFile === outputPath))
+    const buildId = crypto.randomUUID()
+    const chunks = chunkPaths.map((chunkPath) => path.relative(generatedDir, chunkPath))
     const dependencies = {
       ...collectDependencyHashes(appDir, result.metafile.inputs),
       ...hashFilesRelativeTo(appDir, tsconfigPaths),
@@ -755,17 +805,19 @@ async function buildSharedBootstrapEntries(appDir: string, generatedDir: string)
         inputHash: inputHashes[index],
         outputHash: contentHash(fs.readFileSync(entry.outFile)),
         dependencies,
+        buildId,
+        chunks,
       }
       fs.writeFileSync(cacheMetadataPath(entry.outFile), JSON.stringify(metadata))
     })
     pruneStaleChunks(generatedDir, new Set(chunkPaths))
-    return true
+    return builtOutputs
   } catch (err) {
     logger.warn(
       'Shared bootstrap build failed; compiling bootstrap entries separately, so app module state may be duplicated across registries',
       { err },
     )
-    return false
+    return null
   }
 }
 
@@ -774,8 +826,8 @@ async function buildSharedBootstrapEntries(appDir: string, generatedDir: string)
  * Every loader of a bootstrap entry awaits the same promise, so concurrent loads never build
  * twice and a later lifecycle scope re-validates the cache.
  */
-function ensureSharedBootstrapBuild(appDir: string, generatedDir: string): Promise<boolean> {
-  if (!sharedChunksEnabled()) return Promise.resolve(false)
+function ensureSharedBootstrapBuild(appDir: string, generatedDir: string): Promise<Set<string> | null> {
+  if (!sharedChunksEnabled()) return Promise.resolve(null)
   const key = path.resolve(appDir)
   let pending = sharedBootstrapBuilds.get(key)
   if (!pending) {
@@ -799,11 +851,11 @@ async function compileAndImport(
   const jsPath = options.outFile ?? tsPath.replace(/\.ts$/, '.mjs')
   const appRoot = options.appRoot ?? path.dirname(path.dirname(path.dirname(tsPath)))
 
-  const shared = options.bootstrapEntry
+  const sharedOutputs = options.bootstrapEntry
     ? await ensureSharedBootstrapBuild(appRoot, path.join(appRoot, '.mercato', 'generated'))
-    : false
+    : null
   if (!fs.existsSync(tsPath)) throw new GeneratedFileNotFoundError(tsPath)
-  if (!shared || !fs.existsSync(jsPath)) {
+  if (!sharedOutputs?.has(path.resolve(jsPath)) || !fs.existsSync(jsPath)) {
     await withEsbuildLifecycle(() => compileAppSourceFileWithActiveEsbuild(
       tsPath,
       { appRoot, outFile: jsPath, silent: options.silent },

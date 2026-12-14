@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 type ProbeResult = {
@@ -123,19 +123,68 @@ function probeInNode(appRoot: string, env: Record<string, string> = {}): ProbeRe
   )) as ProbeResult
 }
 
-function readCacheMetadata(appRoot: string, baseName: string): { isolated?: boolean } {
+function readCacheMetadata(appRoot: string, baseName: string): { isolated?: boolean; buildId?: string } {
   const metadataPath = path.join(appRoot, '.mercato/generated', `${baseName}.mjs.cache.json`)
-  return JSON.parse(fs.readFileSync(metadataPath, 'utf8')) as { isolated?: boolean }
+  return JSON.parse(fs.readFileSync(metadataPath, 'utf8')) as { isolated?: boolean; buildId?: string }
 }
 
 function snapshotCompiledOutputs(appRoot: string): Record<string, number> {
   const generatedDir = path.join(appRoot, '.mercato/generated')
   const snapshot: Record<string, number> = {}
   for (const relativePath of fs.readdirSync(generatedDir, { recursive: true }) as string[]) {
-    if (!relativePath.endsWith('.mjs')) continue
+    if (!relativePath.endsWith('.mjs') || relativePath.startsWith('chunks')) continue
     snapshot[relativePath] = fs.statSync(path.join(generatedDir, relativePath)).mtimeMs
   }
   return snapshot
+}
+
+const WORKFLOWS_SOURCE = `
+  import { probeStore } from '@/modules/probe/lib/state'
+  export const allCodeWorkflows = []
+  export const workflowProbe = probeStore
+`
+
+type LazyLoadResult = { loaded: boolean; message?: string }
+
+function startLongRunningProcess(appRoot: string, releaseFlag: string) {
+  const loaderUrl = pathToFileURL(path.resolve(__dirname, '../dynamicLoader.ts')).href
+  const script = `
+    import fs from 'node:fs'
+    import { loadBootstrapData } from ${JSON.stringify(loaderUrl)}
+    const data = await loadBootstrapData(process.argv[1])
+    process.stdout.write('ready\\n')
+    while (!fs.existsSync(process.argv[2])) await new Promise((resolve) => setTimeout(resolve, 50))
+    try {
+      await data.commandLoaderEntries[0].load()
+      process.stdout.write(JSON.stringify({ loaded: true }))
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ loaded: false, message: String(error?.message ?? error) }))
+    }
+  `
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', script, appRoot, releaseFlag],
+    { cwd: process.cwd(), env: { ...process.env, OM_LOG_DESTINATION: 'stderr' } },
+  )
+  let stdout = ''
+  const ready = new Promise<void>((resolve, reject) => {
+    child.stdout.on('data', (data: Buffer) => {
+      stdout += data.toString()
+      if (stdout.includes('ready\n')) resolve()
+    })
+    child.on('exit', () => reject(new Error(`long-running process exited early: ${stdout}`)))
+  })
+  const result = new Promise<LazyLoadResult>((resolve, reject) => {
+    child.on('exit', () => {
+      try {
+        resolve(JSON.parse(stdout.slice(stdout.indexOf('ready\n') + 'ready\n'.length)) as LazyLoadResult)
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
+  ready.catch(() => undefined)
+  return { ready, result }
 }
 
 describe('dynamic loader — one module graph across bootstrap registries (#8634)', () => {
@@ -182,9 +231,11 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     probeInNode(appRoot)
     const before = snapshotCompiledOutputs(appRoot)
 
+    const buildIdBefore = readCacheMetadata(appRoot, 'modules.cli.generated').buildId
     probeInNode(appRoot)
 
     expect(snapshotCompiledOutputs(appRoot)).toEqual(before)
+    expect(readCacheMetadata(appRoot, 'modules.cli.generated').buildId).toBe(buildIdBefore)
   })
 
   it('rebuilds every entry against the new chunk when a shared app module changes', () => {
@@ -212,7 +263,7 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     expect(readCacheMetadata(appRoot, 'events.generated').isolated).toBeUndefined()
   })
 
-  it('prunes only stale chunks that the current build no longer uses', () => {
+  it('prunes only chunks that the current build no longer uses and no bootstrap loaded for a week', () => {
     const appRoot = createAppRoot()
     probeInNode(appRoot)
     const chunkDir = path.join(appRoot, '.mercato/generated/chunks')
@@ -220,8 +271,8 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     const recentChunk = path.join(chunkDir, 'chunk-RECENT.mjs')
     fs.writeFileSync(staleChunk, 'export {}\n')
     fs.writeFileSync(recentChunk, 'export {}\n')
-    const anHourAgo = new Date(Date.now() - 60 * 60 * 1000)
-    fs.utimesSync(staleChunk, anHourAgo, anHourAgo)
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    fs.utimesSync(staleChunk, eightDaysAgo, eightDaysAgo)
     const statePath = path.join(appRoot, 'src/modules/probe/lib/state.ts')
     fs.writeFileSync(statePath, STATE_SOURCE.replace('revision = 1', 'revision = 3'))
 
@@ -230,6 +281,41 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     expect(result.revisions).toEqual({ cli: 3, di: 3 })
     expect(fs.existsSync(staleChunk)).toBe(false)
     expect(fs.existsSync(recentChunk)).toBe(true)
+  })
+
+  it('keeps a lazy chunk that a running process has not imported yet when another process rebuilds', async () => {
+    const appRoot = createAppRoot()
+    probeInNode(appRoot)
+    const releaseFlag = path.join(appRoot, 'release-long-running-process')
+    const longRunning = startLongRunningProcess(appRoot, releaseFlag)
+    await longRunning.ready
+    const chunkDir = path.join(appRoot, '.mercato/generated/chunks')
+    const anHourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    for (const chunk of fs.readdirSync(chunkDir)) fs.utimesSync(path.join(chunkDir, chunk), anHourAgo, anHourAgo)
+    const commandPath = path.join(appRoot, 'src/modules/probe/commands/probe.ts')
+    fs.writeFileSync(commandPath, `${COMMAND_SOURCE}\nexport const edited = true\n`)
+
+    probeInNode(appRoot)
+    fs.writeFileSync(releaseFlag, '')
+
+    expect(await longRunning.result).toEqual({ loaded: true })
+  })
+
+  it('rebuilds an entry left over from an older build when it reappears', () => {
+    const appRoot = createAppRoot()
+    writeFile(appRoot, '.mercato/generated/events.generated.ts', EVENTS_SOURCE)
+    expect(probeInNode(appRoot).eventsShareStore).toBe(true)
+    fs.rmSync(path.join(appRoot, '.mercato/generated/events.generated.ts'))
+    writeFile(appRoot, '.mercato/generated/workflows.generated.ts', WORKFLOWS_SOURCE)
+    expect(probeInNode(appRoot).eventsShareStore).toBeNull()
+    writeFile(appRoot, '.mercato/generated/events.generated.ts', EVENTS_SOURCE)
+
+    const result = probeInNode(appRoot)
+
+    expect(result.eventsShareStore).toBe(true)
+    expect(result.evaluations).toBe(1)
+    expect(readCacheMetadata(appRoot, 'events.generated').buildId)
+      .toBe(readCacheMetadata(appRoot, 'modules.cli.generated').buildId)
   })
 
   it('falls back to separate builds and still loads every other registry when an optional registry does not compile', () => {

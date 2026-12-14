@@ -78,6 +78,7 @@ function writeGeneratedModule(generatedDir: string, baseName: string, source: { 
   fs.writeFileSync(compiledPath, source.compiled)
   fs.writeFileSync(`${compiledPath}.cache.json`, JSON.stringify({
     version: 6,
+    buildId: 'seeded-build',
     inputHash: hash(JSON.stringify({
       version: 6,
       sourceHash: hash(source.ts),

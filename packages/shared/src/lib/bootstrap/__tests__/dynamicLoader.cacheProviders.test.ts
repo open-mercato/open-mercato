@@ -71,6 +71,7 @@ function writeCompiledPair(appRoot: string, sourcePath: string, compiledPath: st
   const sourceRelativePath = path.relative(appRoot, sourcePath).split(path.sep).join('/')
   fs.writeFileSync(`${compiledPath}.cache.json`, JSON.stringify({
     version: 6,
+    buildId: 'seeded-build',
     inputHash: hash(JSON.stringify({
       version: 6,
       sourceHash: hash(source.ts),
