@@ -31,7 +31,7 @@ import type { CartVisibilityResult } from '../lib/visibility'
 import { assertCartNotLocked } from '../lib/lockGuard'
 import { CartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
-import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice } from './cart'
 import type { CartRepriceInput, CartRepricePlan, CartRepriceResult } from './cart'
@@ -414,6 +414,26 @@ function buildMergeOutcome(
   return { outcome, newLines, updatedLineIds }
 }
 
+function assertMergeScope(sessionCart: Cart, guestCart: Cart, storeId: string): void {
+  if (
+    sessionCart.storeId !== storeId ||
+    guestCart.storeId !== sessionCart.storeId ||
+    guestCart.currencyCode !== sessionCart.currencyCode
+  ) {
+    throw new CrudHttpError(400, { error: '[internal] cart_merge_scope_mismatch', code: 'cart_merge_scope_mismatch' })
+  }
+}
+
+function assertMergeableCartStates(sessionCart: Cart, guestCart: Cart): void {
+  assertCartNotLocked(sessionCart)
+  if (
+    (sessionCart.status !== 'active' && sessionCart.status !== 'abandoned') ||
+    (guestCart.status !== 'active' && guestCart.status !== 'abandoned')
+  ) {
+    throw notFound('[internal] cart not found')
+  }
+}
+
 const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
   id: 'cart.merge',
   // §3.1a's command-undo table: "cart.merge | Yes (cart.mergeUndo, 15 min) | §7.2". The
@@ -445,46 +465,8 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     // same 404 — never a distinguishable reason.
     if (!guestCart) throw notFound('[internal] source cart not found')
     if (guestCart.id === sessionCart.id) throw badRequest('[internal] cannot merge a cart into itself')
-    // Same store, same currency only (PLAN.md's own Step 7.3 scope line; §16 Open Question 2
-    // — "Cross-store carts [are] scoped to one store per the roadmap" — reads as the reason
-    // this constraint exists, not an incidental detail). A guest cart assembled on one
-    // storefront/currency and a customer cart on another have no shared assortment scope,
-    // price kind or tax mode to reconcile — merging them would mix store-scoped lines
-    // under a currency/store the buyer never saw them priced in. Rejected with a `400` and
-    // an explicit `code` (this file's own convention for a policy violation that is not a
-    // missing-resource case, e.g. `merge_undo_window_expired` below) rather than the
-    // no-oracle 404 collapse used above: a mismatched store/currency is not a credential or
-    // existence question, so there is nothing to protect by obscuring the reason.
-    if (
-      sessionCart.storeId !== input.routeContext.storeId ||
-      guestCart.storeId !== sessionCart.storeId ||
-      guestCart.currencyCode !== sessionCart.currencyCode
-    ) {
-      throw new CrudHttpError(400, { error: '[internal] cart_merge_scope_mismatch', code: 'cart_merge_scope_mismatch' })
-    }
-    // Step 7.5 — §9: a locked TARGET (session) cart gets the distinguishable `423
-    // cart_locked`, not the generic collapse below — a buyer mid-checkout should not be
-    // able to merge a second cart into the one cart `checkout` is currently holding.
-    // Documented judgment call: a locked GUEST/source cart is deliberately left OUT of this
-    // distinction and falls through into the generic 404 collapse just below, same as any
-    // other non-active source status — merging FROM a cart that happens to be stuck in
-    // someone else's checkout is a far stranger case than locking the survivor out from
-    // under an in-progress checkout, and the buyer has no real stake in being told which
-    // specific non-active reason the source cart is unavailable for.
-    assertCartNotLocked(sessionCart)
-    // §9: a merge is a basket mutation on BOTH sides, so an `abandoned` cart on either side
-    // is reactivated to `active` here — same as `lines.ts`/`promotions.ts` — before the
-    // status gate below runs, instead of being rejected as unavailable.
-    await recordBasketMutationActivity(em, sessionCart)
-    await recordBasketMutationActivity(em, guestCart)
-    // A non-active cart on either side (already merged/expired/converted/locked) is treated
-    // as unavailable for merge purposes, same no-oracle collapse as above — neither §7.1 nor
-    // §7.2 names a merge-of-an-inactive-cart case, and admitting one would let a stale or
-    // already-consumed cart re-enter the merge pass. `abandoned` no longer reaches this
-    // check: the reactivation above already turned it into `active`.
-    if (sessionCart.status !== 'active' || guestCart.status !== 'active') {
-      throw notFound('[internal] cart not found')
-    }
+    assertMergeScope(sessionCart, guestCart, input.routeContext.storeId)
+    assertMergeableCartStates(sessionCart, guestCart)
 
     let now = new Date()
     // §8.3: "rotated on merge and on adoption" — read as: the cart that ends up being the
@@ -607,6 +589,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
 
     // Resolved before the locked transaction, so it never needs a second pooled connection;
     // both carts share one currency (checked above).
+    const expectedCurrencyCode = sessionCart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, sessionCart)
     const locked: { decision?: Awaited<ReturnType<typeof decideMerge>>; reprice?: CartRepricePlan } = {}
     await withCartLineMutationLock(
@@ -615,19 +598,24 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
       [
         async () => {
           now = new Date()
-          await em.refresh(sessionCart)
-          await em.refresh(guestCart)
+          if (!await em.refresh(sessionCart) || !await em.refresh(guestCart)) {
+            throw notFound('[internal] cart not found')
+          }
           // §8.3: a concurrent merge or adoption that rotated the TARGET's token leaves the
           // target active, so its status alone cannot prove the route's token still holds.
           assertCartTokenHashUnchanged(sessionCart, input.targetTokenHash)
-          assertCartNotLocked(sessionCart)
-          if (sessionCart.status !== 'active' || guestCart.status !== 'active') {
-            throw notFound('[internal] cart not found')
-          }
+          assertMergeableCartStates(sessionCart, guestCart)
           // §8.3: a concurrent merge or adoption of this guest cart rotated its token, so the
           // token this request presented no longer proves possession of the cart.
           if (guestCart.tokenHash !== hashCartToken(input.sourceToken)) {
             throw notFound('[internal] source cart not found')
+          }
+          assertCartCurrencyUnchanged(sessionCart, expectedCurrencyCode)
+          assertMergeScope(sessionCart, guestCart, input.routeContext.storeId)
+          await recordBasketMutationActivity(em, sessionCart, now)
+          await recordBasketMutationActivity(em, guestCart, now)
+          if (sessionCart.status !== 'active' || guestCart.status !== 'active') {
+            throw notFound('[internal] cart not found')
           }
           const decided = await decideMerge()
           const { survivorCart, absorbedCart } = decided
@@ -921,6 +909,7 @@ async function restoreSelectedCartMerge(
   if (!absorbedCart) throw notFound('[internal] absorbed cart no longer exists')
 
   // Resolved before the locked transaction, so it never needs a second pooled connection.
+  const expectedCurrencyCode = survivorCart.currencyCode
   const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(options.container, survivorCart)
   const deletedLineIds: string[] = []
   const restoredLines: CartLine[] = []
@@ -937,7 +926,7 @@ async function restoreSelectedCartMerge(
         // a `cart.lock`, a newer merge or a second undo that committed meanwhile is judged
         // here, before anything is restored.
         now = new Date()
-        await em.refresh(survivorCart)
+        if (!await em.refresh(survivorCart)) throw notFound('[internal] merged cart no longer exists')
         assertCartTokenHashUnchanged(survivorCart, options.expectedTokenHash)
         assertCartNotLocked(survivorCart)
         if (survivorCart.status !== 'active') {
@@ -952,6 +941,7 @@ async function restoreSelectedCartMerge(
           }
           locked.log = latest
         }
+        assertCartCurrencyUnchanged(survivorCart, expectedCurrencyCode)
         const log = locked.log
         await em.refresh(log)
         if (log.undoneAt) {

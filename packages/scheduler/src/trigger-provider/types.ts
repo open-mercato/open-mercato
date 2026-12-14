@@ -8,6 +8,8 @@ export type SchedulerTriggerMode = 'default' | 'explicit'
 
 export type SchedulerTriggerExecutionBaseline = 'async' | 'local'
 
+export type SchedulerTriggerExecutionTransport = 'baseline-only' | 'routed-queue'
+
 export type SchedulerTriggerProviderErrorCode =
   | 'invalid_configuration'
   | 'invalid_registration'
@@ -151,6 +153,7 @@ export interface SchedulerTriggerStatusResponse {
 export interface SchedulerTriggerProviderCapabilities {
   activeClock: boolean
   requiredExecutionBaseline: SchedulerTriggerExecutionBaseline
+  executionTransport?: SchedulerTriggerExecutionTransport
   supportsNativeInspection?: boolean
   supportsExecutionHistory?: boolean
 }

@@ -9,9 +9,11 @@
 // exactly the decision the row lock exists to make correct under real concurrency.
 
 import { randomUUID } from 'crypto'
+import { LockMode } from '@mikro-orm/core'
 import { Promotion, PromotionUsage } from '../../data/entities'
 import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageInput } from '../types'
 import { PromotionUsageService, type PromotionsUsageScope } from '../promotion-usage-service'
+import { createPostCommitEffects } from '../post-commit-effects'
 
 jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
 const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
@@ -39,7 +41,7 @@ function matchesWhere(row: Row, where: Row): boolean {
 
 type FakeEm = {
   findOne: (entity: Function, where: Row, options?: unknown) => Promise<Row | null>
-  find: (entity: Function, where: Row) => Promise<Row[]>
+  find: (entity: Function, where: Row, options?: unknown) => Promise<Row[]>
   create: (entity: Function, data: Row) => Row
   persist: (row: Row) => void
   flush: () => Promise<void>
@@ -68,7 +70,13 @@ function createFakeEm(): { em: FakeEm; tables: Map<Function, Row[]> } {
   const em: FakeEm = {
     flushImpl: null,
     findOne: async (entity, where) => tableFor(entity).find((row) => matchesWhere(row, where)) ?? null,
-    find: async (entity, where) => tableFor(entity).filter((row) => matchesWhere(row, where)),
+    find: async (entity, where, options) => {
+      const rows = tableFor(entity).filter((row) => matchesWhere(row, where))
+      if ((options as { orderBy?: { id?: string } } | undefined)?.orderBy?.id === 'ASC') {
+        rows.sort((left, right) => String(left.id).localeCompare(String(right.id)))
+      }
+      return rows
+    },
     create: (entity, data) => {
       const row: Row = { id: randomUUID(), ...data }
       pendingCreates.push({ entity, row })
@@ -471,6 +479,111 @@ describe('PromotionUsageService.revertUsage', () => {
     const result = await service.revertUsage(asEm(em), { orderId: 'no-such-order' } as RevertUsageInput, SCOPE)
 
     expect(result).toEqual({ ok: true, revertedCount: 0 })
+  })
+
+  it('skips a row a concurrent caller reverted between the lookup and the row lock', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const service = new PromotionUsageService()
+    await service.registerUsage(
+      asEm(em),
+      {
+        orderId: 'order-1',
+        orderType: 'order',
+        customerId: null,
+        currency: 'USD',
+        appliedPromotions: [appliedPromotion(promotion.id as string, [lineDiscountEffect('-10.00')])],
+      },
+      SCOPE,
+    )
+    const row = (tables.get(PromotionUsage) ?? [])[0]
+    const concurrentRevertedAt = new Date('2026-01-01T00:00:00.000Z')
+    const lockModes: unknown[] = []
+    const originalFind = em.find.bind(em)
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === PromotionUsage) {
+        lockModes.push((options as { lockMode?: unknown } | undefined)?.lockMode)
+        row.revertedAt = concurrentRevertedAt
+      }
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
+    emitPromotionsEvent.mockClear()
+
+    const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, revertedCount: 0 })
+    expect(row.revertedAt).toBe(concurrentRevertedAt)
+    expect(lockModes).toEqual([LockMode.PESSIMISTIC_WRITE])
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('locks the scoped eligible order rows in one ordered query', async () => {
+    const { em, tables } = createFakeEm()
+    const service = new PromotionUsageService()
+    const ids = ['c-row', 'a-row', 'b-row']
+    tables.set(
+      PromotionUsage,
+      ids.map((id) => ({
+        id,
+        organizationId: ORG,
+        tenantId: TENANT,
+        promotionId: `promotion-${id}`,
+        orderId: 'order-1',
+        currency: 'USD',
+        totalDiscountAmount: '1.00',
+        revertedAt: null,
+      })),
+    )
+    const originalFind = em.find.bind(em)
+    const lockQueries: Array<{ where: Row; options: unknown }> = []
+    const individualReads = jest.spyOn(em, 'findOne')
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === PromotionUsage) lockQueries.push({ where, options })
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
+
+    const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, revertedCount: 3 })
+    expect(lockQueries).toEqual([{
+      where: { orderId: 'order-1', organizationId: ORG, tenantId: TENANT, revertedAt: null },
+      options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+    }])
+    expect(individualReads).not.toHaveBeenCalled()
+  })
+
+  it('with a postCommit collector the promotions.usage.reverted emit waits for flush', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const service = new PromotionUsageService()
+    await service.registerUsage(
+      asEm(em),
+      {
+        orderId: 'order-1',
+        orderType: 'order',
+        customerId: null,
+        currency: 'USD',
+        appliedPromotions: [appliedPromotion(promotion.id as string, [lineDiscountEffect('-10.00')])],
+      },
+      SCOPE,
+    )
+    emitPromotionsEvent.mockClear()
+    const postCommit = createPostCommitEffects()
+
+    const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE, { postCommit: postCommit.effects })
+
+    expect(result).toEqual({ ok: true, revertedCount: 1 })
+    expect((tables.get(PromotionUsage) ?? [])[0].revertedAt).toBeInstanceOf(Date)
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+
+    await postCommit.flush()
+
+    expect(emitPromotionsEvent).toHaveBeenCalledTimes(1)
+    expect(emitPromotionsEvent).toHaveBeenCalledWith(
+      'promotions.usage.reverted',
+      expect.objectContaining({ promotionId: promotion.id, orderId: 'order-1' }),
+      expect.anything(),
+    )
   })
 })
 

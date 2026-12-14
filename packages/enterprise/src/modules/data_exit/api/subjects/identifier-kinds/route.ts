@@ -3,17 +3,33 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getSupportedPrivacyCustomFieldEntityIds } from '@open-mercato/shared/modules/privacy'
-import { resolveDataExitRequest } from '../../../lib/apiContext'
+import { apiError, resolveDataExitRequest, resolveDataExitScopeAccess } from '../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../lib/apiSchemas'
 import { buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['data_exit.subject_export'] },
+  GET: { requireAuth: true, requireFeatures: ['data_exit.view'] },
 }
 
 export async function GET(req: Request) {
   const resolved = await resolveDataExitRequest(req)
   if (!resolved.ok) return resolved.response
+  const { ctx } = resolved
+  if (ctx.access && !ctx.access.isSuperAdmin && ctx.access.tenantId) {
+    const [exp, anon, del] = await Promise.all([
+      resolveDataExitScopeAccess(ctx, ctx.access.tenantId, ['data_exit.subject_export']),
+      resolveDataExitScopeAccess(ctx, ctx.access.tenantId, ['data_exit.subject_anonymize']),
+      resolveDataExitScopeAccess(ctx, ctx.access.tenantId, ['data_exit.subject_delete']),
+    ])
+    const hasAny =
+      exp.tenantWide ||
+      exp.visibleOrganizationIds.size > 0 ||
+      anon.tenantWide ||
+      anon.visibleOrganizationIds.size > 0 ||
+      del.tenantWide ||
+      del.visibleOrganizationIds.size > 0
+    if (!hasAny) return apiError('subject_forbidden', 403)
+  }
   const { translate } = await resolveTranslations()
   const registry = buildSubjectPrivacyRegistry(undefined, translate)
   return NextResponse.json({

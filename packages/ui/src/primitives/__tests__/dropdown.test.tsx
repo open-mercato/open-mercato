@@ -25,7 +25,34 @@ function Picker({ disabled = false }: { disabled?: boolean }) {
   </I18nProvider>
 }
 
+function ActionMenu({ onRun }: { onRun: (key: string) => void }) {
+  const [open, setOpen] = React.useState(false)
+  return <I18nProvider locale="en" dict={{}}>
+    <Dropdown open={open} onOpenChange={setOpen}>
+      <DropdownTrigger asChild><Button>Actions</Button></DropdownTrigger>
+      <DropdownContent>
+        <DropdownList>
+          <DropdownItem value="duplicate" onSelect={() => { onRun('duplicate'); setOpen(false) }}>Duplicate</DropdownItem>
+          <DropdownItem value="delete" onSelect={() => { onRun('delete'); setOpen(false) }}>Delete</DropdownItem>
+        </DropdownList>
+      </DropdownContent>
+    </Dropdown>
+  </I18nProvider>
+}
+
 describe('Dropdown', () => {
+  it('takes arrow keys and Enter when the menu has no search field', async () => {
+    const onRun = jest.fn()
+    render(<ActionMenu onRun={onRun} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Actions' }))
+    await waitFor(() => expect(document.activeElement).toHaveAttribute('cmdk-root'))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowDown' })
+    expect(screen.getByRole('option', { name: 'Delete' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Enter' })
+    expect(onRun).toHaveBeenCalledWith('delete')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Actions' })).toHaveFocus())
+  })
+
   it('filters options, clears to recover, then selects and returns focus to its trigger', async () => {
     render(<Picker />)
     fireEvent.click(screen.getByRole('button', { name: 'Choose' }))

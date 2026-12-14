@@ -1,11 +1,13 @@
 const findOneWithDecryption = jest.fn()
 const createOrUpdateRequest = jest.fn()
+const clearLastEmailSent = jest.fn()
 const sendEmail = jest.fn()
 const getSecurityEmailBaseUrl = jest.fn()
-const consume = jest.fn()
-const deleteRateLimitKey = jest.fn()
+const executeNoticeSql = jest.fn()
 const resolveRateLimiterService = jest.fn()
 const loadDictionary = jest.fn(async (_locale: string) => ({} as Record<string, string>))
+const mockResolvePublicLegalHost = jest.fn()
+const mockResolveCurrentLegalDocument = jest.fn()
 
 const mockReportError = jest.fn()
 let mockEncryptionService: unknown = undefined
@@ -15,9 +17,11 @@ const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (name: string) => {
-      if (name === 'em') return { flush: jest.fn() }
+      if (name === 'em') return { flush: jest.fn(), getConnection: () => ({ execute: executeNoticeSql }) }
       if (name === 'tenantEncryptionService') return mockEncryptionService
       if (name === 'rateLimiterService') return resolveRateLimiterService()
+      if (name === 'publicLegalHostResolver') return mockResolvePublicLegalHost
+      if (name === 'legalDocumentService') return { resolveCurrent: mockResolveCurrentLegalDocument }
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   })),
@@ -55,7 +59,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
-  OnboardingService: jest.fn().mockImplementation(() => ({ createOrUpdateRequest })),
+  OnboardingService: jest.fn().mockImplementation(() => ({ createOrUpdateRequest, clearLastEmailSent })),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
@@ -93,7 +97,7 @@ function submission(email: string, locale?: string) {
 async function probe(email: string, locale?: string): Promise<ProbeResult> {
   const response = await POST(new Request(`${BASE_URL}/api/onboarding/onboarding`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', host: new URL(BASE_URL).host },
     body: JSON.stringify(submission(email, locale)),
   }))
   return { status: response.status, body: await response.json() }
@@ -133,10 +137,18 @@ beforeEach(() => {
   loadDictionary.mockImplementation(async () => ({}))
   process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
   getSecurityEmailBaseUrl.mockReturnValue(BASE_URL)
+  mockResolvePublicLegalHost.mockResolvedValue({ class: 'unknown' })
+  mockResolveCurrentLegalDocument.mockResolvedValue(null)
   sendEmail.mockResolvedValue(undefined)
-  consume.mockResolvedValue({ allowed: true, remainingPoints: 0, msBeforeNext: 0, consumedPoints: 1 })
-  deleteRateLimitKey.mockResolvedValue(undefined)
-  resolveRateLimiterService.mockReturnValue({ consume, delete: deleteRateLimitKey })
+  executeNoticeSql.mockImplementation(async (sql: string) => {
+    if (sql.trim().toLowerCase().startsWith('insert into "onboarding_existing_account_notices"')) {
+      return [{ id: 'notice-1', last_notice_sent_at: new Date() }]
+    }
+    return { rowCount: 1 }
+  })
+  resolveRateLimiterService.mockImplementation(() => {
+    throw new Error('[internal] rateLimiterService is not registered')
+  })
   findOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: UserLookup) => {
     const probed = where?.$or?.[0]?.email
     return probed === EXISTING_EMAIL ? { id: 'user-1', email: EXISTING_EMAIL } : null
@@ -191,6 +203,8 @@ describe('onboarding start does not disclose whether an email already has an acc
     expect(existing.status).toBe(502)
     expect(fresh.status).toBe(502)
     expect(existing.body).toEqual(fresh.body)
+    expect(clearLastEmailSent).toHaveBeenCalledTimes(1)
+    expect(clearLastEmailSent).toHaveBeenCalledWith(expect.objectContaining({ email: NEW_EMAIL }))
   })
 
   it('answers identically when the base URL is misconfigured on either branch', async () => {
@@ -232,23 +246,53 @@ describe('onboarding start handles the existing account out of band', () => {
     expect(verificationEmailCall()?.[0].to).toBe(NEW_EMAIL)
   })
 
-  it('throttles the notice per address and still returns the accepted response', async () => {
-    consume.mockResolvedValueOnce({ allowed: false, remainingPoints: 0, msBeforeNext: 60_000, consumedPoints: 2 })
+  it('passes the terms snapshot for the request host to the onboarding request writer', async () => {
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const documentId = '22222222-2222-4222-8222-222222222222'
+    const contentHash = 'sha256:example-content'
+    mockResolvePublicLegalHost.mockResolvedValue({ class: 'tenant', tenantId })
+    mockResolveCurrentLegalDocument.mockResolvedValue({ id: documentId, version: 3, contentHash })
+
+    const response = await probe(NEW_EMAIL, 'pl')
+
+    expect(response.status).toBe(200)
+    const requestHeaders = mockResolvePublicLegalHost.mock.calls[0]?.[0]
+    expect(requestHeaders?.get('host')).toBe('app.example.com')
+    expect(mockResolveCurrentLegalDocument).toHaveBeenCalledWith('terms', { tenantId }, 'pl')
+    expect(createOrUpdateRequest).toHaveBeenCalledWith(expect.objectContaining({ email: NEW_EMAIL }), {
+      termsSnapshot: {
+        termsDocumentId: documentId,
+        termsDocumentVersion: 3,
+        termsDocumentContentHash: contentHash,
+      },
+    })
+  })
+
+  it('throttles the notice per address via the persisted window and still returns the accepted response', async () => {
+    executeNoticeSql.mockResolvedValueOnce([])
 
     const throttled = await probe(EXISTING_EMAIL)
 
-    expect(consume).toHaveBeenCalledWith(`hash:${EXISTING_EMAIL}`, expect.objectContaining({ points: 1, duration: 600 }))
+    expect(executeNoticeSql).toHaveBeenCalledWith(
+      expect.stringContaining('insert into "onboarding_existing_account_notices"'),
+      expect.arrayContaining([`hash:${EXISTING_EMAIL}`]),
+      'all',
+    )
     expect(noticeEmailCall()).toBeUndefined()
     expect(throttled.status).toBe(200)
     expect(throttled.body).toEqual({ ok: true, email: EXISTING_EMAIL })
   })
 
-  it('releases the notice window when the send fails so a retry behaves like the other branch', async () => {
+  it('releases the persisted notice window when the send fails so a retry behaves like the other branch', async () => {
     sendEmail.mockRejectedValueOnce(new Error('smtp down'))
 
     await probe(EXISTING_EMAIL)
 
-    expect(deleteRateLimitKey).toHaveBeenCalledWith(`hash:${EXISTING_EMAIL}`, expect.objectContaining({ points: 1, duration: 600 }))
+    expect(executeNoticeSql).toHaveBeenCalledWith(
+      expect.stringContaining('update "onboarding_existing_account_notices"'),
+      expect.arrayContaining([`hash:${EXISTING_EMAIL}`]),
+      'run',
+    )
   })
 
   it('writes the notice in the instance default locale, not the one the submitter asked for', async () => {
@@ -309,10 +353,8 @@ describe('onboarding start handles the existing account out of band', () => {
     expect(loadDictionary).not.toHaveBeenCalledWith('cs')
   })
 
-  it('sends the notice when no rate limiter is registered', async () => {
-    resolveRateLimiterService.mockImplementation(() => {
-      throw new Error('[internal] rateLimiterService is not registered')
-    })
+  it('fails open and sends the notice when the DB throttle store errors', async () => {
+    executeNoticeSql.mockRejectedValueOnce(new Error('db unavailable'))
 
     const existing = await probe(EXISTING_EMAIL)
 

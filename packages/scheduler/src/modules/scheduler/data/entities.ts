@@ -84,7 +84,7 @@ export class ScheduledJob {
 
 /**
  * Host-owned durable occurrence reservations and claim fencing for active-clock
- * trigger providers (such as `@open-mercato/scheduler-trigger-postgres`).
+ * trigger providers (such as `@open-mercato/scheduler-provider-postgres`).
  *
  * Intentionally stores no target payloads, credentials, or raw error stacks.
  */
@@ -160,6 +160,12 @@ export class ScheduledJobOccurrence {
 
   @Property({ name: 'queue_job_id', type: 'text', nullable: true })
   queueJobId?: string | null
+
+  @Property({ name: 'trigger_source', type: 'text', default: 'scheduled' })
+  triggerSource: 'scheduled' | 'manual' = 'scheduled'
+
+  @Property({ name: 'triggered_by_user_id', type: 'uuid', nullable: true })
+  triggeredByUserId?: string | null
 
   @Property({ name: 'created_at', type: Date, defaultRaw: 'now()' })
   createdAt!: Date
