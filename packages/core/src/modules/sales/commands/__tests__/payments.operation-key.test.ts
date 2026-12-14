@@ -14,6 +14,7 @@ import { resolveNotificationService } from '../../../notifications/lib/notificat
 import { SalesOrder, SalesPayment, SalesPaymentOperationKey } from '../../data/entities'
 import { paymentCreateSchema, paymentUpdateSchema } from '../../data/validators'
 import { PAYMENT_OPERATION_KEY_INDEX, PAYMENT_OPERATION_KEY_LEDGER_UNIQUE } from '../../lib/paymentOperationKeys'
+import { loadPaymentSnapshot, restorePaymentSnapshot, type PaymentSnapshot } from '../payments'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ locale: 'en', dict: {}, t: (key: string) => key, translate: (key: string) => key }),
@@ -309,5 +310,148 @@ describe('sales.payments.create with an operation key', () => {
       paymentId: PAYMENT_ID,
       duplicate: true,
     })
+  })
+})
+
+function keyedPayment(operationKey: string | null = KEY) {
+  return {
+    id: PAYMENT_ID,
+    order: { id: ORDER_ID },
+    paymentMethod: null,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    paymentReference: 'gw-1',
+    operationKey,
+    statusEntryId: null,
+    status: null,
+    amount: '10',
+    currencyCode: 'USD',
+    capturedAmount: '0',
+    refundedAmount: '0',
+    receivedAt: null,
+    capturedAt: null,
+    metadata: null,
+    allocations: [],
+  }
+}
+
+function paymentSnapshot(operationKey?: string): PaymentSnapshot {
+  return {
+    id: PAYMENT_ID,
+    orderId: ORDER_ID,
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    paymentMethodId: null,
+    paymentReference: 'gw-1',
+    ...(operationKey ? { operationKey } : {}),
+    statusEntryId: null,
+    status: null,
+    amount: 10,
+    amountExact: '10',
+    currencyCode: 'USD',
+    capturedAmount: 0,
+    refundedAmount: 0,
+    receivedAt: null,
+    capturedAt: null,
+    metadata: null,
+    allocations: [],
+  }
+}
+
+function ledgerUpdates(target: { nativeUpdate: jest.Mock }) {
+  return target.nativeUpdate.mock.calls.filter(([entity]) => entity === SalesPaymentOperationKey)
+}
+
+const RETIRE_WHERE = { tenantId: TENANT_ID, organizationId: ORG_ID, paymentId: { $in: [PAYMENT_ID] } }
+const RELINK_WHERE = { tenantId: TENANT_ID, organizationId: ORG_ID, orderId: ORDER_ID, operationKey: KEY, paymentId: null }
+
+describe('the payment operation key ledger follows the payment row', () => {
+  beforeAll(async () => {
+    await import('../payments')
+  })
+
+  function stubPayment(payment: ReturnType<typeof keyedPayment> | null) {
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === SalesOrder) return makeOrder()
+      if (entity === SalesPayment) return payment
+      return null
+    })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('snapshots carry the key only for a keyed payment', async () => {
+    stubPayment(keyedPayment())
+    expect((await loadPaymentSnapshot({} as never, PAYMENT_ID))?.operationKey).toBe(KEY)
+    stubPayment(keyedPayment(null))
+    expect(await loadPaymentSnapshot({} as never, PAYMENT_ID)).not.toHaveProperty('operationKey')
+  })
+
+  it('undo of a keyed create retires the key before the payment row is removed', async () => {
+    const payment = keyedPayment()
+    stubPayment(payment)
+    const { em, tx } = buildEm()
+    const { ctx } = buildCtx(em)
+    await handler().undo!({ logEntry: { commandPayload: { undo: { after: paymentSnapshot(KEY) } } }, ctx } as never)
+    expect(ledgerUpdates(tx)).toHaveLength(1)
+    expect(ledgerUpdates(tx)[0][1]).toEqual(RETIRE_WHERE)
+    expect(ledgerUpdates(tx)[0][2]).toMatchObject({ paymentId: null })
+    expect(tx.remove).toHaveBeenCalledWith(payment)
+    expect(tx.nativeUpdate.mock.invocationCallOrder[0]).toBeLessThan(tx.remove.mock.invocationCallOrder[0])
+  })
+
+  it('undo of an unkeyed create touches no ledger row', async () => {
+    stubPayment(keyedPayment(null))
+    const { em, tx } = buildEm()
+    await handler().undo!({ logEntry: { commandPayload: { undo: { after: paymentSnapshot() } } }, ctx: buildCtx(em).ctx } as never)
+    expect(tx.remove).toHaveBeenCalled()
+    expect(ledgerUpdates(tx)).toHaveLength(0)
+  })
+
+  it('redo of a keyed create restores the original id and key and re-links the ledger', async () => {
+    stubPayment(null)
+    const { em, tx } = buildEm()
+    const result = await handler().redo!({ logEntry: { commandPayload: { undo: { after: paymentSnapshot(KEY) } } }, ctx: buildCtx(em).ctx } as never)
+    expect(result).toMatchObject({ paymentId: PAYMENT_ID })
+    expect(createdEntities(tx, SalesPayment)[0]).toMatchObject({ id: PAYMENT_ID })
+    const restored = tx.create.mock.results.find((entry, index) => tx.create.mock.calls[index][0] === SalesPayment)?.value
+    expect(restored.operationKey).toBe(KEY)
+    expect(ledgerUpdates(tx)).toHaveLength(1)
+    expect(ledgerUpdates(tx)[0][1]).toEqual(RELINK_WHERE)
+    expect(ledgerUpdates(tx)[0][2]).toMatchObject({ paymentId: PAYMENT_ID })
+  })
+
+  it('a restore of an unkeyed or pre-key snapshot neither sets a key nor touches the ledger', async () => {
+    stubPayment(null)
+    const em = { create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })), getReference: jest.fn(), flush: jest.fn(), persist: jest.fn(), remove: jest.fn(), nativeUpdate: jest.fn(), nativeDelete: jest.fn() }
+    await restorePaymentSnapshot(em as never, paymentSnapshot())
+    expect(em.create.mock.results[0].value.operationKey).toBeUndefined()
+    expect(ledgerUpdates(em)).toHaveLength(0)
+  })
+
+  it('sales.payments.delete retires the key in its transaction, and its undo re-links it', async () => {
+    const deleteHandler = commandRegistry.get('sales.payments.delete')!
+    stubPayment(keyedPayment())
+    const { em, tx } = buildEm()
+    await deleteHandler.execute!({ id: PAYMENT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, buildCtx(em).ctx)
+    expect(ledgerUpdates(tx)).toHaveLength(1)
+    expect(ledgerUpdates(tx)[0][1]).toEqual(RETIRE_WHERE)
+    expect(tx.nativeUpdate.mock.invocationCallOrder[0]).toBeLessThan(tx.remove.mock.invocationCallOrder.at(-1)!)
+
+    stubPayment(null)
+    const undone = buildEm()
+    await deleteHandler.undo!({ logEntry: { commandPayload: { undo: { before: paymentSnapshot(KEY) } } }, ctx: buildCtx(undone.em).ctx } as never)
+    expect(ledgerUpdates(undone.tx)).toHaveLength(1)
+    expect(ledgerUpdates(undone.tx)[0][1]).toEqual(RELINK_WHERE)
+  })
+
+  it('sales.payments.delete of an unkeyed payment touches no ledger row', async () => {
+    stubPayment(keyedPayment(null))
+    const { em, tx } = buildEm()
+    await commandRegistry.get('sales.payments.delete')!.execute!({ id: PAYMENT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, buildCtx(em).ctx)
+    expect(tx.remove).toHaveBeenCalled()
+    expect(ledgerUpdates(tx)).toHaveLength(0)
   })
 })

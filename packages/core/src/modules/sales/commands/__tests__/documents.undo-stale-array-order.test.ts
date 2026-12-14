@@ -245,6 +245,7 @@ function makeEm() {
     persist: jest.fn(),
     remove: jest.fn(),
     nativeDelete: jest.fn(async () => 0),
+    nativeUpdate: jest.fn(async () => 0),
     flush: jest.fn(async () => {}),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     getUnitOfWork: () => ({ unsetIdentity: jest.fn() }),

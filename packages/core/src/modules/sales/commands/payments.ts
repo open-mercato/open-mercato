@@ -53,7 +53,9 @@ import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import {
   findPaymentOperationKey,
   isPaymentOperationKeyViolation,
+  relinkPaymentOperationKey,
   resolvePaymentOperationKeyReplay,
+  retirePaymentOperationKeys,
 } from '../lib/paymentOperationKeys'
 import { PAYMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
@@ -94,6 +96,7 @@ export type PaymentSnapshot = {
   tenantId: string
   paymentMethodId: string | null
   paymentReference: string | null
+  operationKey?: string | null
   statusEntryId: string | null
   status: string | null
   amount: number
@@ -250,6 +253,9 @@ export async function loadPaymentSnapshot(em: EntityManager, id: string, scope?:
         ? payment.paymentMethod
         : payment.paymentMethod?.id ?? null,
     paymentReference: payment.paymentReference ?? null,
+    // Only keyed payments carry the field, so an unkeyed snapshot stays equal to one
+    // logged before the key existed (the order-graph undo compares them).
+    ...(payment.operationKey ? { operationKey: payment.operationKey } : {}),
     statusEntryId: payment.statusEntryId ?? null,
     status: payment.status ?? null,
     amount: toNumber(payment.amount),
@@ -286,6 +292,8 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
   entity.organizationId = snapshot.organizationId
   entity.tenantId = snapshot.tenantId
   entity.paymentReference = snapshot.paymentReference
+  // Snapshots written before the key existed carry no field: leave the column as it is.
+  if (snapshot.operationKey !== undefined) entity.operationKey = snapshot.operationKey
   entity.statusEntryId = snapshot.statusEntryId
   entity.status = snapshot.status
   entity.amount = exactAmountString(snapshot.amountExact, snapshot.amount) ?? '0'
@@ -299,6 +307,15 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
     (snapshot as any).customFieldSetId ?? (snapshot as any).custom_field_set_id ?? null
   entity.updatedAt = new Date()
   await em.flush()
+  if (entity.operationKey && snapshot.orderId) {
+    await relinkPaymentOperationKey(em, {
+      tenantId: snapshot.tenantId,
+      organizationId: snapshot.organizationId,
+      orderId: snapshot.orderId,
+      operationKey: entity.operationKey,
+      paymentId: entity.id,
+    })
+  }
 
   if ((snapshot as any).customFields !== undefined) {
     await setRecordCustomFields(em, {
@@ -982,6 +999,7 @@ const createPaymentCommand: CommandHandler<
       const existing = await findOneWithDecryption(tx, SalesPayment, { id: after.id }, {}, scope)
       if (!existing) return null
       const lockedOrders = await lockPaymentOrders(tx, existing, [resolveRefId(existing.order), snapshotOrderIds(after)], scope)
+      if (existing.operationKey) await retirePaymentOperationKeys(tx, { ...scope, paymentIds: [existing.id] })
       const allocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment: existing }, {}, scope)
       await purgeRecordCustomFieldValues(
         tx,
@@ -1484,6 +1502,7 @@ const deletePaymentCommand: CommandHandler<
     // without their payment (#2336).
     const { allocations, lockedOrders, orderTotals } = await em.transactional(async (tx) => {
       const lockedOrders = await lockPaymentOrders(tx, payment, [primaryOrderId], scope)
+      if (payment.operationKey) await retirePaymentOperationKeys(tx, { ...scope, paymentIds: [payment.id] })
       const allocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, scope)
       await purgeRecordCustomFieldValues(
         tx,

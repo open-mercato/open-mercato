@@ -4,7 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { SalesOrder } from '../../data/entities'
+import { SalesOrder, SalesPayment, SalesPaymentOperationKey } from '../../data/entities'
 
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
@@ -309,5 +309,24 @@ describe('sales order lifecycle events on undo and delete', () => {
     await undo('sales.orders.update', 'confirmed', createFakeEm(existingOrder('confirmed')))
 
     expect(emitSalesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('deleting an order retires the operation keys of its keyed payments before the payments are deleted', async () => {
+    const paymentId = '44444444-4444-4444-8444-444444444444'
+    const em = createFakeEm(existingOrder('confirmed'))
+    em.find.mockImplementation(async (entity: unknown, where?: Record<string, unknown>) =>
+      entity === SalesPayment && where && 'operationKey' in where ? [{ id: paymentId }] : [],
+    )
+
+    await commandRegistry.get('sales.orders.delete')!.execute({ id: ORDER_ID }, buildCtx(em, 'DELETE'))
+
+    const retire = em.nativeUpdate.mock.calls.findIndex(([entity]) => entity === SalesPaymentOperationKey)
+    expect(em.nativeUpdate.mock.calls[retire]).toEqual([
+      SalesPaymentOperationKey,
+      { tenantId: TENANT_ID, organizationId: ORG_ID, paymentId: { $in: [paymentId] } },
+      expect.objectContaining({ paymentId: null }),
+    ])
+    const paymentDelete = em.nativeDelete.mock.calls.findIndex(([entity]) => entity === SalesPayment)
+    expect(em.nativeUpdate.mock.invocationCallOrder[retire]).toBeLessThan(em.nativeDelete.mock.invocationCallOrder[paymentDelete])
   })
 })
