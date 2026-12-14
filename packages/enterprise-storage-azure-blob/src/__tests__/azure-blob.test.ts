@@ -1319,7 +1319,7 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
       expect((await readStreamToBuffer(streamRes)).toString('utf8')).toBe('buffer-only-content')
 
       // Plain async-iterable listBlobsFlat fallback filters foreign tenant
-      const listed = await driver.listObjects({ prefix: 'docs/' })
+      const listed = await driver.listObjects({ prefix: `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/` })
       expect(listed.files.map((f) => f.key)).toEqual([key])
       expect(listed.truncated).toBe(false)
 
@@ -2110,7 +2110,9 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
         namespace: 'docs',
         containerClientFactory: () => slowListAndReadClient,
       })
-      await expect(timeoutDriver.listObjects({ prefix: 'docs/' })).rejects.toMatchObject({
+      await expect(
+        timeoutDriver.listObjects({ prefix: `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/` }),
+      ).rejects.toMatchObject({
         code: 'timeout',
       })
       expect(listSignal).toBeDefined()
