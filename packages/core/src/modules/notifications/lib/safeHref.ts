@@ -1,7 +1,12 @@
 import type { NotificationAction } from '@open-mercato/shared/modules/notifications/types'
 
 export function isSafeNotificationHref(href: string): boolean {
-  return href.startsWith('/') && !href.startsWith('//')
+  if (!href.startsWith('/') || href.startsWith('//') || href.includes('\\') || /[\u0000-\u001f\u007f]/.test(href)) return false
+  try {
+    return new URL(href, 'https://notification.invalid').origin === 'https://notification.invalid'
+  } catch {
+    return false
+  }
 }
 
 export function resolveNotificationActionHref(

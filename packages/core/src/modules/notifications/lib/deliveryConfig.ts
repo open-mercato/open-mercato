@@ -103,17 +103,8 @@ export const STORED_DEFAULT_NOTIFICATION_DELIVERY_CONFIG: NotificationDeliveryCo
       from: undefined,
       replyTo: resolveStoredSenderAddress(DEFAULT_NOTIFICATION_DELIVERY_CONFIG.strategies.email.replyTo),
     },
-<<<<<<< HEAD
   },
-=======
-  }
 }
-
-export const DEFAULT_NOTIFICATION_DELIVERY_CONFIG: NotificationDeliveryConfig =
-  resolveDefaultNotificationDeliveryConfig()
-
-export const STORED_DEFAULT_NOTIFICATION_DELIVERY_CONFIG: NotificationDeliveryConfig =
-  resolveStoredDefaultNotificationDeliveryConfig()
 
 const parseDeliveryConfig = (input: unknown) => {
   const parsed = notificationDeliveryConfigSchema.safeParse(input)
@@ -143,11 +134,10 @@ const parseDeliveryConfig = (input: unknown) => {
     }
   }
   return notificationDeliveryConfigSchema.safeParse(sanitized)
->>>>>>> e42d5b109d (fix(notifications): isolate tenant delivery settings and link origins (#9136) (#9809))
 }
 
 const normalizeDeliveryConfig = (input?: unknown | null): NotificationDeliveryConfig => {
-  const parsed = notificationDeliveryConfigSchema.safeParse(input ?? {})
+  const parsed = parseDeliveryConfig(input ?? {})
   if (!parsed.success) {
     return { ...DEFAULT_NOTIFICATION_DELIVERY_CONFIG }
   }

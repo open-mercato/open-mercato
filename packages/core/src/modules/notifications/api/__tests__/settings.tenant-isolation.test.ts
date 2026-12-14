@@ -1,5 +1,5 @@
-import { asValue, createContainer } from 'awilix'
-import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { asFunction, asValue, createContainer } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { ModuleConfig } from '../../../configs/data/entities'
 import { createModuleConfigService } from '../../../configs/lib/module-config-service'
@@ -30,13 +30,13 @@ const configScopes: Array<{ em: unknown; cache: unknown }> = []
 const configDisposed = jest.fn()
 const configInstances: Array<ReturnType<typeof createModuleConfigService>> = []
 const transactionEm = { ...em }
-const createConfigRegistration = () => asScopedService((scope) => {
+const createConfigRegistration = () => asFunction(({ scope }: { scope: AppContainer }) => {
   configScopes.push({ em: scope.resolve('em'), cache: scope.resolve('cache') })
   if (!configServiceEnabled) return undefined
   const service = createModuleConfigService(scope)
   configInstances.push(service)
   return service
-}).disposer((service) => { configDisposed(service) })
+}).inject((scope) => ({ scope })).scoped().proxy().disposer((service) => { configDisposed(service) })
 const container = createContainer().register({
   commandOptimisticLockGuardService: asValue({ enforce: guardEnforce }),
   moduleConfigService: createConfigRegistration(),

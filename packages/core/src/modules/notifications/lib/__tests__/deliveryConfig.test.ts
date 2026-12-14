@@ -121,8 +121,6 @@ describe('notifications delivery config sender resolution', () => {
     expect(STORED_DEFAULT_NOTIFICATION_DELIVERY_CONFIG.strategies.email.replyTo).toBeUndefined()
   })
 })
-<<<<<<< HEAD
-=======
 
 describe('notifications delivery config stored panelPath', () => {
   it('drops only a stored panelPath that resolves to another origin and keeps the rest of the config', async () => {
@@ -184,4 +182,3 @@ describe('notification default link and legacy mailboxes', () => {
     expect(config.strategies.email.from).toBeUndefined()
   })
 })
->>>>>>> e42d5b109d (fix(notifications): isolate tenant delivery settings and link origins (#9136) (#9809))

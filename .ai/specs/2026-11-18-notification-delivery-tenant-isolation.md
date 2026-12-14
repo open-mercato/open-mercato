@@ -48,3 +48,5 @@ Configured validation gate: build:packages, generate, build:packages, i18n:check
 - 2026-11-22: Await the shared optional command-lock guard for versioned settings writes, keep the existing inbox URL out of generated sidebar navigation, and disclose validation refusals; named human compatibility and protected QA gates remain.
 
 - 2026-12-12: Preserve pending compatibility disclosures in current fragment locations during target integration. Resolve transaction-bound configuration through a child DI scope, with uncached transaction reads, normal post-commit invalidation and scope disposal; no config-service or DI-key contract change.
+
+- 2026-12-14: Adapt the v0.9 backport to its existing Awilix registration API so transaction scopes use their own manager; retain release defaults, connect stored-value normalization, and reject unsafe notification paths. Add real parent/child DI and path regressions.

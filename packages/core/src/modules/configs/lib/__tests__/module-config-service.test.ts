@@ -1,3 +1,6 @@
+import { asValue, createContainer as createAwilixContainer, InjectionMode } from 'awilix'
+import { register } from '../../di'
+import type { ModuleConfigService } from '../module-config-service'
 import { createModuleConfigService } from '../module-config-service'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 
@@ -169,5 +172,34 @@ describe('ModuleConfigService tenant scoping', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0].tenantId).toBeNull()
     expect(await service.getValue('vector', 'embedding_config')).toEqual({ provider: 'default' })
+  })
+})
+
+describe.each([InjectionMode.CLASSIC, InjectionMode.PROXY])('ModuleConfigService transaction DI under %s', (injectionMode) => {
+  it('resolves the child service against the child manager without writing through the parent', async () => {
+    const parentState = createFakeEm()
+    const transactionState = createFakeEm()
+    const parent = createAwilixContainer({ injectionMode }).register({
+      em: asValue(parentState.em),
+      cache: asValue(null),
+    })
+    register(parent)
+    const child = parent.createScope().register({ em: asValue(transactionState.em), cache: asValue(null) })
+    try {
+      const service = parent.resolve<ModuleConfigService>('moduleConfigService')
+      await service.setValue('notifications', 'delivery_strategies', { sender: 'parent' }, { tenantId: TENANT_A })
+      const scoped = child.resolve<ModuleConfigService>('moduleConfigService')
+      expect(scoped).not.toBe(service)
+      expect(await scoped.getValue('notifications', 'delivery_strategies', { scope: { tenantId: TENANT_A } })).toBeNull()
+      await scoped.setValue('notifications', 'delivery_strategies', { sender: 'transaction' }, { tenantId: TENANT_A })
+      expect(transactionState.rows).toHaveLength(1)
+      expect(transactionState.rows[0].valueJson).toEqual({ sender: 'transaction' })
+      expect(parentState.rows).toHaveLength(1)
+      expect(parentState.rows[0].valueJson).toEqual({ sender: 'parent' })
+      expect(parent.resolve('moduleConfigService')).toBe(service)
+    } finally {
+      await child.dispose()
+      await parent.dispose()
+    }
   })
 })
