@@ -6,9 +6,9 @@
 // refactor of the error shape (or of `handleSave`'s `Object.assign` call) cannot silently
 // regress back to the generic-only flash.
 
-import { extractTreeValidationIssues, issueTouchesPath } from '../RuleTreeBuilder'
+import { extractTreeValidationIssues, issueTouchesPath, resolveEligibleCurrencyErrorMessage } from '../RuleTreeBuilder'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
-import { benefitInputSchema } from '../../data/validators'
+import { benefitInputSchema, promotionCurrencyGuardSchema } from '../../data/validators'
 import polish from '../../i18n/pl.json'
 
 describe('extractTreeValidationIssues', () => {
@@ -73,6 +73,62 @@ describe('Polish promotion copy', () => {
     expect(translate('promotions.form.fields.eligibleCurrencies.description')).not.toContain('D-R4-27')
     expect(translate('promotions.tree.errors.eligibleCurrencyRequired'))
       .toBe('Dodaj odpowiednią walutę w ustawieniach promocji przed zapisaniem reguły lub korzyści, która jej wymaga')
+    expect(translate('promotions.tree.errors.eligibleCurrencySingleRequired')).not.toContain('D-R4-27')
+    expect(translate('promotions.tree.errors.eligibleCurrencySingleRequired'))
+      .toBe('Wybierz tylko jedną dopuszczalną walutę w ustawieniach promocji i zapisz promocję przed zapisaniem reguły lub korzyści, która jej wymaga')
+  })
+})
+
+describe('resolveEligibleCurrencyErrorMessage', () => {
+  const translate = createTranslator(polish)
+
+  it('returns the single-currency message when multiple eligible currencies are selected', () => {
+    const parsed = promotionCurrencyGuardSchema.safeParse({
+      eligibleCurrencies: ['PLN', 'USD'],
+      rules: [{ ruleType: 'order_value' }],
+      benefits: [],
+    })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) return
+
+    const serializedIssues = JSON.parse(JSON.stringify(parsed.error.issues))
+    const issues = extractTreeValidationIssues({ issues: serializedIssues }, translate)
+
+    expect(resolveEligibleCurrencyErrorMessage(issues, translate)).toBe(
+      translate('promotions.tree.errors.eligibleCurrencySingleRequired'),
+    )
+  })
+
+  it('returns the missing-currency message when no eligible currency is selected', () => {
+    const parsed = promotionCurrencyGuardSchema.safeParse({
+      eligibleCurrencies: [],
+      rules: [],
+      benefits: [{ benefitType: 'cart_discount', config: { discountType: 'fixed', value: '10' } }],
+    })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) return
+
+    const serializedIssues = JSON.parse(JSON.stringify(parsed.error.issues))
+    const issues = extractTreeValidationIssues({ issues: serializedIssues }, translate)
+
+    expect(resolveEligibleCurrencyErrorMessage(issues, translate)).toBe(
+      translate('promotions.tree.errors.eligibleCurrencyRequired'),
+    )
+  })
+
+  it('falls back to the missing-currency message for legacy eligibleCurrencies issues without params', () => {
+    expect(
+      resolveEligibleCurrencyErrorMessage(
+        [{ path: ['eligibleCurrencies'], message: 'A promotion ... must set exactly one eligible currency' }],
+        translate,
+      ),
+    ).toBe(translate('promotions.tree.errors.eligibleCurrencyRequired'))
+  })
+
+  it('returns null when no issue touches eligibleCurrencies', () => {
+    expect(
+      resolveEligibleCurrencyErrorMessage([{ path: ['budgetCurrency'], message: 'Required' }], translate),
+    ).toBeNull()
   })
 })
 

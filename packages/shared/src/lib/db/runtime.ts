@@ -64,6 +64,8 @@ export type DatabaseRuntimeAdapter = Readonly<{
   run<Result>(context: DatabaseExecutionContext, callback: () => Result): Result
   runFresh?<Result>(context: DatabaseExecutionContext, callback: () => Result): Result
   currentContext?(): DatabaseExecutionContext | undefined
+  /** Runs `callback` outside any execution context (background infrastructure work such as pool health probes). */
+  runDetached?<Result>(callback: () => Result): Result
   /** Equal keys guarantee equal row visibility on the same pooled executor. Undefined opts out. */
   currentReadVisibilityKey?(): string | undefined
   connectionUrl?(purpose: 'runtime' | 'maintenance', defaultUrl: string): string
@@ -193,6 +195,16 @@ export function runWithFreshDatabaseExecutionContext<Result>(
   const adapter = state().adapter
   const captured = Object.freeze({ ...context })
   return adapter ? (adapter.runFresh ?? adapter.run)(captured, callback) : callback()
+}
+
+/**
+ * Runs infrastructure work (e.g. read-replica health probes) outside whatever
+ * database execution context the caller happens to be in, so it does not
+ * outlive or borrow a request's tenant scope.
+ */
+export function runDetachedFromDatabaseExecutionContext<Result>(callback: () => Result): Result {
+  const adapter = state().adapter
+  return adapter?.runDetached ? adapter.runDetached(callback) : callback()
 }
 
 export function resolveDatabaseConnectionUrl(

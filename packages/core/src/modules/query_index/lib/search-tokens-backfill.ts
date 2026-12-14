@@ -50,6 +50,7 @@ import {
   acquireSearchTokenShadowLocks,
   assertCompactEncryptedFieldsResolved,
   collectNormalizedSearchTokens,
+  createAccessExcludedFieldsLookup,
   isSearchTokenUuid,
   isTokenExcludedEntityType,
   logNonUuidSearchTokenSkip,
@@ -1191,6 +1192,7 @@ async function backfillLockedCandidateBatch(params: {
         tokens: ReturnType<typeof collectNormalizedSearchTokens>
       }> = []
       const fieldNames = new Set<string>()
+      const lookupAccessExcludedFields = createAccessExcludedFieldsLookup()
 
       for (const item of prepared) {
         // Never delete or overwrite existing encrypted-field tokens when ciphertext remains un-decrypted.
@@ -1213,6 +1215,7 @@ async function backfillLockedCandidateBatch(params: {
           guardCiphertext: item.guardCiphertext,
           encryptedFields: item.encryptedFields,
           multilineCustomFields: item.multilineCustomFields,
+          accessExcludedFields: await lookupAccessExcludedFields(target.entityType, item.tenantId),
         })
         if (tokens.length > 0) {
           for (const entry of tokens) fieldNames.add(entry.field)

@@ -1,5 +1,6 @@
 import { Pool } from 'pg'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
+import { instrumentDatabasePool } from '@open-mercato/shared/lib/db/pool-instrumentation'
 import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { searchWarn } from '../../../lib/debug'
@@ -58,5 +59,6 @@ export function createPgVectorPool(connectionString: string, env: NodeJS.Process
       }
     })
   }
+  instrumentDatabasePool(pool, 'search.pgvector')
   return pool as unknown as PgPool
 }

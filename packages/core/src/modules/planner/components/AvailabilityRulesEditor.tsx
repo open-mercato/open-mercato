@@ -37,6 +37,7 @@ import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverE
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 import { deleteAvailabilityRuleSet } from '@open-mercato/core/modules/planner/lib/deleteAvailabilityRuleSet'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { Calendar, Clock, List, PencilLine, Plus, Trash2 } from 'lucide-react'
 import {
   resolveRuleSetSelectValue,
@@ -1724,7 +1725,7 @@ export function AvailabilityRulesEditor({
                               const errorClass = windowError ? 'border-status-error-border aria-invalid:ring-destructive' : ''
                               return (
                                 <div key={`${day.code}-${windowIndex}`} className="space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2" {...tourAnchorProps('planner.schedule.slot', { weekday: index, time: window.start })}>
                                     <TimePicker
                                       value={window.start}
                                       onChange={(value) => handleWeeklyWindowChange(index, windowIndex, { ...window, start: value ?? '' })}
@@ -1745,6 +1746,7 @@ export function AvailabilityRulesEditor({
                                       variant="outline"
                                       size="icon"
                                       onClick={() => handleWeeklyWindowRemove(index, windowIndex)}
+                                      {...tourAnchorProps('planner.schedule.slot-remove', { weekday: index, time: window.start })}
                                       disabled={usingRuleSet || isReadOnly}
                                       aria-label={listLabels.removeWindow}
                                     >

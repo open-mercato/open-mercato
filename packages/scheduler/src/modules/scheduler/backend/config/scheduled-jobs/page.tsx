@@ -18,6 +18,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
+import { TriggerStatusPanel } from '../../../components/TriggerStatusPanel'
 
 type ScheduleRow = {
   id: string
@@ -282,6 +283,7 @@ export default function SchedulerPage() {
   return (
     <Page>
       <PageBody>
+        {payload?.canAccessInstallationAdmin === true ? <TriggerStatusPanel /> : null}
         <DataTable<ScheduleRow>
         title={t('scheduler.title', 'Scheduled Jobs')}
         titleHeadingLevel={1}

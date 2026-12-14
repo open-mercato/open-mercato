@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -76,6 +77,8 @@ import { resolveListCountCap } from './count-cap'
 import { registerExportContinuation, type ExportPage } from './export-continuation'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
+import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
+import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from './field-access'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
   DECRYPT_REFUSAL_LOG_MESSAGE,
@@ -447,9 +450,11 @@ export class BasicQueryEngine implements QueryEngine {
     private em: EntityManager,
     private getDbFn?: () => AnyDb,
     private resolveEncryptionService?: EncryptionResolver,
+    private resolveAccessScopeQueryHookFn?: AccessScopeQueryHookResolver,
+    private resolveAccessScopeFieldHookFn?: AccessScopeFieldHookResolver,
   ) {
     if (new.target === BasicQueryEngine) {
-      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
     }
   }
 
@@ -530,8 +535,10 @@ export class BasicQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
-    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    const emWithKysely = this.em as { getKysely?: (options?: { type: 'read' }) => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') {
+      return isReadReplicaEligible() ? emWithKysely.getKysely({ type: 'read' }) : emWithKysely.getKysely()
+    }
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -551,13 +558,23 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
   query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
-    return this.executeQuery<T>(entity, opts)
+    return runReadWithFallback(() => this.executeQuery<T>(entity, opts))
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
   private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
   private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
+    await validateQueryFieldAccess(
+      resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn),
+      String(entity),
+      opts,
+      (entityId) => resolveAccessScopeQueryHook(this.resolveAccessScopeQueryHookFn)?.governs(entityId) === true,
+    )
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts
@@ -657,6 +674,12 @@ export class BasicQueryEngine implements QueryEngine {
       joinMap.set(join.alias, join)
       aliasTables.set(join.alias, join.table)
     }
+    const rowAccess = await prepareQueryRowAccess(
+      resolveAccessScopeQueryHook(this.resolveAccessScopeQueryHookFn),
+      String(entity),
+      opts,
+    )
+    if (rowAccess?.rootDenied) return emptyQueryResult<T>(opts)
     await prepareOverlapFilters(normalizedFilters, async (field) => {
       const separator = field.indexOf('.')
       const alias = separator > 0 ? field.slice(0, separator) : table
@@ -744,13 +767,14 @@ export class BasicQueryEngine implements QueryEngine {
         ? (await ensureCfSearchMeta()).multilineKeys.has(field.slice(3))
         : undefined
       const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : await getBaseIdIsUuid()
+      const joinOrgScope = join?.organizationScoped === false ? null : orgScope
       return {
         entity: String(targetEntity), field: targetField,
         recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
         recordIdIsUuid,
         organizationIdColumn: await this.columnExists(join?.table ?? table, 'organization_id')
           ? join ? `${join.alias}.organization_id` : qualify('organization_id') : null,
-        tenantId: opts.tenantId ?? null, organizationScope: orgScope,
+        tenantId: opts.tenantId ?? null, organizationScope: joinOrgScope,
         searchEnabled: negationSearchEnabled,
         searchConfig: resolveSearchConfig(), encryptedFields,
         isLongTextField,
@@ -951,8 +975,9 @@ export class BasicQueryEngine implements QueryEngine {
       if (!filters.length) continue
       const join = joinMap.get(alias)
       if (!join?.entityId) continue
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
       const hasJoinedTokens = searchEnabled
-        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
         : false
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
       const fallbackFields = filters
@@ -1061,7 +1086,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!['like', 'ilike'].includes(filter.op)) return { applied: false, builder }
       if (typeof filter.value !== 'string' || filter.value.trim().length === 0) return { applied: false, builder }
 
-      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
+      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
       if (!searchAvailable) return { applied: false, builder }
 
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
@@ -1103,7 +1129,7 @@ export class BasicQueryEngine implements QueryEngine {
         recordIdColumn: `${join.alias}.id`,
         recordIdIsUuid: joinedIdIsUuid,
         tenantId: opts.tenantId ?? null,
-        organizationScope: orgScope,
+        organizationScope: joinOrgScope,
         tokens: tokens.tokens,
         compactContext: joinedCompactContext,
       })
@@ -1117,11 +1143,15 @@ export class BasicQueryEngine implements QueryEngine {
       const targetTable = aliasTables.get(aliasName)
       if (!targetTable) return builder
       let next = builder
-      if (!skipAutoScope && orgScope && await this.columnExists(targetTable, 'organization_id')) {
+      if (!skipAutoScope && orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(targetTable, 'organization_id')) {
         next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
       }
       if (!skipAutoScope && opts.tenantId && await this.columnExists(targetTable, 'tenant_id')) {
         next = next.where(`${aliasName}.tenant_id`, '=', opts.tenantId)
+      }
+      if (rowAccess) {
+        const aliasPredicate = await rowAccess.predicateFor(joinMap.get(aliasName)?.entityId, aliasName)
+        if (aliasPredicate) next = next.where(aliasPredicate)
       }
       return next
     }
@@ -1228,6 +1258,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!opts.withDeleted && await this.columnExists(table, 'deleted_at')) {
         q = q.where(qualify('deleted_at'), 'is', null)
       }
+      const rootAccessPredicate = rowAccess?.rootPredicate(table) ?? null
+      if (rootAccessPredicate) q = q.where(rootAccessPredicate)
 
       for (const filter of regularBaseFilters) {
         const fieldName = String(filter.field)

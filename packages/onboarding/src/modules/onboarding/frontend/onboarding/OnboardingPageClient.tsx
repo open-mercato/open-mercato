@@ -24,11 +24,19 @@ type FieldErrors = Partial<Record<
   string
 >>
 
-type Props = {
-  onboardingEnabled: boolean
+export type OnboardingLegalEntity = {
+  name: string
+  email?: string | null
+  address?: string | null
+  registration?: string | null
 }
 
-export default function OnboardingPageClient({ onboardingEnabled }: Props) {
+type Props = {
+  onboardingEnabled: boolean
+  legalEntity?: OnboardingLegalEntity | null
+}
+
+export default function OnboardingPageClient({ onboardingEnabled, legalEntity = null }: Props) {
   const t = useT()
   const translate = (key: string, fallback: string, params?: Record<string, string | number>) =>
     translateWithFallback(t, key, fallback, params)
@@ -183,6 +191,13 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
   }
   const verifyStatus = searchParams.get('status') ?? ''
   const verifyStatusError = verifyStatusMessages[verifyStatus] ?? null
+  const controllerName = legalEntity?.name?.trim()
+    || translate('onboarding.form.controllerFallback', 'the operator of this service')
+  const legalEntityDetails = legalEntity?.name?.trim()
+    ? [legalEntity.name.trim(), legalEntity.address?.trim(), legalEntity.registration?.trim()]
+        .filter((part): part is string => Boolean(part))
+        .join(', ')
+    : null
 
   return (
     <div className="relative flex min-h-svh items-center justify-center bg-muted/50 px-4 pb-24">
@@ -382,7 +397,8 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
               <span>
                 {translate(
                   'onboarding.form.marketingLabel',
-                  "I consent to receiving direct marketing from Open Mercato sp. z o.o. by email at the address I provide. I'm aware that I can withdraw my consent at any time (e.g., via the unsubscribe link), and that Open Mercato sp. z o.o. may also process my email address under its legitimate interests to manage its mailing list, keep proof of my consent, and record opt-outs. See our {termsLink} and {privacyLink}.",
+                  "I consent to receiving direct marketing from {controllerName} by email at the address I provide. I'm aware that I can withdraw my consent at any time (e.g., via the unsubscribe link), and that {controllerName} may also process my email address under its legitimate interests to manage its mailing list, keep proof of my consent, and record opt-outs. See our {termsLink} and {privacyLink}.",
+                  { controllerName },
                 )
                   .split(/{termsLink}|{privacyLink}/)
                   .map((part, index, parts) => (
@@ -403,12 +419,15 @@ export default function OnboardingPageClient({ onboardingEnabled }: Props) {
                   ))}
               </span>
             </label>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {translate(
-                'onboarding.form.legalEntity',
-                'Open Mercato sp. z o.o., with its registered office at ul. Wyspa Słodowa 7, 50-266 Wrocław, Poland, entered into the Register of Entrepreneurs of the National Court Register (KRS) maintained by the District Court for Wrocław-Fabryczna in Wrocław, 6th Commercial Division of the National Court Register, under KRS No. 0001253104, VAT No. (NIP) PL8982336029, REGON 545230330, with a share capital of PLN 80,000.00, fully paid.',
-              )}
-            </p>
+            {legalEntityDetails ? (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {translate(
+                  'onboarding.form.legalEntity',
+                  'Data controller: {details}',
+                  { details: legalEntityDetails },
+                )}
+              </p>
+            ) : null}
             <Button
               type="submit"
               disabled={disabled}

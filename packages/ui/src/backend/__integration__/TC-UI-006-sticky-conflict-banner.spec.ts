@@ -38,7 +38,7 @@ const PRODUCTS_API_BASE = '/api/catalog/products'
 const TITLE_PLACEHOLDER = /summer sneaker/i
 
 const test = base.extend<{ editorToken: string }>({
-  editorToken: async ({ page }, use) => {
+  editorToken: async ({ page }, provideFixture) => {
     const administratorToken = await getAuthToken(page.request, 'admin')
     const scope = getTokenContext(administratorToken)
     const fixtureId = randomUUID()
@@ -72,7 +72,7 @@ const test = base.extend<{ editorToken: string }>({
         { name: 'om_selected_org', value: scope.organizationId, url, sameSite: 'Lax' },
       ])
       await acknowledgeGlobalNotices(page)
-      await use(body!.token!)
+      await provideFixture(body!.token!)
     } finally {
       await deleteUserIfExists(page.request, administratorToken, userId)
       await deleteRoleIfExists(page.request, administratorToken, roleId)

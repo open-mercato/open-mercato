@@ -38,7 +38,6 @@ async function renderRootLayout({ children }: RootLayoutProps) {
   const dict = await loadDictionary(locale)
   const { dateLocaleSettings } = await resolveStaffRenderSettings()
   const localeLocked = resolveForcedLocale(process.env) !== null
-  const demoModeEnabled = process.env.DEMO_MODE !== 'false'
   const noticeBarsEnabled = process.env.OM_INTEGRATION_TEST !== 'true'
   const devRuntime = resolveDevRuntimeLayoutConfig(process.env)
   return (
@@ -50,7 +49,7 @@ async function renderRootLayout({ children }: RootLayoutProps) {
       </head>
       <body className="antialiased" suppressHydrationWarning data-gramm="false">
         <script id="om-theme-init" nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <AppProviders nonce={nonce} locale={locale} dict={dict} localeLocked={localeLocked} supportedLocales={supportedLocales} dateLocaleSettings={dateLocaleSettings} demoModeEnabled={demoModeEnabled} noticeBarsEnabled={noticeBarsEnabled}>
+        <AppProviders nonce={nonce} locale={locale} dict={dict} localeLocked={localeLocked} supportedLocales={supportedLocales} dateLocaleSettings={dateLocaleSettings} noticeBarsEnabled={noticeBarsEnabled}>
           {devRuntime.enabled ? <DevRuntimeReporter /> : null}
           {devRuntime.bannerEnabled ? <DevRuntimeDiagnosticsBanner /> : null}
           {children}

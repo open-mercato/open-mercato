@@ -350,6 +350,25 @@ describe('reapplyScopeGuards', () => {
     expect(result.fields).toEqual(['id', 'name'])
     expect(result.page).toEqual({ page: 2, pageSize: 25 })
   })
+
+  it('keeps the original access subject when an extension removes or replaces it', () => {
+    const original = { kind: 'system' as const, tenantId: 't1', reason: 'original' }
+    const replaced = { kind: 'system' as const, tenantId: 't1', reason: 'replaced' }
+    const removed = reapplyScopeGuards({ tenantId: 't1' }, 't1', null, { accessSubject: original })
+    expect(removed.accessSubject).toBe(original)
+    const swapped = reapplyScopeGuards({ tenantId: 't1', accessSubject: replaced }, 't1', null, { accessSubject: original })
+    expect(swapped.accessSubject).toBe(original)
+    const injected = reapplyScopeGuards({ tenantId: 't1', accessSubject: replaced }, 't1', null, {})
+    expect('accessSubject' in injected).toBe(false)
+  })
+
+  it('keeps the original access terms when an extension removes, replaces or injects them', () => {
+    const original = [{ op: 'eq' as const, column: 'owner_id', value: 'user-a' }]
+    const replaced = [{ op: 'and' as const, terms: [] }]
+    expect(reapplyScopeGuards({ tenantId: 't1' }, 't1', null, { accessTerms: original }).accessTerms).toBe(original)
+    expect(reapplyScopeGuards({ tenantId: 't1', accessTerms: replaced }, 't1', null, { accessTerms: original }).accessTerms).toBe(original)
+    expect('accessTerms' in reapplyScopeGuards({ tenantId: 't1', accessTerms: replaced }, 't1', null, {})).toBe(false)
+  })
 })
 
 // ---------------------------------------------------------------------------

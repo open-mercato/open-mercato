@@ -213,8 +213,6 @@ export default function ProcessingLogPage() {
         {error ? (
           <ErrorMessage label={error} />
         ) : (
-        <div className="overflow-auto">
-          <div className="min-w-[640px]">
             <DataTable
               columns={columns}
               data={items}
@@ -228,8 +226,6 @@ export default function ProcessingLogPage() {
                 onPageChange: setPage,
               }}
             />
-          </div>
-        </div>
         )}
       </PageBody>
     </Page>

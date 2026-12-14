@@ -45,7 +45,7 @@ type Fixtures = {
 }
 
 const test = base.extend<object, { watches: Fixtures }>({
-  watches: [async ({}, use, workerInfo) => {
+  watches: [async ({}, provideFixture, workerInfo) => {
     const request = await playwrightRequest.newContext({ baseURL: workerInfo.project.use.baseURL })
     const suffix = randomUUID()
     const organizationIds: string[] = []
@@ -143,7 +143,7 @@ const test = base.extend<object, { watches: Fixtures }>({
           expect(result.rowCount).toBe(1)
         }
       })
-      await use({ ownerToken, sameOrgToken, otherOrgToken, noConnectToken, channels })
+      await provideFixture({ ownerToken, sameOrgToken, otherOrgToken, noConnectToken, channels })
     } finally {
       const cleanupErrors: unknown[] = []
       const cleanup = async (operation: () => Promise<unknown>) => {

@@ -2000,6 +2000,8 @@ describe('all generated files are valid with varying subsets', () => {
       'ai-agents.generated.ts',
       'events.generated.ts',
       'analytics.generated.ts',
+      'tour-anchors.generated.ts',
+      'guided-tours.generated.ts',
       'translations-fields.generated.ts',
       'frontend-middleware.generated.ts',
       'backend-middleware.generated.ts',
@@ -2054,6 +2056,53 @@ describe('all generated files are valid with varying subsets', () => {
     const aiTools = readGenerated(tmpDir, 'ai-tools.generated.ts')!
     expect(aiTools).toContain('export const aiToolConfigEntries')
     expect(aiTools).not.toContain('no_ai')
+  })
+
+  it('tour-anchors and guided-tours registries are empty when no module provides them', async () => {
+    scaffoldModule(tmpDir, 'no_tours', 'pkg', ['setup.ts'])
+    const resolver = createMockResolver(tmpDir, [
+      { id: 'no_tours', from: '@open-mercato/core' },
+    ])
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const anchors = readGenerated(tmpDir, 'tour-anchors.generated.ts')!
+    expect(anchors).toContain('AUTO-GENERATED')
+    expect(anchors).toContain('export const tourAnchorEntries: TourAnchorsEntry[] = []')
+    expect(anchors).not.toContain('no_tours')
+    const tours = readGenerated(tmpDir, 'guided-tours.generated.ts')!
+    expect(tours).toContain('AUTO-GENERATED')
+    expect(tours).toContain('export const guidedTourEntries: GuidedToursEntry[] = []')
+    expect(tours).not.toContain('no_tours')
+  })
+
+  it('discovers tour-anchors.ts and guided-tours.ts with named-export-then-default fallback', async () => {
+    scaffoldModule(tmpDir, 'touring', 'pkg', ['tour-anchors.ts', 'guided-tours.ts'])
+    scaffoldModule(tmpDir, 'other_mod', 'pkg', ['setup.ts'])
+    const resolver = createMockResolver(tmpDir, [
+      { id: 'touring', from: '@open-mercato/core' },
+      { id: 'other_mod', from: '@open-mercato/core' },
+    ])
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const anchors = readGenerated(tmpDir, 'tour-anchors.generated.ts')!
+    expect(anchors).toContain('import { type TourAnchorDefinition } from "@open-mercato/shared/lib/guided-tours/registry"')
+    expect(anchors).toContain('@open-mercato/core/modules/touring/tour-anchors')
+    expect(anchors).toMatch(/moduleId: "touring"/)
+    expect(anchors).toMatch(/"tourAnchors",\s*"default"/)
+    expect(anchors).toContain(') as TourAnchorDefinition[])')
+    expect(anchors).not.toContain('other_mod')
+    expect(anchors).not.toContain('touring/guided-tours')
+
+    const tours = readGenerated(tmpDir, 'guided-tours.generated.ts')!
+    expect(tours).toContain('import { type ResolvedGuidedTourDefinition } from "@open-mercato/shared/lib/guided-tours/tour-definition"')
+    expect(tours).toContain('@open-mercato/core/modules/touring/guided-tours')
+    expect(tours).toMatch(/"guidedTours",\s*"default"/)
+    expect(tours).toContain(') as ResolvedGuidedTourDefinition[])')
+    expect(tours).not.toContain('other_mod')
+
+    const modules = readGenerated(tmpDir, 'modules.generated.ts')!
+    expect(modules).not.toContain('touring/tour-anchors')
+    expect(modules).not.toContain('touring/guided-tours')
   })
 
   it('ai-agents.generated.ts is empty when no module provides ai-agents.ts', async () => {
