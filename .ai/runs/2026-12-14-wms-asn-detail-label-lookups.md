@@ -28,4 +28,4 @@
 
 - [x] 1.1 Resolve ASN detail labels per source with allSettled and dedupe — 4134c00cc2b
 - [x] 1.2 Unit test for a forbidden catalog lookup — 04afbf379d7
-- [ ] 1.3 Integration test for a WMS-only user on the ASN detail page
+- [x] 1.3 Integration test for a WMS-only user on the ASN detail page — 47fabcc3709
