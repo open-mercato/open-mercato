@@ -101,6 +101,7 @@ export async function readActiveSchedulerQueueJobs(jobIds: string[]): Promise<Se
       ...resolveQueueRedisConnection(),
       lazyConnect: true,
       retryStrategy: () => null,
+      disconnectTimeout: 0,
     })
     queue = new Queue('scheduler-execution', bullMQOptions({ connection, skipMetasUpdate: true }))
     queue.on('error', () => undefined)
