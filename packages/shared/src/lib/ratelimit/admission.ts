@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server.js'
 import type { AuthContext } from '../auth/server'
 import { resolveTranslations } from '../i18n/server'
 import { createLogger } from '../logger'
