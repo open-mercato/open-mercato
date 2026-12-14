@@ -2812,7 +2812,7 @@
       "screens",
       "library"
     ],
-    "referenceCount": 28,
+    "referenceCount": 35,
     "rowsWithoutVisualCoverage": [
       "ui.frontend-page"
     ],
@@ -2975,6 +2975,83 @@
         "scaffolding/page"
       ],
       "implementationSource": "node_modules/@open-mercato/ui/src/backend/Page.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "scaffolding/page"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/backend/Page.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "feedback/alert"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/alert.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "display/badge"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/badge.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "buttons/button"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/button.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "display/card"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/card.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "inputs/input"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/input.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "feedback/spinner"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/spinner.tsx",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
       "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
       "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
