@@ -1,0 +1,99 @@
+{
+  "name": "@open-mercato/enterprise-storage-gcs",
+  "version": "0.11.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE.md",
+  "description": "Google Cloud Storage Enterprise storage provider for Open Mercato (ADC / Workload Identity / 0600 service-account key file)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "storageDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/gcs",
+      "driverKey": "gcs",
+      "mode": "remote",
+      "edition": "enterprise",
+      "labelKey": "attachments.storageProviders.gcs.label",
+      "defaultLabel": "Google Cloud Storage",
+      "credentialModes": ["workload_identity", "env"],
+      "capabilities": {
+        "streamingUpload": true,
+        "streamingDownload": true,
+        "conditionalCreateOnly": true,
+        "signedUrls": true,
+        "listObjects": true,
+        "pendingUploadCleanup": true
+      },
+      "configFields": [
+        {
+          "key": "bucket",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.bucketLabel",
+          "defaultLabel": "Bucket",
+          "placeholderKey": "attachments.partitions.form.bucketPlaceholder",
+          "defaultPlaceholder": "Leave empty to use OM_STORAGE_GCS_BUCKET"
+        },
+        {
+          "key": "pathPrefix",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.pathPrefixLabel",
+          "defaultLabel": "Path prefix",
+          "placeholderKey": "attachments.partitions.form.pathPrefixPlaceholder",
+          "defaultPlaceholder": "Optional key prefix inside bucket"
+        },
+        {
+          "key": "credentialsEnvPrefix",
+          "type": "text",
+          "superAdminOrAllowlistedOnly": true,
+          "labelKey": "attachments.partitions.form.credentialsEnvPrefixLabel",
+          "defaultLabel": "Credentials env prefix",
+          "helpKey": "attachments.partitions.form.credentialsEnvPrefixHelp",
+          "defaultHelp": "Reads {PREFIX}_KEY_FILE (0600 non-symlink service-account key file) from environment variables (superadmin or allowlisted prefixes only).",
+          "credentialModes": ["env"]
+        }
+      ],
+      "requiredEnv": [
+        {
+          "envVar": "OM_STORAGE_GCS_BUCKET",
+          "hintKey": "attachments.storageProviders.gcs.env.bucket",
+          "defaultHint": "Default Google Cloud Storage bucket name"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --config jest.config.cjs"
+  },
+  "dependencies": {
+    "@google-cloud/storage": "^7.19.0",
+    "@open-mercato/enterprise-storage-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.3.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-storage-gcs"
+  }
+}
