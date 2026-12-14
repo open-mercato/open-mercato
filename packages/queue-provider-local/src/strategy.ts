@@ -240,6 +240,7 @@ export function createLocalQueue<T = unknown>(
   let isProcessing = false
   let pollRequested = false
   let activeHandler: JobHandler<T> | null = null
+  let localReservedJobIds = new Set<string>()
 
   // Per-queue mutex. Serializes read-modify-write segments so async fs calls
   // cannot interleave and clobber each other's writes. It only covers this
@@ -528,45 +529,34 @@ export function createLocalQueue<T = unknown>(
   // Active lease
   // -------------------------------------------------------------------------
 
-  /**
-   * Reads the consumer's lease.
-   *
-   * Unreadable or unparsable content is discarded rather than quarantined, the mirror image of
-   * `readQueue`'s fail-closed handling: a lease holds no payload anyone could recover, and the worst
-   * consequence of losing one is a job that runs twice — which is the pre-feature behaviour and
-   * within the queue's at-least-once contract. Refusing to enqueue over a damaged lease, by
-   * contrast, would turn a cosmetic file into an outage.
-   */
-  async function readActiveLease(): Promise<ActiveLease | null> {
+  async function readActiveLease(): Promise<ActiveLease | null | 'unavailable'> {
     let content: string
     try {
       content = await fsp.readFile(activeFile, 'utf8')
     } catch (e: unknown) {
       const readError = e as NodeJS.ErrnoException
-      if (readError.code !== 'ENOENT') {
-        logger.error('Failed to read the active-job lease; treating it as empty', { err: readError })
-        reportQueueError(readError, 'queue.active_lease_read_failed')
-      }
-      return null
+      if (readError.code === 'ENOENT') return null
+      logger.error('Failed to read the active-job lease', { err: readError })
+      reportQueueError(readError, 'queue.active_lease_read_failed')
+      return 'unavailable'
     }
 
     try {
       const parsed = JSON.parse(content) as Partial<ActiveLease>
-      if (!parsed || !Array.isArray(parsed.jobIds)) {
-        throw new Error('Active-job lease must be an object with a jobIds array')
+      if (
+        !parsed || !Array.isArray(parsed.jobIds) || parsed.jobIds.some((id) => typeof id !== 'string' || id.length === 0) ||
+        typeof parsed.since !== 'number' || !Number.isSafeInteger(parsed.since) || parsed.since < 0 ||
+        typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid < 0 || parsed.pid > 0x7fffffff ||
+        typeof parsed.host !== 'string' || parsed.host.length === 0
+      ) {
+        throw new Error('[internal] Malformed active-job lease')
       }
-      return {
-        jobIds: parsed.jobIds.filter((id): id is string => typeof id === 'string'),
-        since: typeof parsed.since === 'number' ? parsed.since : 0,
-        pid: typeof parsed.pid === 'number' ? parsed.pid : 0,
-        host: typeof parsed.host === 'string' ? parsed.host : '',
-      }
+      return { jobIds: parsed.jobIds, since: parsed.since, pid: parsed.pid, host: parsed.host }
     } catch (e: unknown) {
       const parseError = e as Error
-      logger.error('Failed to parse the active-job lease; discarding it', { err: parseError })
+      logger.error('Failed to parse the active-job lease', { err: parseError })
       reportQueueError(parseError, 'queue.active_lease_parse_failed')
-      await fsp.rm(activeFile, { force: true }).catch(() => {})
-      return null
+      return 'unavailable'
     }
   }
 
@@ -584,14 +574,20 @@ export function createLocalQueue<T = unknown>(
       nodeProcess.kill(lease.pid, 0)
       return true
     } catch (e: unknown) {
-      // EPERM means the pid exists but belongs to another user, so the owner is alive.
-      return (e as NodeJS.ErrnoException).code === 'EPERM'
+      return (e as NodeJS.ErrnoException).code !== 'ESRCH'
     }
   }
 
-  async function readLiveLeaseJobIds(): Promise<Set<string>> {
+  async function readLiveLeaseJobIds(): Promise<Set<string> | null> {
     const lease = await readActiveLease()
-    return new Set(isLeaseLive(lease) ? lease.jobIds : [])
+    if (lease === 'unavailable') return null
+    return new Set([...localReservedJobIds, ...(isLeaseLive(lease) ? lease.jobIds : [])])
+  }
+
+  async function readLeaseJobIdsForIntrospection(): Promise<Set<string>> {
+    const leasedJobIds = await readLiveLeaseJobIds()
+    if (!leasedJobIds) throw new QueueIntrospectionUnavailableError('Local active-job lease is unavailable')
+    return leasedJobIds
   }
 
   /**
@@ -607,6 +603,7 @@ export function createLocalQueue<T = unknown>(
       host: os.hostname(),
     }
     await writeFileAtomic(activeFile, JSON.stringify(lease, null, 2))
+    localReservedJobIds = new Set(jobIds)
   }
 
   async function releaseActiveLease(): Promise<void> {
@@ -614,6 +611,11 @@ export function createLocalQueue<T = unknown>(
       logger.error('Failed to release the active-job lease', { err })
       reportQueueError(err, 'queue.active_lease_release_failed')
     })
+  }
+
+  async function releaseBatchLease(): Promise<void> {
+    await releaseActiveLease()
+    localReservedJobIds.clear()
   }
 
   /**
@@ -697,7 +699,7 @@ export function createLocalQueue<T = unknown>(
         return job.id
       }
 
-      if ((await readLiveLeaseJobIds()).has(current.id)) {
+      if (localReservedJobIds.has(current.id) || (await readLiveLeaseJobIds())?.has(current.id)) {
         // The running job read its input before this enqueue existed, so dropping the enqueue would
         // lose the write it represents. Park it; the consumer promotes it when the current run ends.
         current.coalesceNext = {
@@ -879,7 +881,7 @@ export function createLocalQueue<T = unknown>(
             failedCount: (state.failedCount ?? 0) + deadJobIds.size,
           }
           await writeState(newState)
-          await releaseActiveLease()
+          await releaseBatchLease()
           leaseHeld = false
         })
       }
@@ -887,7 +889,7 @@ export function createLocalQueue<T = unknown>(
       return { processed, failed, lastJobId }
     } finally {
       if (leaseHeld) {
-        await withFileLock(releaseActiveLease)
+        await withFileLock(releaseBatchLease)
       }
     }
   }
@@ -1051,6 +1053,7 @@ export function createLocalQueue<T = unknown>(
     return withFileLock(async () => {
       const jobs = await readQueue()
       const leasedJobIds = await readLiveLeaseJobIds()
+      if (!leasedJobIds) throw new Error('[internal] Cannot cancel queued jobs while the active-job lease is unavailable')
       const retainedJobs = jobs.filter((job) => leasedJobIds.has(job.id) || !payloadMatchesScope(job.payload, scope))
       const removed = jobs.length - retainedJobs.length
       if (removed > 0) {
@@ -1101,7 +1104,7 @@ export function createLocalQueue<T = unknown>(
       const jobs = await readQueue()
       // Intersected with the stored jobs rather than trusted outright, so a lease naming a job that
       // has since been cleared away cannot inflate the count or push `waiting` negative.
-      const leasedJobIds = await readLiveLeaseJobIds()
+      const leasedJobIds = await readLeaseJobIdsForIntrospection()
       const active = jobs.filter((job) => leasedJobIds.has(job.id)).length
 
       return {
@@ -1146,7 +1149,7 @@ export function createLocalQueue<T = unknown>(
   async function readIntrospectionSnapshot() {
     return withFileLock(async () => {
       const jobs = await readIntrospectionJobs()
-      const leasedJobIds = await readLiveLeaseJobIds()
+      const leasedJobIds = await readLeaseJobIdsForIntrospection()
       return { jobs, leasedJobIds }
     })
   }
