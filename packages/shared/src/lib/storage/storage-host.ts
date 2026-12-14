@@ -993,7 +993,7 @@ export async function normalizeStorageProviderBinding(
 
   // Canonical deterministic normalization of binding-relevant keys
   const normalized: Record<string, unknown> = { driverKey: canonicalKey }
-  for (const key of Object.keys(rawConfig).sort()) {
+  for (const key of Object.keys(rawConfig).sort((a, b) => a.localeCompare(b))) {
     const val = rawConfig[key]
     if (val === undefined || val === null || val === '') continue
     normalized[key] = typeof val === 'string' ? val.trim() : val

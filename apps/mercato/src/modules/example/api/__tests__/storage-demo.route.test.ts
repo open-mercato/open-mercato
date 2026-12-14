@@ -267,6 +267,15 @@ describe('example storage-demo route', () => {
     expect(scopeRes.status).toBe(403)
   })
 
+  it('returns 503 when storageProviderService is not registered in DI', async () => {
+    mockCreateRequestContainer.mockResolvedValueOnce({
+      hasRegistration: () => false,
+      resolve: jest.fn(),
+    })
+    const response = await GET(new Request('http://localhost/api/example/storage-demo'))
+    expect(response.status).toBe(503)
+  })
+
   it('deletes a scoped object on DELETE', async () => {
     const key = `${EXAMPLE_STORAGE_NAMESPACE}/org_${AUTH.orgId}/tenant_${AUTH.tenantId}/1700_abc_demo.txt`
     client.deleteObject.mockResolvedValue(undefined)

@@ -10,7 +10,9 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertTitle, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import {
   Activity,
   Code2,
@@ -310,29 +312,35 @@ export default function StorageProvidersDemoPage() {
     }
   }
 
-  const handleDelete = async (key: string) => {
-    setDeletingKey(key)
+  const handleDelete = async (file: StoredDemoFile) => {
+    setDeletingKey(file.key)
     setError(null)
     setNotice(null)
     try {
-      const response = await apiCall<{ ok: boolean }>('/api/example/storage-demo', {
-        method: 'DELETE',
-        body: JSON.stringify({
-          providerKey: selectedProviderKey,
-          key,
-        }),
-      })
+      const response = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(file.lastModified),
+        () =>
+          apiCall<{ ok: boolean }>('/api/example/storage-demo', {
+            method: 'DELETE',
+            body: JSON.stringify({
+              providerKey: selectedProviderKey,
+              key: file.key,
+            }),
+          }),
+      )
       if (!response.ok) {
         const errBody = response.result as { error?: string } | null
         setError(errBody?.error ?? t('example.storage.error.deleteFailed', 'Failed to delete object.'))
         return
       }
-      setSessionPublicFiles((prev) => prev.filter((item) => item.key !== key))
-      setListedFiles((prev) => prev.filter((item) => item.key !== key))
-      if (preview?.key === key) setPreview(null)
+      setSessionPublicFiles((prev) => prev.filter((item) => item.key !== file.key))
+      setListedFiles((prev) => prev.filter((item) => item.key !== file.key))
+      if (preview?.key === file.key) setPreview(null)
       setNotice(t('example.storage.success.deleted', 'Object deleted from storage.'))
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('example.storage.error.deleteFailed', 'Failed to delete object.'))
+      if (!surfaceRecordConflict(err, t)) {
+        setError(err instanceof Error ? err.message : t('example.storage.error.deleteFailed', 'Failed to delete object.'))
+      }
     } finally {
       setDeletingKey(null)
     }
@@ -659,7 +667,7 @@ export default function StorageProvidersDemoPage() {
                           type="button"
                           size="sm"
                           variant="destructive"
-                          onClick={() => void handleDelete(file.key)}
+                          onClick={() => void handleDelete(file)}
                           disabled={deletingKey === file.key}
                           data-testid="storage-demo-delete-btn"
                         >

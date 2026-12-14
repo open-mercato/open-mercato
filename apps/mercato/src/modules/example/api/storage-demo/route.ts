@@ -42,15 +42,15 @@ const logger = createLogger('example').child({ component: 'storage-demo-route' }
 export const metadata = {
   GET: {
     requireAuth: true,
-    requireFeatures: ['example.backend', 'storage_providers.view'],
+    requireFeatures: ['example.backend'],
   },
   POST: {
     requireAuth: true,
-    requireFeatures: ['example.backend', 'storage_providers.manage'],
+    requireFeatures: ['example.backend', 'example.todos.manage'],
   },
   DELETE: {
     requireAuth: true,
-    requireFeatures: ['example.backend', 'storage_providers.manage'],
+    requireFeatures: ['example.backend', 'example.todos.manage'],
   },
 }
 
@@ -226,6 +226,26 @@ function mapDemoStorageError(error: unknown, t: TranslateFn, operation: string):
   )
 }
 
+function resolveStorageService(
+  container: AppContainer,
+  t: TranslateFn,
+): { ok: true; storage: StorageProviderService } | { ok: false; response: NextResponse } {
+  const probe = container as { hasRegistration?: (name: string) => boolean }
+  if (typeof probe.hasRegistration === 'function' && !probe.hasRegistration(STORAGE_PROVIDER_SERVICE_DI_KEY)) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: t('example.storage.error.providerUnavailable', 'Storage provider service is not available in this deployment.') },
+        { status: 503 },
+      ),
+    }
+  }
+  return {
+    ok: true,
+    storage: container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY),
+  }
+}
+
 async function resolveClient(
   storage: StorageProviderService,
   providerKey: string | undefined,
@@ -261,7 +281,9 @@ export async function GET(request: Request) {
   const previewKey = url.searchParams.get('key')?.trim() || undefined
 
   try {
-    const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
+    const storageResult = resolveStorageService(resolved.ctx.container, t)
+    if (!storageResult.ok) return storageResult.response
+    const { storage } = storageResult
     const defaultProviderKey = storage.getDefaultProviderKey()
     const selectedProviderKey = rawProvider ?? defaultProviderKey
 
@@ -349,7 +371,9 @@ export async function POST(request: Request) {
   }
 
   try {
-    const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
+    const storageResult = resolveStorageService(resolved.ctx.container, t)
+    if (!storageResult.ok) return storageResult.response
+    const { storage } = storageResult
 
     if (parsed.data.action === 'probe') {
       const client = await resolveClient(storage, parsed.data.providerKey, resolved.ctx)
@@ -435,7 +459,9 @@ export async function DELETE(request: Request) {
   }
 
   try {
-    const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
+    const storageResult = resolveStorageService(resolved.ctx.container, t)
+    if (!storageResult.ok) return storageResult.response
+    const { storage } = storageResult
     const client = await resolveClient(storage, parsed.data.providerKey, resolved.ctx)
     await client.deleteObject({
       namespace: EXAMPLE_STORAGE_NAMESPACE,
