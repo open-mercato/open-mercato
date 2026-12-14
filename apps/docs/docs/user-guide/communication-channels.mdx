@@ -108,6 +108,18 @@ Tips:
 - **Only one import per channel at a time.** Trying to start a second import while the first is running returns a friendly error — wait for the first to finish or hit "Cancel" on the progress bar.
 - **IMAP today; Gmail in a follow-up release.** The "Import history" button is disabled on Gmail channels until Spec C ships its adapter support.
 
+### 6a) Read only selected folders or labels (optional)
+
+By default a mailbox channel reads its INBOX. If you only want business mail in Open Mercato, sort it
+with a rule in your mailbox (for example "from @supplier.com → folder Offers", or a Gmail filter that
+applies the label Offers) and choose that folder or label in **Inbound folders** (IMAP) or **Inbound
+labels** (Gmail) in the channel's row menu. From then on only mail in the selected sources is
+ingested; everything else stays in your mailbox. Sent, drafts, trash and spam cannot be selected.
+Mail that was already in a newly selected source comes in through **Import history**, which follows
+the same selection. If a selected folder is renamed or deleted, or a selected label is deleted (a
+renamed Gmail label keeps working), the channel row shows a warning; open the dialog, clear the
+missing entry and save.
+
 ### 7) How fast does new mail appear? (Push delivery)
 
 For Gmail accounts, Open Mercato uses **push delivery** instead of polling: the provider tells us the moment new mail arrives, so the unified inbox typically updates within 5–15 seconds. There's nothing to configure — push is enabled automatically when you connect a Gmail mailbox, provided your operator has set up the underlying infrastructure (a Pub/Sub topic for Gmail).

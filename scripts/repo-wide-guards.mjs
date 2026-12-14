@@ -341,6 +341,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/mercato and packages/create-app/template globals.css — z-index scale',
       },
       {
+        path: 'src/primitives/__tests__/spacing-roles.test.ts',
+        scans: 'apps/mercato and packages/create-app/template globals.css — spacing role tokens, compact density and the page grid; also packages/shared/src/lib/utils.ts, which must teach tailwind-merge the role names',
+      },
+      {
         path: 'src/backend/icons/__tests__/lucideRegistryGenerator.test.ts',
         scans: 'git-tracked files repo-wide — importers of the deep lucideRegistry.generated path',
       },
@@ -392,6 +396,17 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/packaging.unit.test.ts',
         scans: 'all six packages/enterprise-rate-limit-*/package.json, the stock rate-limit-provider-{memory,redis} manifests, and OSS/app/create-app template manifests — Enterprise rate-limit commercial packaging boundary and SDK isolation',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/enterprise-rate-limit-vercel-firewall',
+    workspaceDir: 'packages/enterprise-rate-limit-vercel-firewall',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'shared, core, CLI, Enterprise, app and template manifests — Vercel Firewall dependency isolation',
       },
     ],
   },
