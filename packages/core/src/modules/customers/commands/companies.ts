@@ -1341,9 +1341,10 @@ const updateCompanyCommand = {
 
       await applyCompanyParent(em, profile, entity, before.profile.parentCompanyId, true, true)
       await em.flush()
-      const restoreVat = payload.taxChange ?? (payload.taxChange === undefined &&
-        before.profile.taxId !== undefined && before.profile.taxId !== payload.after?.profile.taxId)
-      const restoredTax = restoreVat
+      const priorTaxId = payload.after ? payload.after.profile.taxId : profile.taxId ?? null
+      const restoreLegacyVat = payload.taxChange === undefined &&
+        before.profile.taxId !== undefined && before.profile.taxId !== priorTaxId
+      const restoredTax = payload.taxChange || restoreLegacyVat
         ? await restoreCompanyTaxId(
           em, identifierScope(entity), profile, before.profile.taxId, payload.taxChange ?? undefined, translate, ctx, payload.after?.profile.taxId,
         )
