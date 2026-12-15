@@ -2,7 +2,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalResult, AgentEvalSuiteRun } from '../../../data/entities'
 import { compareToBaseline, type EvalScope } from '../evalReplayService'
-import { readEvalSetPointer, resolveManifest, type EvalSetManifest } from '../manifest'
+import { loadSnapshotManifest, type EvalSetManifest } from '../manifest'
+import { SUITE_RUN_PLAIN_FIELDS } from '../suiteRunFields'
 import {
   caseStatusOf,
   groupCaseRunsByCase,
@@ -295,7 +296,7 @@ function toSummary(run: AgentEvalSuiteRun): SuiteRunSummary {
     caseCount: run.caseCount,
     errorCount: run.errorCount,
     evalSetVersion: run.evalSetVersion ?? null,
-    manifestHash: readEvalSetPointer(run.summary)?.version ?? null,
+    manifestHash: run.manifestHash ?? null,
     agentVersions: suiteAgentVersions(run),
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
@@ -303,8 +304,9 @@ function toSummary(run: AgentEvalSuiteRun): SuiteRunSummary {
 }
 
 async function manifestOf(em: EntityManager, scope: EvalScope, run: AgentEvalSuiteRun): Promise<EvalSetManifest | null> {
-  const pointer = readEvalSetPointer(run.summary)
-  return pointer ? resolveManifest(em, scope, run.agentDefinitionId, pointer.version) : null
+  return run.evalSetSnapshotId
+    ? loadSnapshotManifest(em, scope, run.agentDefinitionId, run.evalSetSnapshotId)
+    : null
 }
 
 /**
@@ -318,8 +320,9 @@ export async function compareSuiteRuns(
   baseId: string,
   headId: string,
 ): Promise<SuiteRunComparison> {
-  const baseRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: baseId, ...scope }, undefined, scope)
-  const headRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: headId, ...scope }, undefined, scope)
+  const plain = { fields: [...SUITE_RUN_PLAIN_FIELDS] }
+  const baseRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: baseId, ...scope }, plain, scope)
+  const headRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: headId, ...scope }, plain, scope)
   if (!baseRun || !headRun) throw new EvalCompareError('not_found', 404)
   const active = (run: AgentEvalSuiteRun) => run.status === 'queued' || run.status === 'running'
   if (active(baseRun) || active(headRun)) throw new EvalCompareError('run_not_finished', 409)

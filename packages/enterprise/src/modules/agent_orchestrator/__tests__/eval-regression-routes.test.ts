@@ -6,6 +6,7 @@ import { AgentEvalCaseRun, AgentEvalSuiteRun, AgentRun } from '../data/entities'
 import { compareSuiteRuns, EvalCompareError } from '../lib/eval/regression/compareSuiteRuns'
 import { buildEvalTrend } from '../lib/eval/regression/buildEvalTrend'
 import { resolveSuiteAgentVersion, suiteAgentVersions } from '../lib/eval/suiteAgentVersion'
+import { SUITE_RUN_PLAIN_FIELDS } from '../lib/eval/suiteRunFields'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -133,8 +134,9 @@ describe('regression query scoping', () => {
       code: 'not_found',
       status: 404,
     })
-    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: BASE_ID, ...SCOPE }, undefined, SCOPE)
-    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: HEAD_ID, ...SCOPE }, undefined, SCOPE)
+    const plain = { fields: [...SUITE_RUN_PLAIN_FIELDS] }
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: BASE_ID, ...SCOPE }, plain, SCOPE)
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, AgentEvalSuiteRun, { id: HEAD_ID, ...SCOPE }, plain, SCOPE)
   })
 
   it('buildEvalTrend filters completed suite runs by tenant and organization', async () => {
@@ -145,9 +147,31 @@ describe('regression query scoping', () => {
       em,
       AgentEvalSuiteRun,
       { tenantId: TENANT, organizationId: ORG, agentDefinitionId: AGENT_ID, status: 'completed', evalSetVersion: 'v1' },
-      { orderBy: { createdAt: 'DESC' }, limit: 10 },
+      { fields: [...SUITE_RUN_PLAIN_FIELDS], orderBy: { createdAt: 'DESC' }, limit: 10 },
       SCOPE,
     )
+  })
+
+  it('reads manifest hash and agent version from columns, never from the encrypted summary', async () => {
+    findWithDecryption.mockResolvedValue([
+      {
+        id: BASE_ID,
+        agentDefinitionId: AGENT_ID,
+        status: 'completed',
+        trigger: 'ci',
+        caseCount: 1,
+        errorCount: 0,
+        passScore: 1,
+        evalSetVersion: 'release-1',
+        manifestHash: 'sha256:aaa',
+        agentVersion: 'v4',
+        createdAt: new Date('2026-12-01T00:00:00.000Z'),
+      },
+    ])
+    const trend = await actualTrend.buildEvalTrend(em, SCOPE, AGENT_ID)
+    expect(trend.points[0]).toMatchObject({ suiteRunId: BASE_ID, agentVersions: ['v4'] })
+    expect(SUITE_RUN_PLAIN_FIELDS).not.toContain('summary')
+    expect(SUITE_RUN_PLAIN_FIELDS).not.toContain('mockSummary')
   })
 
   it('resolveSuiteAgentVersion stamps the newest versioned agent run, scoped to the tenant and organization', async () => {
