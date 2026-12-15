@@ -1,0 +1,198 @@
+import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { CalendarConnection } from '../../data/entities'
+import {
+  constantTimeTokenMatchesHash,
+  handleCalendarWebhookRequest,
+  sha256Hex,
+} from '../webhook-handler'
+import type { CalendarProviderAdapter } from '../provider/types'
+import connectionFailedSubscriber from '../../subscribers/notification-connection-failed'
+import privacyKeptSubscriber from '../../subscribers/notification-privacy-kept'
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const USER_ID = '33333333-3333-4333-8333-333333333333'
+const CHANNEL_ID = '44444444-4444-4444-8444-444444444444'
+const CONN_ID = '55555555-5555-4555-8555-555555555555'
+
+function makeEm(channel: Record<string, unknown> | null, conn: CalendarConnection | null) {
+  const em = {
+    findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CommunicationChannel) {
+        return channel && where.id === channel.id ? channel : null
+      }
+      if (entity === CalendarConnection) {
+        return conn && (!where.id || where.id === conn.id) && (!where.channelId || where.channelId === conn.channelId)
+          ? conn
+          : null
+      }
+      return null
+    }),
+    fork: jest.fn(),
+  }
+  em.fork.mockReturnValue(em)
+  return em as unknown as EntityManager
+}
+
+describe('handleCalendarWebhookRequest', () => {
+  it('returns 413 when body exceeds maxBodyBytes before calling adapter', async () => {
+    const parseNotification = jest.fn()
+    const req = new Request('https://app.example.com/api/calendar_sync/webhook/test_provider', {
+      method: 'POST',
+      body: 'x'.repeat(200),
+    })
+
+    const res = await handleCalendarWebhookRequest(req, 'test_provider', {
+      em: makeEm(null, null),
+      maxBodyBytes: 50,
+      getAdapter: () => ({ parseNotification } as unknown as CalendarProviderAdapter),
+    })
+    expect(res.status).toBe(413)
+    expect(parseNotification).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 for unknown provider', async () => {
+    const req = new Request('https://app.example.com/api/calendar_sync/webhook/unknown', {
+      method: 'POST',
+      body: '{}',
+    })
+    const res = await handleCalendarWebhookRequest(req, 'unknown', {
+      em: makeEm(null, null),
+      getAdapter: () => null,
+    })
+    expect(res.status).toBe(404)
+  })
+
+  it('always serves validation challenges as text/plain; charset=utf-8 with nosniff', async () => {
+    const req = new Request('https://app.example.com/api/calendar_sync/webhook/graph?validationToken=abc', {
+      method: 'POST',
+      body: '',
+    })
+    const res = await handleCalendarWebhookRequest(req, 'graph', {
+      em: makeEm(null, null),
+      getAdapter: () =>
+        ({
+          parseNotification: () => ({
+            kind: 'validation',
+            response: { status: 200, body: 'abc', contentType: 'text/html' },
+          }),
+        }) as unknown as CalendarProviderAdapter,
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(await res.text()).toBe('abc')
+  })
+
+  it('verifies token with constant-time sha256 match, enqueues inbound, and returns uniform 202 for bad tokens', async () => {
+    const secretToken = 'super-secret-watch-token'
+    const channel = {
+      id: CHANNEL_ID,
+      tenantId: TENANT_ID,
+      providerKey: 'google_calendar',
+      channelState: { pushTokenHash: sha256Hex(secretToken) },
+    }
+    const conn = Object.assign(new CalendarConnection(), {
+      id: CONN_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channelId: CHANNEL_ID,
+      providerKey: 'google_calendar',
+      status: 'active',
+    })
+    const em = makeEm(channel, conn)
+    const enqueueInbound = jest.fn(async () => {})
+
+    // Valid token (with Google's `<channelId>.<random>` watch id format)
+    const reqGood = new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', {
+      method: 'POST',
+      body: '',
+    })
+    const resGood = await handleCalendarWebhookRequest(reqGood, 'google_calendar', {
+      em,
+      enqueueInbound,
+      getAdapter: () =>
+        ({
+          parseNotification: () => ({
+            kind: 'changes',
+            items: [{ channelId: `${CHANNEL_ID}.rand123`, token: secretToken }],
+          }),
+        }) as unknown as CalendarProviderAdapter,
+    })
+    expect(resGood.status).toBe(202)
+    expect(enqueueInbound).toHaveBeenCalledWith({ connectionId: CONN_ID, tenantId: TENANT_ID })
+
+    // Spoofed token -> dropped, STILL returns uniform 202
+    enqueueInbound.mockClear()
+    const reqBad = new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', {
+      method: 'POST',
+      body: '',
+    })
+    const resBad = await handleCalendarWebhookRequest(reqBad, 'google_calendar', {
+      em,
+      enqueueInbound,
+      getAdapter: () =>
+        ({
+          parseNotification: () => ({
+            kind: 'changes',
+            items: [
+              { channelId: `${CHANNEL_ID}.rand123`, token: 'wrong-token' },
+              { channelId: randomUUID(), token: secretToken },
+            ],
+          }),
+        }) as unknown as CalendarProviderAdapter,
+    })
+    expect(resBad.status).toBe(202)
+    expect(enqueueInbound).not.toHaveBeenCalled()
+    expect(constantTimeTokenMatchesHash(secretToken, sha256Hex(secretToken))).toBe(true)
+    expect(constantTimeTokenMatchesHash('nope', sha256Hex(secretToken))).toBe(false)
+  })
+})
+
+describe('notification subscribers', () => {
+  it('creates connection_failed and privacy_changed_kept notifications for connection owner', async () => {
+    const conn = Object.assign(new CalendarConnection(), {
+      id: CONN_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      userId: USER_ID,
+      providerKey: 'google_calendar',
+    })
+    const em = makeEm(null, conn)
+    const create = jest.fn(async () => ({}))
+    const resolver = {
+      resolve: (k: string) => {
+        if (k === 'em') return em
+        if (k === 'notificationService') return { create }
+        return undefined
+      },
+    }
+
+    await connectionFailedSubscriber(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, connectionId: CONN_ID, reason: 'inbound_event_failed', count: 2 },
+      resolver as never,
+    )
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recipientUserId: USER_ID,
+        type: 'calendar_sync.connection_failed',
+      }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+
+    create.mockClear()
+    await privacyKeptSubscriber(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, connectionId: CONN_ID, linkId: 'link-1', interactionId: 'int-1' },
+      resolver as never,
+    )
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recipientUserId: USER_ID,
+        type: 'calendar_sync.privacy_changed_kept',
+      }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+  })
+})
