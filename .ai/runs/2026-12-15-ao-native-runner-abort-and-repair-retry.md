@@ -58,6 +58,8 @@ Propagate cooperative `AbortSignal` cancellation (and honor `ctx.runTimeoutMs`) 
 
 ## Progress
 
+PR: #12680
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Cooperative cancellation (`AbortSignal`, `runTimeoutMs`, `'cancelled'` status)
@@ -74,6 +76,6 @@ Propagate cooperative `AbortSignal` cancellation (and honor `ctx.runTimeoutMs`) 
 
 ### Phase 3: Tests & Validation
 
-- [ ] 3.1 Add unit tests for cooperative cancellation across dispatcher, admission, providerBudget, and NativeAgentRunner
-- [ ] 3.2 Add unit tests for structured-output repair retry, trace attributes, opt-out, and offline modelReplay
-- [ ] 3.3 Run validation gate and finalize PR
+- [x] 3.1 Add unit tests for cooperative cancellation across dispatcher, admission, providerBudget, and NativeAgentRunner — cb8d9b03cb2
+- [x] 3.2 Add unit tests for structured-output repair retry, trace attributes, opt-out, and offline modelReplay — cb8d9b03cb2
+- [x] 3.3 Run validation gate and finalize PR — cb8d9b03cb2
