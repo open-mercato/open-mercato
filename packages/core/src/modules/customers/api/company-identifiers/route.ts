@@ -17,6 +17,7 @@ import {
 } from '../../data/validators'
 import { requireCompanyIdentifierAccess } from '../../lib/companyIdentifierAccess'
 import { isIdentifierCiphertext } from '../../lib/companyIdentifierValues'
+import { bindCompanyMutationScope } from '../companies/mutationScope'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema } from '../openapi'
 
 export const metadata = {
@@ -46,11 +47,7 @@ async function authorizeMutation<T extends { id?: string; companyEntityId?: stri
   const { scope } = await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), lookup, {
     id: input.id, companyEntityId: input.companyEntityId, mode: 'manage',
   })
-  ctx.selectedOrganizationId = scope.organizationId
-  ctx.organizationIds = [scope.organizationId]
-  if (ctx.organizationScope) {
-    ctx.organizationScope = { ...ctx.organizationScope, selectedId: scope.organizationId, filterIds: ctx.organizationIds }
-  }
+  bindCompanyMutationScope(ctx, scope.organizationId)
   return input
 }
 

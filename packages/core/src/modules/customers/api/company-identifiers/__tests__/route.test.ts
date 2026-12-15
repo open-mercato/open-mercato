@@ -10,6 +10,7 @@ import { createCaptureDb } from '@open-mercato/shared/lib/testing/captureKysely'
 import { asValue, createContainer } from 'awilix'
 import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerEntity } from '../../../data/entities'
 import { COMPANY_IDENTIFIER_RESOURCE_KIND, requireCompanyIdentifierAccess, requireCompanyIdentifierScopeAccess } from '../../../lib/companyIdentifierAccess'
+import { DELETE as deleteCompany, POST as createCompany, PUT as updateCompany } from '../../companies/route'
 import { DELETE, GET, metadata, openApi, POST, PUT } from '../route'
 
 const mockContainer = jest.fn()
@@ -257,6 +258,34 @@ describe('company identifier routes', () => {
       expect(execute.mock.calls[0][1].ctx).toMatchObject({
         selectedOrganizationId: organizationId, organizationIds: [organizationId],
         organizationScope: { selectedId: organizationId, filterIds: [organizationId] },
+      })
+    }
+  })
+
+  it('runs company guards and callbacks in the owning organization when VAT writes target a permitted sibling', async () => {
+    const { execute } = setup()
+    const allowedIds = [siblingOrganizationId, organizationId]
+    mockOrganization.mockResolvedValue({ tenantId, selectedId: siblingOrganizationId, filterIds: [siblingOrganizationId], allowedIds })
+    const validate = jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true })
+    const afterSuccess = jest.fn().mockResolvedValue(undefined)
+    const guard = { id: 'test', targetEntity: '*', operations: ['create', 'update', 'delete'], validate, afterSuccess }
+    mockGuards.mockReturnValueOnce([guard]).mockReturnValueOnce([guard]).mockReturnValueOnce([guard])
+    const url = 'https://example.test/api/customers/companies'
+    const headers = { 'content-type': 'application/json', [OPTIMISTIC_LOCK_HEADER_NAME]: updatedAt }
+    const create = { displayName: 'Owner', organizationId, taxId: 'DE 007' }
+    const update = { id: companyEntityId, organizationId, taxId: 'DE 008' }
+    expect((await createCompany(new Request(url, { method: 'POST', headers, body: JSON.stringify(create) }))).status).toBe(201)
+    expect((await updateCompany(new Request(url, { method: 'PUT', headers, body: JSON.stringify(update) }))).status).toBe(200)
+    expect((await deleteCompany(new Request(`${url}?id=${companyEntityId}`, { method: 'DELETE', headers }))).status).toBe(200)
+    for (const callback of [validate, afterSuccess]) {
+      expect(callback.mock.calls.map(([entry]) => [entry.operation, entry.organizationId])).toEqual([
+        ['create', organizationId], ['update', organizationId], ['delete', organizationId],
+      ])
+    }
+    for (const [, { ctx }] of execute.mock.calls) {
+      expect(ctx).toMatchObject({
+        selectedOrganizationId: organizationId, organizationIds: [organizationId],
+        organizationScope: { selectedId: organizationId, filterIds: [organizationId], allowedIds },
       })
     }
   })

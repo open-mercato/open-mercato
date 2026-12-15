@@ -19,7 +19,7 @@ export TENANT_ID="<tenant uuid in scope>"
 ## Shared conventions
 
 - Pass `X-Api-Key: $API_KEY` on every request. JSON responses are returned unless stated otherwise.
-- Mutation payloads must include `organizationId` and `tenantId`. With an API key, you must supply both values explicitly.
+- Mutation payloads must include `organizationId` and `tenantId`. With an API key, supply both explicitly. [Company identifier endpoints](#company-identifiers) derive their scope from the request and reject both fields.
 - Features map to RBAC feature flags declared in `packages/core/src/modules/customers/acl.ts`. Calls fail with `403` when the caller lacks the feature.
 - Custom fields can be written by adding either `cf_<slug>` top-level keys or a `customFields` object (e.g. `{ "customFields": { "language": "en" } }`). Both map to the same runtime handler.
 - Every mutation automatically schedules a reindex with the Query Index module so search surfaces stay consistent.
@@ -138,6 +138,8 @@ Accepts the company entity ID in the query string or JSON body. The command remo
 ### Company identifiers
 
 Use `customers.companies.view` to read and `customers.companies.manage` to write. The duplicate preview requires both. The organization, company, profile and identifier must all be accessible. Read and preview responses are private and uncached.
+
+Omit `tenantId` and `organizationId` from identifier requests, including duplicate previews and calls made with an API key. The server verifies the owning company within the authenticated tenant and organization scope. A preview for a new company uses the selected organization. When creating the company itself, supply both scope fields on the company and omit them from each entry in `identifiers`.
 
 | Method and path | Request and result |
 | --- | --- |
