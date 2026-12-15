@@ -158,7 +158,7 @@ export default async function handle(
         const extId = payload.externalId ?? link?.externalEventId
         if (!extId) return
 
-        const fetched = await adapter.getEvent(providerCtx, { externalId: extId })
+        const fetched = await adapter.getEvent(providerCtx, extId)
         if (!fetched) {
           if (link) {
             await applyGoneCopyRule(applyDeps, { connection: conn, link, fence })
@@ -190,7 +190,7 @@ export default async function handle(
       }
 
       if (payload.kind === 'identity' && payload.seriesExternalId) {
-        const masterEvent = await adapter.getEvent(providerCtx, { externalId: payload.seriesExternalId })
+        const masterEvent = await adapter.getEvent(providerCtx, payload.seriesExternalId)
         if (!masterEvent || ('minimal' in masterEvent && masterEvent.minimal)) {
           return
         }
@@ -233,12 +233,12 @@ export default async function handle(
 
         const page = await adapter.listInstances(providerCtx, {
           seriesExternalId: masterLink.externalEventId,
-          from: from.toISOString(),
-          to: to.toISOString(),
+          from,
+          to,
           pageState: masterLink.expansionPageState ?? null,
         })
 
-        for (const inst of page.events) {
+        for (const inst of page.instances) {
           await applyNormalizedEvent(applyDeps, {
             connection: conn,
             rawEvent: inst,
@@ -282,7 +282,7 @@ export default async function handle(
           deletedAt: null,
         })
         if (!masterLink || !masterLink.retiredAt || !masterLink.externalEventId) return
-        const fetched = await adapter.getEvent(providerCtx, { externalId: masterLink.externalEventId })
+        const fetched = await adapter.getEvent(providerCtx, masterLink.externalEventId)
         if (fetched && fetched.status !== 'cancelled') {
           await runHubReadCommittedTx(em.fork(), async (trx) => {
             await checkHubFence(trx, fence)

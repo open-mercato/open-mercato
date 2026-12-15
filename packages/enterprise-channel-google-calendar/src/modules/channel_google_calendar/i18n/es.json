@@ -1,0 +1,9 @@
+{
+  "channel_google_calendar.conference.googleMeet": "Videollamada de Google Meet",
+  "channel_google_calendar.connect.button": "Conectar Calendario de Google",
+  "channel_google_calendar.connect.checkingSetup": "Comprobando configuración del Calendario de Google…",
+  "channel_google_calendar.connect.connecting": "Conectando…",
+  "channel_google_calendar.connect.retrySetup": "Reintentar",
+  "channel_google_calendar.connect.setupUnavailable": "No se pudo comprobar la configuración del Calendario de Google.",
+  "channel_google_calendar.label": "Calendario de Google"
+}

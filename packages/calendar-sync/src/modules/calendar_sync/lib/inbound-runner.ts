@@ -369,8 +369,8 @@ export async function runInboundSync(
           pageState,
           mode: traversal.mode,
           horizon: {
-            from: traversal.horizonFrom.toISOString(),
-            to: traversal.horizonTo.toISOString(),
+            from: traversal.horizonFrom,
+            to: traversal.horizonTo,
           },
         })
       } finally {
@@ -825,8 +825,8 @@ async function runMasterExpansionPage(
   try {
     result = await adapter.listInstances(providerCtx, {
       seriesExternalId: masterLink.externalEventId!,
-      from: windowFrom.toISOString(),
-      to: windowTo.toISOString(),
+      from: windowFrom,
+      to: windowTo,
       pageState,
     })
   } catch (err) {
@@ -840,7 +840,7 @@ async function runMasterExpansionPage(
   }
 
   let applied = 0
-  for (const inst of result.events) {
+  for (const inst of result.instances) {
     await applyNormalizedEvent(deps.applyDeps, {
       connection,
       rawEvent: inst,

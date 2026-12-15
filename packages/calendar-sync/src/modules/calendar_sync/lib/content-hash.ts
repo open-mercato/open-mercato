@@ -113,7 +113,7 @@ export function sanitizeConferenceData(
   if (event.conference) {
     const rawDetails = event.conference.details
     const allowedPoints = (rawDetails?.entryPoints ?? []).filter((ep) =>
-      isAllowedMeetingEntryPointUri(ep.uri),
+      isAllowedMeetingEntryPointUri(ep.type, ep.uri),
     )
     const joinUrl =
       event.conference.url && isAllowedMeetingUrl(event.conference.url)

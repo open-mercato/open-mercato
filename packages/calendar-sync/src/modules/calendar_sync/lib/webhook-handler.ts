@@ -91,17 +91,12 @@ export async function handleCalendarWebhookRequest(
     })
   }
 
-  const headers: Record<string, string | undefined> = {}
-  req.headers.forEach((value, key) => {
-    headers[key.toLowerCase()] = value
-  })
   const url = new URL(req.url)
-  const query: Record<string, string | undefined> = {}
-  url.searchParams.forEach((value, key) => {
-    query[key] = value
+  const parsed = adapter.parseNotification({
+    headers: req.headers,
+    body: rawBody,
+    query: url.searchParams,
   })
-
-  const parsed = adapter.parseNotification({ headers, body: rawBody, query })
 
   if (parsed.kind === 'validation') {
     // Always enforce text/plain; charset=utf-8 and nosniff regardless of adapter contentType

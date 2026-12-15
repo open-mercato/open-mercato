@@ -1,0 +1,476 @@
+import {
+  CalendarAuthError,
+  CalendarExpansionRestartRequiredError,
+  CalendarRateLimitError,
+  runCalendarProviderConformanceSuite,
+  type CalendarProviderContext,
+  type CalendarProviderTransport,
+} from '@open-mercato/calendar-sync/modules/calendar_sync/lib/provider'
+import { createGoogleCalendarProviderAdapter } from '../calendar-adapter'
+import { createGoogleCalendarChannelAdapter } from '../channel-adapter'
+import { GOOGLE_CALENDAR_SCOPES } from '../config'
+import { GoogleCalendarApiError } from '../google-calendar-client'
+import { normalizeGoogleEvent, type GoogleCalendarRawEvent } from '../normalize'
+import { ensureGoogleCalendarAdaptersRegistered } from '../../setup'
+
+// Enable enterprise gate for conformance & unit tests (explicitly tested disabled below)
+process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+
+function createFakeGoogleTransport(): CalendarProviderTransport {
+  const events = new Map<string, GoogleCalendarRawEvent>()
+  let seq = 1
+
+  events.set('cancelled-full', {
+    id: 'cancelled-full',
+    etag: '"etag-cancelled"',
+    status: 'cancelled',
+    iCalUID: 'cancelled-full@google.com',
+    updated: '2026-12-15T10:00:00.000Z',
+    summary: 'Cancelled Meeting',
+    start: { dateTime: '2026-12-16T10:00:00.000Z', timeZone: 'UTC' },
+    end: { dateTime: '2026-12-16T11:00:00.000Z', timeZone: 'UTC' },
+  })
+
+  events.set('minimal-cancelled-exc', {
+    id: 'minimal-cancelled-exc',
+    etag: '"etag-min-cancel"',
+    status: 'cancelled',
+    recurringEventId: 'series-1',
+    originalStartTime: { dateTime: '2026-12-18T10:00:00.000Z', timeZone: 'UTC' },
+  })
+
+  const seriesInstances: GoogleCalendarRawEvent[] = [
+    {
+      id: 'series-1_20261216',
+      etag: '"inst-1"',
+      status: 'confirmed',
+      iCalUID: 'series-1@google.com',
+      recurringEventId: 'series-1',
+      originalStartTime: { dateTime: '2026-12-16T10:00:00.000Z', timeZone: 'UTC' },
+      updated: '2026-12-15T09:00:00.000Z',
+      summary: 'Weekly Sync',
+      start: { dateTime: '2026-12-16T10:00:00.000Z', timeZone: 'UTC' },
+      end: { dateTime: '2026-12-16T10:30:00.000Z', timeZone: 'UTC' },
+    },
+    {
+      id: 'series-1_20270120',
+      etag: '"inst-2"',
+      status: 'confirmed',
+      iCalUID: 'series-1@google.com',
+      recurringEventId: 'series-1',
+      originalStartTime: { dateTime: '2027-01-20T10:00:00.000Z', timeZone: 'UTC' },
+      updated: '2026-12-15T09:00:00.000Z',
+      summary: 'Weekly Sync',
+      start: { dateTime: '2027-01-20T10:00:00.000Z', timeZone: 'UTC' },
+      end: { dateTime: '2027-01-20T10:30:00.000Z', timeZone: 'UTC' },
+    },
+  ]
+
+  return async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const path = url.pathname
+
+    // GET /calendars/{calId}/events/{eventId}/instances
+    const instMatch = /\/calendars\/[^/]+\/events\/([^/]+)\/instances$/.exec(path)
+    if (instMatch && method === 'GET') {
+      const timeMin = url.searchParams.get('timeMin')
+      const timeMax = url.searchParams.get('timeMax')
+      const minMs = timeMin ? new Date(timeMin).getTime() : 0
+      const maxMs = timeMax ? new Date(timeMax).getTime() : Number.MAX_SAFE_INTEGER
+      const spanMs = maxMs - minMs
+      // Force multi-page slice path when full window > 45 days is requested so conformance tests slice stability
+      if (spanMs > 45 * 24 * 60 * 60 * 1000) {
+        return new Response(
+          JSON.stringify({ items: [seriesInstances[0]], nextPageToken: 'trigger-slice-fallback' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      const inWindow = seriesInstances.filter((e) => {
+        const s = new Date(e.start!.dateTime!).getTime()
+        return s >= minMs && s < maxMs
+      })
+      return new Response(JSON.stringify({ items: inWindow }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    // GET /calendars/{calId}/events/{eventId}
+    const singleMatch = /\/calendars\/[^/]+\/events\/([^/]+)$/.exec(path)
+    if (singleMatch) {
+      const eventId = decodeURIComponent(singleMatch[1])
+      if (method === 'GET') {
+        const found = events.get(eventId)
+        if (!found) {
+          return new Response('{"error":{"code":404}}', { status: 404 })
+        }
+        return new Response(JSON.stringify(found), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (method === 'PATCH') {
+        const found = events.get(eventId)
+        if (!found) return new Response('{"error":{"code":404}}', { status: 404 })
+        const ifMatch = (init?.headers as Record<string, string> | undefined)?.['If-Match']
+        if (ifMatch && found.etag && ifMatch !== found.etag) {
+          return new Response('{"error":{"code":412}}', { status: 412 })
+        }
+        const patch = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        const updated: GoogleCalendarRawEvent = {
+          ...found,
+          ...patch,
+          etag: `"etag-${++seq}"`,
+          updated: new Date().toISOString(),
+        }
+        events.set(eventId, updated)
+        return new Response(JSON.stringify(updated), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (method === 'DELETE') {
+        if (!events.has(eventId)) return new Response('', { status: 404 })
+        events.delete(eventId)
+        return new Response('', { status: 204 })
+      }
+    }
+
+    // GET / POST /calendars/{calId}/events
+    if (/\/calendars\/[^/]+\/events$/.test(path)) {
+      if (method === 'GET') {
+        const syncToken = url.searchParams.get('syncToken')
+        if (syncToken === 'expired-sync-token') {
+          return new Response('{"error":{"code":410}}', { status: 410 })
+        }
+        return new Response(
+          JSON.stringify({
+            timeZone: 'UTC',
+            items: [...events.values()],
+            nextSyncToken: `sync-tok-${seq}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        const id = typeof body.id === 'string' && body.id ? body.id : `ev-${++seq}`
+        if (events.has(id)) {
+          return new Response('{"error":{"code":409}}', { status: 409 })
+        }
+        const requestConf = Boolean(body.conferenceData)
+        const created: GoogleCalendarRawEvent = {
+          id,
+          etag: `"etag-${++seq}"`,
+          status: 'confirmed',
+          iCalUID: `${id}@google.com`,
+          updated: new Date().toISOString(),
+          summary: String(body.summary ?? ''),
+          description: typeof body.description === 'string' ? body.description : undefined,
+          location: typeof body.location === 'string' ? body.location : undefined,
+          start: body.start as GoogleCalendarRawEvent['start'],
+          end: body.end as GoogleCalendarRawEvent['end'],
+          attendees: (body.attendees as GoogleCalendarRawEvent['attendees']) ?? [],
+          extendedProperties: body.extendedProperties as GoogleCalendarRawEvent['extendedProperties'],
+          ...(requestConf
+            ? {
+                hangoutLink: 'https://meet.google.com/abc-defg-hij',
+                conferenceData: {
+                  conferenceId: 'abc-defg-hij',
+                  conferenceSolution: { key: { type: 'hangoutsMeet' }, name: 'Google Meet' },
+                  entryPoints: [{ entryPointType: 'video', uri: 'https://meet.google.com/abc-defg-hij' }],
+                },
+              }
+            : {}),
+        }
+        events.set(id, created)
+        return new Response(JSON.stringify(created), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+    }
+
+    return new Response('{"error":{"code":404}}', { status: 404 })
+  }
+}
+
+runCalendarProviderConformanceSuite(
+  'GoogleCalendarProviderAdapter',
+  (opts) => createGoogleCalendarProviderAdapter(opts),
+  {
+    usesHttpTransport: true,
+    baseTransport: createFakeGoogleTransport(),
+    authContext: {
+      accessToken: 'test-google-token',
+      credentials: { accessToken: 'test-google-token' },
+      accountIdentifier: 'rep@acme.com',
+    },
+    externalCalendarId: 'rep@acme.com',
+    sampleOutboundEvent: {
+      icalUid: null,
+      status: 'confirmed',
+      title: 'Enterprise Demo',
+      description: { format: 'text', value: 'Walkthrough' },
+      location: 'Online',
+      start: '2026-12-20T14:00:00.000Z',
+      end: '2026-12-20T14:45:00.000Z',
+      allDay: false,
+      timezone: 'UTC',
+      recurrence: null,
+      organizer: null,
+      attendees: [
+        { email: 'buyer@client.com', name: 'Buyer', status: 'needs_action', self: false, resource: false, organizer: false },
+      ],
+      conference: null,
+      crmInteractionId: 'link-1:0',
+    },
+    unknownExternalId: 'does-not-exist-999',
+    cancelledExternalId: 'cancelled-full',
+    minimalCancelledExternalId: 'minimal-cancelled-exc',
+    staleVersion: '"etag-stale"',
+    staleCursorState: { syncToken: 'expired-sync-token' },
+    seriesFixture: {
+      seriesExternalId: 'series-1',
+      from: new Date('2026-12-10T00:00:00.000Z'),
+      to: new Date('2027-02-01T00:00:00.000Z'),
+      shiftedFromWithinCell: new Date('2026-12-12T00:00:00.000Z'),
+      expectedInstanceIds: ['series-1_20261216', 'series-1_20270120'],
+      stalePageState: { bogus: true },
+    },
+    notificationFixtures: {
+      changes: {
+        headers: {
+          'x-goog-channel-id': 'chan-1.rand',
+          'x-goog-channel-token': 'tok-1',
+          'x-goog-resource-state': 'exists',
+        },
+        body: '',
+        expectedChannelId: 'chan-1.rand',
+        expectedToken: 'tok-1',
+      },
+      sync: {
+        headers: { 'x-goog-resource-state': 'sync' },
+        body: '',
+      },
+      ignore: {
+        headers: {},
+        body: '',
+      },
+    },
+  },
+)
+
+describe('Enterprise fail-closed runtime gate', () => {
+  const original = process.env.OM_ENABLE_ENTERPRISE_MODULES
+
+  afterEach(() => {
+    process.env.OM_ENABLE_ENTERPRISE_MODULES = original
+  })
+
+  it('refuses adapter creation and skips registration when OM_ENABLE_ENTERPRISE_MODULES is not true', () => {
+    delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+    expect(() => createGoogleCalendarProviderAdapter()).toThrow(/OM_ENABLE_ENTERPRISE_MODULES=true/)
+    expect(() => createGoogleCalendarChannelAdapter()).toThrow(/OM_ENABLE_ENTERPRISE_MODULES=true/)
+    expect(ensureGoogleCalendarAdaptersRegistered()).toBe(false)
+  })
+})
+
+describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, normalization, OAuth)', () => {
+  function makeCtx(deadlineMsFromNow = 30_000): CalendarProviderContext {
+    return {
+      accessToken: 'tok',
+      credentials: { accessToken: 'tok' },
+      accountIdentifier: 'rep@acme.com',
+      externalCalendarId: 'rep@acme.com',
+      signal: new AbortController().signal,
+      deadline: Date.now() + deadlineMsFromNow,
+    }
+  }
+
+  it('maps 403 rateLimitExceeded -> CalendarRateLimitError, insufficientPermissions -> CalendarAuthError, accessNotConfigured -> GoogleCalendarApiError', async () => {
+    const rateLimitAdapter = createGoogleCalendarProviderAdapter({
+      sleep: async () => {},
+      transport: async () =>
+        new Response('{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}', {
+          status: 403,
+          headers: { 'retry-after': '12' },
+        }),
+    })
+    await expect(
+      rateLimitAdapter.getEvent(makeCtx(), 'e1'),
+    ).rejects.toBeInstanceOf(CalendarRateLimitError)
+
+    const scopeAdapter = createGoogleCalendarProviderAdapter({
+      sleep: async () => {},
+      transport: async () =>
+        new Response('{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}', {
+          status: 403,
+        }),
+    })
+    await expect(
+      scopeAdapter.getEvent(makeCtx(), 'e1'),
+    ).rejects.toBeInstanceOf(CalendarAuthError)
+
+    const disabledApiAdapter = createGoogleCalendarProviderAdapter({
+      sleep: async () => {},
+      transport: async () =>
+        new Response('{"error":{"errors":[{"reason":"accessNotConfigured"}]}}', { status: 403 }),
+    })
+    await expect(
+      disabledApiAdapter.getEvent(makeCtx(), 'e1'),
+    ).rejects.toBeInstanceOf(GoogleCalendarApiError)
+  })
+
+  it('rethrows CalendarRateLimitError (never outage) when 429 short Retry-After cannot fit before deadline (effT 45s & 120s)', async () => {
+    for (const reqTimeout of [45_000, 120_000]) {
+      const adapter = createGoogleCalendarProviderAdapter({
+        requestTimeoutMs: reqTimeout,
+        sleep: async () => {},
+        transport: async () =>
+          new Response('{"error":{"code":429}}', {
+            status: 429,
+            headers: { 'retry-after': '2' },
+          }),
+      })
+      // Deadline is only 100ms away -> cannot fit effT + 2000ms retry sleep -> must rethrow CalendarRateLimitError
+      await expect(
+        adapter.getEvent(makeCtx(100), 'e1'),
+      ).rejects.toMatchObject({
+        name: 'CalendarRateLimitError',
+        retryAfter: 2,
+      })
+    }
+  })
+
+  it('halves dense first slice (>=1250), follows sparse pageToken without halving, restarts stale slice token, and rejects malformed state', async () => {
+    // 1. Dense first page -> halves sliceMs from 30d to 15d
+    const denseItems: GoogleCalendarRawEvent[] = Array.from({ length: 1250 }, (_, i) => ({
+      id: `ev-${i}`,
+      etag: `"e-${i}"`,
+      status: 'confirmed',
+      updated: '2026-12-15T00:00:00.000Z',
+      start: { dateTime: '2026-12-16T10:00:00.000Z' },
+      end: { dateTime: '2026-12-16T10:30:00.000Z' },
+    }))
+    const denseAdapter = createGoogleCalendarProviderAdapter({
+      sleep: async () => {},
+      transport: async () =>
+        new Response(JSON.stringify({ items: denseItems, nextPageToken: 'p2' }), { status: 200 }),
+    })
+    const halved = await denseAdapter.listInstances(makeCtx(), {
+      seriesExternalId: 's1',
+      from: new Date('2026-12-15T00:00:00.000Z'),
+      to: new Date('2027-02-01T00:00:00.000Z'),
+      pageState: { sliceStart: '2026-12-15T00:00:00.000Z', sliceMs: 30 * 86_400_000, pageToken: null },
+    })
+    expect(halved.instances).toHaveLength(0)
+    expect((halved.nextPageState as { sliceMs: number }).sliceMs).toBe(15 * 86_400_000)
+
+    // 2. Sparse page with nextPageToken -> keeps sliceMs and persists pageToken
+    const sparseAdapter = createGoogleCalendarProviderAdapter({
+      sleep: async () => {},
+      transport: async () =>
+        new Response(JSON.stringify({ items: denseItems.slice(0, 5), nextPageToken: 'tok-next' }), { status: 200 }),
+    })
+    const sparse = await sparseAdapter.listInstances(makeCtx(), {
+      seriesExternalId: 's1',
+      from: new Date('2026-12-15T00:00:00.000Z'),
+      to: new Date('2027-02-01T00:00:00.000Z'),
+      pageState: { sliceStart: '2026-12-15T00:00:00.000Z', sliceMs: 30 * 86_400_000, pageToken: null },
+    })
+    expect(sparse.instances).toHaveLength(5)
+    expect(sparse.nextPageState).toMatchObject({ sliceMs: 30 * 86_400_000, pageToken: 'tok-next' })
+
+    // 3. Stale slice token (400 invalid pageToken) -> restarts slice cleanly
+    const staleTokAdapter = createGoogleCalendarProviderAdapter({
+      sleep: async () => {},
+      transport: async () =>
+        new Response('{"error":{"message":"Invalid pageToken"}}', { status: 400 }),
+    })
+    const restarted = await staleTokAdapter.listInstances(makeCtx(), {
+      seriesExternalId: 's1',
+      from: new Date('2026-12-15T00:00:00.000Z'),
+      to: new Date('2027-02-01T00:00:00.000Z'),
+      pageState: { sliceStart: '2026-12-15T00:00:00.000Z', sliceMs: 30 * 86_400_000, pageToken: 'stale' },
+    })
+    expect(restarted.restartedSlice).toBe(true)
+    expect((restarted.nextPageState as { pageToken: null }).pageToken).toBeNull()
+
+    // 4. Malformed continuation -> CalendarExpansionRestartRequiredError
+    await expect(
+      sparseAdapter.listInstances(makeCtx(), {
+        seriesExternalId: 's1',
+        from: new Date('2026-12-15T00:00:00.000Z'),
+        to: new Date('2027-02-01T00:00:00.000Z'),
+        pageState: { legacy: 'bad' },
+      }),
+    ).rejects.toBeInstanceOf(CalendarExpansionRestartRequiredError)
+  })
+
+  it('drops disallowed meeting entry point URIs during normalization', () => {
+    const res = normalizeGoogleEvent({
+      id: 'e-xss',
+      etag: '"1"',
+      status: 'confirmed',
+      updated: '2026-12-15T00:00:00.000Z',
+      start: { dateTime: '2026-12-16T10:00:00.000Z' },
+      end: { dateTime: '2026-12-16T11:00:00.000Z' },
+      conferenceData: {
+        conferenceSolution: { key: { type: 'hangoutsMeet' } },
+        entryPoints: [
+          { entryPointType: 'video', uri: 'javascript:alert(1)' },
+          { entryPointType: 'video', uri: 'https://meet.google.com/valid-room-id' },
+          { entryPointType: 'phone', uri: 'tel:+1-555-123-4567' },
+        ],
+      },
+    })
+    expect(res.kind).toBe('event')
+    if (res.kind === 'event') {
+      expect(res.event.conference?.url).toBe('https://meet.google.com/valid-room-id')
+      expect(res.event.conference?.details?.entryPoints).toHaveLength(2)
+      expect(
+        res.event.conference?.details?.entryPoints?.some((ep) => ep.uri.startsWith('javascript:')),
+      ).toBe(false)
+    }
+  })
+
+  it('exposes exact Google Calendar OAuth scopes, Gmail fallback key, and watch register/unregister', async () => {
+    const channelAdapter = createGoogleCalendarChannelAdapter({
+      transport: async (input) => {
+        const u = String(input)
+        if (u.endsWith('/events/watch')) {
+          return new Response(
+            JSON.stringify({ id: 'ch-1.abc', resourceId: 'res-99', expiration: String(Date.now() + 86_400_000) }),
+            { status: 200 },
+          )
+        }
+        return new Response('', { status: 204 })
+      },
+    })
+
+    expect(channelAdapter.oauthClientFallbackProviderKeys).toEqual(['gmail'])
+    const authUrl = new URL(
+      await channelAdapter.getOAuthAuthorizeUrl({
+        clientId: 'cid',
+        redirectUri: 'https://app.example.com/cb',
+        state: 'st',
+        scope: { tenantId: 't1', organizationId: 'o1' },
+      }),
+    )
+    expect(authUrl.searchParams.get('scope')?.split(' ')).toEqual([...GOOGLE_CALENDAR_SCOPES])
+
+    const reg = await channelAdapter.registerPush({
+      channelId: 'ch-1',
+      credentials: { accessToken: 'tok' },
+      scope: { tenantId: 't1', organizationId: 'o1' },
+      notificationUrl: 'https://app.example.com/api/calendar_sync/webhook/google_calendar',
+    })
+    expect(reg.status).toBe('active')
+    expect(reg.channelStatePatch.pushTokenHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(reg.channelStatePatch.watchResourceId).toBe('res-99')
+
+    await expect(channelAdapter.sendMessage()).rejects.toThrow('[internal]')
+  })
+})

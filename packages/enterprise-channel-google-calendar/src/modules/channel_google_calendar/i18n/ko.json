@@ -1,0 +1,9 @@
+{
+  "channel_google_calendar.conference.googleMeet": "Google Meet 화상 회의",
+  "channel_google_calendar.connect.button": "Google 캘린더 연결",
+  "channel_google_calendar.connect.checkingSetup": "Google 캘린더 설정을 확인하는 중…",
+  "channel_google_calendar.connect.connecting": "연결 중…",
+  "channel_google_calendar.connect.retrySetup": "다시 시도",
+  "channel_google_calendar.connect.setupUnavailable": "Google 캘린더 설정을 확인할 수 없습니다.",
+  "channel_google_calendar.label": "Google 캘린더"
+}

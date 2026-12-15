@@ -1,0 +1,9 @@
+{
+  "channel_google_calendar.conference.googleMeet": "Spotkanie Google Meet",
+  "channel_google_calendar.connect.button": "Połącz Kalendarz Google",
+  "channel_google_calendar.connect.checkingSetup": "Sprawdzanie konfiguracji Kalendarza Google…",
+  "channel_google_calendar.connect.connecting": "Łączenie…",
+  "channel_google_calendar.connect.retrySetup": "Spróbuj ponownie",
+  "channel_google_calendar.connect.setupUnavailable": "Nie udało się sprawdzić konfiguracji Kalendarza Google.",
+  "channel_google_calendar.label": "Kalendarz Google"
+}

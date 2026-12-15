@@ -556,7 +556,7 @@ export async function runOutboundSync(
     } catch (err) {
       if (err instanceof CalendarVersionConflictError) {
         // Re-fetch from provider and re-apply inbound conflict rule
-        const latest = await adapter.getEvent(providerCtx, { externalId: link.externalEventId })
+        const latest = await adapter.getEvent(providerCtx, link.externalEventId)
         if (latest) {
           await applyNormalizedEvent(deps.applyDeps, {
             connection: conn,

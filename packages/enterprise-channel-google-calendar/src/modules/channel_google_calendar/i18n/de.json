@@ -1,0 +1,9 @@
+{
+  "channel_google_calendar.conference.googleMeet": "Google Meet-Videokonferenz",
+  "channel_google_calendar.connect.button": "Google Kalender verbinden",
+  "channel_google_calendar.connect.checkingSetup": "Google Kalender-Einrichtung wird geprüft…",
+  "channel_google_calendar.connect.connecting": "Verbindung wird hergestellt…",
+  "channel_google_calendar.connect.retrySetup": "Erneut versuchen",
+  "channel_google_calendar.connect.setupUnavailable": "Google Kalender-Einrichtung konnte nicht geprüft werden.",
+  "channel_google_calendar.label": "Google Kalender"
+}
