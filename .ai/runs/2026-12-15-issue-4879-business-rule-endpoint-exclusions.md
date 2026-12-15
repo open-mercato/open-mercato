@@ -2,9 +2,9 @@
 
 **Origin** • `om-auto-continue-pr` reconstructed this plan from the merged design amendment and the work already on PR #11105.
 
-**Source doc** • .ai/specs/2026-06-18-call-openmercato-business-rule-action.md  
-**PR** • #11105 against `main`  
-**Author** • @open-mercato-maintenance
+Source doc: .ai/specs/2026-06-18-call-openmercato-business-rule-action.md
+
+PR #11105 against `main`, opened by @open-mercato-maintenance.
 
 ## Goal
 
