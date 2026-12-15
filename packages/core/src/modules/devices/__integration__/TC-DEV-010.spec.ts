@@ -69,6 +69,18 @@ async function typeIntoCombobox(input: Locator, text: string): Promise<void> {
   }).toPass({ timeout: 15_000 })
 }
 
+async function gotoDevicesCreateReady(page: Page): Promise<void> {
+  // `/backend/devices/create` prefetches `/api/auth/users` inside a client `useEffect`,
+  // so awaiting that response guarantees React hydration completed before typing into the combobox
+  // (works for both 200 full-admin and 403 degraded-role responses).
+  const initialUsersLoad = page.waitForResponse(
+    (resp) => resp.url().includes('/api/auth/users'),
+    { timeout: 15_000 },
+  )
+  await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
+  await initialUsersLoad
+}
+
 async function loginAsScopedUser(
   page: Page,
   email: string,
@@ -158,7 +170,7 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
 
       // -- Picker (full admin) --------------------------------------------------
       await login(page, 'admin')
-      await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
+      await gotoDevicesCreateReady(page)
 
       const userField = page.locator('[data-crud-field-id="userId"]').first()
       const userInput = userField.getByRole('combobox').first()
@@ -190,7 +202,7 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
         .toBeTruthy()
 
       // -- Out-of-list values are rejected ---------------------------------------
-      await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
+      await gotoDevicesCreateReady(page)
       const userField2 = page.locator('[data-crud-field-id="userId"]').first()
       const userInput2 = userField2.getByRole('combobox').first()
       const bogusUuid = '00000000-0000-4000-8000-000000000000'
@@ -247,7 +259,7 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       }
       expect(sawRawId, 'at least one owner cell should fall back to a bare id without auth.users.list').toBe(true)
 
-      await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
+      await gotoDevicesCreateReady(page)
       const degradedUserField = page.locator('[data-crud-field-id="userId"]').first()
       const degradedUserInput = degradedUserField.getByRole('combobox').first()
       await typeIntoCombobox(degradedUserInput, aliceName)
