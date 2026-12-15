@@ -19,6 +19,8 @@ Keep the existing directory exports and caller-specific behavior. Leave cookie w
 
 Superadmin auth and browser request tracking distinguish an absent organization cookie from an empty one. Ordinary selection parsing treats both as no selection.
 
+The first package build and generation passed. The second package build timed out twice with only `create-mercato-app#build` remaining. Local shared and core type checks and 111 focused tests passed. The full gate and current-head review remain pending.
+
 ## Progress
 PR: #12694
 
