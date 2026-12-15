@@ -152,7 +152,8 @@ test('prepare exposes the planned matrix and only plans when integration runs', 
   assert.equal(shardPlanStep.if, "steps.integration-scope.outputs.skip != 'true'")
   assert.match(workflow.jobs.prepare.outputs.shard_matrix, /steps\.shard-plan\.outputs\.shard_matrix/)
   const stepIds = workflow.jobs.prepare.steps.map((step: { id?: string; name?: string }) => step.id ?? step.name)
-  assert.ok(stepIds.indexOf('shard-plan') > stepIds.indexOf('Install dependencies'))
+  const dependencies = stepIds.indexOf('Setup Yarn dependencies')
+  assert.ok(dependencies >= 0 && stepIds.indexOf('shard-plan') > dependencies)
 })
 
 test('shard-plan passes a full-suite matrix through untouched', () => {

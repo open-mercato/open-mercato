@@ -148,7 +148,7 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_PREVIEW_TOKEN }}
 
       - name: Install dependencies
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Determine snapshot channel
         id: channel
@@ -305,7 +305,7 @@ jobs:
         run: corepack enable
 
       - name: Install monorepo dependencies
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Build monorepo packages
         run: |

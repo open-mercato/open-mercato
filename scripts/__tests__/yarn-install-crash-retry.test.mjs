@@ -181,8 +181,10 @@ test('the install wrapper refuses to run without a command', () => {
 
 test('every ci.yml install step routes through the crash-retry wrapper', () => {
   const workflow = parse(fs.readFileSync(CI_WORKFLOW, 'utf8'))
+  const actionPath = './.github/actions/setup-yarn-deps'
+  const setup = parse(fs.readFileSync(path.join(actionPath, 'action.yml'), 'utf8'))
   const installSteps = Object.entries(workflow.jobs ?? {}).flatMap(([jobName, job]) =>
-    (job?.steps ?? [])
+    (job?.steps ?? []).flatMap((step) => step.uses === actionPath ? setup.runs.steps : [step])
       .filter((step) => typeof step?.run === 'string' && /\byarn install\b/.test(step.run))
       .map((step) => ({ jobName, run: step.run }))
   )

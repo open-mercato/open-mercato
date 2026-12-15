@@ -1,0 +1,81 @@
+name: Setup Yarn dependencies
+description: Restore workspace dependencies and run an immutable Yarn install on a miss.
+inputs:
+  setup-node:
+    description: Install Node unless the caller already set it up for dependency-free checks.
+    default: 'true'
+  save-cache:
+    description: Seed the shared dependency caches on pushes.
+    default: 'false'
+  restore-turbo-cache:
+    description: Restore cached Turbo lint results.
+    default: 'false'
+outputs:
+  turbo-cache-hit:
+    description: Whether the exact Turbo lint cache key was restored.
+    value: ${{ steps.turbo.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      if: inputs.setup-node == 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24.19.0
+        package-manager-cache: false
+
+    - name: Enable Corepack
+      shell: bash
+      run: corepack enable
+
+    - name: Restore node_modules
+      id: node-modules
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          node_modules
+          packages/*/node_modules
+          apps/*/node_modules
+        key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+    - name: Restore Yarn packages
+      if: steps.node-modules.outputs.cache-hit != 'true'
+      id: yarn
+      uses: actions/cache/restore@v6
+      with:
+        path: .yarn/cache
+        key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+        restore-keys: yarn-${{ runner.os }}-
+
+    - name: Install dependencies
+      if: steps.node-modules.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        YARN_ENABLE_GLOBAL_CACHE: 'false'
+      run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+    - name: Save node_modules
+      if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.node-modules.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          node_modules
+          packages/*/node_modules
+          apps/*/node_modules
+        key: ${{ steps.node-modules.outputs.cache-primary-key }}
+
+    - name: Save Yarn packages
+      if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.node-modules.outputs.cache-hit != 'true' && steps.yarn.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .yarn/cache
+        key: ${{ steps.yarn.outputs.cache-primary-key }}
+
+    - name: Restore Turbo lint cache
+      id: turbo
+      if: inputs.restore-turbo-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: .turbo
+        key: turbo-lint-${{ runner.os }}-${{ github.sha }}
+        restore-keys: turbo-lint-${{ runner.os }}-

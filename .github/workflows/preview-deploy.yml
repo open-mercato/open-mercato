@@ -147,7 +147,7 @@ jobs:
           sandbox_exec timeout --kill-after=10s 840s bash -euo pipefail -c '
             cd /workspace
             corepack enable
-            yarn install --immutable
+            bash scripts/ci/yarn-retry-on-install-crash.sh yarn install --immutable
           '
 
       - name: Build Open Mercato
