@@ -13,7 +13,7 @@ import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { POST as customizeDefinition } from '../definitions/[id]/customize/route'
 import { POST as resetDefinitionToCode } from '../definitions/[id]/reset-to-code/route'
-import { PUT as updateDefinition } from '../definitions/[id]/route'
+import { DELETE as deleteDefinition, PUT as updateDefinition } from '../definitions/[id]/route'
 import { WorkflowDefinition } from '../../data/entities'
 import {
   clearCodeWorkflowRegistry,
@@ -298,6 +298,29 @@ describe('Workflow Definition customize/reset event emissions', () => {
       resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
 
       expect((await putOverride()).status).toBe(403)
+
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockActionLogService.log).not.toHaveBeenCalled()
+    })
+
+    test('refuses a rejected organization selection for UUID PUT and DELETE writes', async () => {
+      const { resolveOrganizationScopeForRequest } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+      const uuid = '11111111-1111-4111-8111-111111111111'
+      const uuidContext = { params: Promise.resolve({ id: uuid }) }
+
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
+      const putRes = await updateDefinition(new NextRequest(
+        `http://localhost/api/workflows/definitions/${uuid}`,
+        { method: 'PUT', body: JSON.stringify({ enabled: false }) },
+      ), uuidContext)
+      expect(putRes.status).toBe(403)
+
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
+      const delRes = await deleteDefinition(new NextRequest(
+        `http://localhost/api/workflows/definitions/${uuid}`,
+        { method: 'DELETE' },
+      ), uuidContext)
+      expect(delRes.status).toBe(403)
 
       expect(mockEm.transactional).not.toHaveBeenCalled()
       expect(mockActionLogService.log).not.toHaveBeenCalled()

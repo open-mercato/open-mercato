@@ -352,7 +352,10 @@ function decideBackoffice(
   // never hide a row the new model would have shown.
   if (
     !policy.businessContextEnabled &&
-    authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], principal)
+    authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], {
+      grantedFeatures: principal.grantedFeatures,
+      unrestricted: principal.isSuperAdmin,
+    })
   ) {
     return {
       visible: true,
@@ -618,7 +621,7 @@ export function buildTaskVisibilityConditions(
   if (authorizeFeatures([WORKFLOWS_TASKS_VIEW_ALL_FEATURE], subject)) return []
   if (
     !policy.businessContextEnabled &&
-    authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], principal)
+    authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], subject)
   ) {
     return []
   }

@@ -62,7 +62,7 @@ export async function refreshAttachmentCopySources(
     candidatesByReference.set(key, group)
   }
   const lockedCandidates = new Map<string, AttachmentStorageReference>()
-  const groups = [...candidatesByReference.entries()].sort(([left], [right]) => left < right ? -1 : 1)
+  const groups = [...candidatesByReference.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
   for (const [, group] of groups) {
     const lockedIds = new Set(await lockAttachmentStorageReferences(em, group[0]))
     for (const candidate of group) {

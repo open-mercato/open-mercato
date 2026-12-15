@@ -443,6 +443,23 @@ async function resolveTimerStartAccess(
   }
 }
 
+async function resolveOwnStaffMemberIdsForTimer(
+  em: EntityManager,
+  ctx: EntryAccessCaller,
+  scope: { tenantId: string; organizationId: string },
+  writeAccess: TimeEntryWriteAccess,
+): Promise<string[]> {
+  if (writeAccess.access.staffMemberIds) return writeAccess.access.staffMemberIds
+  if (writeAccess.access.canManageAll) {
+    const resolved = await resolveCallerStaffMemberIds(em, ctx, scope)
+    if (writeAccess.access.staffMemberId && !resolved.includes(writeAccess.access.staffMemberId)) {
+      return [writeAccess.access.staffMemberId, ...resolved]
+    }
+    return resolved
+  }
+  return writeAccess.access.staffMemberId ? [writeAccess.access.staffMemberId] : []
+}
+
 /**
  * Every entry write intersects the caller's project access. An entry that names a
  * project is writable by a project manager or by a member assigned to it today
@@ -1199,8 +1216,7 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
     // request body's staffMemberId can't start a timer under a colleague's id.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!writeAccess.hasManageAll) {
-      const ownMemberIds = writeAccess.access.staffMemberIds
-        ?? (writeAccess.access.staffMemberId ? [writeAccess.access.staffMemberId] : [])
+      const ownMemberIds = await resolveOwnStaffMemberIdsForTimer(em, ctx, scopeCtx, writeAccess)
       const callerStaffMemberId = pickCallerStaffMemberId(ownMemberIds, parsed.staffMemberId)
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
@@ -1741,8 +1757,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // colleague's timer, which is an RBAC change rather than a refactor.
     const settings = await readEntrySettings(ctx, parsed.tenantId)
     const writeAccess = await resolveTimerStartAccess(em, ctx, scopeCtx, settings)
-    const ownMemberIds = writeAccess.access.staffMemberIds
-      ?? (writeAccess.access.staffMemberId ? [writeAccess.access.staffMemberId] : [])
+    const ownMemberIds = await resolveOwnStaffMemberIdsForTimer(em, ctx, scopeCtx, writeAccess)
     if (!ownMemberIds.includes(entry.staffMemberId)) {
       throw new CrudHttpError(403, {
         error: translateTimeEntryWriteDenial('notOwner', lockTranslate),
@@ -1776,11 +1791,16 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
           error: translateTimeEntryWriteDenial('notOwner', lockTranslate),
         })
       }
-      await assertEntryProjectAccess(writeAccess, {
+      const lockedAccessDenial = resolveTimeEntryWriteDenial(writeAccess, {
         projectId: lockedEntry.timeProjectId ?? null,
         entryStaffMemberId: lockedEntry.staffMemberId,
         date: lockedEntry.date,
       })
+      if (lockedAccessDenial) {
+        throw new CrudHttpError(403, {
+          error: translateTimeEntryWriteDenial(lockedAccessDenial, lockTranslate),
+        })
+      }
       if (lockedEntry.startedAt) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(409, {

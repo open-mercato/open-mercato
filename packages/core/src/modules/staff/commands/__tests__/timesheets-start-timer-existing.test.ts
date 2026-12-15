@@ -391,6 +391,37 @@ describe('start_timer_existing command — owner-only authorization', () => {
     ).rejects.toMatchObject({ status: 403 })
     expect(transactionalCalls).toBe(0)
   })
+
+  it('allows a project manager (canManageAll) with multiple linked staff members to start a timer on their secondary member entry', async () => {
+    const command = await loadStartTimerExistingCommand()
+    const entry = makeEntry({ staffMemberId: OTHER_STAFF_MEMBER_ID })
+    mockResolveProjectAccess.mockResolvedValue({
+      canManageAll: true,
+      projectIds: [],
+      staffMemberId: STAFF_MEMBER_ID,
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if ((entity as { name?: string })?.name === 'StaffTeamMember') {
+        return [
+          { id: STAFF_MEMBER_ID, organizationId: ORG_ID },
+          { id: OTHER_STAFF_MEMBER_ID, organizationId: ORG_ID },
+        ]
+      }
+      return []
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
+      if (where.id === ENTRY_ID) return entry
+      return null
+    })
+
+    const baseCtx = createCtx(makeEm())
+    const result = await command.execute(startInput(), {
+      ...baseCtx,
+      auth: { ...baseCtx.auth, sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+    })
+    expect(result.timeEntryId).toBe(ENTRY_ID)
+    expect(entry.startedAt).toBeInstanceOf(Date)
+  })
 })
 
 describe('start_timer_existing command — audit log metadata', () => {

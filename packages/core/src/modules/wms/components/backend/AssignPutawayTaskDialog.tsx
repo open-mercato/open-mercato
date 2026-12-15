@@ -86,7 +86,13 @@ export function AssignPutawayTaskDialog({
     }
   }, [access.userId, t])
   const directoryScope = React.useMemo(
-    () => ({ open, task, assigneeFallback }),
+    () => ({
+      open,
+      task,
+      assigneeFallback,
+      organizationId: access.organizationId,
+      tenantId: access.tenantId,
+    }),
     [open, task, assigneeFallback, access.organizationId, access.tenantId],
   )
   const [directoryAccess, setDirectoryAccess] = React.useState<{

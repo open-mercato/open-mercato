@@ -34,7 +34,11 @@ export async function publishAclChangeFromAuditLog(logEntry: unknown): Promise<s
       effect: contextJson.effect,
     }, { persistent: true, tenantId, organizationId })
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.acl_change_event_failed' })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.acl_change_event_failed' })
+    } catch {
+      // Telemetry reporting on a committed ACL write must never turn a saved change into a failure.
+    }
   }
   return actionLogId
 }

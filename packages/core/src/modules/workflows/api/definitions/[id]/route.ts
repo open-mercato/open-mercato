@@ -144,6 +144,19 @@ export async function GET(
   }
 }
 
+function isWriteScopeRejected(
+  scope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>>,
+  tenantId: string | null | undefined,
+  organizationId: string | null | undefined,
+): boolean {
+  return Boolean(
+    scope.selectionRejected
+    || (scope.tenantId && scope.tenantId !== tenantId)
+    || (organizationId && scope.allowedIds && !scope.allowedIds.includes(organizationId))
+    || (organizationId && scope.filterIds && !scope.filterIds.includes(organizationId)),
+  )
+}
+
 /**
  * PUT /api/workflows/definitions/[id]
  *
@@ -166,12 +179,7 @@ export async function PUT(
     const tenantId = auth.tenantId
     const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
     const customized = params.id.startsWith('code:')
-    if (customized && (
-      scope.selectionRejected
-      || (scope.tenantId && scope.tenantId !== tenantId)
-      || (organizationId && scope.allowedIds && !scope.allowedIds.includes(organizationId))
-      || (organizationId && scope.filterIds && !scope.filterIds.includes(organizationId))
-    )) {
+    if (isWriteScopeRejected(scope, tenantId, organizationId)) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
@@ -246,7 +254,11 @@ export async function PUT(
         }
       } catch (eventError) {
         logger.error('Failed to emit workflows.definition.customized event', { err: eventError })
-        getTelemetryRuntime()?.reportError(eventError, { module: 'workflows', code: 'definition_customize_event_failed' })
+        try {
+          getTelemetryRuntime()?.reportError(eventError, { module: 'workflows', code: 'workflows.definition_customize_event_failed' })
+        } catch {
+          // Telemetry reporting on a committed workflow override must not fail the response.
+        }
       }
       await guarded.runAfterSuccess(definition.id)
     } else {
@@ -298,12 +310,7 @@ export async function DELETE(
     const tenantId = auth.tenantId
     const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
     const customized = params.id.startsWith('code:')
-    if (customized && (
-      scope.selectionRejected
-      || (scope.tenantId && scope.tenantId !== tenantId)
-      || (organizationId && scope.allowedIds && !scope.allowedIds.includes(organizationId))
-      || (organizationId && scope.filterIds && !scope.filterIds.includes(organizationId))
-    )) {
+    if (isWriteScopeRejected(scope, tenantId, organizationId)) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 

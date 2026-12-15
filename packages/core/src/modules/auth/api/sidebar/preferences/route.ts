@@ -38,7 +38,11 @@ async function invalidateSidebarCache(cache: SidebarCache | undefined, tenantId:
   try {
     await runWithCacheTenant(tenantId, () => cache?.deleteByTags?.(tags))
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.sidebar_cache_invalidation_failed' })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.sidebar_cache_invalidation_failed' })
+    } catch {
+      // Telemetry reporting on a committed sidebar preference save must not fail the response.
+    }
   }
 }
 
