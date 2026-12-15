@@ -11,8 +11,22 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 
 const reportErrorMock = jest.fn()
+const mockCreateRequestContainer = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: () => mockCreateRequestContainer(),
+}))
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: () => ({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: [] }),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: () => ({ selectedId: ORG_ID, filterIds: [ORG_ID], tenantId: TENANT_ID }),
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
@@ -23,7 +37,7 @@ jest.mock('../../../../lib/time-tracking/access', () => ({
   resolveProjectAccess: jest.fn(),
 }))
 
-import { attachTimeEntryTotals, buildScopedTimeEntryListFilters } from '../route'
+import { attachTimeEntryTotals, buildScopedTimeEntryListFilters, GET } from '../route'
 import { resolveProjectAccess } from '../../../../lib/time-tracking/access'
 
 const mockResolveProjectAccess = resolveProjectAccess as jest.Mock
@@ -38,7 +52,7 @@ const TAG_ID = '88888888-8888-4888-8888-000000000001'
 const TAGGED_ENTRY_ID = '77777777-7777-4777-8777-777777777771'
 const OTHER_TAGGED_ENTRY_ID = '77777777-7777-4777-8777-777777777772'
 
-type World = { canSeeRates: boolean; failQueries?: boolean }
+type World = { canSeeRates: boolean; failQueries?: boolean; listEntryId?: string }
 
 function buildCtx(query: Record<string, unknown>, world: World) {
   const queries: CompiledQuery[] = []
@@ -59,7 +73,13 @@ function buildCtx(query: Record<string, unknown>, world: World) {
         rows: [{ currency_code: 'PLN', rounded_minutes: '450', rate_override_amount: null, hourly_rate: '120.0000', entry_count: '1' }],
       }
     }
+    if (world.listEntryId) {
+      return { rows: [{ entry_count: '1', duration_minutes: '60', rounded_minutes: '60' }] }
+    }
     return { rows: [{ entry_count: '120', duration_minutes: '7200', rounded_minutes: '7230' }] }
+  }
+  const queryEngine = {
+    query: jest.fn(async () => ({ items: [{ id: world.listEntryId }], total: 1 })),
   }
   const em = {
     fork: () => em,
@@ -75,6 +95,7 @@ function buildCtx(query: Record<string, unknown>, world: World) {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'queryEngine') return queryEngine
         if (name === 'rbacService') {
           return { userHasAllFeatures: async () => world.canSeeRates }
         }
@@ -82,7 +103,7 @@ function buildCtx(query: Record<string, unknown>, world: World) {
       },
     },
   } as unknown as CrudCtx & { query: never }
-  return { ctx, queries }
+  return { ctx, queries, queryEngine }
 }
 
 function listPayload() {
@@ -93,6 +114,11 @@ describe('time-entries list totals', () => {
   beforeEach(() => {
     reportErrorMock.mockReset()
     mockResolveProjectAccess.mockResolvedValue({ canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: MEMBER_ID })
+  })
+
+  afterEach(() => {
+    registerApiInterceptors([])
+    mockCreateRequestContainer.mockReset()
   })
 
   it('leaves the response untouched unless totals are requested', async () => {
@@ -180,10 +206,44 @@ describe('time-entries list totals', () => {
     expect(queries[0].parameters).not.toContain('not-a-uuid')
   })
 
-  it('includes soft-deleted entries only for withDeleted=true, like the list', async () => {
+  it('excludes deleted entries from totals by default', async () => {
     const { ctx, queries } = buildCtx({ includeTotals: 'true', withDeleted: 'true' }, { canSeeRates: false })
     await attachTimeEntryTotals(listPayload(), ctx)
-    expect(queries[0].sql).not.toContain('deleted_at')
+    expect(queries[0].sql).toContain('"e"."deleted_at" is null')
+  })
+
+  it.each([
+    { name: 'replaces', rewrittenIds: { ids: OTHER_TAGGED_ENTRY_ID }, expectedId: OTHER_TAGGED_ENTRY_ID, excludedId: TAGGED_ENTRY_ID },
+    { name: 'omits', rewrittenIds: {}, expectedId: TAGGED_ENTRY_ID, excludedId: OTHER_TAGGED_ENTRY_ID },
+  ])('uses the same ids for the list and totals when an interceptor $name ids', async ({ rewrittenIds, expectedId, excludedId }) => {
+    const { ctx, queries, queryEngine } = buildCtx({}, { canSeeRates: false, listEntryId: expectedId })
+    mockCreateRequestContainer.mockReturnValue(ctx.container)
+    registerApiInterceptors([{ moduleId: 'staff', interceptors: [{
+      id: 'staff.time-entry-list-test',
+      targetRoute: 'staff/timesheets/time-entries',
+      methods: ['GET'],
+      before: async () => ({ ok: true, query: { includeTotals: 'true', ...rewrittenIds } }),
+    }] }])
+
+    const response = await GET(new Request(`http://localhost/api/staff/timesheets/time-entries?ids=${TAGGED_ENTRY_ID}`))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      items: [{ id: expectedId }],
+      total: 1,
+      totals: { entryCount: 1, durationMinutes: 60, roundedMinutes: 60 },
+    })
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(queryEngine.query).toHaveBeenCalledWith('staff:staff_time_entry', expect.objectContaining({
+      tenantId: TENANT_ID,
+      organizationIds: [ORG_ID],
+      withDeleted: false,
+      filters: expect.objectContaining({ id: { $in: [expectedId] } }),
+    }))
+    expect(queries).toHaveLength(1)
+    expect(queries[0].sql).toContain('"e"."deleted_at" is null')
+    expect(queries[0].parameters).toEqual(expect.arrayContaining([TENANT_ID, ORG_ID, PROJECT_ID, expectedId]))
+    expect(queries[0].parameters).not.toContain(excludedId)
   })
 
   it('narrows the totals by the advanced filter the list merges', async () => {
