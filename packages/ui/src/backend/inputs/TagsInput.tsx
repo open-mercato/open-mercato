@@ -76,9 +76,11 @@ export function TagsInput({
   const suppressBlurCommitRef = React.useRef(false)
   const suppressSuggestionsOnFocusRef = React.useRef(Boolean(autoFocus && suppressInitialSuggestionsOnFocus && !disabled))
   const valueRef = React.useRef(value)
-  // Labels of every option this component has ever seen. Loaded suggestions
-  // are replaced on every query, so a picked option must keep its label here
-  // to survive the next load that no longer includes it.
+  // Labels of the options this component has seen. Loaded suggestions are
+  // replaced on every query, so a picked option must keep its label here to
+  // survive the next load that no longer includes it. The cache is only
+  // consulted for the currently picked values — it never puts stale options
+  // back into the suggestion list.
   const seenOptionsRef = React.useRef<Map<string, TagsInputOption>>(new Map())
 
   React.useEffect(() => {
@@ -105,10 +107,13 @@ export function TagsInput({
     staticOptions.forEach(register)
     asyncOptions.forEach(register)
     selectedOptionList.forEach(register)
-    seenOptionsRef.current.forEach(register)
     value.forEach((val) => {
       if (map.has(val)) return
-      map.set(val, {
+      // The seen-options cache is only consulted to keep the label of a value
+      // that is currently picked, so options dropped by the latest async load
+      // disappear from the suggestions unless they are selected.
+      const cached = seenOptionsRef.current.get(val)
+      map.set(val, cached ?? {
         value: val,
         label: resolveLabel?.(val) ?? val,
         description: resolveDescription?.(val) ?? null,
