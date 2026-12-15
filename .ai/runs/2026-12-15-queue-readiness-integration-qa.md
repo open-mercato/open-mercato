@@ -47,7 +47,7 @@ Resolve PR #12653's merge conflict with `main` and fix its three CI blockers (`d
 
 ### Phase 2: Merge base and resolve conflicts
 
-- [ ] 2.1 Merge origin/main and adopt upstream fullapp-compose-forms-encryption-key.test.mjs
+- [x] 2.1 Merge origin/main and adopt upstream fullapp-compose-forms-encryption-key.test.mjs — c6b4a6b93e
 
 ### Phase 3: Fix CI failures at root cause
 
