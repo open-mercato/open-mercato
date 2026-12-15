@@ -166,7 +166,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Event details or redacted marker',
           schema: z.record(z.string(), z.unknown()),
         },
-        { status: 404, description: (await resolveTranslations()).t('calendar_sync.errors.notFound') },
+        { status: 404, description: 'Calendar event not found' },
       ],
     },
   },

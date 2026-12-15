@@ -260,7 +260,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: calendarEventLinkUpdateSchema },
       responses: [
         { status: 200, description: 'Updated link state', schema: z.record(z.string(), z.unknown()) },
-        { status: 404, description: (await resolveTranslations()).t('calendar_sync.errors.interactionNotFound') },
+        { status: 404, description: 'Interaction not found or not visible' },
         { status: 409, description: 'Conflict or precondition failed' },
       ],
     },

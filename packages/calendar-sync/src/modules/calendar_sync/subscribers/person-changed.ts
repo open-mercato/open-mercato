@@ -1,3 +1,5 @@
+import type { CustomerPersonEmailMatcher } from '@open-mercato/core/modules/customers/lib/personEmailMatcher'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { SubscriberContext } from '@open-mercato/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -39,29 +41,10 @@ export default async function handle(
 
   let email = payload.primaryEmail?.trim().toLowerCase() ?? null
   if (!email) {
-    try {
-      const matcher = ctx.resolve<{
-        getPrimaryEmails?: (input: {
-          personIds: string[]
-          tenantId: string
-          organizationId: string
-        }) => Promise<Map<string, string> | Record<string, string>>
-      }>('customerPersonEmailMatcher')
-      if (matcher?.getPrimaryEmails) {
-        const res = await matcher.getPrimaryEmails({
-          personIds: [personId],
-          tenantId,
-          organizationId,
-        })
-        if (res instanceof Map) {
-          email = res.get(personId)?.trim().toLowerCase() ?? null
-        } else if (res && typeof res === 'object') {
-          email = (res as Record<string, string>)[personId]?.trim().toLowerCase() ?? null
-        }
-      }
-    } catch {
-      // Optional service
-    }
+    const matcher = tryResolve<CustomerPersonEmailMatcher>(ctx, 'customerPersonEmailMatcher')
+    if (!matcher) return
+    const emails = await matcher.getPrimaryEmails([personId], { tenantId, organizationId })
+    email = emails.get(personId) ?? null
   }
   if (!email) return
 

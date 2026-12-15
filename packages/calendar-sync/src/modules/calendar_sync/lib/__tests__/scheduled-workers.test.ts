@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createCustomerPersonEmailMatcher } from '@open-mercato/core/modules/customers/lib/personEmailMatcher'
+import { hashAttendeeEmail } from '../content-hash'
 import { createEventBus } from '@open-mercato/events'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -11,7 +14,7 @@ import horizonRoll from '../../workers/horizon-roll'
 import pollTick from '../../workers/poll-tick'
 import statusCleanup from '../../workers/status-cleanup'
 import { handleInteractionRestored } from '../demotion'
-import { enqueueInboundSync, enqueueLifecycleReconcile } from '../queues'
+import { enqueueInboundSync, enqueueLifecycleReconcile, enqueuePromote } from '../queues'
 
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
   resolveTenantEncryptionService: jest.fn(),
@@ -19,6 +22,7 @@ jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
 jest.mock('../queues', () => ({
   CALENDAR_SYNC_QUEUES: {},
   enqueueInboundSync: jest.fn(),
+  enqueuePromote: jest.fn(),
   enqueueLifecycleReconcile: jest.fn(),
 }))
 jest.mock('../channel-reader', () => ({ readChannelsByIds: async () => new Map() }))
@@ -95,6 +99,30 @@ it('restores on undo-created but ignores other wildcard events through queued bu
   }
   expect(fork).toHaveBeenCalledTimes(1)
   expect(handleInteractionRestored).toHaveBeenCalledWith(expect.anything(), { ...scope, interactionId: payload.id })
+})
+
+it.each(['customers.person.created', 'customers.person.updated'])('looks up the email for %s before promoting', async event => {
+  const personId = randomUUID()
+  const find = jest.fn(async () => [{ id: personId, primaryEmail: 'Person@Example.com' }])
+  const matcher = createCustomerPersonEmailMatcher({ find } as unknown as EntityManager)
+  const execute = jest.fn(async () => [{ ical_uid: 'meeting', instance_key: '', placement: 'external' }])
+  const em = { fork: () => ({ getConnection: () => ({ execute }) }) }
+  const bus = createEventBus({
+    resolve: <T,>(name: string) => (name === 'customerPersonEmailMatcher' ? matcher : name === 'em' ? em : undefined) as T,
+  })
+  bus.on(person.event, personChanged as never, person)
+  const results = await bus.dispatchQueued!(event, { ...scope, id: personId, entityId: personId })
+  expect(results).toHaveLength(1)
+  expect(results[0].error).toBeUndefined()
+  expect(find).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    ...scope, id: { $in: [personId] },
+  }), expect.anything())
+  expect(execute).toHaveBeenCalledWith(expect.any(String), [
+    scope.tenantId, scope.organizationId, hashAttendeeEmail('person@example.com'),
+  ])
+  expect(enqueuePromote).toHaveBeenCalledWith({
+    ...scope, meetingKey: 'meeting:', entityId: personId, trigger: 'person_created',
+  })
 })
 
 it('matches attendees only after decrypting the promoted event in the job scope', async () => {

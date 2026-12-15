@@ -127,7 +127,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Promoted interaction reference',
           schema: z.object({ interactionId: z.string().uuid(), created: z.boolean() }),
         },
-        { status: 403, description: (await resolveTranslations()).t('calendar_sync.errors.eventHidden') },
+        { status: 403, description: 'Calendar event is hidden' },
         { status: 409, description: 'Cannot promote (kind_not_promotable, confirmation_required, no_person)' },
       ],
     },
