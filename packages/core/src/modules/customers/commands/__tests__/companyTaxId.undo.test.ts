@@ -138,6 +138,26 @@ async function runUndo(commandId: string, em: unknown) {
 }
 
 describe('company VAT ID undo', () => {
+  it.each([RESTORED_TAX_ID, null])('keeps a later qualified primary when replaying a legacy rename that echoed %s', async (taxId) => {
+    const profile = { id: PROFILE_ID, taxId: 'DE000000000', legalName: 'Renamed' }
+    const primary = Object.assign(new CustomerCompanyIdentifier(), legacyTaxIdentifier(profile.taxId, ORG_ID), {
+      id: PRIMARY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, companyEntityId: COMPANY_ID, type: 'eu_vat', country: 'DE',
+    })
+    const { em } = makeEm(profile, primary)
+    const update = commandRegistry.get('customers.companies.update')!
+    const original = makeBeforeSnapshot()
+    const before = { ...original, profile: { ...original.profile, taxId } }
+    const after = { ...before, profile: { ...before.profile, legalName: 'Renamed' } }
+    const logEntry = { commandPayload: { undo: { before, after } } }
+    const ctx = makeCtx(em)
+    const input = { id: COMPANY_ID, legalName: 'Renamed', taxId }
+    await update.undo!({ input, ctx, logEntry })
+    expect(profile).toMatchObject({ taxId: 'DE000000000', legalName: before.profile.legalName })
+    await update.redo!({ input, ctx, logEntry })
+    expect(profile).toMatchObject({ taxId: 'DE000000000', legalName: 'Renamed' })
+    expect(primary).toMatchObject({ id: PRIMARY_ID, type: 'eu_vat', country: 'DE', value: 'DE000000000' })
+  })
+
   it('respects a read-only primary for company edits, clears and undo while permitting unchanged or omitted VAT', async () => {
     const profile = { id: PROFILE_ID, taxId: 'DE000000000', legalName: 'Changed' }
     const primary = Object.assign(new CustomerCompanyIdentifier(), legacyTaxIdentifier(profile.taxId, ORG_ID), {

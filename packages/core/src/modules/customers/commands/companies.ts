@@ -1436,8 +1436,11 @@ const updateCompanyCommand = {
   },
   redo({ input, ctx, logEntry }): Promise<CompanyUpdateResult> {
     const payload = extractUndoPayload<CompanyUpdateUndoPayload>(logEntry)
+    const previousTaxId = payload?.before?.profile.taxId
+    const unchangedLegacyVat = payload?.taxChange === undefined && previousTaxId !== undefined &&
+      previousTaxId === payload?.after?.profile.taxId
     return updateCompanyCommand.execute(input, ctx, true, {
-      change: payload?.taxChange, previousTaxId: payload?.before?.profile.taxId, undoneAt: logEntry.updatedAt,
+      change: unchangedLegacyVat ? null : payload?.taxChange, previousTaxId, undoneAt: logEntry.updatedAt,
     })
   },
 } satisfies CommandHandler<CompanyUpdateInput, CompanyUpdateResult>
