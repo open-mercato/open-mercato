@@ -21,6 +21,7 @@ export type ReviewRequestedRunScope = {
   resultKind?: string | null
   agentType?: string | null
   flagged?: boolean | null
+  includeReviewed?: boolean
   runId?: string
   runIdRange?: { from: string; to: string }
 }
@@ -33,6 +34,12 @@ type ReviewRequestedRunsDb = {
     kind: string
     result: string
     evidence: unknown
+  }
+  agent_run_reviews: {
+    id: string
+    agent_run_id: string
+    tenant_id: string
+    organization_id: string
   }
   agent_runs: {
     id: string
@@ -76,6 +83,17 @@ async function findAbstainFacetRunIds(
           .where('agent_guardrail_checks.result', '=', 'pass')
           .where(sql<string>`agent_guardrail_checks.evidence->>'outcome'`, '=', 'not_applicable')
   query = query.where('agent_runs.tenant_id', '=', tenantId).where('agent_runs.deleted_at', 'is', null)
+
+  if (!scope.includeReviewed) {
+    query = query
+      .leftJoin('agent_run_reviews', (join) =>
+        join
+          .onRef('agent_run_reviews.agent_run_id', '=', 'agent_runs.id')
+          .onRef('agent_run_reviews.tenant_id', '=', 'agent_runs.tenant_id')
+          .onRef('agent_run_reviews.organization_id', '=', 'agent_runs.organization_id'),
+      )
+      .where('agent_run_reviews.id', 'is', null)
+  }
 
   if (Array.isArray(organizationIds)) {
     query = query

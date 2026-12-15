@@ -7,7 +7,12 @@ import {
   findReviewRequestedRunIds,
   type ReviewRequestedRunScope,
 } from '../../lib/guardrails/integrity/reviewRequestedRuns'
-import { runIdPrefixRange, runListQuerySchema, runSourceSchema } from '../../data/validators'
+import {
+  LOW_CONFIDENCE_REVIEW_THRESHOLD,
+  findReviewedRunIds,
+  loadRunReviewStatusMap,
+} from '../../lib/guardrails/integrity/reviewAcknowledgement'
+import { runIdPrefixRange, runListQuerySchema, runReviewDispositionSchema, runSourceSchema } from '../../data/validators'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -21,7 +26,6 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-const LOW_CONFIDENCE_THRESHOLD = 0.5
 const NO_RUN_ID = '00000000-0000-0000-0000-000000000000'
 const WINDOW_MS: Record<string, number> = {
   '24h': 24 * 60 * 60 * 1000,
@@ -113,7 +117,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       // 'overridden' joins on AgentCorrection, which lands in PR2; until then only
       // the self-contained facets are honored.
       if (query.filter === 'eval-fail') filters.eval_passed = { $eq: false }
-      else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_THRESHOLD }
+      else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD }
+      const includeReviewed = query.includeReviewed === true
       const facetRunScope = (): ReviewRequestedRunScope => ({
         tenantId: ctx?.auth?.tenantId,
         organizationIds: ctx?.organizationIds ?? null,
@@ -125,20 +130,30 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         resultKind: query.resultKind ?? null,
         agentType: query.agentType ?? null,
         flagged: query.flagged ?? null,
+        includeReviewed,
         runId: query.id,
         runIdRange: idRange ?? undefined,
       })
       if (query.filter === 'needs-review') {
         // The traces-list union facet: failed eval OR low confidence OR an
         // integrity rule that asked for a human (`abstain_or_review` warn).
-        const reviewRequestedRunIds = ctx
-          ? await findReviewRequestedRunIds((ctx.container.resolve('em') as EntityManager).fork(), facetRunScope())
-          : []
+        // Already-reviewed runs are hidden by default unless `includeReviewed=true`.
+        const em = ctx ? (ctx.container.resolve('em') as EntityManager).fork() : null
+        const scope = facetRunScope()
+        const [reviewRequestedRunIds, reviewedRunIds] = em
+          ? await Promise.all([
+              findReviewRequestedRunIds(em, scope),
+              includeReviewed ? Promise.resolve<string[]>([]) : findReviewedRunIds(em, scope),
+            ])
+          : [[], []]
         filters.$or = [
           { eval_passed: { $eq: false } },
-          { confidence: { $lt: LOW_CONFIDENCE_THRESHOLD } },
+          { confidence: { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD } },
           ...(reviewRequestedRunIds.length > 0 ? [{ id: { $in: reviewRequestedRunIds } }] : []),
         ]
+        if (!includeReviewed && reviewedRunIds.length > 0) {
+          filters.$and = [{ id: { $nin: reviewedRunIds } }]
+        }
       } else if (query.filter === 'not-applicable') {
         // Runs whose `abstain_or_review` rule recorded a not-applicable outcome,
         // for sampling abstentions without notifications. ANDed with any id
@@ -151,6 +166,30 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         ]
       }
       return filters
+    },
+  },
+  hooks: {
+    afterList: async (payload, ctx) => {
+      const tenantId = ctx.auth?.tenantId ?? null
+      const items = Array.isArray((payload as { items?: unknown }).items)
+        ? (payload as { items: Array<Record<string, unknown>> }).items
+        : []
+      if (!tenantId || items.length === 0) return
+      const runIds = items
+        .map((item) => (typeof item.id === 'string' ? item.id : null))
+        .filter((id): id is string => Boolean(id))
+      if (runIds.length === 0) return
+      // Fork isolates the batch Kysely read from any CRUD-route EM state.
+      const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const reviewMap = await loadRunReviewStatusMap(
+        em,
+        { tenantId, organizationIds: ctx.organizationIds ?? null },
+        runIds,
+      )
+      for (const item of items) {
+        const id = typeof item.id === 'string' ? item.id : null
+        item.review = id ? (reviewMap.get(id) ?? null) : null
+      }
     },
   },
 })
@@ -183,6 +222,14 @@ const runListItemSchema = z.object({
   workflow_instance_id: z.string().uuid().nullable().optional(),
   proposal_id: z.string().uuid().nullable().optional(),
   human_confirmed_at: z.string().nullable().optional(),
+  review: z
+    .object({
+      disposition: runReviewDispositionSchema,
+      reviewedByUserId: z.string().uuid(),
+      reviewedAt: z.string(),
+    })
+    .nullable()
+    .optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
