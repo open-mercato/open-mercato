@@ -62,9 +62,9 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ### Phase 2: Proposal envelope
 
-- [ ] 2.1 Move in-repo proposal producers to the options envelope
-- [ ] 2.2 Remove the legacy actions lift and reject non-envelope outcomes
-- [ ] 2.3 Remove the whole-payload editor branch from ProposalCard
+- [x] 2.1 Move in-repo proposal producers to the options envelope — 947d351866e
+- [x] 2.2 Remove the legacy actions lift and reject non-envelope outcomes — 471335a1708
+- [x] 2.3 Remove the whole-payload editor branch from ProposalCard — b14713a303c
 
 ### Phase 3: Trace attributes
 
