@@ -247,6 +247,34 @@ describe('dispose command — the option must be one the agent offered', () => {
     expect((error as { status: number }).status).toBe(400)
   })
 
+  test.each([
+    ['a bare actions payload', { actions: [ACTION] }],
+    ['an envelope without the chosen option', { options: [{ id: 'other', label: 'Other', actions: [ACTION] }] }],
+  ])('an EDIT whose payload is %s is refused with 422 and nothing is written', async (_name, payload) => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor)
+
+    const error = await captureError(() =>
+      disposeProposalCommand.execute(
+        {
+          proposalId: PROPOSAL_ID,
+          tenantId: TENANT,
+          organizationId: ORG,
+          userId: USER,
+          disposition: 'edited',
+          reason: 'wrong stage',
+          payload,
+          selectedOptionId: 'advance',
+        },
+        makeCtx(em),
+      ),
+    )
+
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(422)
+    expect(storeFor(AgentProposal)[0].disposition).toBe('pending')
+  })
+
   test('a reject carrying an option id is refused by the schema, before any write', async () => {
     const { em, storeFor } = createFakeEm()
     seed(storeFor)

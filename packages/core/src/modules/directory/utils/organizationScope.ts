@@ -154,7 +154,26 @@ export async function invalidateOrganizationScopeCacheForTenant(
 // selectedId/tenant overrides on one request stay independent. There is no
 // staleness risk: the memo lives only for the lifetime of one request and is
 // dropped with the request object by the GC.
-const orgScopeRequestMemo = new WeakMap<object, Map<string, Promise<OrganizationScope>>>()
+const ORG_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/orgScopeRequestMemo')
+const FEATURE_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/featureScopeRequestMemo')
+
+function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
+  const store = globalThis as Record<symbol, WeakMap<object, V> | undefined>
+  let map = store[symbol]
+  if (!map) {
+    map = new WeakMap<object, V>()
+    store[symbol] = map
+  }
+  return map
+}
+
+// Keep per-request WeakMaps on globalThis via Symbol.for so bindings written by
+// one bundled Next.js/Turbopack server chunk (e.g. DI `organizationScopeService`)
+// are visible to `resolveOrganizationScopeForRequest` in another chunk (e.g.
+// CRUD route handlers).
+const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
+  ORG_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 type BoundFeatureScope = {
   userId: string
@@ -164,7 +183,9 @@ type BoundFeatureScope = {
   outsideScope?: boolean
 }
 
-const featureScopeRequestMemo = new WeakMap<object, BoundFeatureScope>()
+const featureScopeRequestMemo = getGlobalRequestWeakMap<BoundFeatureScope>(
+  FEATURE_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 function getRequestScopeMemo(request: unknown): Map<string, Promise<OrganizationScope>> | null {
   if (!request || (typeof request !== 'object' && typeof request !== 'function')) return null

@@ -1964,6 +1964,8 @@ Preferred doc locations:
 
 ## Migration & Backward Compatibility
 
+The response-schema repair for #9851 documents existing payment-status and administrative checkout-link responses, including exact-decimal companion fields. It changes only OpenAPI metadata: routes, guards, serialized payloads and mutation behavior stay compatible.
+
 ### Checkout email and customer-data hardening (#9159, 2026-11-15)
 
 The public submit schema and email-template interpretation are stable surfaces with intentional security narrowing. Undeclared payer fields, malformed nonempty email addresses, names over 100 characters and Markdown or multiline interpretation of variable values enabled merchant-branded email injection. Preserving those branches during a bridge release would retain the vulnerability. Route URLs, response shapes, events, database schema and exported signatures remain unchanged.
@@ -2144,6 +2146,9 @@ None identified.
 
 ### 2026-11-19
 - Reserved public checkout slugs for the original tenant and organization after soft-deletion or renaming and added PostgreSQL coverage for migration, restore, and competing writes (#9115).
+
+### 2026-11-25
+- Declared the existing GET/POST success response schemas for payment status and checkout links, with generated-document and serializer parity regressions (#9851).
 
 ### 2026-12-10
 - Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).

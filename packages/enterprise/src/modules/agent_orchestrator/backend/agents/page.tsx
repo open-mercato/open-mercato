@@ -38,13 +38,12 @@ import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 const AGENT_TYPE_VALUES: readonly AgentType[] = ['researcher', 'decision_maker', 'action']
 
 const RUNTIME_LABEL: Record<AgentRuntime, string> = {
-  'in-process': 'In Process',
   native: 'Native',
   opencode: 'Open Code',
   external: 'External',
 }
 
-const RUNTIME_VALUES: AgentRuntime[] = ['in-process', 'native', 'opencode', 'external']
+const RUNTIME_VALUES: AgentRuntime[] = ['native', 'opencode', 'external']
 const AUTONOMY_VALUES: Autonomy[] = ['auto', 'review', 'gated']
 const HEALTH_VALUES: Health[] = ['good', 'watch', 'poor', 'new']
 

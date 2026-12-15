@@ -8,7 +8,8 @@ import {
   type GuardResults,
 } from '../../data/validators'
 import type { AgentResultKind } from '../sdk/defineAgent'
-import { normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
@@ -391,10 +392,15 @@ export function shapeResult(
       ? { kind: 'artifact', artifacts: parsed.data.artifacts, ...(parsed.data.summary ? { summary: parsed.data.summary } : {}) }
       : { kind: 'artifact', artifacts: [] }
   }
-  // An agent's OUTCOME schema is authored per agent and may still declare the
-  // pre-envelope `{ actions, confidence, rationale }` shape. Lifting it here — by the
-  // SAME rule the backfill migration applies — is what makes the option envelope the
-  // one persisted contract without rewriting every agent's declared OUTCOME.
-  const proposal = normalizeProposalEnvelope(record.proposal ?? data, agentId)
-  return { kind: 'proposal', proposal }
+  // The option envelope is the one proposal contract. An OUTCOME that still declares
+  // the retired `{ actions, confidence, rationale }` shape fails the run loudly rather
+  // than persisting as an empty option set the operator would read as "nothing proposed".
+  const raw = record.proposal ?? data
+  if (!hasProposalOptions(raw)) {
+    throw new AgentOutputInvalidError(
+      agentId ?? 'unknown',
+      'a proposal must be the { options[], rationale? } envelope; top-level `actions` is no longer accepted',
+    )
+  }
+  return { kind: 'proposal', proposal: normalizeProposalEnvelope(raw, agentId) }
 }
