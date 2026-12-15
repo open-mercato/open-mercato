@@ -65,15 +65,13 @@ for (const relPath of COMPOSE_FILES) {
 
   test(`${relPath} hands the shared encryption environment to encryption-preflight and the app`, () => {
     const compose = parse(readCompose(relPath), { merge: true })
-    const sharedExpression = compose[`x-${ANCHOR}`][VARIABLE]
-    assert.ok(sharedExpression, `${relPath} must declare ${VARIABLE} in the shared encryption environment`)
-
+    const shared = compose[`x-${ANCHOR}`]
+    assert.ok(Object.hasOwn(shared, VARIABLE))
     for (const service of ['encryption-preflight', 'app']) {
-      assert.equal(
-        compose.services[service].environment[VARIABLE],
-        sharedExpression,
-        `${relPath} ${service} must inherit ${VARIABLE} from the shared environment`,
-      )
+      const environment = compose.services[service].environment
+      for (const [name, value] of Object.entries(shared)) {
+        assert.equal(environment[name], value, `${relPath} ${service} must inherit ${name}`)
+      }
     }
   })
 
