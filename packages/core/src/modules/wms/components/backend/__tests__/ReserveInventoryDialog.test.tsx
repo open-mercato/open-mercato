@@ -278,12 +278,8 @@ describe('ReserveInventoryDialog', () => {
     expect(callArg.mutationPayload).not.toHaveProperty('lotId')
   })
 
-  it('submits the lot ID when a lot suggestion is selected for a lot-tracked variant', async () => {
+  it('submits the lot ID when a lot suggestion is selected', async () => {
     mockRunMutation.mockResolvedValue(undefined)
-    jest.mocked(loadInventoryProfileForVariant).mockResolvedValueOnce({
-      track_lot: true,
-      track_serial: false,
-    })
 
     render(
       <ReserveInventoryDialog
