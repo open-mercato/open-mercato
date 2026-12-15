@@ -19,6 +19,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -99,6 +100,7 @@ export default function WmsAsnDetailPage({ asnId }: { asnId: string }) {
   const [activeLine, setActiveLine] = React.useState<ReceiveAsnLineTarget | null>(null)
   const [closeWhenShort, setCloseWhenShort] = React.useState(false)
   const [labelCache, setLabelCache] = React.useState<Record<string, string>>({})
+  const requestedLabelIdsRef = React.useRef<Set<string>>(new Set())
   const asnCompleteLockRef = React.useRef<string | null>(null)
   // Fresh ASN If-Match across receives — query refetch is async after onSuccess.
   const asnReceiveLockRef = React.useRef<string | null>(null)
@@ -146,27 +148,35 @@ export default function WmsAsnDetailPage({ asnId }: { asnId: string }) {
     }
   }, [asn?.updated_at])
 
+  /**
+   * Keeps requestedLabelIdsRef as the in-flight/resolved dedup set: a transient
+   * failure (ok:false, no label) is dropped so the next refetch retries it, while a
+   * 403 permission gap stays suppressed so it isn't retried and re-flashed every refetch.
+   */
   React.useEffect(() => {
-    const ids = new Set<string>()
-    if (asn?.warehouse_id) ids.add(asn.warehouse_id)
-    for (const line of lines) {
-      if (line.catalog_variant_id) ids.add(line.catalog_variant_id)
-      if (line.target_staging_location_id) ids.add(line.target_staging_location_id)
+    const resolvers = new Map<string, (id: string) => Promise<string | null>>()
+    if (asn?.warehouse_id) resolvers.set(asn.warehouse_id, resolveWarehouseLabel)
+    for (const line of linesQuery.data ?? []) {
+      if (line.catalog_variant_id) resolvers.set(line.catalog_variant_id, resolveCatalogVariantLabel)
+      if (line.target_staging_location_id) resolvers.set(line.target_staging_location_id, resolveLocationLabel)
     }
-    const missing = [...ids].filter((id) => !labelCache[id])
+    const missing = [...resolvers].filter(([id]) => !requestedLabelIdsRef.current.has(id))
     if (missing.length === 0) return
-    let cancelled = false
-    void Promise.all(
-      missing.map(async (id) => {
-        const [warehouse, variant, location] = await Promise.all([
-          resolveWarehouseLabel(id),
-          resolveCatalogVariantLabel(id),
-          resolveLocationLabel(id),
-        ])
-        return [id, warehouse || variant || location] as const
-      }),
-    ).then((entries) => {
-      if (cancelled) return
+    for (const [id] of missing) requestedLabelIdsRef.current.add(id)
+    void Promise.allSettled(
+      missing.map(async ([id, resolve]) => [id, await resolve(id)] as const),
+    ).then((results) => {
+      const entries: Array<readonly [string, string | null]> = []
+      results.forEach((result, index) => {
+        const [id] = missing[index]
+        if (result.status === 'fulfilled') {
+          entries.push(result.value)
+          if (!result.value[1]) requestedLabelIdsRef.current.delete(id)
+          return
+        }
+        if (!(result.reason instanceof ForbiddenError)) requestedLabelIdsRef.current.delete(id)
+      })
+      if (!entries.some(([, label]) => label)) return
       setLabelCache((prev) => {
         const next = { ...prev }
         for (const [id, label] of entries) {
@@ -175,10 +185,7 @@ export default function WmsAsnDetailPage({ asnId }: { asnId: string }) {
         return next
       })
     })
-    return () => {
-      cancelled = true
-    }
-  }, [asn?.warehouse_id, labelCache, lines])
+  }, [asn?.warehouse_id, linesQuery.data, linesQuery.dataUpdatedAt])
 
   const discrepancyLines = lines.filter((line) =>
     lineHasDiscrepancy(line.expected_qty, line.received_qty),

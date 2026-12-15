@@ -76,8 +76,17 @@ export const setup: ModuleSetupConfig = {
 
   defaultRoleFeatures: {
     superadmin: ['checkout.*'],
-    admin: ['checkout.view', 'checkout.create', 'checkout.edit', 'checkout.delete', 'checkout.viewPii', 'checkout.export'],
-    employee: ['checkout.view'],
+    admin: [
+      'checkout.view',
+      'checkout.create',
+      'checkout.edit',
+      'checkout.delete',
+      'checkout.viewPii',
+      'checkout.export',
+      'checkout.sessions.view',
+      'checkout.sessions.manage',
+    ],
+    employee: ['checkout.view', 'checkout.sessions.view'],
   },
 
   async seedExamples(ctx) {

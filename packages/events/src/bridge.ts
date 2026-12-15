@@ -1,16 +1,23 @@
-import { z } from 'zod'
-import { instrumentDatabasePool } from '@open-mercato/shared/lib/db/pool-instrumentation'
-import { configureDatabaseTransport, isDatabaseRuntimeEnabled, resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { randomUUID } from 'node:crypto'
-import { Client, Pool } from 'pg'
-import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
+import { z } from 'zod'
+import {
+  isDatabaseRuntimeEnabled,
+  resolveCurrentDatabaseExecutionContext,
+  runWithFreshDatabaseExecutionContext,
+} from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { captureTelemetryTrace, getTelemetryRuntime, reportTelemetryError, type TelemetryTraceCarrier } from '@open-mercato/shared/lib/telemetry/runtime'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
+import {
+  captureTelemetryTrace,
+  getTelemetryRuntime,
+  reportTelemetryError,
+  type TelemetryTraceCarrier,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { getDeclaredEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { projectClientEventPayload } from './client-event-payload'
 import {
   clearBrowserEventTransportSubscriptionState,
+  closeEventTransports,
   ensureEventTransportsInitialized,
   getActiveBrowserEventTransport,
   getBrowserEventTransportDiagnostics,
@@ -18,6 +25,7 @@ import {
   isExplicitBrowserEventTransportSelected,
   registerEventTransportBeforeCloseHook,
   reportBrowserEventTransportSubscriptionState,
+  resolvePostgresEventTransport,
 } from './transport/runtime'
 import {
   isEventTransportError,
@@ -25,18 +33,15 @@ import {
 } from './transport/types'
 import type { EmitOptions, EventPayload } from './types'
 
-const BRIDGE_CHANNEL = 'om_event_bridge'
 const MAX_MESSAGE_BYTES = 7_000
-const RECONNECT_DELAY_MS = 1_000
 const BROWSER_TRANSPORT_RETRY_DELAY_MS = 2_000
-const PUBLISHER_POOL_MAX = 2
 const BRIDGE_CONNECTION_TIMEOUT_MS = 5_000
-const PUBLISHER_POOL_IDLE_TIMEOUT_MS = 30_000
 const TRUNCATED_ENTITY_REF_KEYS = ['id', 'entityId', 'entityType'] as const
 const TRUNCATED_AUDIENCE_SCALAR_KEYS = ['tenantId', 'organizationId', 'recipientUserId', 'recipientRoleId'] as const
 const TRUNCATED_AUDIENCE_LIST_KEYS = ['organizationIds', 'recipientUserIds', 'recipientRoleIds'] as const
 const CROSS_PROCESS_EVENT_INSTANCE_ID_KEY = '__openMercatoCrossProcessEventInstanceId__'
 const CROSS_PROCESS_BRIDGE_STATE_KEY = Symbol.for('@open-mercato/events.bridgeState')
+const BRIDGE_SHUTDOWN_HOOK_ID = 'events:bridge-transport'
 
 const logger = createLogger('events')
 
@@ -73,27 +78,19 @@ type BridgeEnvelope = {
 }
 
 type CrossProcessEventListener = (envelope: BridgeEnvelope) => void | Promise<void>
-type PgNotificationMessage = {
-  channel: string
-  payload?: string
-}
 
 type BridgeEventClass = 'browser' | 'private' | 'unknown'
 type EnvelopeSource = 'postgres' | 'browser-transport'
 
 type BridgeState = {
-  publisherPool: InstanceType<typeof Pool> | null | undefined
-  publisherLifecycle: DatabasePoolLifecycle | undefined
-  publisherInstrumentationDispose: (() => void) | undefined
-  listenerLifecycle: DatabasePoolLifecycle | undefined
-  listenerClient: InstanceType<typeof Client> | null
-  listenerConnectPromise: Promise<void> | null
-  listenerReconnectTimer: ReturnType<typeof setTimeout> | null
+  postgresSubscription: EventTransportSubscriptionHandle | null
+  postgresSubscribePromise: Promise<void> | null
   listeners: Map<CrossProcessEventListener, CrossProcessBridgeLane>
   browserSubscription: EventTransportSubscriptionHandle | null
   browserSubscribePromise: Promise<void> | null
   browserSubscribeRetryTimer: ReturnType<typeof setTimeout> | null
   beforeCloseHookRegistered: boolean
+  shutdownHookRegistered: boolean
 }
 
 function getBridgeState(): BridgeState {
@@ -110,28 +107,24 @@ function getBridgeState(): BridgeState {
       }
       existing.listeners = migrated
     }
-    if (existing.listenerClient === undefined) existing.listenerClient = null
-    if (existing.listenerConnectPromise === undefined) existing.listenerConnectPromise = null
-    if (existing.listenerReconnectTimer === undefined) existing.listenerReconnectTimer = null
+    if (existing.postgresSubscription === undefined) existing.postgresSubscription = null
+    if (existing.postgresSubscribePromise === undefined) existing.postgresSubscribePromise = null
     if (existing.browserSubscription === undefined) existing.browserSubscription = null
     if (existing.browserSubscribePromise === undefined) existing.browserSubscribePromise = null
     if (existing.browserSubscribeRetryTimer === undefined) existing.browserSubscribeRetryTimer = null
     if (existing.beforeCloseHookRegistered === undefined) existing.beforeCloseHookRegistered = false
+    if (existing.shutdownHookRegistered === undefined) existing.shutdownHookRegistered = false
     return existing as BridgeState
   }
   const created: BridgeState = {
-    publisherPool: undefined,
-    publisherLifecycle: undefined,
-    publisherInstrumentationDispose: undefined,
-    listenerLifecycle: undefined,
-    listenerClient: null,
-    listenerConnectPromise: null,
-    listenerReconnectTimer: null,
+    postgresSubscription: null,
+    postgresSubscribePromise: null,
     listeners: new Map(),
     browserSubscription: null,
     browserSubscribePromise: null,
     browserSubscribeRetryTimer: null,
     beforeCloseHookRegistered: false,
+    shutdownHookRegistered: false,
   }
   globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY] = created
   return created
@@ -162,74 +155,20 @@ function hasBrowserTransportListeners(state: BridgeState): boolean {
   return false
 }
 
-function getDatabaseUrl(): string | null {
-  const value = process.env.DATABASE_URL?.trim()
-  return value && value.length > 0 ? value : null
-}
-
-function getPgBridgeConnectionString(): string | null {
-  const connectionString = getDatabaseUrl()
-  if (!connectionString) return null
-
-  try {
-    const url = new URL(connectionString)
-    for (const key of ['sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'sslcrl']) {
-      url.searchParams.delete(key)
-    }
-    return url.toString()
-  } catch {
-    return connectionString
-  }
-}
-
-type ErrorEventEmitter = {
-  on?: (event: string, listener: (arg: unknown) => void) => unknown
-}
-
-function attachPublisherPoolErrorHandlers(pool: InstanceType<typeof Pool>): void {
-  const emitter = pool as unknown as ErrorEventEmitter
-  if (typeof emitter.on !== 'function') return
-  emitter.on('error', (err: unknown) => {
-    logger.warn('Idle cross-process event publisher pool client error', { err })
-  })
-  emitter.on('connect', (client: unknown) => {
-    const clientEmitter = client as ErrorEventEmitter | undefined
-    if (typeof clientEmitter?.on === 'function') {
-      clientEmitter.on('error', (err: unknown) => {
-        logger.warn('Cross-process event publisher client error', { err })
-      })
-    }
-  })
-}
-
-function getPublisherPool(): InstanceType<typeof Pool> | null {
+function ensureLifecycleHooksRegistered(): void {
   const state = getBridgeState()
-  if (state.publisherPool !== undefined) return state.publisherPool
-  const connectionString = getPgBridgeConnectionString()
-  if (!connectionString) {
-    state.publisherPool = null
-    return null
+  if (!state.beforeCloseHookRegistered) {
+    state.beforeCloseHookRegistered = true
+    registerEventTransportBeforeCloseHook(async () => {
+      await closeBrowserSubscription()
+      await closePostgresSubscription()
+    })
   }
-  const ssl = getSslConfig()
-  const pool = new Pool({
-    connectionString,
-    max: PUBLISHER_POOL_MAX,
-    connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
-    idleTimeoutMillis: PUBLISHER_POOL_IDLE_TIMEOUT_MS,
-    ...(ssl ? { ssl } : {}),
-    ...getPgSessionConfig(),
-  })
-  attachPublisherPoolErrorHandlers(pool)
-  const disposeInstrumentation = instrumentDatabasePool(pool, 'events.publisher')
-  try {
-    state.publisherLifecycle = configureDatabaseTransport(pool, { id: 'events.publisher', kind: 'pool', mode: 'publish', channel: BRIDGE_CHANNEL })
-    state.publisherInstrumentationDispose = disposeInstrumentation
-    state.publisherPool = pool
-    return pool
-  } catch (error) {
-    disposeInstrumentation()
-    void pool.end().catch(() => undefined)
-    throw error
+  if (!state.shutdownHookRegistered) {
+    state.shutdownHookRegistered = true
+    registerDeferredShutdownHook(BRIDGE_SHUTDOWN_HOOK_ID, async () => {
+      await closeEventTransports()
+    })
   }
 }
 
@@ -324,13 +263,6 @@ async function dispatchScopedEnvelope(
   )
 }
 
-function clearReconnectTimer(): void {
-  const state = getBridgeState()
-  if (!state.listenerReconnectTimer) return
-  clearTimeout(state.listenerReconnectTimer)
-  state.listenerReconnectTimer = null
-}
-
 function clearBrowserSubscribeRetryTimer(): void {
   const state = getBridgeState()
   if (!state.browserSubscribeRetryTimer) return
@@ -338,22 +270,16 @@ function clearBrowserSubscribeRetryTimer(): void {
   state.browserSubscribeRetryTimer = null
 }
 
-async function closeListenerClient(): Promise<void> {
+async function closePostgresSubscription(): Promise<void> {
   const state = getBridgeState()
-  if (!state.listenerClient) return
-  const client = state.listenerClient
-  const lifecycle = state.listenerLifecycle
-  state.listenerClient = null
-  state.listenerLifecycle = undefined
+  const handle = state.postgresSubscription
+  state.postgresSubscription = null
+  state.postgresSubscribePromise = null
+  if (!handle) return
   try {
-    client.removeAllListeners('notification')
-    client.removeAllListeners('error')
-    client.removeAllListeners('end')
-    await client.end()
+    await handle.unsubscribe()
   } catch {
     // Ignore shutdown errors.
-  } finally {
-    lifecycle?.dispose()
   }
 }
 
@@ -378,15 +304,6 @@ async function unsubscribeBrowserTransport(handle: EventTransportSubscriptionHan
   }
 }
 
-function scheduleReconnect(): void {
-  const state = getBridgeState()
-  if (state.listenerReconnectTimer || !hasPgListeners(state)) return
-  state.listenerReconnectTimer = setTimeout(() => {
-    getBridgeState().listenerReconnectTimer = null
-    void ensureCrossProcessListener()
-  }, RECONNECT_DELAY_MS)
-}
-
 function isPermanentBrowserTransportError(error: unknown): boolean {
   if (!isEventTransportError(error)) return false
   return error.code === 'invalid_configuration'
@@ -407,15 +324,6 @@ function scheduleBrowserTransportSubscribeRetry(): void {
   state.browserSubscribeRetryTimer = timer
 }
 
-function ensureBeforeCloseHookRegistered(): void {
-  const state = getBridgeState()
-  if (state.beforeCloseHookRegistered) return
-  state.beforeCloseHookRegistered = true
-  registerEventTransportBeforeCloseHook(async () => {
-    await closeBrowserSubscription()
-  })
-}
-
 async function ensureBrowserTransportListener(): Promise<void> {
   const state = getBridgeState()
   if (!hasBrowserTransportListeners(state)) return
@@ -425,7 +333,7 @@ async function ensureBrowserTransportListener(): Promise<void> {
     return
   }
 
-  ensureBeforeCloseHookRegistered()
+  ensureLifecycleHooksRegistered()
 
   const subscribePromise: Promise<void> = Promise.resolve().then(async () => {
     try {
@@ -509,66 +417,51 @@ async function ensureBrowserTransportListener(): Promise<void> {
 
 async function ensureCrossProcessListener(): Promise<void> {
   const state = getBridgeState()
-  if (state.listenerClient || state.listenerConnectPromise || !hasPgListeners(state)) return
-  const connectionString = getPgBridgeConnectionString()
-  if (!connectionString) return
+  if (state.postgresSubscription || state.postgresSubscribePromise || !hasPgListeners(state)) return
 
-  state.listenerConnectPromise = (async () => {
-    const ssl = getSslConfig()
-    const client = new Client({
-      connectionString,
-      connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
-      ...(ssl ? { ssl } : {}),
-      ...getPgSessionConfig(),
+  ensureLifecycleHooksRegistered()
+  let subscribePromise!: Promise<void>
+  subscribePromise = (async () => {
+    const transport = await resolvePostgresEventTransport()
+    if (state.postgresSubscribePromise !== subscribePromise || !hasPgListeners(state)) return
+    const handle = await transport.subscribe({
+      onMessage: (serialized) => {
+        try {
+          const parsed = JSON.parse(serialized) as BridgeEnvelope
+          if (!parsed || typeof parsed.event !== 'string') return
+          void dispatchEnvelope(parsed, 'postgres').catch(() => {
+            const message = 'Cross-process event boundary rejected'
+            const code = 'events.postgres_dispatch_rejected'
+            logger.warn(message, { code })
+            reportTelemetryError(new Error(message), { module: 'events', code })
+          })
+        } catch (error) {
+          logger.warn('Failed to parse cross-process bridge payload', { err: error })
+        }
+      },
+      onStateChange: () => {
+        // Default PostgreSQL listener preserves its own reconnect loop and stream lifecycle.
+      },
     })
 
-    client.on('notification', (message: PgNotificationMessage) => {
-      if (message.channel !== BRIDGE_CHANNEL || !message.payload) return
-      try {
-        const parsed = JSON.parse(message.payload) as BridgeEnvelope
-        if (!parsed || typeof parsed.event !== 'string') return
-        void dispatchEnvelope(parsed, 'postgres').catch(() => {
-          const message = 'Cross-process event boundary rejected'
-          const code = 'events.postgres_dispatch_rejected'
-          logger.warn(message, { code })
-          reportTelemetryError(new Error(message), { module: 'events', code })
-        })
-      } catch (error) {
-        logger.warn('Failed to parse cross-process bridge payload', { err: error })
-      }
-    })
-
-    const handleDisconnect = () => {
-      if (getBridgeState().listenerClient === client) void closeListenerClient().finally(scheduleReconnect)
-      else scheduleReconnect()
+    const currentState = getBridgeState()
+    if (currentState.postgresSubscribePromise !== subscribePromise || !hasPgListeners(currentState)) {
+      await handle.unsubscribe().catch(() => undefined)
+      return
     }
-
-    client.on('error', handleDisconnect)
-    client.on('end', handleDisconnect)
-
-    const lifecycle = configureDatabaseTransport(client, { id: 'events.listener', kind: 'client', mode: 'listen', channel: BRIDGE_CHANNEL })
-    try {
-      await client.connect()
-      await lifecycle.ready()
-      await client.query(`LISTEN ${BRIDGE_CHANNEL}`)
-      const currentState = getBridgeState()
-      currentState.listenerClient = client
-      currentState.listenerLifecycle = lifecycle
-    } catch (error) {
-      await client.end().catch(() => undefined)
-      lifecycle.dispose()
-      throw error
-    }
+    currentState.postgresSubscription = handle
   })()
     .catch((error) => {
       logger.warn('Cross-process event bridge listener failed', { err: error })
-      scheduleReconnect()
     })
     .finally(() => {
-      getBridgeState().listenerConnectPromise = null
+      if (state.postgresSubscribePromise === subscribePromise) {
+        state.postgresSubscribePromise = null
+      }
     })
 
-  await state.listenerConnectPromise
+  state.postgresSubscribePromise = subscribePromise
+  await subscribePromise
 }
 
 export async function waitForBrowserEventTransportReady(
@@ -618,11 +511,6 @@ export async function publishCrossProcessEvent(
   }
 
   const useBrowserTransport = explicitBrowserTransport && eventClass === 'browser'
-  let pool: InstanceType<typeof Pool> | null = null
-  if (!useBrowserTransport) {
-    pool = getPublisherPool()
-    if (!pool) return
-  }
 
   const bridgeOptions = options
     && Object.prototype.hasOwnProperty.call(options, 'tenantId')
@@ -692,8 +580,9 @@ export async function publishCrossProcessEvent(
     return
   }
 
-  await getBridgeState().publisherLifecycle?.ready()
-  await pool!.query('SELECT pg_notify($1, $2)', [BRIDGE_CHANNEL, serialized])
+  ensureLifecycleHooksRegistered()
+  const postgres = await resolvePostgresEventTransport()
+  await postgres.publish(serialized)
 }
 
 function fitsMessageLimit(serialized: string): boolean {
@@ -758,8 +647,7 @@ export function registerCrossProcessEventListener(
     const currentState = getBridgeState()
     currentState.listeners.delete(listener)
     if (!hasPgListeners(currentState)) {
-      clearReconnectTimer()
-      void closeListenerClient()
+      void closePostgresSubscription()
     }
     if (!hasBrowserTransportListeners(currentState)) {
       void closeBrowserSubscription()

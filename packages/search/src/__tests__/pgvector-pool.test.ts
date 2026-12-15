@@ -24,7 +24,8 @@ jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
 
 import { Pool } from 'pg'
 import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
-import { createPgVectorDriver } from '../vector/drivers/pgvector'
+import { createDefaultVectorStoreHostContext } from '../vector/provider/runtime'
+import { createDeferredPgVectorDriver, createPgVectorDriver } from '../vector/drivers/pgvector'
 import {
   DEFAULT_PGVECTOR_POOL_CONNECTION_TIMEOUT_MS,
   DEFAULT_PGVECTOR_POOL_IDLE_TIMEOUT_MS,
@@ -82,6 +83,32 @@ describe('pgvector secondary pool configuration', () => {
     resetTelemetryRuntime()
     if (originalBackend === undefined) delete process.env.TELEMETRY_BACKEND
     else process.env.TELEMETRY_BACKEND = originalBackend
+  })
+
+  it('allows the tenant database runtime to register after provider bootstrap', async () => {
+    const driver = await createDefaultVectorStoreHostContext().createPgVectorHostDriver!({ connectionString: 'postgres://raw/vector' })
+    expect(Pool).not.toHaveBeenCalled()
+    expect(mockConfigureDatabasePool).not.toHaveBeenCalled()
+    await driver.close?.()
+    await expect(driver.ensureReady()).rejects.toThrow('closed')
+    expect(Pool).not.toHaveBeenCalled()
+  })
+
+  it('configures a single pool on first use and closes it once', async () => {
+    const pool = {
+      connect: jest.fn(),
+      query: jest.fn(async () => ({ rows: [{ atttypmod: 1536 }] })),
+      end: jest.fn(async () => undefined),
+    }
+    jest.mocked(Pool).mockImplementationOnce(() => pool as unknown as Pool)
+    const driver = createDeferredPgVectorDriver({ connectionString: 'postgres://raw/vector' })
+    expect(mockConfigureDatabasePool).not.toHaveBeenCalled()
+    await Promise.all([driver.getTableDimension?.(), driver.getTableDimension?.()])
+    expect(mockConfigureDatabasePool).toHaveBeenCalledTimes(1)
+    expect(Pool).toHaveBeenCalledTimes(1)
+    await driver.close()
+    await driver.close()
+    expect(pool.end).toHaveBeenCalledTimes(1)
   })
 
   it('uses bounded defaults when env vars are unset', () => {
