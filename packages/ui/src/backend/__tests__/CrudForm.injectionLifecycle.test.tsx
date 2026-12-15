@@ -523,14 +523,17 @@ it('removes contributed namespaces while preserving unrelated host namespaces', 
 
 it('does not emit a save failure when the post-save success callback throws', async () => {
   const onSubmit = jest.fn()
-  const onSubmitSuccess = jest.fn(() => { throw new Error('[internal] refresh failed') })
+  const onSubmitSuccess = jest.fn().mockRejectedValueOnce(new Error('[internal] refresh failed'))
   const saveError = jest.fn()
   window.addEventListener('om:crud-save-error', saveError)
   try {
     const { container } = renderForm({ onSubmit, onSubmitSuccess, successRedirect: '/saved' })
     fireEvent.submit(container.querySelector('form')!)
     await waitFor(() => expect(onSubmitSuccess).toHaveBeenCalledTimes(1))
+    expect(mockPush).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/saved'))
+    expect(onSubmitSuccess).toHaveBeenCalledTimes(2)
     expect(onSubmit).toHaveBeenCalledTimes(1)
     // A successful save that redirects keeps the submit lock held until the
     // route actually unmounts the form (issue #8645) — the button stays

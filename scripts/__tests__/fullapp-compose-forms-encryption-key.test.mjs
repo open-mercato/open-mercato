@@ -66,16 +66,11 @@ for (const relPath of COMPOSE_FILES) {
   test(`${relPath} hands the shared encryption environment to encryption-preflight and the app`, () => {
     const compose = parse(readCompose(relPath), { merge: true })
     const shared = compose[`x-${ANCHOR}`]
-    assert.ok(Object.hasOwn(shared, VARIABLE), `${relPath} must declare the shared forms key`)
-
+    assert.ok(Object.hasOwn(shared, VARIABLE))
     for (const service of ['encryption-preflight', 'app']) {
       const environment = compose.services[service].environment
       for (const [name, value] of Object.entries(shared)) {
-        assert.deepEqual(
-          environment[name],
-          value,
-          `${relPath} must forward shared ${name} to ${service}`,
-        )
+        assert.equal(environment[name], value, `${relPath} ${service} must inherit ${name}`)
       }
     }
   })
