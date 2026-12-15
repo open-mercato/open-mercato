@@ -11,7 +11,7 @@ Remove installed versions affected by GHSA-rfgr-cjwv-66j6 from the root Yarn dep
 
 - Raise existing direct semver 7 minimums to 7.8.6. Refresh semver 6 within its existing range to 6.3.2 and use Yarn to regenerate the lockfile.
 - Prefer compatible parent releases. Use descriptor-specific resolutions for older pins where parent changes are unavailable or would expand the dependency update.
-- Limit this change to the monorepo Yarn graph and focused verification.
+- Mirror the app minimum in the scaffold template to maintain dependency parity. The template lockfile contains only its workspace placeholder.
 
 ## Implementation plan
 
@@ -30,7 +30,7 @@ PR: #12713
 
 ### Phase 1: Dependency remediation
 
-- [x] 1.1 Resolve and verify patched semver versions — d628690edc
+- [x] 1.1 Resolve and verify patched semver versions — d628690edc, 1438be0d59
 
 ### Phase 2: Validation and review
 
