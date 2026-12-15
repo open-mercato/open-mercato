@@ -14,9 +14,8 @@
  * "confidence is the rule" is the person who later files the bug that it did not
  * fire.
  *
- * optimistic-lock-exempt — the target is a single ModuleConfigService value, not
- * a versioned entity: there is no `updatedAt` to send, and the surface is a
- * single-admin settings screen rather than a collaborative-edit record.
+ * Saves are optimistic-locked on the config row's `updatedAt` returned by GET,
+ * so two admins editing at once get a conflict instead of a silent overwrite.
  */
 
 import * as React from 'react'
@@ -31,12 +30,15 @@ import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 const SETTINGS_URL = '/api/agent_orchestrator/auto-approval/settings'
+const CONTEXT_ID = 'agent_orchestrator.auto_approval.settings'
 
 type ActionRisk = 'low' | 'medium' | 'high'
 
@@ -48,6 +50,7 @@ type Policy = {
 type PolicyResponse = {
   policy: Policy
   source: 'tenant' | 'default'
+  updatedAt?: string | null
 }
 
 const RISK_TIERS: readonly ActionRisk[] = ['low', 'medium', 'high']
@@ -108,27 +111,36 @@ export default function AutoApprovalSettingsPage() {
   const [policy, setPolicy] = React.useState<Policy | null>(null)
   const [baseline, setBaseline] = React.useState<Policy | null>(null)
   const [source, setSource] = React.useState<'tenant' | 'default'>('default')
+  const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
-  const { runMutation } = useGuardedMutation({ contextId: 'agent_orchestrator.auto_approval.settings' })
+  const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
+    contextId: CONTEXT_ID,
+  })
 
   const { payload: chromePayload } = useBackendChrome()
   const canManage = hasFeature(chromePayload?.grantedFeatures, 'agent_orchestrator.agents.manage')
+
+  const applyResponse = React.useCallback((value: unknown): boolean => {
+    if (!isPolicyResponse(value)) return false
+    setPolicy(value.policy)
+    setBaseline(value.policy)
+    setSource(value.source)
+    setUpdatedAt(typeof value.updatedAt === 'string' ? value.updatedAt : null)
+    return true
+  }, [])
 
   const load = React.useCallback(async () => {
     setIsLoading(true)
     try {
       const call = await apiCall<unknown>(SETTINGS_URL)
-      if (!call.ok || !isPolicyResponse(call.result)) {
+      if (!call.ok || !applyResponse(call.result)) {
         setLoadError(
           t('agent_orchestrator.settings.autoApproval.loadError', 'Could not load the auto-approval policy.'),
         )
         return
       }
-      setPolicy(call.result.policy)
-      setBaseline(call.result.policy)
-      setSource(call.result.source)
       setLoadError(null)
     } catch {
       setLoadError(
@@ -137,7 +149,7 @@ export default function AutoApprovalSettingsPage() {
     } finally {
       setIsLoading(false)
     }
-  }, [t])
+  }, [applyResponse, t])
 
   React.useEffect(() => {
     void load()
@@ -146,24 +158,34 @@ export default function AutoApprovalSettingsPage() {
   const save = React.useCallback(async () => {
     if (!policy) return
     setIsSaving(true)
-    await runMutation({
-      context: { contextId: 'agent_orchestrator.auto_approval.settings' },
-      operation: async () => {
-        const call = await apiCall(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(policy) })
-        if (!call.ok) {
-          flash(
-            t('agent_orchestrator.settings.autoApproval.saveError', 'Could not save the auto-approval policy.'),
-            'error',
-          )
-          return
-        }
-        setBaseline(policy)
-        setSource('tenant')
-        flash(t('agent_orchestrator.settings.autoApproval.saved', 'Saved.'), 'success')
-      },
-    })
-    setIsSaving(false)
-  }, [policy, runMutation, t])
+    try {
+      const response = await runMutation({
+        context: { retryLastMutation },
+        mutationPayload: policy,
+        operation: () =>
+          withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+            readApiResultOrThrow<unknown>(SETTINGS_URL, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(policy),
+            }),
+          ),
+      })
+      if (!applyResponse(response)) {
+        await load()
+      }
+      flash(t('agent_orchestrator.settings.autoApproval.saved', 'Saved.'), 'success')
+    } catch (error) {
+      if (!surfaceRecordConflict(error, t, { onRefresh: () => void load() })) {
+        flash(
+          t('agent_orchestrator.settings.autoApproval.saveError', 'Could not save the auto-approval policy.'),
+          'error',
+        )
+      }
+    } finally {
+      setIsSaving(false)
+    }
+  }, [applyResponse, load, policy, retryLastMutation, runMutation, t, updatedAt])
 
   if (isLoading) {
     return (
