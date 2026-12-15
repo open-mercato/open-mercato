@@ -82,8 +82,12 @@ function listGeneratedCacheFiles(appRoot: string): string[] {
 function findStaleGeneratedCacheFiles(appRoot: string): string[] {
   const generatedFiles = listGeneratedCacheFiles(appRoot)
   return generatedFiles.filter((filePath) => {
-    const source = fs.readFileSync(filePath, 'utf8')
-    return staleDecoratorImportPattern.test(source)
+    try {
+      return staleDecoratorImportPattern.test(fs.readFileSync(filePath, 'utf8'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
   })
 }
 

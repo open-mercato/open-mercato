@@ -52,6 +52,12 @@ import { prepareCrudFormSectionRegistries, projectCrudFormSectionContributions, 
 import { resolveModuleFile } from './scanner'
 import { buildFactSourceLookup, type FactSourceLookup } from './module-fact-sources'
 import { appendLocalReferenceModuleSource } from './module-facts-discovery'
+import {
+  extractStaticStorageProviderFacts,
+  type StaticStorageProviderFact,
+} from './storage-providers'
+
+export { extractStaticStorageProviderFacts, type StaticStorageProviderFact }
 
 export interface ModuleEntityFact {
   id: string
@@ -2778,7 +2784,7 @@ function renderLookedUpSource(
 function renderSafeScalar(value: ModuleFactSafeScalar | ModuleFactSafeScalar[] | undefined): string {
   if (value === undefined || value === null) return '—'
   const sanitize = (entry: ModuleFactSafeScalar): string =>
-    String(entry).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')
+    String(entry).replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
   if (Array.isArray(value)) return value.length > 0 ? value.map(sanitize).join(', ') : '—'
   return sanitize(value)
 }
@@ -3687,6 +3693,8 @@ export interface ExtractAllModuleFactsOptions {
   formSectionContributions?: ReadonlyMap<string, readonly CrudFormSectionContributionProjection[]>
   /** Generated-facts compatibility projection. Omitted means the corrected v2 contract. */
   factsContractVersion?: 1 | 2
+  /** Optional app root to statically summarize `src/providers/storage.ts` metadata. */
+  appDir?: string
 }
 
 export interface ExtractAllModuleFactsResult {
@@ -3704,6 +3712,8 @@ export interface ExtractAllModuleFactsResult {
    * run instead of shipping an unclassified public value.
    */
   factCoverage?: ModuleFactCoverageFamily[]
+  /** Static sanitized summary of registered storage providers when `appDir` is provided. */
+  storageProviders?: StaticStorageProviderFact[]
 }
 
 /**
@@ -3814,6 +3824,7 @@ function extractAllModuleFactsWithCache(options: ExtractAllModuleFactsOptions): 
       `[module-facts] ${moduleId} ${entry.reason}: ${entry.key} (${entry.source.path})`,
     ))
   }
+  const storageProviders = options.appDir ? extractStaticStorageProviderFacts(options.appDir) : undefined
   return {
     factsByModule,
     markdownByModule,
@@ -3822,6 +3833,7 @@ function extractAllModuleFactsWithCache(options: ExtractAllModuleFactsOptions): 
     frameworkMarkdown: renderFrameworkExtensionPointsMarkdown(),
     unresolvedFirstPartyTargets,
     factCoverage,
+    ...(storageProviders !== undefined ? { storageProviders } : {}),
   }
 }
 

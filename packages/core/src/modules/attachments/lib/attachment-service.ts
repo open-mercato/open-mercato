@@ -1,4 +1,5 @@
 import { LockMode, type FilterQuery } from '@mikro-orm/core'
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
@@ -57,6 +58,7 @@ import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from './docu
 import { deletePurgedDocumentSectionSearch, type DocumentSectionSearchEventBus } from './documentStructure/sectionSearchSync'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
 import { clearAttachmentThumbnailCache } from './thumbnailCache'
 
@@ -452,6 +454,7 @@ function assertScopedAttachmentOwner(
 }
 
 function isMissingStorageObject(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true
   if (typeof error !== 'object' || error === null) return false
   return ('code' in error && error.code === 'ENOENT')
     || ('name' in error && error.name === 'NoSuchKey')
@@ -512,6 +515,20 @@ function createDataExitAbortError(): Error {
   const error = new Error('[internal] attachments_data_exit_aborted')
   error.name = 'AbortError'
   return error
+}
+
+function resolveDriverForRecord(
+  factory: StorageDriverFactory,
+  record: { partitionCode: string; storageDriver?: string | null },
+  scope?: { tenantId: string; organizationId: string },
+) {
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: record.partitionCode, storageDriver: record.storageDriver ?? null },
+      scope,
+    )
+  }
+  return factory.resolveForPartition(record.partitionCode, scope)
 }
 
 /**
@@ -691,7 +708,7 @@ export class DefaultAttachmentService implements AttachmentService {
 
     const driver = legacyLocal
       ? this.storageDriverFactory.resolveForAttachment('local')
-      : await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+      : await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     if (!legacyLocal && driver.key !== (attachment.storageDriver || 'local')) {
       throw new CrudHttpError(503, { error: await translateAttachmentError(UPLOAD_SERVICE_UNAVAILABLE_MESSAGE) })
     }
@@ -774,7 +791,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments
@@ -819,6 +836,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitionsByCode = indexAttachmentPartitions(partitions)
 
     const accessContext = this.resolveAccessContext?.()
+    if (accessContext?.parentFeatureCache) {
+      await primeAttachmentParentFeatures(accessContext.container, attachments, accessContext.parentFeatureCache, 'view', this.em)
+    }
     const described: DescribedScopedAttachment[] = []
     for (const item of input.items) {
       const attachment = attachmentsById.get(item.attachmentId)
@@ -870,7 +890,7 @@ export class DefaultAttachmentService implements AttachmentService {
     for (const action of actions) {
       const access = await evaluateAttachmentAccess({
         auth: input.auth, attachment, partition, action,
-        context: accessContext, requireAuthForPublic: true,
+        context: accessContext, requireAuthForPublic: true, requireParentEntityAccess: Boolean(accessContext),
       })
       if (!access.ok) await throwAttachmentAccessError(access.status)
     }
@@ -928,7 +948,7 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(404, { error: 'Attachment not found' })
     }
 
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, {
       tenantId: attachment.tenantId ?? '',
       organizationId: attachment.organizationId ?? '',
     })
@@ -1045,7 +1065,7 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(409, { error: 'Attachment is still referenced by another record' })
     }
 
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
       const referenceIds = deferredOutsideTransaction
@@ -1164,8 +1184,9 @@ export class DefaultAttachmentService implements AttachmentService {
       tenantId: row.tenantId ?? null,
       openStream: async (): Promise<Readable> => {
         const resolvedOrgId = row.organizationId ?? scope.organizationId ?? null
-        const driver = await this.storageDriverFactory.resolveForPartition(
-          row.partitionCode,
+        const driver = await resolveDriverForRecord(
+          this.storageDriverFactory,
+          row,
           resolvedOrgId ? { tenantId: scope.tenantId, organizationId: resolvedOrgId } : undefined,
         )
         if (typeof driver.readStream === 'function') {
@@ -1286,8 +1307,10 @@ export class DefaultAttachmentService implements AttachmentService {
           }
           await clearAttachmentThumbnailCache(partitionCode, id, { throwOnFailure: true })
           if (storagePath && (await lockAttachmentStorageReferences(tx, { partitionCode, storagePath })).length === 0) {
-            const driver = await this.storageDriverFactory.resolveForPartition(
-              partitionCode, organizationId ? { tenantId, organizationId } : undefined,
+            const driver = await resolveDriverForRecord(
+              this.storageDriverFactory,
+              { partitionCode, storageDriver: row?.storageDriver ?? null },
+              organizationId ? { tenantId, organizationId } : undefined,
             )
             if (driver.deleteStrict) await driver.deleteStrict(partitionCode, storagePath)
             else await driver.delete(partitionCode, storagePath)

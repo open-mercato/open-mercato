@@ -14,7 +14,14 @@ export const setup: ModuleSetupConfig = {
     await registerAttachmentsRetentionSchedule(container)
   },
   defaultRoleFeatures: {
-    admin: ['attachments.*', 'attachments.view', 'attachments.manage'],
+    superadmin: ['storage_providers.view', 'storage_providers.manage'],
+    admin: [
+      'attachments.*',
+      'attachments.view',
+      'attachments.manage',
+      'storage_providers.view',
+      'storage_providers.manage',
+    ],
     employee: ['attachments.view'],
   },
 }

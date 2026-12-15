@@ -162,6 +162,10 @@ COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-
 COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
+COPY packages/enterprise-storage-azure-blob/package.json ./packages/enterprise-storage-azure-blob/
+COPY packages/enterprise-storage-cloudflare-r2/package.json ./packages/enterprise-storage-cloudflare-r2/
+COPY packages/enterprise-storage-gcs/package.json ./packages/enterprise-storage-gcs/
+COPY packages/enterprise-storage-kit/package.json ./packages/enterprise-storage-kit/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
@@ -191,6 +195,7 @@ COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
+COPY packages/storage-provider-local/package.json ./packages/storage-provider-local/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
 COPY packages/sync-shopify/package.json ./packages/sync-shopify/
@@ -373,6 +378,10 @@ COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-
 COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
+COPY packages/enterprise-storage-azure-blob/package.json ./packages/enterprise-storage-azure-blob/
+COPY packages/enterprise-storage-cloudflare-r2/package.json ./packages/enterprise-storage-cloudflare-r2/
+COPY packages/enterprise-storage-gcs/package.json ./packages/enterprise-storage-gcs/
+COPY packages/enterprise-storage-kit/package.json ./packages/enterprise-storage-kit/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
@@ -402,6 +411,7 @@ COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/starter/package.json ./packages/starter/
+COPY packages/storage-provider-local/package.json ./packages/storage-provider-local/
 COPY packages/storage-s3/package.json ./packages/storage-s3/
 COPY packages/sync-akeneo/package.json ./packages/sync-akeneo/
 COPY packages/sync-shopify/package.json ./packages/sync-shopify/
@@ -520,6 +530,7 @@ COPY --from=dev-build /app/packages/queue-provider-kit/dist /opt/prebuilt/dist/q
 COPY --from=dev-build /app/packages/queue-provider-local/dist /opt/prebuilt/dist/queue-provider-local
 COPY --from=dev-build /app/packages/rate-limit-provider-memory/dist /opt/prebuilt/dist/rate-limit-provider-memory
 COPY --from=dev-build /app/packages/rate-limit-provider-redis/dist /opt/prebuilt/dist/rate-limit-provider-redis
+COPY --from=dev-build /app/packages/storage-provider-local/dist /opt/prebuilt/dist/storage-provider-local
 COPY --from=dev-build /app/packages/search/dist /opt/prebuilt/dist/search
 COPY --from=dev-build /app/packages/scheduler/dist /opt/prebuilt/dist/scheduler
 COPY --from=dev-build /app/packages/ai-assistant/dist /opt/prebuilt/dist/ai-assistant

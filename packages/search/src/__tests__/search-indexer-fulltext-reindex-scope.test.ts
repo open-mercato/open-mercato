@@ -195,7 +195,7 @@ describe('SearchIndexer fulltext reindex keeps other entities and organizations 
     ]
     const result = await indexer.reindexEntityToFulltext({ entityId: 'test:product', tenantId: TENANT, useQueue: true })
     expect(result.success).toBe(true)
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ jobType: 'batch-index', records: items }))
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ jobType: 'batch-index', records: items, reindexGeneration: null }))
 
     await expect(indexer.indexRecordsById({ tenantId: TENANT, items })).resolves.toEqual({ indexed: 2, skipped: 0 })
 

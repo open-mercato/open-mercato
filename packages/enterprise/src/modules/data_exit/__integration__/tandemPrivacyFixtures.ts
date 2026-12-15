@@ -349,11 +349,11 @@ export function inspectOfficialModulesRegistry(): OfficialModulesRegistryStatus 
 
 function escapeXml(value: string): string {
   return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
 }
 
 function decodeAwsChunkedBody(raw: Buffer): Buffer {
@@ -404,7 +404,8 @@ export async function startDisposableS3Emulator(bucket: string): Promise<Disposa
   const sendXml = (res: ServerResponse, status: number, xml: string) => {
     const payload = Buffer.from(xml, 'utf8')
     res.writeHead(status, {
-      'Content-Type': 'application/xml',
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
       'Content-Length': String(payload.length),
     })
     res.end(payload)
@@ -421,7 +422,7 @@ export async function startDisposableS3Emulator(bucket: string): Promise<Disposa
         sendXml(
           res,
           404,
-          `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchBucket</Code><Message>Bucket not found</Message><BucketName>${escapeXml(reqBucket)}</BucketName></Error>`,
+          `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchBucket</Code><Message>Bucket not found</Message></Error>`,
         )
         return
       }
@@ -456,7 +457,7 @@ export async function startDisposableS3Emulator(bucket: string): Promise<Disposa
           sendXml(
             res,
             200,
-            `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucket)}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${matching.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>false</IsTruncated>${contentsXml}</ListBucketResult>`,
+            `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${escapeXml(bucket)}</Name><KeyCount>${matching.length}</KeyCount><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>false</IsTruncated>${contentsXml}</ListBucketResult>`,
           )
           return
         }
@@ -494,7 +495,7 @@ export async function startDisposableS3Emulator(bucket: string): Promise<Disposa
           sendXml(
             res,
             404,
-            `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>${escapeXml(key)}</Key></Error>`,
+            `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`,
           )
           return
         }
@@ -522,12 +523,11 @@ export async function startDisposableS3Emulator(bucket: string): Promise<Disposa
 
       res.writeHead(405)
       res.end()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+    } catch {
       sendXml(
         res,
         500,
-        `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>${escapeXml(message)}</Message></Error>`,
+        `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>Internal error</Message></Error>`,
       )
     }
   })
