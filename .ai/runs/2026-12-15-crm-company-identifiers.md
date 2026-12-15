@@ -1,0 +1,42 @@
+# CRM company identifiers
+
+Source doc: .ai/specs/2026-10-22-crm-company-identifiers.md
+
+## Goal
+
+Give companies multiple tax and registration identifiers and warn about other accessible companies using the same identifier. Preserve the existing VAT ID through a primary tax identifier.
+
+## Scope
+
+This is the sixth independent foundation from #7820, tracked by #7700. It covers the customers module, existing company create and detail flows, upgrade and rollback guidance, and automated coverage. External providers, enrichment, lead conversion, consent, contact points and country-specific integrations remain separate.
+
+## Implementation Plan
+
+1. Reconcile the October identifier design with the November VAT bridge. Add normalized descriptors, scoped storage, encryption, migration and upgrade tests.
+2. Implement company lifecycle integration, versioned child commands and private duplicate checks. Exercise transactional behavior and authorization.
+3. Integrate the company create and detail flows, translations and tests. Verify the app, document the public surfaces and review the complete change.
+
+## Risks
+
+Keep original data intact when the country or lookup key is unavailable. Authorize companies before matching or counting, serialize writes on the company, and reject stale edits and unsafe undo. Test migrations only on disposable databases.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Storage and validation
+
+- [ ] 1.1 Resolve spec review findings and define normalization and validation
+- [ ] 1.2 Add the company identifier entity, migration, privacy rules and VAT upgrade
+
+### Phase 2: Commands and API
+
+- [ ] 2.1 Preserve identifiers through company writes and replay
+- [ ] 2.2 Implement serialized identifier commands, optimistic locking and effects
+- [ ] 2.3 Expose scoped CRUD and duplicate preview with OpenAPI
+
+### Phase 3: User experience and verification
+
+- [ ] 3.1 Add localized company drafts and the identifiers detail tab
+- [ ] 3.2 Cover API, storage and browser paths and document the upgrade
+- [ ] 3.3 Run validation and resolve independent review findings
