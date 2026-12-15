@@ -33,9 +33,9 @@ PR: #12656
 
 ### Phase 2: Commands and API
 
-- [ ] 2.1 Preserve identifiers through company writes and replay
-- [ ] 2.2 Implement serialized identifier commands, optimistic locking and effects
-- [ ] 2.3 Expose scoped CRUD and duplicate preview with OpenAPI
+- [x] 2.1 Preserve identifiers through company writes and replay — f7e0cdf42c
+- [x] 2.2 Implement serialized identifier commands, optimistic locking and effects — 8c9a7fc019
+- [x] 2.3 Expose scoped CRUD and duplicate preview with OpenAPI — a10d09d9ca
 
 ### Phase 3: User experience and verification
 
