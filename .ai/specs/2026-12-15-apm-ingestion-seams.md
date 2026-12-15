@@ -1,8 +1,8 @@
 # OSS Telemetry, Request-Context & SQL Pool Ingestion Seams
 
 Source research: `.ai/analysis/enterprise-apm-research-report.md` (v12.4, branch `docs/enterprise-apm-research-report`) · Open Source Edition
-Companion OSS spec: [`.ai/specs/2026-12-15-apm-storage-driver-contract.md`](2026-12-15-apm-storage-driver-contract.md)
-Downstream Enterprise spec: [`.ai/specs/enterprise/2026-12-15-enterprise-apm.md`](enterprise/2026-12-15-enterprise-apm.md)
+Companion OSS spec: [`.ai/specs/2026-12-15-apm-storage-driver-contract.md`](2026-12-15-apm-storage-driver-contract.md) (lands with PR 2 of the series)
+Downstream Enterprise spec: [`.ai/specs/enterprise/2026-12-15-enterprise-apm.md`](enterprise/2026-12-15-enterprise-apm.md) (lands with PR 3 of the series)
 
 ## TLDR
 
@@ -12,7 +12,7 @@ Downstream Enterprise spec: [`.ai/specs/enterprise/2026-12-15-enterprise-apm.md`
 
 **Scope:**
 - Single-slot metric observer (`registerTelemetryMetricObserver`), HTTP completion observer (`registerTelemetryHttpObserver`), and unified `hasTelemetryMetricConsumer()` predicate in `@open-mercato/shared/lib/telemetry/runtime.ts` (keeping `withTelemetrySpan` single-consumer).
-- Emitter gating parity across all 7 existing `om.*` emitters (`command-bus`, `enricher-runner`, `encryption`, `cache`, `queue-provider-kit`, `db/pool-instrumentation`, `crud/conflict-metrics`) so APM-only deployments receive every built-in signal with zero double-counting when OTLP runs in parallel.
+- Emitter gating parity across all 7 existing `om.*` emitters (`command-bus`, `enricher-runner`, `encryption`, `cache`, `queue-provider-kit`, `db/pool-instrumentation`, `crud/conflict-metrics`) so APM-only deployments receive every built-in signal with zero double-counting when OTLP runs in parallel; in APM-only mode the APM consumer drives the pull-based metric collectors (`collectTelemetryMetrics()`) that the OTel sampler drives today.
 - Relocation of `sanitizeSqlStatement` to `@open-mercato/shared/lib/telemetry/sanitize-sql.ts`; `packages/telemetry/src/provider/sanitize-sql.ts` becomes a `@deprecated` re-export (`earliest-removal=0.13.0`) per `BACKWARD_COMPATIBILITY.md` §4.
 - Telemetry-consumer intent declared up front (`declareTelemetryConsumer`), so the pool-wait `connect` wrapper is installed below Enterprise RLS at pool creation only when telemetry or an APM consumer is expected — zero wrapper when both are off.
 - Low-allocation, idempotent `attachPoolQueryObserver` on primary and read-replica `pg.Pool`s in `mikro.ts` (attached before Enterprise RLS boundaries), with positional 1–3 argument dispatch and `Promise`/`callback`/`Submittable` handling.
@@ -27,7 +27,7 @@ Downstream Enterprise spec: [`.ai/specs/enterprise/2026-12-15-enterprise-apm.md`
 
 ## Overview
 
-Open Mercato already instruments core subsystems (`om.command.duration`, `om.enricher.duration`, `om.encryption.dek_cache`, `om.encryption.decrypt.duration`, `om.cache.operations`, `om.cache.duration`, `om.cache.fallback_active`, `om.queue.wait_time`, `om.queue.job.duration`, `om.queue.job.retries`, `om.queue.job.stalled`, `om.queue.job.exhausted`, `om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, `om.db.pool.wait_time`, and `om.crud.conflict`) via `@open-mercato/shared/lib/telemetry/runtime.ts`. However, a lightweight in-process APM consumer cannot consume these signals without loading `@opentelemetry/sdk-node` because:
+Open Mercato already instruments core subsystems (`om.command.duration`, `om.enricher.duration`, `om.encryption.dek_cache`, `om.encryption.decrypt.duration`, `om.cache.operations`, `om.cache.duration`, `om.cache.fallback_active`, `om.queue.wait_time`, `om.queue.job.duration`, `om.queue.job.retries`, `om.queue.job.stalled`, `om.queue.job.exhausted`, `om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, `om.db.pool.wait_time`, `om.crud.conflict`, `om.db.read_routing.decisions`, `om.db.replica.healthy`, `om.db.replica.lag_ms`, `om.audit_logs.pending_writes`, `om.audit_logs.oldest_pending_age`, `om.audit_logs.dropped`, and `om.mcp.transport_auth.rejected` — 24 built-in metrics today) via `@open-mercato/shared/lib/telemetry/runtime.ts`. Several of them (`om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, the re-emitted `om.cache.fallback_active`, the coalesced `om.encryption.dek_cache` counts, `om.db.replica.*`, `om.audit_logs.pending_writes`, `om.audit_logs.oldest_pending_age`) are produced only by pull-based collectors registered with `registerTelemetryMetricCollector`, which run only when something calls `collectTelemetryMetrics()` — today only the OTel sampler in `@open-mercato/telemetry` (`runtime-metrics.ts`, plus a final pull in `init.ts` shutdown). However, a lightweight in-process APM consumer cannot consume these signals without loading `@opentelemetry/sdk-node` because:
 
 1. `TelemetryRuntime` holds only one `active` provider slot, and 6 emitters check `getTelemetryRuntime()` directly or exit early before recording all metrics when `TELEMETRY_BACKEND=off`.
 2. There is no production-safe, low-allocation `pg.Pool` query observer attached before Enterprise RLS pool wrappers.
@@ -75,6 +75,8 @@ Deliver five tightly coupled, zero-dependency OSS seams with complete unit and m
 | **Close HTTP `ApmRequestTraceContext` when `Response` returns** | Matches v1.0 design decision: keeps request wall time deterministic and attributes post-response fire-and-forget SQL (e.g. async access logs) to `background / unattributed`. |
 | **Defer `/api/auth/login` HTTP tracking to v1.1** | Keeps v1.0 HTTP dispatcher edits isolated to `apps/mercato/src/app/api/[...slug]/route.ts` (+ `create-app/template` byte-identical mirror). |
 | **Explicit `reportError` recursion exemption inside observer catches** | Calling `reportTelemetryError` inside `recordTelemetryMetric` / `recordTelemetryHttpDuration` / `attachPoolQueryObserver` catches could recursively re-enter a failing telemetry sink; those catches log a 30 s-throttled warning and never re-enter `reportError` (matching `telemetry/runtime.ts:144` and `queue-provider-kit/src/metrics.ts:73`). |
+| **APM consumer pulls metric collectors only while no OTel runtime is registered** | Collector-backed gauges and coalesced counters reach any consumer only when `collectTelemetryMetrics()` runs, and its only caller today is the OTel sampler. Letting the APM consumer drive the existing `collectTelemetryMetrics()` on its own timer — and skip the tick whenever `getTelemetryRuntime()` is set — needs no new OSS API, leaves the OTel sampling cadence untouched, and guarantees one puller at a time, so draining collectors (`flushEncryptionMetrics`) never splits counts between two pullers. Every collector emits through `recordTelemetryMetric`, which already fans out to the observer, so in dual mode the observer receives the OTel-driven pulls. A shared sampler seam was rejected: it adds a contract surface and changes OTel sampling code for no extra capability. |
+| **Request context captured once at call entry for pool producers** | pg invokes query callbacks, `Submittable` `end`/`error` listeners and callback-style `pool.connect` from the socket's or pg-pool's own async context, not the caller's; pg-pool's `pool.query` is itself callback-based. Reading the active `AsyncLocalStorage` context at settle time would attribute those intervals to whichever context created the connection — possibly another request. `wrappedQuery` and `instrumentedConnect` therefore read `getActiveApmRequestContext()` once, synchronously, at entry and record into that captured context with `recordApmContextInterval(ctx, …)`. It is also one ALS read per call instead of one per settle. |
 
 ### Alternatives Considered
 
@@ -131,6 +133,7 @@ flowchart LR
     QUE --> CTX
     POOL --> RT
     POOL --> PQO
+    POOL --> CTX
     PQO --> CTX
     PQO --> OBS_STATE
     CTX --> OBS_STATE
@@ -212,8 +215,15 @@ export type RecordTelemetryHttpDurationOptions = {
 | 3 | `packages/shared/src/lib/encryption/metrics.ts` | `om.encryption.dek_cache`, `om.encryption.decrypt.duration` | `isEncryptionMetricsActive()` returns `hasTelemetryMetricConsumer()`. Track collector registration via boolean `state.collectorRegistered` (not `state.registeredRuntime !== runtime`) so the coalesced DEK collector registers in APM-only mode too; reset in `resetEncryptionMetricsForTests()`. |
 | 4 | `packages/core/src/bootstrap.ts` | `om.cache.operations`, `om.cache.duration`, `om.cache.fallback_active` | `createCacheTelemetryObserver().isEnabled()` returns `hasTelemetryMetricConsumer() \|\| hasAnyApmObserver()`. In `onOperation(event)`, push monotonic `[endedAtMs - event.durationMs, endedAtMs]` into active `ApmRequestTraceContext` (`cache`) when open via `recordApmRequestInterval('cache', ...)` (using `performance.now()`). |
 | 5 | `packages/queue-provider-kit/src/metrics.ts` | `om.queue.wait_time`, `om.queue.job.duration`, `om.queue.job.retries`, `om.queue.job.exhausted` *(note: `om.queue.job.stalled` is already emitted unconditionally via `recordTelemetryMetric` in `packages/queue-provider-bullmq/src/strategy.ts` — no edit needed)* | Replace per-call `if (!recorded) return` early exits with one upfront guard `if (!hasTelemetryMetricConsumer()) return` so all three execution metrics emit independently. |
-| 6 | `packages/shared/src/lib/db/pool-instrumentation.ts` | `om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, `om.db.pool.wait_time` | `isConnectInstrumentationEnabled()` (evaluated once, at pool creation) checks `Boolean(getTelemetryRuntime()) \|\| isTelemetryBackendEnabled() \|\| hasDeclaredTelemetryConsumer()`. The wrapper is installed only then, below RLS, exactly where it is installed today: primary pool in `mikro.ts` before `configureDatabasePool`; replicas in `replica-driver.ts` before the outer `onPoolCreated` → `replicaRegistry.register` → `configureDatabasePool`; secondary pools (pgvector, events publisher, KMS) unchanged. **Never wrap `pool.connect` retroactively.** The per-call check inside `instrumentedConnect` reads the cached `consumerActive` flag (runtime or any observer present) and, when false, calls the original `connect` directly. Subscribe once to `onTelemetryConsumerChange` only to log a single warning per pool when a consumer appears while that pool has no wrapper ("pool wait unavailable; declare the consumer at bootstrap"). In `recordWait(startedAtMs)`, push `[startedAtMs, endedAtMs]` (`performance.now()`) via `recordApmRequestInterval('db_pool_wait', ...)`. |
+| 6 | `packages/shared/src/lib/db/pool-instrumentation.ts` | `om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, `om.db.pool.wait_time` | `isConnectInstrumentationEnabled()` (evaluated once, at pool creation) checks `Boolean(getTelemetryRuntime()) \|\| isTelemetryBackendEnabled() \|\| hasDeclaredTelemetryConsumer()`. The wrapper is installed only then, below RLS, exactly where it is installed today: primary pool in `mikro.ts` before `configureDatabasePool`; replicas in `replica-driver.ts` before the outer `onPoolCreated` → `replicaRegistry.register` → `configureDatabasePool`; secondary pools (pgvector, events publisher, KMS) unchanged. **Never wrap `pool.connect` retroactively.** The per-call check inside `instrumentedConnect` reads the cached `consumerActive` flag (runtime or any observer present) and, when false, calls the original `connect` directly. Subscribe once to `onTelemetryConsumerChange` only to log a single warning per pool when a consumer appears while that pool has no wrapper ("pool wait unavailable; declare the consumer at bootstrap"). `instrumentedConnect` reads `getActiveApmRequestContext()` once at entry (only when `consumerActive`), and `recordWait(startedAtMs, apmCtx)` pushes `[startedAtMs, endedAtMs]` (`performance.now()`) into that captured context via `recordApmContextInterval(apmCtx, 'db_pool_wait', ...)` — never via an ambient lookup at settle time, because the callback form of `connect` settles in pg-pool's internal async context. |
 | 7 | `packages/shared/src/lib/crud/conflict-metrics.ts` | `om.crud.conflict` | Keep existing `recordTelemetryMetric` call and additively invoke `markApmRequestConflict(kind)` for all 4 `CrudConflictKind` values (`optimistic_lock`, `record_lock`, `unique_violation`, `foreign_key_violation`). |
+
+Row 4 keeps the ambient `recordApmRequestInterval('cache', ...)`: the cache service invokes `onOperation` from the awaiting caller's own continuation, so the active context is the caller's. Emitters outside these 7 files (`replica-driver.ts` read-routing and replica gauges, `telemetry/pending.ts` audit-log gauges and drops, `ai-assistant` `mcp-audit.ts`) already emit through `recordTelemetryMetric`, so they reach the observer without edits once `recordTelemetryMetric` fans out; their collector-backed gauges depend on the pull ownership below.
+
+**Collector pull ownership (`collectTelemetryMetrics()`):**
+- With an OTel runtime registered, the OTel sampler (`packages/telemetry/src/runtime-metrics.ts`) keeps pulling collectors on its own cadence; each collector emits through `recordTelemetryMetric`, so the metric observer receives every pulled point too. No change to `@open-mercato/telemetry`.
+- With no OTel runtime registered (APM-only), the APM consumer owns pulling: it calls the existing `collectTelemetryMetrics(onError)` from its own `unref()`'d timer and skips the tick whenever `getTelemetryRuntime()` is set, so at most one puller drains collectors at a time (no split or doubled DEK counts, unchanged OTel cadence). The consumer clears the timer in its disposer. This is a documented obligation of the observer owner (JSDoc on `registerTelemetryMetricObserver` and the `packages/shared/AGENTS.md` row), not new OSS API.
+- Collector registration MUST NOT depend on an OTel runtime: pool, cache, replica and audit-log collectors already register unconditionally; the encryption collector switches to `state.collectorRegistered` (row 3).
 
 ### 3. Relocated Linear SQL Sanitizer (`packages/shared/src/lib/telemetry/sanitize-sql.ts`)
 
@@ -242,6 +252,12 @@ export type PoolQueryCompletionEvent = {
   readonly isControlStatement: boolean
   /** PostgreSQL SQLSTATE code (e.g. '23505', '40P01') when available; never raw error message text. */
   readonly errorCode?: string
+  /**
+   * APM context captured synchronously when the query was issued (never looked up at settle time).
+   * `null` when no context was active; `context.closed === true` when the query outlived its
+   * request/job — observers classify both as `background / unattributed`.
+   */
+  readonly context: ApmRequestTraceContext | null
 }
 
 export type PoolQueryObserver = (event: PoolQueryCompletionEvent) => void
@@ -257,7 +273,7 @@ export function attachPoolQueryObserver(pool: PoolQueryObserverTarget, poolName:
 ```
 
 **Correctness, Security & Performance Guarantees:**
-- **Why retroactive attach is safe here (unlike `pool.connect`):** the observer never replaces `pool.connect`; it listens to pool `connect`/`acquire` events and wraps the physical client's `query`. pg-pool emits `acquire` synchronously before handing the client out, and Enterprise RLS binds `physical.query` per lease only after that (`packages/enterprise/src/lib/rls/runtime/pool.ts`), so the wrapper always sits below the RLS facade. RLS's own `select set_config('app.current_tenant_id', …)` therefore passes through the wrapper and is classified as a control statement (excluded from `db_sql` intervals).
+- **Why retroactive attach is safe here (unlike `pool.connect`):** the observer never replaces `pool.connect`; it listens to pool `connect`/`acquire` events and wraps the physical client's `query`. pg-pool emits `connect` (new clients) and `acquire` synchronously before it resolves the checkout (`pg-pool/index.js` `_acquireClient`), and Enterprise RLS captures `physical.query.bind(physical)` per lease only after `originalConnect` resolves and never writes `physical.query` (`packages/enterprise/src/lib/rls/runtime/pool.ts:93`), so the wrapper always sits below the RLS facade and survives release. RLS's own `select set_config('app.current_tenant_id', $1, false)` therefore passes through the wrapper and is classified as a control statement (excluded from `db_sql` intervals).
 - **Global registry & warm-client retroactive attach:** The observer slot lives in the internal leaf module `packages/shared/src/lib/apm/observer-state.ts` (see §5) on `globalThis[Symbol.for('@open-mercato/shared.poolQueryObserver')]` alongside a `Set` of active runtime pools (disposed on `pool.ended`). When `attachPoolQueryObserver` runs with no observer registered yet, it registers the pool without wrapping clients. When `registerPoolQueryObserver` is called (before or after pool creation), it attaches `pool.on('acquire', wrapClient)` (as well as `pool.on('connect', wrapClient)`) to all active pools so **warm already-connected idle clients** are wrapped on their very next checkout (O(1) Symbol check on already-wrapped clients), and notifies `onTelemetryConsumerChange` listeners.
 - **Idempotency guards:** Marks wrapped pools with `Symbol.for('@open-mercato/shared.poolQueryObserver.wrappedPool')` and wrapped `pg.Client` instances with `Symbol.for('@open-mercato/shared.poolQueryObserver.wrappedClient')` so HMR, `'acquire'` + `'connect'`, or repeated calls never double-wrap or double-count.
 - **Positional 1–3 arg fast paths (zero `...args`/`apply` on hot path):** `wrappedQuery(a0?: unknown, a1?: unknown, a2?: unknown)` dispatches `arguments.length === 1 | 2 | 3` via direct `originalQuery.call(this, ...)` and falls back to `originalQuery.apply(this, arguments)` only when `arguments.length > 3`.
@@ -266,15 +282,17 @@ export function attachPoolQueryObserver(pool: PoolQueryObserverTarget, poolName:
   1. **Callback (`typeof a1 === 'function'` or `typeof a2 === 'function'`):** Wraps only the callback parameter with a single `settled` flag inside sync-throw `try { ... } catch (syncErr) { finish(false, syncErr); throw syncErr }`; never allocates a Promise.
   2. **`Submittable` (`a0 && typeof a0 === 'object' && 'submit' in a0`):** Passes `a0` untouched to `originalQuery.call(this, a0)` inside sync-throw `try/catch` (preserving RLS `'submit' in query` semantics); if `typeof (a0 as { on?: unknown }).on === 'function'`, attaches once-guarded `'end'`, `'error'`, and `'close'` listeners (removing all three on first settle so cursors/streams never leak or double-emit). Non-EventEmitter `Submittable` objects complete without throwing.
   3. **Promise:** Calls `originalQuery.call(...)` inside `try { ... } catch (syncErr) { finish(false, syncErr); throw syncErr }`. When the return value is thenable, returns `result.then(onFulfilled, onRejected)` where `onFulfilled` calls `finish(true)` and returns `value`, and `onRejected` calls `finish(false, err)` and **rethrows `err`** — zero extra `async` wrapper, zero `UnhandledPromiseRejection`.
-- **Case-insensitive O(1) control-statement detector:** Skips leading ASCII whitespace and leading `-- ...\n` or `/* ... */` comments (bounded scan), then checks case-insensitively with trailing token-boundary verification (`whitespace`, `;`, `(`, or end-of-string) for `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `SET LOCAL`, and `SELECT SET_CONFIG('app.current_tenant_id'` / `'app.current_organization_id'`.
-- **Monotonic interval recording:** Inside `finish(...)`, if `!isControlStatement`, calls `recordApmRequestSqlInterval(startedAtMs, endedAtMs)` (`performance.now()`) before notifying the observer in `try/catch`.
+- **Case-insensitive O(1) control-statement detector:** Skips leading ASCII whitespace and leading `-- ...\n` or `/* ... */` comments (bounded scan), then checks case-insensitively with trailing token-boundary verification (`whitespace`, `;`, `(`, or end-of-string) for `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `SET LOCAL`, and `SELECT SET_CONFIG('app.current_tenant_id'` (the only session setting Enterprise RLS issues: `select set_config('app.current_tenant_id', $1, false)`, `pool.ts:38`).
+- **Context captured at call entry:** `wrappedQuery` reads `const apmCtx = getActiveApmRequestContext()` once, synchronously, before dispatching to `originalQuery`, and every settle path (`onFulfilled`/`onRejected`, the wrapped callback, `Submittable` `end`/`error`/`close` listeners, sync throw) records into that captured reference. pg invokes callbacks and `Submittable` events from the socket's async context and pg-pool's `pool.query` is callback-based, so an `AsyncLocalStorage` lookup at settle time would return the context that created the connection — possibly another request's. Only the Promise style keeps the caller's context in `.then`, and it uses the captured reference too for one code path.
+- **Monotonic interval recording:** Inside `finish(...)`, if `!isControlStatement`, calls `recordApmContextInterval(apmCtx, 'db_sql', startedAtMs, endedAtMs)` (`performance.now()`; no-op when `apmCtx` is `null` or closed) before notifying the observer with `context: apmCtx` in `try/catch`.
+- **Known v1 gaps (unobserved pools):** only the ORM primary and read-replica pools in `mikro.ts` are observed. SQL on secondary runtime pools — search pgvector (`packages/search/src/vector/drivers/pgvector/pool.ts`, configured as `'runtime'` in `drivers/pgvector/index.ts`), `vector-store-pgvector`, the Postgres event-transport publisher, the Enterprise KMS key store — does not appear in `db_sql`; its time shows up as `unattributedWallMs`. Attaching the observer to those pools is a follow-up once v1 overhead numbers are in.
 - **Recursion immunity:** Dedicated APM storage pools are constructed outside `mikro.ts` and never call `attachPoolQueryObserver` or `instrumentDatabasePool`.
 
 ### 5. Monotonic `ApmRequestTraceContext` (`packages/shared/src/lib/apm/request-context.ts`)
 
 Carried in a dedicated `AsyncLocalStorage<ApmRequestTraceContext>` stored on `globalThis[Symbol.for('@open-mercato/shared.apmRequestContextStorage')]` (one instance across duplicated Next.js server chunks). It is deliberately **not** stored in `requestScopeSlots`: `runInOwnedRequestScope` always allocates a fresh `RequestDisposals`, so a nested owned scope (opened per job by `createPerJobWorkerHandler` and `createSearchWorkerHandler`) would hide a slot-stored context. A separate `AsyncLocalStorage` instance is untouched by nested `requestScopeStorage.run(...)` calls.
 
-**Module layout (no circular imports):** `packages/shared/src/lib/apm/observer-state.ts` is an internal leaf module (not a documented public path) holding the pool-query-observer slot and `hasAnyApmObserver()` (= `hasTelemetryMetricObserver() || hasTelemetryHttpObserver() || <pool observer present>`). Both `request-context.ts` and `pool-query-observer.ts` import it and never import each other; `request-context.ts` re-exports `hasAnyApmObserver` and `pool-query-observer.ts` re-exports `registerPoolQueryObserver` / `hasPoolQueryObserver`.
+**Module layout (one-way dependencies, no cycles):** `packages/shared/src/lib/apm/observer-state.ts` is an internal leaf module (not a documented public path) holding the pool-query-observer slot and `hasAnyApmObserver()` (= `hasTelemetryMetricObserver() || hasTelemetryHttpObserver() || <pool observer present>`); it imports only `telemetry/runtime.ts`. `request-context.ts` imports `observer-state.ts` and re-exports `hasAnyApmObserver`. `pool-query-observer.ts` imports `observer-state.ts` (re-exporting `registerPoolQueryObserver` / `hasPoolQueryObserver`) **and** `request-context.ts` (`getActiveApmRequestContext`, `recordApmContextInterval`, type `ApmRequestTraceContext`) — the dependency is one-way PQO → CTX, matching the architecture diagram. `request-context.ts` never imports `pool-query-observer.ts`; `pool-instrumentation.ts` likewise depends one-way on `request-context.ts`.
 
 ```typescript
 export const APM_MAX_TRACKED_INTERVALS = 512 as const
@@ -317,13 +335,29 @@ export function runWithApmRequestContext<T>(
   input: ApmRequestContextInput,
   fn: (ctx: ApmRequestTraceContext | null) => T,
 ): T
+/** Returns the active context, including a closed one (callers check `ctx.closed`). */
 export function getActiveApmRequestContext(): ApmRequestTraceContext | null
+/**
+ * Ambient variant: records into the context active at the call site. Only for producers that
+ * run in the caller's own continuation (the cache observer).
+ */
 export function recordApmRequestInterval(
   category: 'db_sql' | 'db_pool_wait' | 'cache',
   startMs: number,
   endMs: number,
 ): void
-export function recordApmRequestSqlInterval(startMs: number, endMs: number): void
+/**
+ * Captured-context variant: records into a context obtained earlier with
+ * `getActiveApmRequestContext()` at call entry. No-op for `null` or a closed context.
+ * Used by `pool-query-observer.ts` (`db_sql`) and `pool-instrumentation.ts` (`db_pool_wait`),
+ * whose settle callbacks can run in another async context.
+ */
+export function recordApmContextInterval(
+  ctx: ApmRequestTraceContext | null,
+  category: 'db_sql' | 'db_pool_wait' | 'cache',
+  startMs: number,
+  endMs: number,
+): void
 export function markApmRequestConflict(
   kind: 'optimistic_lock' | 'record_lock' | 'unique_violation' | 'foreign_key_violation',
 ): void
@@ -332,17 +366,17 @@ export function finalizeApmRequestContext(endedAtMs?: number): ApmRequestBreakdo
 
 **Behavioral Rules:**
 - **Zero-cost when off AND in OTLP-only mode:** `runWithApmRequestContext(...)` allocates a context and enters the `AsyncLocalStorage` ONLY when `hasAnyApmObserver()` is `true`; otherwise it calls `fn(null)` directly, so telemetry-off AND OTLP-only deployments pay zero context allocation, zero `AsyncLocalStorage.run`, and zero interval-union overhead.
-- **Closed contexts are inert:** after `finalize()` sets `closed = true`, `recordInterval` and `markConflict` are no-ops. Work that outlives the response (fire-and-forget promises, streamed bodies) still sees the closed context through `AsyncLocalStorage` propagation and is therefore reported only through the pool observer event as `background / unattributed`, never added to the finalized breakdown.
-- **W3C `traceId` / `spanId` resolution:**
-  1. If `getTelemetryRuntime()` is active, read `captureTraceContext().traceparent` and parse valid `00-<32hex>-<16hex>-<2hex>`.
-  2. Else if `parseBooleanWithDefault(process.env.TELEMETRY_TRUST_INBOUND_TRACE, false)` (the same truthy tokens the telemetry package accepts, e.g. `true` and `1`) and inbound `traceparent` is valid non-zero W3C format, adopt inbound `traceId` and generate a fresh 16-hex `spanId`.
+- **Closed contexts are inert:** after `finalize()` sets `closed = true`, `recordInterval` and `markConflict` are no-ops. Work that outlives the response (fire-and-forget promises, streamed bodies) still sees the closed context through `AsyncLocalStorage` propagation; its pool observer events carry that closed context (`event.context.closed === true`), so observers report them as `background / unattributed`, never added to the finalized breakdown.
+- **W3C `traceId` / `spanId` resolution** (each step falls through to the next when it yields no valid id):
+  1. If `getTelemetryRuntime()` is active, read `captureTraceContext().traceparent` (the carrier is a `Record<string, string>` and is `{}` when no span is active) and parse valid `00-<32hex>-<16hex>-<2hex>`.
+  2. Else if `TELEMETRY_TRUST_INBOUND_TRACE` is trusted — parsed exactly like `packages/telemetry/src/env.ts` `parseBool` (trimmed, case-insensitive `true`/`1` only; `@open-mercato/shared` cannot import the telemetry package, so a local equivalent is used, **not** `parseBooleanWithDefault`, which would also accept `yes`/`on`/`enabled` and let APM trust a header OTel rejects) — and `input.inboundTraceparent` is a valid non-zero W3C value, adopt the inbound `traceId` and generate a fresh 16-hex `spanId`. The dispatcher passes `inboundTraceparent: req.headers.get('traceparent')`; workers pass none.
   3. Otherwise generate a local random 32-hex `traceId` + 16-hex `spanId` via `node:crypto` `randomBytes(24)`.
 - **Flat numeric interval union:**
   - Intervals are pushed into a single flat `number[]` (`[start0, end0, ...]`) up to `APM_MAX_TRACKED_INTERVALS` (`512` pairs).
   - Cumulative category totals (`dbSqlMs`, `dbPoolWaitMs`, `cacheMs`) and `sqlCount` **continue accumulating** even after 512 intervals; once 512 pairs are reached, additional pairs skip the array and set `intervalsTruncated = true`.
   - On `finalize(endedAtMs = performance.now())`: sets `closed = true`, clamps all pairs to `[startedAtMs, endedAtMs]`, sorts pairs by start offset, and merges overlapping intervals linearly → `attributedUnionMs <= wallMs`; `unattributedWallMs = Math.max(0, wallMs - attributedUnionMs)`.
 - **HTTP dispatcher wiring (`apps/mercato/src/app/api/[...slug]/route.ts` + byte-identical `packages/create-app/template/src/app/api/[...slug]/route.ts`)** — builds on the single recording point delivered by #12700 (one `try/catch/finally` in `dispatchRequest` fed by the per-request telemetry context; route-label rules `<admission>` / `<unmatched>`, both 404 exits unrecorded, lifecycle events left at their exits):
-  - Wraps the `dispatchRequest` body in `runWithApmRequestContext({ source: 'http', route, method, … })`; the per-request telemetry context gains `moduleId`, `tenantId` (bound once auth resolves), `skipApm` (from `methodMetadata.skipApmTracking`, known after route load) and `errorClass`.
+  - Wraps the `dispatchRequest` body in `runWithApmRequestContext({ source: 'http', route, method, inboundTraceparent: req.headers.get('traceparent'), … })` (the dispatcher skips building the input when `hasAnyApmObserver()` is `false`, so OTLP-only and off modes do not read the header); the per-request telemetry context gains `moduleId`, `tenantId` (bound once auth resolves), `skipApm` (from `methodMetadata.skipApmTracking`, known after route load) and `errorClass`.
   - In the single `finally`, finalizes `ctx` and replaces #12700's `getTelemetryRuntime()?.recordHttpDuration(...)` with `recordTelemetryHttpDuration(event, { skipApmObserver: telemetryContext.skipApm === true })` — still exactly one call, still inside the isolating `try/catch`, so every exit (including `CrudHttpError`, early `401/403/429/503`, and unhandled `5xx` throws) is covered without per-exit edits.
   - `MethodMetadata.skipApmTracking` MUST be added to the `extractMethodMetadata` allowlist normalizer (copied only when `typeof source.skipApmTracking === 'boolean'`); otherwise the flag is silently dropped.
   - **Codemod coupling:** `mercato telemetry init` treats the dispatcher as "already wired" only when it finds the substring `getTelemetryRuntime()?.recordHttpDuration` (`packages/cli/src/lib/telemetry-init.ts:531-537`). Update that detection to also accept `recordTelemetryHttpDuration(`, and update `DISPATCHER_SNIPPET` and `packages/telemetry/README.md`, otherwise running the codemod on a freshly scaffolded app would insert a second recording call (double counting).
@@ -352,7 +386,7 @@ export function finalizeApmRequestContext(endedAtMs?: number): ApmRequestBreakdo
     2. `ctx !== null` (an active APM observer opened a context with a valid `traceId`),
     3. `Boolean(auth?.sub)` (verified authenticated principal),
     4. `methodMetadata !== null && methodMetadata.requireAuth !== false`,
-    5. Route path does NOT start with `/api/auth/`, `/api/sso/`, `/api/customer_accounts/login`, `/api/customer_accounts/password`, `/api/customer_accounts/reset`, or `/api/customer_accounts/magic-link`,
+    5. Route path does NOT start with `/api/auth/`, `/api/sso/`, `/api/customer_accounts/login`, `/api/customer_accounts/password/`, or `/api/customer_accounts/magic-link/` (defense in depth: conditions 3 and 4 already exclude every `requireAuth: false` route, including `signup`, `email/verify`, `invitations/accept`, the `portal/*` routes and Enterprise `security/portal/mfa/*`; the prefix list additionally covers authenticated session routes such as `/api/auth/logout` and `/api/auth/session/refresh`),
     6. `finalResponse.status < 400`.
     Attaches `Server-Timing: total;dur=<ms>, trace;desc="<traceId>"` using the immutable-header-safe clone pattern (`try { headers.set } catch { new NextResponse(...) }`). Because a `finally` block cannot change the response already being returned, the header is added on the success path of `dispatchRequest` (`return decorateServerTiming(response)`) before the response leaves it.
 - **Queue worker wiring (`packages/queue/src/worker/runner.ts`):** Wraps the job handler passed to `withWorkerGate(...)` (both the external-provider and the local-strategy paths) as `(job, ctx) => runWithApmRequestContext({ source: 'job', route: queueName, tenantId: readJobTenant(job.metadata) ?? null }, (apmCtx) => …handler(job, ctx)… )`, importing `readJobTenant` from `@open-mercato/queue-provider-kit/attribution`, and finalizes the context in `finally`. No `runInOwnedRequestScope` is opened here: the per-job owned scope opened later by `createPerJobWorkerHandler` / `createSearchWorkerHandler` does not hide the `AsyncLocalStorage` context, so worker SQL is attributed to `source: 'job'` and the job's `tenantId` (no separate job-completion observer is needed because queue duration/wait/retry metrics already flow through `recordJobExecution`).
@@ -404,13 +438,13 @@ N/A — zero UI components or routes.
 | Environment Variable | Default | Scope | Description |
 |---|---|---|---|
 | `OM_APM_SERVER_TIMING` | `false` | Web | Opt-in `Server-Timing` header on authenticated, `< 400`, non-auth responses |
-| `TELEMETRY_TRUST_INBOUND_TRACE` | `false` (existing) | Web | Governs whether `ApmRequestTraceContext` adopts inbound W3C `traceparent` |
+| `TELEMETRY_TRUST_INBOUND_TRACE` | `false` (existing) | Web | Governs whether `ApmRequestTraceContext` adopts inbound W3C `traceparent`; only `true`/`1` (case-insensitive) count as trusted, exactly as in `packages/telemetry/src/env.ts` |
 
 Document `OM_APM_SERVER_TIMING` in `apps/mercato/.env.example` and mirror into `packages/create-app/template/.env.example`.
 
 ---
 
-## Migration & Compatibility
+## Migration & Backward Compatibility
 
 - **Database migrations:** None.
 - **Backward compatibility (`BACKWARD_COMPATIBILITY.md`):**
@@ -431,16 +465,28 @@ Consolidate the dispatcher's 12 `recordHttpDuration` call sites into one recordi
 1. Move `sanitize-sql.ts` to `packages/shared/src/lib/telemetry/sanitize-sql.ts`, turn `packages/telemetry/src/provider/sanitize-sql.ts` into a `@deprecated` re-export (`earliest-removal=0.13.0`), switch `otlp-provider.ts` to the new path, and verify existing telemetry sanitizer tests pass (plus `scripts/check-deprecations.mts`).
 2. Add `registerTelemetryMetricObserver`, `hasTelemetryMetricConsumer`, `registerTelemetryHttpObserver`, `hasTelemetryHttpObserver`, `onTelemetryConsumerChange`, `declareTelemetryConsumer`, `hasDeclaredTelemetryConsumer`, `resetTelemetryObserversForTests`, and `recordTelemetryHttpDuration` to `packages/shared/src/lib/telemetry/runtime.ts` with `recordHistogram` fallback for partial runtimes, isolated observer `try/catch` (preserving active-runtime error propagation), the cached `consumerActive` flag, overwrite warnings, and test reset helpers.
 3. Update all 7 emitters (`command-bus.ts`, `enricher-runner.ts`, `encryption/metrics.ts`, `core/bootstrap.ts`, `queue-provider-kit/src/metrics.ts`, `db/pool-instrumentation.ts`, `crud/conflict-metrics.ts`) for APM-only + dual-mode parity; `pool-instrumentation.ts` installs its `connect` wrapper only at pool creation when runtime, `TELEMETRY_BACKEND` or a declared consumer exists, never retroactively.
-4. Add unit tests verifying zero-consumer no-op, APM-only reception of all 17 `om.*` metrics across the 7 emitters, dual OTLP+APM zero double-counting, throwing-observer isolation, and the intent matrix: no declaration → no `connect` wrapper (identity of `pool.connect` unchanged); declaration before pool creation → wrapper installed before `configureDatabasePool` (below a mock RLS adapter) and a late-registered observer receives `om.db.pool.wait_time` without any re-wrap; consumer without declaration → one warning per pool and no wrapper; repeated declarations silent.
+4. Add unit tests verifying zero-consumer no-op, APM-only reception of every built-in `om.*` metric (all 24, including the collector-backed `om.db.pool.*` gauges, `om.cache.fallback_active`, `om.encryption.dek_cache` counts, `om.db.replica.*` and `om.audit_logs.*` gauges when the test plays the consumer and calls `collectTelemetryMetrics()`), the pull-ownership rule (the consumer tick is skipped while an OTel runtime is registered; DEK counts are drained once, never split or doubled), dual OTLP+APM zero double-counting, throwing-observer isolation, and the intent matrix: no declaration → no `connect` wrapper (identity of `pool.connect` unchanged); declaration before pool creation → wrapper installed before `configureDatabasePool` (below a mock RLS adapter) and a late-registered observer receives `om.db.pool.wait_time` without any re-wrap; consumer without declaration → one warning per pool and no wrapper; repeated declarations silent.
 
 ### Phase 2: Low-Allocation `attachPoolQueryObserver`, `ApmRequestTraceContext` & Dispatcher/Worker Wiring
-1. Implement the internal leaf `packages/shared/src/lib/apm/observer-state.ts` and `packages/shared/src/lib/apm/request-context.ts` (dedicated `AsyncLocalStorage` on `globalThis`, `runWithApmRequestContext`, monotonic `performance.now()` intervals, 512-pair cap with `intervalsTruncated`, clamped interval union, inert closed contexts, lock-conflict marker, W3C `traceId`/`spanId` with `parseBooleanWithDefault(TELEMETRY_TRUST_INBOUND_TRACE)` guard).
+1. Implement the internal leaf `packages/shared/src/lib/apm/observer-state.ts` and `packages/shared/src/lib/apm/request-context.ts` (dedicated `AsyncLocalStorage` on `globalThis`, `runWithApmRequestContext`, monotonic `performance.now()` intervals, 512-pair cap with `intervalsTruncated`, clamped interval union, inert closed contexts, lock-conflict marker, W3C `traceId`/`spanId` with the `true`/`1`-only `TELEMETRY_TRUST_INBOUND_TRACE` guard matching `packages/telemetry/src/env.ts`, step fall-through when `captureTraceContext()` has no `traceparent`, and `recordApmContextInterval` for captured contexts).
 2. Implement `packages/shared/src/lib/db/pool-query-observer.ts` (global pool registry + retroactive attach, Symbol idempotency guards, positional 1–3 arg fast paths, `Promise`/sync-throw/`callback`/`Submittable` once-guarded handling, case-insensitive comment-skipping control-statement detection, 65,536-char raw SQL cap).
 3. Wire `attachPoolQueryObserver` into `packages/shared/src/lib/db/mikro.ts` for primary pool (before `configureDatabasePool`) and read-replica pools (before `replicaRegistry.register`).
 4. Wire the job context in `packages/queue/src/worker/runner.ts` via `runWithApmRequestContext` around the handler (external-provider and local-strategy paths); test that SQL issued inside a real `createPerJobWorkerHandler` job (which opens its own `runInOwnedRequestScope`) is attributed to `source: 'job'` and the job tenant.
 5. On top of #12700's single recording point: wrap `dispatchRequest` in `runWithApmRequestContext`, replace the single call with `recordTelemetryHttpDuration` (`skipApmObserver`), add `skipApmTracking` to the `extractMethodMetadata` allowlist, closed `errorClass`, and 6-condition guarded `Server-Timing` on the success path; mirror byte-identically into the template; widen the `telemetry init` codemod's "already wired" detection and update `DISPATCHER_SNIPPET` + `packages/telemetry/README.md`.
-6. Add unit tests + mock-observer integration tests for real `mikro.ts` pool attachment (including RLS frozen-facade & `Submittable` compatibility, RLS `set_config` classified as control statement), real `route.ts` dispatch (`Server-Timing` 6-condition security checks, `skipApmTracking` vs OTLP, immutable headers, post-`Response` unattributed SQL), `telemetry-init.test.ts` no-op on the updated template, and a microbenchmark confirming `attachPoolQueryObserver` overhead `< 1.5 µs`/query.
+6. Add the unit and Jest-level integration tests listed under [Integration Test Coverage](#integration-test-coverage): real `mikro.ts` pool attachment (including RLS frozen-facade & `Submittable` compatibility, RLS `set_config` classified as control statement), context attribution in the callback and `Submittable` styles (two concurrent contexts sharing one pooled connection: each interval lands in the context that issued the query, never the one that opened the connection), real `route.ts` dispatch (`Server-Timing` 6-condition security checks, `skipApmTracking` vs OTLP, immutable headers, post-`Response` unattributed SQL), `telemetry-init.test.ts` no-op on the updated template, and a microbenchmark confirming `attachPoolQueryObserver` overhead `< 1.5 µs`/query.
 7. Documentation: `packages/shared/AGENTS.md` Library Directory rows for the three new public paths, `upgrade-notes/unreleased/` fragment, `upgrade-notes/compatibility-records/` record, `.env.example` mirrors.
+
+### Integration Test Coverage
+
+No API or UI path changes behavior unless an observer is registered in-process (and, for `Server-Timing`, `OM_APM_SERVER_TIMING=true`). OSS ships no consumer, so a Playwright run against a started app cannot register one; Playwright coverage is therefore N/A and the existing suite doubles as the regression check for the off path. Integration coverage runs at Jest level against the real modules, with a mock observer registered in the test process:
+
+| Path / surface | Harness | Asserts |
+|---|---|---|
+| `/api/[...slug]` (all methods, via the exported `GET`/`POST`/`PUT`/`PATCH`/`DELETE` handlers) | `apps/mercato/src/__tests__/api-telemetry.test.ts` (introduced by #12701), extended | one `recordTelemetryHttpDuration` per request on every exit (success, `CrudHttpError`, `401/403/429/503`, thrown `5xx`, admission rejection); 404s unrecorded; `skipApmTracking` suppresses only the APM observer; `breakdown` present; post-`Response` SQL arrives with a closed `event.context`; the six `Server-Timing` conditions one by one, including immutable headers; zero `AsyncLocalStorage.run` and no header read with no observer |
+| `packages/create-app/template/src/app/api/[...slug]/route.ts` | `template-api-dispatcher-require-roles.test.ts` (byte identity) + `packages/cli/src/lib/__tests__/telemetry-init.test.ts` | template stays byte-identical; the codemod is a no-op on the updated template |
+| Queue workers (`packages/queue/src/worker/runner.ts`, external-provider and local-strategy paths) | Jest with the local strategy and a real `createPerJobWorkerHandler` | job SQL attributed to `source: 'job'` and the job tenant through the nested owned scope |
+| Primary and replica pools (`packages/shared/src/lib/db/mikro.ts`, `replica-driver.ts`) | Jest with a real `pg-pool` over a fake client and a mock RLS boundary | attach order below RLS, warm-client retroactive wrap, recycle pruning, callback/`Submittable`/Promise attribution with concurrent contexts, control-statement classification |
+| Metric fan-out and collectors (`telemetry/runtime.ts` + the 7 emitters) | Jest | APM-only, OTLP-only and dual modes; the consumer-driven `collectTelemetryMetrics()` rule |
 
 ### File Manifest
 
@@ -449,25 +495,26 @@ Consolidate the dispatcher's 12 `recordHttpDuration` call sites into one recordi
 | `packages/shared/src/lib/telemetry/sanitize-sql.ts` | Create | Canonical zero-dep linear SQL sanitizer |
 | `packages/telemetry/src/provider/sanitize-sql.ts` | Modify | `@deprecated` re-export bridge (`earliest-removal=0.13.0`) |
 | `packages/telemetry/src/provider/otlp-provider.ts` | Modify | Import the sanitizer from the new shared path |
-| `packages/shared/src/lib/telemetry/runtime.ts` | Modify | Single-slot metric & HTTP observers, `hasTelemetryMetricConsumer()`, `declareTelemetryConsumer()` intent |
+| `packages/shared/src/lib/telemetry/runtime.ts` | Modify | Single-slot metric & HTTP observers, `hasTelemetryMetricConsumer()`, `declareTelemetryConsumer()` intent, JSDoc for the consumer-owned `collectTelemetryMetrics()` pull in APM-only mode |
 | `packages/shared/src/lib/commands/command-bus.ts` | Modify | Gate on `hasTelemetryMetricConsumer()`, emit via `recordTelemetryMetric` |
 | `packages/shared/src/lib/crud/enricher-runner.ts` | Modify | Emit `om.enricher.duration` via `recordTelemetryMetric` |
 | `packages/shared/src/lib/crud/conflict-metrics.ts` | Modify | Call `markApmRequestConflict(kind)` for all 4 conflict kinds |
 | `packages/shared/src/lib/encryption/metrics.ts` | Modify | Gate on `hasTelemetryMetricConsumer()` + boolean `collectorRegistered` |
 | `packages/core/src/bootstrap.ts` | Modify | Gate `CacheOperationObserver.isEnabled()` + push monotonic cache interval |
 | `packages/queue-provider-kit/src/metrics.ts` | Modify | Single upfront `hasTelemetryMetricConsumer()` check; remove early exits |
-| `packages/shared/src/lib/db/pool-instrumentation.ts` | Modify | Install `connect` wrapper at pool creation when runtime/env/declared intent; never retroactively; push monotonic `db_pool_wait` interval |
-| `packages/shared/src/lib/db/pool-query-observer.ts` | Create | Low-allocation below-RLS `pg.Pool` query observer |
+| `packages/shared/src/lib/db/pool-instrumentation.ts` | Modify | Install `connect` wrapper at pool creation when runtime/env/declared intent; never retroactively; record `db_pool_wait` into the context captured at `connect` entry |
+| `packages/shared/src/lib/db/pool-query-observer.ts` | Create | Low-allocation below-RLS `pg.Pool` query observer; context captured at call entry |
 | `packages/shared/src/lib/db/mikro.ts` | Modify | Attach query observer on primary & read-replica pools before RLS |
-| `packages/shared/src/lib/apm/observer-state.ts` | Create | Internal leaf: pool-observer slot + `hasAnyApmObserver()` (breaks the import cycle) |
-| `packages/shared/src/lib/apm/request-context.ts` | Create | `ApmRequestTraceContext` in a dedicated `AsyncLocalStorage`, `runWithApmRequestContext` |
+| `packages/shared/src/lib/apm/observer-state.ts` | Create | Internal leaf: pool-observer slot + `hasAnyApmObserver()` (keeps dependencies one-way) |
+| `packages/shared/src/lib/apm/request-context.ts` | Create | `ApmRequestTraceContext` in a dedicated `AsyncLocalStorage`, `runWithApmRequestContext`, ambient and captured-context interval recorders |
 | `packages/queue/src/worker/runner.ts` | Modify | Run each job handler in `runWithApmRequestContext` (`source: 'job'`) |
-| `apps/mercato/src/app/api/[...slug]/route.ts` | Modify | On #12700's single point: `runWithApmRequestContext`, `recordTelemetryHttpDuration`, `skipApmTracking` allowlist, hardened `Server-Timing` |
+| `apps/mercato/src/app/api/[...slug]/route.ts` | Modify | On #12700's single point: `runWithApmRequestContext` (with inbound `traceparent`), `recordTelemetryHttpDuration`, `skipApmTracking` allowlist, hardened `Server-Timing` |
+| `apps/mercato/src/__tests__/api-telemetry.test.ts` | Modify | Dispatcher APM coverage (see Integration Test Coverage) |
 | `packages/create-app/template/src/app/api/[...slug]/route.ts` | Modify | Byte-identical template mirror |
 | `packages/cli/src/lib/telemetry-init.ts` + `packages/cli/src/lib/__tests__/telemetry-init.test.ts` | Modify | Recognize `recordTelemetryHttpDuration(` as "already wired"; update `DISPATCHER_SNIPPET` |
 | `packages/telemetry/README.md` | Modify | Dispatcher wiring example |
 | `apps/mercato/.env.example` & `packages/create-app/template/.env.example` | Modify | Document `OM_APM_SERVER_TIMING` |
-| `packages/shared/AGENTS.md` | Modify | Library Directory rows for the three new public paths and `declareTelemetryConsumer` |
+| `packages/shared/AGENTS.md` | Modify | Library Directory rows for the three new public paths, `declareTelemetryConsumer`, and the APM-only collector-pull obligation |
 | `upgrade-notes/unreleased/2026-12-15-apm-ingestion-seams.md` | Create | Sanitizer move + deprecation, `OM_APM_SERVER_TIMING` |
 | `upgrade-notes/compatibility-records/2026-12-15-apm-ingestion-seams.md` | Create | Permanent compatibility record (no edit to `BACKWARD_COMPATIBILITY.md`) |
 
@@ -533,8 +580,22 @@ Consolidate the dispatcher's 12 `recordHttpDuration` call sites into one recordi
 - **Scenario**: `OM_APM_SERVER_TIMING=true` leaks authentication or rate-limit timing on unauthenticated/auth routes or `401/403/429` responses.
 - **Severity**: High
 - **Affected area**: `apps/mercato/src/app/api/[...slug]/route.ts`
-- **Mitigation**: Hard 6-condition gate requiring explicit `OM_APM_SERVER_TIMING=true`, active `ctx !== null`, `Boolean(auth?.sub)`, explicit authenticated metadata, exclusion of `/api/auth/*`, `/api/sso/*`, and `/api/customer_accounts/{login,password,reset,magic-link}*`, and `status < 400`.
+- **Mitigation**: Hard 6-condition gate requiring explicit `OM_APM_SERVER_TIMING=true`, active `ctx !== null`, `Boolean(auth?.sub)`, explicit authenticated metadata, exclusion of `/api/auth/*`, `/api/sso/*`, and `/api/customer_accounts/{login,password/,magic-link/}*`, and `status < 400`.
 - **Residual risk**: Low — covered by route integration tests.
+
+#### SQL Time Attributed to the Wrong Request
+- **Scenario**: A query issued in the callback or `Submittable` style (or through pg-pool's callback-based `pool.query`) settles in the socket's async context; an `AsyncLocalStorage` lookup at settle time returns the context that opened the connection, so request A's SQL time lands in request B's breakdown.
+- **Severity**: Medium
+- **Affected area**: `packages/shared/src/lib/db/pool-query-observer.ts`, `packages/shared/src/lib/db/pool-instrumentation.ts`
+- **Mitigation**: Capture `getActiveApmRequestContext()` once at call entry and record through `recordApmContextInterval(ctx, …)`; the event carries the captured `context`. Covered by the concurrent-context callback/`Submittable` test.
+- **Residual risk**: Low.
+
+#### Collector-Backed Metrics Missing in APM-Only Mode
+- **Scenario**: With no OTel runtime, nobody calls `collectTelemetryMetrics()`, so pool, cache-fallback, DEK-cache, replica and audit-log gauges never reach the observer; or two pullers split the drained DEK counts.
+- **Severity**: High
+- **Affected area**: `packages/shared/src/lib/telemetry/runtime.ts` and every collector owner
+- **Mitigation**: The APM consumer pulls on its own timer only while no OTel runtime is registered (one puller at a time); documented on `registerTelemetryMetricObserver` and in `packages/shared/AGENTS.md`; covered by the APM-only and pull-ownership tests.
+- **Residual risk**: Low — a consumer that ignores the obligation loses only collector-backed metrics.
 
 #### Clock-Domain Mismatch Breaking Interval Union
 - **Scenario**: One producer records `Date.now()` while `ApmRequestTraceContext` clamps to `performance.now()`, silently zeroing out breakdown time.
@@ -584,7 +645,7 @@ Consolidate the dispatcher's 12 `recordHttpDuration` call sites into one recordi
 |---|---|---|
 | Data models match API contracts | Pass | In-memory DTOs (`ApmRequestBreakdown`, `TelemetryHttpEvent`) share identical types across context and dispatcher |
 | API contracts match UI/UX section | Pass | Both N/A (dispatcher-only additive metadata/header) |
-| Risks cover all runtime hooks | Pass | RLS collision, Promise/Submittable safety, `Server-Timing` side-channel, clock mismatch, and hot-path allocations covered |
+| Risks cover all runtime hooks | Pass | RLS collision, Promise/Submittable safety, async-context misattribution, collector pull ownership, `Server-Timing` side-channel, clock mismatch, and hot-path allocations covered |
 | Commands defined for all mutations | Pass | No persistent state mutations in this spec; all registrations provide disposers |
 | Cache strategy covers all read APIs | Pass | No read APIs in this spec |
 
@@ -592,7 +653,7 @@ Consolidate the dispatcher's 12 `recordHttpDuration` call sites into one recordi
 None.
 
 ### Verdict
-- **Fully compliant after revision**: ready for a re-audit with `om-pre-implement-spec`; implementation starts after #12700 lands.
+- **Fully compliant after the second audit revision**: re-audit findings F1–F6 and the import-direction inconsistency are addressed; implementation starts after #12700 (PR #12701) lands.
 
 ## Changelog
 
@@ -612,3 +673,11 @@ None.
   - Sanitizer bridge becomes `@deprecated` (`earliest-removal=0.13.0`) instead of permanent; documentation moves from `BACKWARD_COMPATIBILITY.md` to `upgrade-notes/compatibility-records/` and the `packages/shared/AGENTS.md` Library Directory.
   - Dispatcher wiring builds on #12700 (single HTTP duration recording point, separate refactor PR); `skipApmTracking` joins the `extractMethodMetadata` allowlist; `Server-Timing` applies on the success path; the `telemetry init` codemod detection is widened in the same change.
   - New internal leaf `apm/observer-state.ts` removes the `request-context` ↔ `pool-query-observer` import cycle.
+- Revision — 2026-12-15 (second pre-implementation audit, head `c7c7367`):
+  - Collector pull ownership: in APM-only mode the APM consumer calls `collectTelemetryMetrics()` on its own timer and skips the tick while an OTel runtime is registered; collector-backed gauges and DEK counts now reach the observer without a second puller.
+  - Pool producers capture the APM context once at call entry and record through the new `recordApmContextInterval(ctx, …)`; `PoolQueryCompletionEvent` carries `context`; `recordApmRequestSqlInterval` is dropped (its only caller now uses the captured variant).
+  - Module layout corrected to the real one-way dependency `pool-query-observer.ts` → `request-context.ts` (and `pool-instrumentation.ts` → `request-context.ts`); the diagram gains `POOL --> CTX`.
+  - Metric inventory extended to all 24 built-in `om.*` metrics (replica, audit-log and MCP emitters).
+  - `TELEMETRY_TRUST_INBOUND_TRACE` parsed as `true`/`1` only, matching `@open-mercato/telemetry`; W3C steps fall through when no `traceparent` is available; the dispatcher passes `req.headers.get('traceparent')`.
+  - New Integration Test Coverage section (Jest-level dispatcher, worker, pool and fan-out coverage; Playwright N/A with rationale).
+  - Unobserved secondary pools listed as a v1 known gap; `Server-Timing` prefix list drops the non-existent `/api/customer_accounts/reset`; control-statement detector drops `app.current_organization_id`, which RLS never sets; section renamed to "Migration & Backward Compatibility"; companion-spec links annotated.
