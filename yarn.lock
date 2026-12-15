@@ -10593,11 +10593,14 @@ __metadata:
     "@open-mercato/search": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
+    "@open-mercato/storage-provider-local": "workspace:*"
     "@open-mercato/sync-akeneo": "workspace:*"
     "@open-mercato/sync-shopify": "workspace:*"
     "@open-mercato/telemetry": "workspace:*"
     "@open-mercato/tillio": "workspace:*"
     "@open-mercato/ui": "workspace:*"
+    "@open-mercato/vector-store-pgvector": "workspace:*"
+    "@open-mercato/vector-store-qdrant": "workspace:*"
     "@open-mercato/webhooks": "workspace:*"
     "@radix-ui/react-checkbox": "npm:^1.3.11"
     "@radix-ui/react-dialog": "npm:^1.1.23"
@@ -12268,6 +12271,67 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-storage-azure-blob@workspace:packages/enterprise-storage-azure-blob":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-azure-blob@workspace:packages/enterprise-storage-azure-blob"
+  dependencies:
+    "@azure/identity": "npm:^4.14.1"
+    "@azure/storage-blob": "npm:^12.27.0"
+    "@open-mercato/enterprise-storage-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-storage-cloudflare-r2@workspace:packages/enterprise-storage-cloudflare-r2":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-cloudflare-r2@workspace:packages/enterprise-storage-cloudflare-r2"
+  dependencies:
+    "@open-mercato/enterprise-storage-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-storage-gcs@workspace:packages/enterprise-storage-gcs":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-gcs@workspace:packages/enterprise-storage-gcs"
+  dependencies:
+    "@google-cloud/storage": "npm:^7.19.0"
+    "@open-mercato/enterprise-storage-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-storage-kit@workspace:*, @open-mercato/enterprise-storage-kit@workspace:packages/enterprise-storage-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-kit@workspace:packages/enterprise-storage-kit"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise@workspace:*, @open-mercato/enterprise@workspace:packages/enterprise":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise@workspace:packages/enterprise"
@@ -12887,6 +12951,7 @@ __metadata:
     "@ai-sdk/google": "npm:^4.0.56"
     "@ai-sdk/mistral": "npm:^4.0.16"
     "@ai-sdk/openai": "npm:^4.0.50"
+    "@open-mercato/vector-store-pgvector": "workspace:*"
     "@types/jest": "npm:^30.0.0"
     ai: "npm:^7.0.83"
     ai-sdk-ollama: "npm:4.1.0"
@@ -12947,6 +13012,19 @@ __metadata:
   resolution: "@open-mercato/starter@workspace:packages/starter"
   bin:
     om-start: ./bin/om-start.mjs
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/storage-provider-local@workspace:*, @open-mercato/storage-provider-local@workspace:packages/storage-provider-local":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/storage-provider-local@workspace:packages/storage-provider-local"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
   languageName: unknown
   linkType: soft
 
@@ -13232,6 +13310,38 @@ __metadata:
     react: ^19.0.0
     react-dom: ^19.0.0
     react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/vector-store-pgvector@workspace:*, @open-mercato/vector-store-pgvector@workspace:packages/vector-store-pgvector":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/vector-store-pgvector@workspace:packages/vector-store-pgvector"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    pg: "npm:8.23.0"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    pg: ">=8.0.0 <9.0.0"
+  peerDependenciesMeta:
+    pg:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/vector-store-qdrant@workspace:*, @open-mercato/vector-store-qdrant@workspace:packages/vector-store-qdrant":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/vector-store-qdrant@workspace:packages/vector-store-qdrant"
+  dependencies:
+    "@open-mercato/search": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 

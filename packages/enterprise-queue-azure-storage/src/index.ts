@@ -1,6 +1,6 @@
 import type { DequeuedMessageItem, QueueClient, QueueServiceClient } from '@azure/storage-queue'
 import {
-  operationSignal, requireEnterpriseQueue, resourceIdentity, startPollingConsumer, withRenewingLease,
+  createPollingLease, operationSignal, requireEnterpriseQueue, resourceIdentity, startPollingConsumer, withRenewingLease,
 } from '@open-mercato/enterprise-queue-kit'
 import { QueueDriverError, defineQueueDriver } from '@open-mercato/queue/driver'
 import { z } from 'zod'
@@ -8,6 +8,7 @@ import metadata from '../package.json' with { type: 'json' }
 
 const queueName = z.string().min(3).max(63).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 const maxPayloadBytes = 49_152
+const delayGranularityMs = 1000
 const profileSchema = z.object({
   endpoint: z.url(),
   source: queueName,
@@ -18,6 +19,7 @@ const profileSchema = z.object({
   ttlSeconds: z.number().int().min(86_400).max(604_800).default(345_600),
 }).strict()
 type Settings = z.output<typeof profileSchema>
+type Receipt = { message: DequeuedMessageItem; requestedAt: number }
 
 function accountEndpoint(raw: string): { url: string; emulator: boolean } {
   const parsed = new URL(raw)
@@ -54,7 +56,8 @@ export const queueDriver = defineQueueDriver<Settings>({
       exclusiveIdentities: [resourceIdentity('azure-storage-queue', url, settings.quarantine)],
       capabilities: {
         maxPayloadBytes,
-        maxDelayMs: (settings.ttlSeconds - 1) * 1000,
+        maxDelayMs: (settings.ttlSeconds - 1) * delayGranularityMs,
+        delayGranularityMs,
         leaseRenewal: true,
         abandonment: false,
         deadLetter: 'best-effort',
@@ -66,7 +69,7 @@ export const queueDriver = defineQueueDriver<Settings>({
     requireEnterpriseQueue()
     const { QueueServiceClient } = await import('@azure/storage-queue')
     const services = new Map<string, QueueServiceClient>()
-    const consumers = new Set<ReturnType<typeof startPollingConsumer<DequeuedMessageItem>>>()
+    const consumers = new Set<ReturnType<typeof startPollingConsumer<Receipt>>>()
 
     for (const { settings } of routes.values()) {
       const { url, emulator } = accountEndpoint(settings.endpoint)
@@ -100,7 +103,7 @@ export const queueDriver = defineQueueDriver<Settings>({
       try {
         const result = await queue.sendMessage(wire, {
           ...transportOptions(signal),
-          visibilityTimeout: Math.ceil(delayMs / 1000),
+          visibilityTimeout: Math.ceil(delayMs / delayGranularityMs),
           messageTimeToLive: settings.ttlSeconds,
         })
         if (!result.messageId) throw new QueueDriverError('publish_uncertain')
@@ -109,11 +112,13 @@ export const queueDriver = defineQueueDriver<Settings>({
       }
     }
 
-    const receive = async (queue: QueueClient, settings: Settings, signal: AbortSignal) => (
-      await queue.receiveMessages({
+    const receive = async (queue: QueueClient, settings: Settings, signal: AbortSignal): Promise<Receipt | undefined> => {
+      const requestedAt = performance.now()
+      const message = (await queue.receiveMessages({
         ...transportOptions(signal), numberOfMessages: 1, visibilityTimeout: settings.visibilitySeconds,
-      })
-    ).receivedMessageItems[0]
+      })).receivedMessageItems[0]
+      return message && { message, requestedAt }
+    }
 
     return {
       publish: ({ settings }, encoded, { delayMs, signal }) =>
@@ -124,9 +129,11 @@ export const queueDriver = defineQueueDriver<Settings>({
         const consumer = startPollingConsumer(options, {
           idleDelayMs: 400,
           receive: (signal) => receive(queue, settings, signal),
-          async process(delivery, signal) {
+          async process({ message: delivery, requestedAt }, signal) {
             let receipt = delivery.popReceipt
-            const lease = await withRenewingLease(signal, Math.floor(settings.visibilitySeconds * 1000 / 3),
+            const visibilityMs = settings.visibilitySeconds * 1000
+            const lease = createPollingLease(signal, requestedAt, visibilityMs)
+            const handled = await withRenewingLease(signal, Math.floor(visibilityMs / 3),
               async (signal) => {
                 const updated = await queue.updateMessage(
                   delivery.messageId, receipt, undefined, settings.visibilitySeconds, transportOptions(signal),
@@ -135,16 +142,20 @@ export const queueDriver = defineQueueDriver<Settings>({
                 receipt = updated.popReceipt
               },
               async (isLeaseValid) => {
+                if (!isLeaseValid()) return false
                 const disposition = await options.deliver(fromWire(delivery.messageText), delivery.dequeueCount)
                 if (!isLeaseValid() || (disposition === 'retry' && delivery.dequeueCount < settings.maxAttempts)) return false
                 if (disposition !== 'ack') {
                   const recovery = disposition === 'quarantine' ? settings.quarantine : settings.deadLetter
-                  await send(client(settings, recovery), delivery.messageText, settings, 0, signal)
+                  await send(client(settings, recovery), delivery.messageText, settings, 0, lease.operation())
                 }
                 return true
               },
+              lease,
             )
-            if (lease.valid && lease.result) await queue.deleteMessage(delivery.messageId, receipt, transportOptions(signal))
+            if (handled.valid && handled.result) {
+              await queue.deleteMessage(delivery.messageId, receipt, transportOptions(lease.operation()))
+            }
           },
         })
         consumers.add(consumer)
@@ -154,16 +165,28 @@ export const queueDriver = defineQueueDriver<Settings>({
         const properties = await client(settings, settings.source).getProperties(transportOptions(signal))
         return { approximateMessages: properties.approximateMessagesCount ?? null }
       },
-      async redrive({ settings }, { limit, signal, isRecoverable }) {
+      async redrive({ settings }, { limit, signal, isRecoverable, observeDelivery }) {
         let moved = 0
         const deadLetter = client(settings, settings.deadLetter)
         for (let count = 0; count < limit; count++) {
-          const delivery = await receive(deadLetter, settings, signal)
-          if (!delivery) break
-          const recoverable = isRecoverable(fromWire(delivery.messageText))
+          signal.throwIfAborted()
+          const receipt = await receive(deadLetter, settings, signal)
+          if (!receipt) break
+          const { message: delivery, requestedAt } = receipt
+          const body = fromWire(delivery.messageText)
+          const progress = observeDelivery?.(body)
+          const recoverable = isRecoverable(body)
           const destination = recoverable ? settings.source : settings.quarantine
-          await send(client(settings, destination), delivery.messageText, settings, 0, signal)
-          await deadLetter.deleteMessage(delivery.messageId, delivery.popReceipt, transportOptions(signal))
+          const destinationQueue = client(settings, destination)
+          const lease = createPollingLease(signal, requestedAt, settings.visibilitySeconds * 1000)
+          const publishSignal = lease.operation()
+          progress?.publishing(recoverable ? 'source' : 'quarantine')
+          await send(destinationQueue, delivery.messageText, settings, 0, publishSignal)
+          progress?.accepted()
+          const removalOptions = transportOptions(lease.operation())
+          progress?.requestRemoval()
+          await deadLetter.deleteMessage(delivery.messageId, delivery.popReceipt, removalOptions)
+          progress?.removalRequestCompleted()
           if (recoverable) moved++
         }
         return moved

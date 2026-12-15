@@ -112,7 +112,8 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | Event bus architecture, ephemeral vs persistent subscriptions, queue integration, event workers | `events` |
 | Scoped caching and invalidation | `cache` |
 | Workers, concurrency, idempotent jobs | `queue` |
-| App infrastructure providers (cache, queue, KMS) | `apps/mercato/src/providers/` + matching package guide |
+| App infrastructure providers (cache, queue, KMS, storage) | `apps/mercato/src/providers/` + matching package guide |
+| Pluggable storage providers (`storageProviderService`, `/api/storage-providers/*`, `src/providers/storage.ts`, `defineStorageDriver`, `openMercato.storageDriver`, Enterprise R2/GCS/Azure) | `.ai/specs/capabilities/storage-providers.md` + `apps/mercato/src/providers/storage.ts` |
 | Operation progress in the top bar, `ProgressJob`s, client-local progress events | `core:progress` + `events` → DOM Event Bridge |
 | Onboarding wizard steps, tenant setup hooks (`onTenantCreated`/`seedDefaults`), welcome/invitation emails | `onboarding` |
 | Static content pages (privacy policies, terms, legal pages) | `content` |

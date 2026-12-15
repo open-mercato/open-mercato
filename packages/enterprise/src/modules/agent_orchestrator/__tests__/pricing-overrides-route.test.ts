@@ -79,4 +79,11 @@ describe.each(handlers)('$method pricing override error mapping', ({ invoke }) =
 
     await expect(invoke()).rejects.toBe(error)
   })
+
+  it('propagates unrelated command errors unchanged', async () => {
+    const error = new Error('Unexpected failure')
+    executeMock.mockRejectedValueOnce(error)
+
+    await expect(invoke()).rejects.toBe(error)
+  })
 })
