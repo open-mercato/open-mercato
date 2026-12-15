@@ -88,7 +88,7 @@ export async function recordOtelExportOutcome(container: AwilixContainer, record
     })
     getTelemetryRuntime()?.reportError(error, {
       module: 'agent_orchestrator',
-      code: 'otel_export_health_write_failed',
+      code: 'agent_orchestrator.otel_export_health_write_failed',
       attributes: { tenantId: scope.tenantId, organizationId: scope.organizationId },
     })
   }
@@ -133,6 +133,11 @@ export async function readOtelExportHealth(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       error: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_health_read_failed',
+      attributes: { tenantId: scope.tenantId, organizationId: scope.organizationId },
     })
     return { ...EMPTY_OTEL_EXPORT_HEALTH }
   }

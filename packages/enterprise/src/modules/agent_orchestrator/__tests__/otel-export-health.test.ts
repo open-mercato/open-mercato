@@ -126,7 +126,7 @@ describe('recordOtelExportOutcome', () => {
     ).resolves.toBeUndefined()
     expect(reportError).toHaveBeenCalledWith(
       expect.any(Error),
-      expect.objectContaining({ module: 'agent_orchestrator', code: 'otel_export_health_write_failed' }),
+      expect.objectContaining({ module: 'agent_orchestrator', code: 'agent_orchestrator.otel_export_health_write_failed' }),
     )
   })
 
@@ -178,7 +178,13 @@ describe('readOtelExportHealth', () => {
   test('never throws and yields the empty record on failure', async () => {
     expect(await readOtelExportHealth(makeContainer().container, SCOPE)).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
     expect(await readOtelExportHealth(makeContainer({ withEm: false }).container, SCOPE)).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
-    mockFindOne.mockRejectedValueOnce(new Error('query failed'))
+    const failure = new Error('query failed')
+    mockFindOne.mockRejectedValueOnce(failure)
     expect(await readOtelExportHealth(makeContainer().container, SCOPE)).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
+    expect(reportError).toHaveBeenCalledWith(failure, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_health_read_failed',
+      attributes: SCOPE,
+    })
   })
 })

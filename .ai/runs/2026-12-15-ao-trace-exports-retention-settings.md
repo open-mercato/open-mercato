@@ -19,7 +19,7 @@ surfaces abused `module_configs`:
 3. `api/auto-approval/settings/route.ts` writes `module_configs` directly: no command, no audit log, no undo, no
    optimistic lock.
 
-`agent_orchestrator` is Pre-GA: no fallback readers, no `@deprecated` shims, no upgrade-notes fragments.
+`agent_orchestrator` is Pre-GA: no fallback readers, no `@deprecated` shims, an upgrade note is still required.
 
 ## Scope
 
