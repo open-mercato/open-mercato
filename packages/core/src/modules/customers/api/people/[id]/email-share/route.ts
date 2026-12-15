@@ -21,6 +21,8 @@ import {
 } from '../../../../lib/conversationShares'
 import { resolveUserNames } from '../../../../lib/userNames'
 import { invalidatePersonDetailCache } from '../../../../lib/personDetailCacheTags'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 export const metadata = {
   path: '/customers/people/[id]/email-share',
@@ -84,6 +86,10 @@ async function resolvePerson(
 
   const organizationId = person.organizationId ?? null
   if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId })) {
+    return NextResponse.json({ error: 'Person not found' }, { status: 404 })
+  }
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
     return NextResponse.json({ error: 'Person not found' }, { status: 404 })
   }
 

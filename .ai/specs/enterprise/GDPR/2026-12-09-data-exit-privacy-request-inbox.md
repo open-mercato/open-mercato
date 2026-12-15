@@ -225,6 +225,12 @@ Reviewed root, Enterprise, core customer accounts, UI and AI Assistant agent gui
 
 ## Changelog
 
+### 2026-12-12
+
+- Serialize request mutations and runner reconciliation with a shared PostgreSQL request lock and monotonic versions. Verification requires a scoped match from the module that owns the subject.
+- Sanitize subject labels before storage and projection, use indexed and paginated privacy scans, and route staff writes through guarded mutation hooks. Localize intake validation across the staff, portal, and MCP entry points.
+- Add PostgreSQL and HTTP scenarios for staff scope, competing writes, dispatch recovery, retry and approval gates, retention, and migration rollback. Positive independent approval coverage requires the optional erasure delegate.
+
 ### 2026-12-10
 
 - Define the frontend route boundaries, client file ledger, budgets and implementation evidence required by specification review.

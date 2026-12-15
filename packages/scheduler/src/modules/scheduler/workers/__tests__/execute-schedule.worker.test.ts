@@ -5,6 +5,7 @@ import { getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
 import { ScheduledJob } from '../../data/entities'
 import { registerSchedulerSafeCommands } from '../../lib/scheduler-safe-commands'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { finishScheduleExecution } from '../../lib/executionHistory'
 import { readBullmqNextRun } from '../../lib/bullmqNextRun'
 import executeScheduleWorker from '../execute-schedule.worker'
 
@@ -25,6 +26,12 @@ registerModules([
 ] as never)
 
 delete process.env.QUEUE_STRATEGY
+
+jest.mock('../../lib/executionHistory', () => ({
+  beginScheduleExecution: jest.fn(async () => ({ runId: 'schedule-run', token: 'history-write-token' })),
+  finishScheduleExecution: jest.fn(async () => undefined),
+  pruneScheduleExecutionHistory: jest.fn(async () => undefined),
+}))
 
 jest.mock('../../lib/bullmqNextRun', () => ({
   readBullmqNextRun: jest.fn(),
@@ -199,6 +206,9 @@ describe('executeScheduleWorker command actor attribution', () => {
     // ...and the command context carries that same identity.
     const [, { ctx }] = mockCommandExecute.mock.calls[0]
     expect(ctx.auth).toMatchObject({ sub: 'user-b', userId: 'user-b' })
+    expect(finishScheduleExecution).toHaveBeenLastCalledWith(
+      expect.anything(), schedule, { runId: 'schedule-run', token: 'history-write-token' }, 'completed', {},
+    )
   })
 
   it('keeps running an unattended run as the schedule creator', async () => {
@@ -407,5 +417,35 @@ describe('executeScheduleWorker queue target payload contract', () => {
     const secondKey = (enqueue.mock.calls[1][0] as Record<string, unknown>)._idempotencyKey
     expect(firstKey).toBe(`scheduler-${scheduleId}-worker-job-1`)
     expect(secondKey).toBe(firstKey)
+  })
+
+  it('records last_run_at via scoped SQL without mutating updated_at or calling em.flush()', async () => {
+    const schedule = buildQueueSchedule()
+    const originalUpdatedAt = schedule.updatedAt
+    const { context, em, execute } = buildWorkerContext(schedule)
+
+    await executeScheduleWorker(
+      {
+        id: 'worker-job-bookkeeping',
+        payload: {
+          scheduleId,
+          scopeType: 'organization',
+          tenantId: 'tenant-a',
+          organizationId: 'org-a',
+        },
+        createdAt: new Date().toISOString(),
+      },
+      context,
+    )
+
+    expect(schedule.lastRunAt).toBeInstanceOf(Date)
+    expect(schedule.updatedAt).toEqual(originalUpdatedAt)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('set last_run_at = ?'),
+      [schedule.lastRunAt, scheduleId, 'tenant-a', 'org-a'],
+      'run',
+    )
+    expect(String(execute.mock.calls[0][0])).not.toMatch(/updated_at/i)
   })
 })

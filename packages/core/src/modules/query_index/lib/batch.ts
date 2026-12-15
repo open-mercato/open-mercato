@@ -1,3 +1,4 @@
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { type Kysely, sql } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -182,7 +183,7 @@ export async function upsertIndexBatch(
   scope: ScopeOverrides,
   options: IndexBatchOptions = {},
 ): Promise<UpsertIndexBatchResult> {
-  if (!rows.length) return createEmptyUpsertIndexBatchResult()
+  if (!rows.length || isQueryIndexEntityExcluded(entityType)) return createEmptyUpsertIndexBatchResult()
   const recordIds = rows.map((row) => normalizeId(row.id))
 
   const failedRecordIds: string[] = []

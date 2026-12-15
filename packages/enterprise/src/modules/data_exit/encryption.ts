@@ -6,6 +6,8 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'subject_request' },
       { field: 'archive_password' },
+      { field: 'ticket_ref' },
+      { field: 'erasure_report' },
     ],
   },
 ]

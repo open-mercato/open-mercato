@@ -4,6 +4,11 @@ import {
   OPTIMISTIC_LOCK_HEADER_NAME,
   OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { FeatureToggle, FeatureToggleOverride } from '../../../data/entities'
@@ -189,17 +194,46 @@ describe('feature_toggles overrides — reserved not-yet-saved version', () => {
     expect(mockEm.flush).not.toHaveBeenCalled()
   })
 
-  it('maps an overlapping insert (unique violation) to the standard 409 with the winner version', async () => {
-    commitWinnerBeforeFlush()
-    const res = await PUT(putRequest(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION))
-    expect(res.status).toBe(409)
-    expect(await res.json()).toEqual({
-      error: 'record_modified',
-      code: 'optimistic_lock_conflict',
-      currentUpdatedAt: WINNER_VERSION,
-      expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+  it('maps an overlapping insert (unique violation) to the standard 409 with the winner version and emits om.crud.conflict', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
     })
-    expect(state.committed).toMatchObject({ id: WINNER_ID, value: 'winner' })
+    try {
+      commitWinnerBeforeFlush()
+      const res = await PUT(putRequest(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION))
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: WINNER_VERSION,
+        expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      })
+      expect(state.committed).toMatchObject({ id: WINNER_ID, value: 'winner' })
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: {
+            kind: 'optimistic_lock',
+            path: 'command',
+            'resource.kind': 'feature_toggles.feature_toggle_override',
+          },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 
   it('does not map a violation of another constraint', async () => {

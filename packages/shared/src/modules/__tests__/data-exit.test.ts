@@ -2,6 +2,7 @@ import {
   collectDataExitDeclarations,
   dataExitBatchSchema,
   getDataExitDeclarations,
+  projectGdprReturnRecord,
   validateDataExitDeclaration,
   type DataExitStrategy,
 } from '../data-exit'
@@ -128,5 +129,78 @@ describe('getDataExitDeclarations', () => {
         { id: 'sales', dataExit: { strategies: [strategy('sales.docs', [])] } },
       ]),
     ).toThrow(/Duplicate strategy id/)
+  })
+})
+
+describe('gdprReturn declaration and allowlist projection', () => {
+  it('validates gdprReturn entity allowlists and external object sources', () => {
+    const declaration = validateDataExitDeclaration('sales', {
+      gdprReturn: {
+        entities: {
+          'sales:sales_order': {
+            allowFields: ['id', 'tenant_id', 'organization_id', 'order_number'],
+            allowNestedPaths: {
+              metadata: ['shipping.city', 'shipping.country'],
+            },
+          },
+        },
+        externalObjects: [
+          {
+            id: 'sales.invoice_pdfs',
+            kind: 'attachment',
+            enumerate: async () => [],
+          },
+        ],
+      },
+    })
+    expect(declaration.gdprReturn?.entities?.['sales:sales_order']?.allowFields).toContain('order_number')
+  })
+
+  it('rejects cross-module gdprReturn entity or unprefixed external object source', () => {
+    expect(() =>
+      validateDataExitDeclaration('sales', {
+        gdprReturn: {
+          entities: { 'catalog:catalog_product': { allowFields: ['id'] } },
+        },
+      }),
+    ).toThrow(/owned by another module/)
+
+    expect(() =>
+      validateDataExitDeclaration('sales', {
+        gdprReturn: {
+          externalObjects: [{ id: 'other.blobs', kind: 'blob', enumerate: async () => [] }],
+        },
+      }),
+    ).toThrow(/prefixed with its module id/)
+  })
+
+  it('projects only allowlisted fields and nested leaf paths while omitting undeclared keys and opaque payloads', () => {
+    const result = projectGdprReturnRecord(
+      {
+        id: 'ord-1',
+        order_number: 'SO-100',
+        password_hash: 'secret-hash',
+        opaque_blob: { internalSecret: 'nope' },
+        metadata: {
+          shipping: { city: 'Warsaw', country: 'PL', internalNote: 'drop-me' },
+          token: 'leaked-token',
+        },
+      },
+      {
+        allowFields: ['id', 'order_number', 'opaque_blob'],
+        allowNestedPaths: {
+          metadata: ['shipping.city', 'shipping.country'],
+        },
+      },
+    )
+    expect(result.projected).toEqual({
+      id: 'ord-1',
+      order_number: 'SO-100',
+      metadata: {
+        shipping: { city: 'Warsaw', country: 'PL' },
+      },
+    })
+    expect(result.omittedFields).toEqual(['opaque_blob', 'password_hash'])
+    expect(result.omittedNestedPaths).toEqual(['metadata.shipping.internalNote', 'metadata.token'])
   })
 })

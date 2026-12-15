@@ -15,8 +15,8 @@ import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatCostMinor, formatRelativeAge } from '../../components/types'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatCost, formatRelativeAge } from '../../components/types'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import {
   PROCESS_HEADER_SORT_FIELDS,
@@ -69,6 +69,7 @@ function listPath(
 
 export default function ProcessesListPage() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const [facet, setFacet] = React.useState<Facet>('all')
   const [page, setPage] = React.useState(1)
@@ -203,7 +204,7 @@ export default function ProcessesListPage() {
         header: t('agent_orchestrator.process.list.col.cost'),
         cell: ({ row }) => (
           <span className="text-sm tabular-nums text-muted-foreground">
-            {formatCostMinor(row.original.costMinor, row.original.currency) ?? '—'}
+            {formatCost(row.original.costMicros, row.original.costMinor, row.original.currency, locale) ?? '—'}
           </span>
         ),
       },

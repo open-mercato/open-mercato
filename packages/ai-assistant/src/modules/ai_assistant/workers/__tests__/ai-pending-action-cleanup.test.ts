@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runPendingActionCleanup } from '../ai-pending-action-cleanup'
 import type { AiPendingAction } from '../../data/entities'
 import {
@@ -152,6 +153,31 @@ describe('runPendingActionCleanup', () => {
       rowsSkipped: 0,
       rowsErrored: 0,
     })
+  })
+
+  it('reports both delivery failures without losing the durable expiry', async () => {
+    const { repo } = makeRepoStub({ seeds: [makeRow({ channel: 'mcp' })] })
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    const emitError = new Error('event unavailable')
+    const clearError = new Error('notifications unavailable')
+    try {
+      const result = await runPendingActionCleanup({
+        em, repo, now: clock,
+        discoverTenants: async () => [{ tenantId: 'tenant-alpha', organizationId: 'org-alpha' }],
+        emitEvent: async () => { throw emitError },
+        clearNotifications: async () => { throw clearError },
+      })
+      expect(result).toMatchObject({ rowsExpired: 1, rowsErrored: 0 })
+      expect(report).toHaveBeenCalledWith(emitError, {
+        module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_emit_failed',
+      })
+      expect(report).toHaveBeenCalledWith(clearError, {
+        module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_clear_notifications_failed',
+      })
+    } finally {
+      unregister()
+    }
   })
 
   it('race-safe: rows flipped under us are caught, logged, and skipped (no emit)', async () => {

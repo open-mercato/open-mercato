@@ -9,6 +9,7 @@ import { DataTableWithFieldDefinitions, type DataTableExportFormat, withDataTabl
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildCrudExportUrl } from '@open-mercato/ui/backend/utils/crud'
@@ -19,6 +20,8 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
 import type { FilterFieldDef, FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
@@ -32,9 +35,15 @@ import {
   DictionaryValue,
   createEmptyCustomerDictionaryMaps,
   dictionaryValueAppearance,
+  renderDictionaryIcon,
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
+import {
+  COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD,
+  COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
+  normalizeCompanyRelationshipToken,
+} from '../../../lib/companyRelationshipTypeConstants'
 import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
@@ -55,7 +64,12 @@ import {
   mapAssignableStaffToFilterOptions,
 } from '../../../components/detail/assignableStaff'
 import { CollectionPreviewCell, normalizeCollectionLabels } from '../../../components/list/CollectionPreviewCell'
-import { appendCustomerListSortParams } from '../listSorting'
+import {
+  appendCustomerListSortParams,
+  applyCustomerListColumnSorting,
+  parseCustomerListPageParam,
+  parseCustomerListSortParams,
+} from '../listSorting'
 import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
 import { USER_TIMEZONE } from '../../../lib/localDay'
 import { formatInTimeZone } from 'date-fns-tz'
@@ -111,6 +125,7 @@ type CompanyRow = {
   taxId?: string | null
   status?: string | null
   lifecycleStage?: string | null
+  relationshipType: string[]
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
   nextInteractionIcon?: string | null
@@ -161,6 +176,9 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
         : null
   const status = typeof item.status === 'string' ? item.status : null
   const lifecycleStage = typeof item.lifecycle_stage === 'string' ? item.lifecycle_stage : null
+  const relationshipType = Array.isArray(item.relationship_type)
+    ? item.relationship_type.filter((value): value is string => typeof value === 'string')
+    : []
   const nextInteractionAt = typeof item.next_interaction_at === 'string' ? item.next_interaction_at : null
   const nextInteractionName = typeof item.next_interaction_name === 'string' ? item.next_interaction_name : null
   const nextInteractionIcon = typeof item.next_interaction_icon === 'string' ? item.next_interaction_icon : null
@@ -191,6 +209,7 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
     taxId,
     status,
     lifecycleStage,
+    relationshipType,
     nextInteractionAt,
     nextInteractionName,
     nextInteractionIcon,
@@ -205,15 +224,15 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
 
 export default function CustomersCompaniesPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const [rows, setRows] = React.useState<CompanyRow[]>([])
-  const [page, setPage] = React.useState(1)
+  const [page, setPage] = React.useState(() => parseCustomerListPageParam(searchParams))
   const [pageSize, setPageSize] = React.useState(20)
-  const [sorting, setSorting] = React.useState<SortingState>([])
+  const [sorting, setSorting] = React.useState<SortingState>(() => parseCustomerListSortParams(searchParams))
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const pathname = usePathname()
-  const searchParams = useSearchParams()
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
   // One-shot URL hydration used as the hook's initial value. The hook is the
   // single source of truth from this point on — the page MUST NOT keep a
@@ -266,8 +285,20 @@ export default function CustomersCompaniesPage() {
     setPage(1)
   }, [])
   const handleSortingChange = React.useCallback((nextSorting: SortingState) => {
-    setSorting(nextSorting)
-    setPage(1)
+    setSorting((prev) => {
+      const same = prev.length === nextSorting.length && prev.every((item, index) => (
+        item.id === nextSorting[index]?.id && Boolean(item.desc) === Boolean(nextSorting[index]?.desc)
+      ))
+      if (!same) setPage(1)
+      return same ? prev : nextSorting
+    })
+  }, [])
+  const handleSearchChange = React.useCallback((value: string) => {
+    setSearch((prev) => {
+      if (prev === value) return prev
+      setPage(1)
+      return value
+    })
   }, [])
 
   const bulkMutationContextId = 'customers-companies-list:bulk-delete'
@@ -289,18 +320,6 @@ export default function CustomersCompaniesPage() {
     contextId: singleMutationContextId,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
-  const fetchDictionaryEntries = React.useCallback(async (kind: DictionaryKindKey) => {
-    try {
-      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
-      setDictionaryMaps((prev) => ({
-        ...prev,
-        [kind]: data.map,
-      }))
-      return data.entries
-    } catch {
-      return []
-    }
-  }, [queryClient, scopeVersion])
   const dictionaryOptions = React.useMemo(() => {
     const toOptions = (map?: DictionaryMap | null): DictionaryOptionWithTone[] =>
       Object.values(map ?? {})
@@ -315,25 +334,46 @@ export default function CustomersCompaniesPage() {
       statuses: toOptions(dictionaryMaps.statuses),
       sources: toOptions(dictionaryMaps.sources),
       lifecycleStages: toOptions(dictionaryMaps['lifecycle-stages']),
+      relationshipTypes: toOptions(dictionaryMaps[COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND]),
     }
   }, [dictionaryMaps])
 
+  const [dictionaryAttempt, retryDictionaries] = React.useReducer((previous: number) => previous + 1, 0)
+  const [dictionaryLoadFailed, setDictionaryLoadFailed] = React.useState(false)
+
   React.useEffect(() => {
     let cancelled = false
-    async function loadAll() {
+    setDictionaryMaps(createEmptyCustomerDictionaryMaps())
+    setDictionaryLoadFailed(false)
+    async function fetchDictionaryEntries(kind: DictionaryKindKey) {
+      let data: Awaited<ReturnType<typeof ensureCustomerDictionary>>
+      try {
+        data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
+      } catch (err) {
+        if (cancelled) return
+        setDictionaryLoadFailed(true)
+        reportTelemetryError(err, { module: 'customers', code: 'customers.companies_list_dictionary_lookup_failed' })
+        return
+      }
       if (cancelled) return
-      setDictionaryMaps(createEmptyCustomerDictionaryMaps())
-      await Promise.all([
-        fetchDictionaryEntries('statuses'),
-        fetchDictionaryEntries('sources'),
-        fetchDictionaryEntries('lifecycle-stages'),
-      ])
+      const map = kind === COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND
+        ? Object.fromEntries(data.entries.map((entry) => {
+            const value = normalizeCompanyRelationshipToken(entry.value)
+            return [value, { ...entry, value }] as const
+          }))
+        : data.map
+      setDictionaryMaps((prev) => ({ ...prev, [kind]: map }))
     }
-    loadAll().catch(() => {})
+    void Promise.all([
+      fetchDictionaryEntries('statuses'),
+      fetchDictionaryEntries('sources'),
+      fetchDictionaryEntries('lifecycle-stages'),
+      fetchDictionaryEntries(COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND),
+    ])
     return () => {
       cancelled = true
     }
-  }, [fetchDictionaryEntries, scopeVersion, reloadToken])
+  }, [queryClient, scopeVersion, reloadToken, dictionaryAttempt])
 
   const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
     FIELD_DEFINITION_ENTITY_IDS,
@@ -440,10 +480,21 @@ export default function CustomersCompaniesPage() {
         setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
+        const resolvedTotal = typeof payload.total === 'number' ? payload.total : items.length
+        const resolvedTotalPages = Math.max(1, typeof payload.totalPages === 'number' && Number.isFinite(payload.totalPages) ? payload.totalPages : 1)
+        const resolvedIsCapped = payload?.totalIsCapped === true
+        const requestedPage = Number.parseInt(new URLSearchParams(queryParams).get('page') ?? '1', 10)
+        if (!resolvedIsCapped && resolvedTotal > 0 && Number.isFinite(requestedPage) && requestedPage > resolvedTotalPages) {
+          setTotal(resolvedTotal)
+          setTotalPages(resolvedTotalPages)
+          setTotalIsCapped(false)
+          setPage(resolvedTotalPages)
+          return
+        }
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row))
-        setTotal(typeof payload.total === 'number' ? payload.total : items.length)
-        setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
-        setTotalIsCapped(payload?.totalIsCapped === true)
+        setTotal(resolvedTotal)
+        setTotalPages(resolvedTotalPages)
+        setTotalIsCapped(resolvedIsCapped)
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)
@@ -585,7 +636,17 @@ export default function CustomersCompaniesPage() {
       flash(message, 'error')
     }
 
-    return succeeded.length > 0
+    const succeededIds = succeeded.map((r) => r.id)
+    const failedIds = failures
+      .map((failure) => failure.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return {
+      ok: failures.length === 0,
+      succeededIds,
+      failedIds,
+      failures: failures.map((failure) => ({ id: failure.id, message: failure.message })),
+      suppressFlash: true,
+    }
   }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t])
 
   const columns = React.useMemo<ColumnDef<CompanyRow>[]>(() => {
@@ -691,6 +752,34 @@ export default function CustomersCompaniesPage() {
           filterGroup: t('customers.columnGroups.crm', 'CRM'),
         },
         cell: ({ row }) => renderDictionaryCell('lifecycle-stages', row.original.lifecycleStage),
+      },
+      {
+        accessorKey: 'relationshipType',
+        header: t('customers.companies.relationshipTypes.list.column'),
+        enableSorting: false,
+        meta: {
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterGroup: t('customers.columnGroups.crm'),
+          filterKey: COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD,
+          filterType: 'tags',
+          filterOptions: dictionaryOptions.relationshipTypes,
+        },
+        cell: ({ row }) => row.original.relationshipType.length ? (
+          <div className="flex flex-wrap gap-1">
+            {row.original.relationshipType.map((token) => {
+              const entry = dictionaryMaps[COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND][normalizeCompanyRelationshipToken(token)]
+              return (
+                <Tag
+                  key={token}
+                  variant={mapDictionaryColorToTone(entry?.color) ?? 'neutral'}
+                  leading={renderDictionaryIcon(entry?.icon)}
+                >
+                  {entry?.label ?? token}
+                </Tag>
+              )
+            })}
+          </div>
+        ) : noValue,
       },
       {
         accessorKey: 'nextInteractionAt',
@@ -874,10 +963,15 @@ export default function CustomersCompaniesPage() {
         cell: ({ getValue }) => renderCustomFieldCell(getValue()),
       }))
 
-    return [...baseColumns, ...customColumns]
+    return applyCustomerListColumnSorting([...baseColumns, ...customColumns])
   }, [customFieldDefs, dictionaryMaps, dictionaryOptions, loadOwnerFilterOptions, resolvedOwnerFilterOptions, t])
 
-  const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
+  const { advancedFilterFields: discoveredFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
+  const advancedFilterFields = React.useMemo(() => discoveredFields.map((field) =>
+    field.key === COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD
+      ? { ...field, label: t('customers.companies.relationshipTypes.list.filter') }
+      : field,
+  ), [discoveredFields, t])
 
   // Sync auto-discovered fields into the `filterPanel` declared at the top of
   // the component. See the comment on the `panelFields` state for why this
@@ -904,6 +998,17 @@ export default function CustomersCompaniesPage() {
   return (
     <Page>
       <PageBody>
+        {dictionaryLoadFailed ? (
+          <ErrorMessage
+            className="mb-4"
+            label={t('customers.companies.list.dictionaryLoadError')}
+            action={(
+              <Button type="button" size="sm" variant="outline" onClick={retryDictionaries}>
+                {t('customers.companies.detail.error.retry')}
+              </Button>
+            )}
+          />
+        ) : null}
         <DataTableWithFieldDefinitions<CompanyRow>
           error={loadError}
           stickyFirstColumn
@@ -926,7 +1031,7 @@ export default function CustomersCompaniesPage() {
           data={rows}
           exporter={exportConfig}
           searchValue={search}
-          onSearchChange={(value) => { setSearch(value); setPage(1) }}
+          onSearchChange={handleSearchChange}
           searchPlaceholder={t('customers.companies.list.searchPlaceholder')}
           entityIds={FIELD_DEFINITION_ENTITY_IDS}
           definitions={fieldDefinitions}

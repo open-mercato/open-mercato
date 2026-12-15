@@ -260,3 +260,42 @@ See [Modules catalog](./official-modules) for installation, ejection, and listin
 ## Learning from a Real Module
 
 Before building from scratch, check the **[Reference Example Module](./reference-example-module)** showcase — a capability-by-capability index into `apps/mercato/src/modules/example/`, the canonical, source-present-but-runtime-disabled module that demonstrates nearly every extension point this framework exposes (entities, APIs, forms, events, UMES, AI tools, and more), each with an exact link to the file that proves it.
+
+## Privacy Declarations (`privacy.ts`) & Subject Erasure Drivers
+
+Every module that defines database tables or derived stores declares its GDPR data policy in a module-root `privacy.ts` file exporting `privacy: PrivacyModuleDeclaration` (default and named export):
+
+```ts
+import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [
+    {
+      id: 'example.customer_priorities',
+      subjectKinds: ['customers:person'],
+      tables: ['example_customer_priorities'],
+      handler: 'examplePrivacyHandler',
+      eraseMode: 'delete',
+      erasePhase: 'dependant',
+      eraseOrder: 100,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase'],
+      identifierKinds: ['person_id'],
+    },
+  ],
+  exemptTables: {
+    example_items: {
+      reason: 'Reference demo catalog items without personal data.',
+    },
+  },
+}
+
+export default privacy
+```
+
+### Authoring rules
+
+1. **Cover every table.** Each table in `migrations/.snapshot-open-mercato.json` must be either claimed under `dataClasses[].tables` or explicitly listed in `exemptTables` with a clear `reason`. Standalone apps verify this with `src/__tests__/privacy-coverage.test.ts` (`maxBaseline: 0`).
+2. **Register scoped DI handlers.** Register the declared `handler` key in `di.ts` with `.scoped()` lifetime implementing `countSubject`, `exportSubject`, and `eraseSubject` (or `postErase` for `erasePhase: 'post_erase'` cleanup modules). Read with `findWithDecryption`, enforce `scope.tenantId` / `scope.organizationId`, respect `opts.dryRun`, return `organizationId: row.organizationId ?? null` on every ref, and wrap writes in `opts.execution?.withReceipt` when supplied.
+3. **Phase ordering & isolation.** `dependant` drivers run before `root` drivers (`auth`, `customers`, `customer_accounts`), followed by `post_erase` cleanup drivers (`entities`, `attachments`, `audit_logs`, `query_index`, `search`). Never import peer modules' ORM entities; use optional DI (`allowUnregistered: true`) when coordinating across modules.
+4. **Enterprise caller boundary.** OSS and app `privacy.ts` declarations remain inert when Enterprise `data_exit` is absent or disabled. See `apps/mercato/src/modules/example/privacy.ts` and `apps/mercato/src/modules/example/lib/privacy.ts` for the complete worked example.

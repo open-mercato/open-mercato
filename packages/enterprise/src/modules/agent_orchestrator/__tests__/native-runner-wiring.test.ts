@@ -27,11 +27,14 @@ const createRunMock = jest.fn<Promise<string>, unknown[]>()
 const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
+const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin: boolean }>, unknown[]>(
+  async () => ({ features: [], isSuperAdmin: false }),
+)
 jest.mock('../lib/runtime/persistence', () => ({
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
-  resolveCallerAcl: async () => ({ features: [], isSuperAdmin: false }),
+  resolveCallerAcl: (...args: unknown[]) => resolveCallerAclMock(...args),
   createRun: (...args: unknown[]) => createRunMock(...args),
   completeRun: (...args: unknown[]) => completeRunMock(...args),
   failRun: (...args: unknown[]) => failRunMock(...args),
@@ -151,6 +154,7 @@ beforeEach(() => {
   completeRunMock.mockReset().mockResolvedValue(undefined)
   failRunMock.mockReset().mockResolvedValue(undefined)
   createProposalMock.mockReset().mockResolvedValue(undefined)
+  resolveCallerAclMock.mockReset().mockResolvedValue({ features: [], isSuperAdmin: false })
   captureNativeRunTraceMock.mockReset().mockResolvedValue(undefined)
   checkOutputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
   checkInputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
@@ -279,30 +283,6 @@ describe('native run stamping', () => {
       agentId: 'native.correlation_bare_agent',
       agentVersion: expect.stringMatching(/^sha256:[0-9a-f]{16}$/),
     })
-  })
-
-  it('dispatches a legacy in-process entry to the same native runner', async () => {
-    const entry: AgentRegistryEntry = {
-      id: 'native.legacy_alias_agent',
-      moduleId: 'agent_orchestrator',
-      resultKind: 'research',
-      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
-      tools: [],
-      skills: [],
-      subAgents: [],
-      label: 'Legacy alias agent',
-      description: 'Registered with the legacy in-process runtime value.',
-      instructions: 'inform',
-      runtime: 'in-process',
-    }
-    if (!getAgentEntry(entry.id)) registerFileAgent(entry)
-    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
-
-    const service = makeService()
-    const result = await service.run('native.legacy_alias_agent', {}, runCtx)
-    expect(result.kind).toBe('research')
-    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
-    expect(createInput.runtime).toBe('native')
   })
 })
 
@@ -704,6 +684,77 @@ describe('post-run trace capture', () => {
       }).run(agentId, {}, runCtx)
       expect(assembleSpy).toHaveBeenCalledTimes(1)
       expect(assembleSpy.mock.calls[0][1].contentCapture).toEqual({ level: 'full', redactPii: false })
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        effectiveAcl: {
+          mode: 'intersect',
+          effectiveMode: 'caller',
+          fallbackReason: 'no_principal',
+          isSuperAdmin: false,
+        },
+      })
+    } finally {
+      assembleSpy.mockRestore()
+    }
+  })
+
+  it('passes intersected effectiveAcl and runAs into ContextResolver.assemble under toolAcl intersect', async () => {
+    const agentId = 'native.intersect_context_viewer_agent'
+    registerFileAgent({
+      id: agentId,
+      moduleId: 'agent_orchestrator',
+      resultKind: 'research',
+      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
+      tools: [],
+      skills: [],
+      subAgents: [],
+      label: 'Intersect viewer test agent',
+      description: 'Researcher agent for intersect viewer wiring tests.',
+      instructions: 'inform',
+      runtime: 'native',
+      principal: { roleFeatures: ['attachments.view', 'customers.deals.view'], toolAcl: 'intersect' },
+    })
+    registerContextModule({
+      capability: agentId,
+      sources: [
+        {
+          kind: 'entity',
+          tier: 'mandatory',
+          entityType: 'test:intersect_subject',
+          priority: 0,
+          fields: ['id'],
+          provenance: entityProvenance('test:intersect_subject'),
+        },
+      ],
+    })
+    const assembleSpy = jest
+      .spyOn(ContextResolverImpl.prototype, 'assemble')
+      .mockResolvedValue({ bundle: {} as never, payloadRef: null, untrustedSpans: [], citableSources: [] })
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+    const agentUserId = '99999999-9999-4999-8999-999999999999'
+    resolveCallerAclMock.mockResolvedValueOnce({ isSuperAdmin: true, features: ['*'] })
+    const rbacService = {
+      loadAcl: jest.fn(async (userId: string) =>
+        userId === agentUserId
+          ? { isSuperAdmin: false, features: ['attachments.view'] }
+          : { isSuperAdmin: true, features: ['*'] },
+      ),
+    }
+    try {
+      await makeService({ registrations: { rbacService } }).run(agentId, {}, {
+        ...runCtx,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+      })
+      expect(assembleSpy).toHaveBeenCalledTimes(1)
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+        effectiveAcl: {
+          mode: 'intersect',
+          isSuperAdmin: false,
+          features: ['attachments.view'],
+        },
+      })
     } finally {
       assembleSpy.mockRestore()
     }
@@ -728,7 +779,11 @@ describe('post-run trace capture', () => {
     expect(traceInput.captureLevel).toBe('off')
     expect(traceInput.steps[0].call).toBeUndefined()
     const llmSpan = (buildNativeTracePayload(traceInput).spans ?? []).find((span) => span.kind === 'llm')
-    expect(Object.keys(llmSpan?.attributes ?? {}).sort()).toEqual(['finishReason', 'inputTokens', 'outputTokens'])
+    expect(Object.keys(llmSpan?.attributes ?? {}).sort()).toEqual([
+      'gen_ai.response.finish_reasons',
+      'gen_ai.usage.input_tokens',
+      'gen_ai.usage.output_tokens',
+    ])
   })
 
   it('a malformed tenant policy falls back to metadata capture without failing the run', async () => {
@@ -850,7 +905,10 @@ describe('confidence + usage/cost stamping (data-honesty §3.2)', () => {
       })
       return {
         mode: 'generate',
-        object: { kind: 'proposal', proposal: { confidence: 0.83 } },
+        object: {
+          kind: 'proposal',
+          proposal: { options: [{ actions: [{ type: 'test_action', payload: {} }], confidence: 0.83 }] },
+        },
         usage: { inputTokens: 1, outputTokens: 1 },
       }
     })
@@ -1453,6 +1511,80 @@ describe('tool_consulted wiring', () => {
       .flatMap((persisted) => persisted.verdict.checks)
       .find((check) => check.kind === 'tool_consulted')
     expect(withoutSubRuns?.result).toBe('warn')
+  })
+
+  it('collects sub-run tool calls for evidence_quote fromToolResult when includeSubRuns is enabled', async () => {
+    const service = makeService()
+    const quoteSchema = z.object({
+      kind: z.literal('research'),
+      data: z.object({
+        evidence: z.array(z.object({ quote: z.string(), sectionId: z.string() })),
+      }),
+    })
+    const parentId = 'native.quote_subrun_parent_agent'
+    const childId = 'native.quote_subrun_child_agent'
+    if (!getAgentEntry(parentId)) {
+      registerFileAgent({
+        id: parentId,
+        moduleId: 'agent_orchestrator',
+        resultKind: 'research',
+        schema: quoteSchema,
+        tools: [],
+        skills: [],
+        subAgents: [childId],
+        label: 'Quote sub-run parent',
+        description: 'Verifies quotes from sub-run tool results.',
+        instructions: 'Quote sub-run tool results.',
+        runtime: 'native',
+        integrity: [
+          integrityRuleSchema.parse({
+            id: 'doc-quotes',
+            kind: 'evidence_quote',
+            items: 'data.evidence[*]',
+            quote: 'quote',
+            source: {
+              fromToolResult: {
+                tools: ['attachments.get_document_sections'],
+                items: 'items[*]',
+                text: 'content',
+                match: { itemPath: 'sectionId', resultPath: 'id' },
+                includeSubRuns: true,
+              },
+            },
+            onViolation: 'flag',
+          }),
+        ],
+      })
+    }
+    registerNativeAgent(childId)
+    const parentOutput = {
+      kind: 'research' as const,
+      data: { evidence: [{ quote: 'deliver within 30 days', sectionId: 'sec-1' }] },
+    }
+    runAiAgentObjectMock.mockImplementation(async (args) => {
+      if (args.agentId === childId) {
+        await (args.loop as LoopArg).onStepFinish?.({
+          toolCalls: [{ toolCallId: 'tc-sec', toolName: 'attachments__get_document_sections', input: { attachmentId: 'att-1' } }],
+          toolResults: [
+            {
+              toolCallId: 'tc-sec',
+              toolName: 'attachments__get_document_sections',
+              output: { items: [{ id: 'sec-1', content: 'The supplier shall deliver within 30 days.' }] },
+            },
+          ],
+        })
+        return VALID_MODEL_OUTPUT
+      }
+      await service.run(childId, {}, runCtx)
+      return { mode: 'generate', object: parentOutput, usage: { inputTokens: 1, outputTokens: 1 } }
+    })
+
+    await service.run(parentId, {}, runCtx)
+    const quoteCheck = persistVerdictMock.mock.calls
+      .map((call) => call[2] as { verdict: { checks: Array<{ kind: string; result: string }> } })
+      .flatMap((persisted) => persisted.verdict.checks)
+      .find((check) => check.kind === 'evidence_quote')
+    expect(quoteCheck?.result).toBe('pass')
   })
 })
 

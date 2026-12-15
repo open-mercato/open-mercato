@@ -773,6 +773,25 @@ export function createCredentialsService(
 
       return definition.credentials ?? resolveIntegrationCredentialsSchema(integrationId)
     },
+
+    /**
+     * Hard-deletes every per-user credential row for `userId` in `tenantId`,
+     * including soft-deleted rows. Never touches tenant-wide (`user_id IS NULL`) rows.
+     */
+    async deleteForUser(params: {
+      tenantId: string
+      userId: string
+      organizationId?: string | null
+    }): Promise<number> {
+      const tenantId = typeof params.tenantId === 'string' ? params.tenantId.trim() : ''
+      const userId = typeof params.userId === 'string' ? params.userId.trim() : ''
+      if (!tenantId || !userId) return 0
+      return em.nativeDelete(IntegrationCredentials, {
+        tenantId,
+        userId,
+        ...(params.organizationId ? { organizationId: params.organizationId } : {}),
+      })
+    },
   }
 }
 

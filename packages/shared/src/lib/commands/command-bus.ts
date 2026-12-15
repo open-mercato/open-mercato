@@ -25,6 +25,7 @@ import { normalizeCustomFieldKey } from '@open-mercato/shared/lib/custom-fields/
 import { getAllCommandInterceptorInstances } from './command-interceptor-store'
 import {
   runCommandInterceptorsBefore,
+  applyCommandInterceptorInput,
   runCommandInterceptorsAfter,
   runCommandInterceptorsBeforeUndo,
   runCommandInterceptorsAfterUndo,
@@ -621,11 +622,9 @@ export class CommandBus {
           const blocked = beforeResult.error!
           throw new CommandInterceptorError(blocked.message, { status: blocked.status, body: blocked.body })
         }
-        const preparedOptions = beforeResult.modifiedInput
-          ? {
-              ...baseOptions,
-              input: { ...(baseOptions.input as object), ...beforeResult.modifiedInput } as TInput,
-            }
+        const preparedInput = applyCommandInterceptorInput(baseOptions.input, beforeResult)
+        const preparedOptions = preparedInput !== baseOptions.input
+          ? { ...baseOptions, input: preparedInput }
           : baseOptions
         return {
           effectiveOptions: preparedOptions,

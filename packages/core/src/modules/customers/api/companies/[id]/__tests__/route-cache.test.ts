@@ -218,7 +218,7 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     expect(lookupKey).toContain('filter:org-1')
     expect(lookupKey).toContain('super:0')
     expect(lookupKey).toContain('viewer:user-1')
-    expect(lookupKey).toMatch(/^customers:companies:detail:v2\|/)
+    expect(lookupKey).toMatch(/^customers:companies:detail:v3\|/)
     expect(lookupKey).toContain('mode:legacy')
 
     expect(storeOptions.ttl).toBe(60_000)

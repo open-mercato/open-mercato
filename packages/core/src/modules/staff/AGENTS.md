@@ -76,7 +76,7 @@ Route-side, gate a project id with `assertProjectAccess(access, projectId)` from
 
 | Route | Owner | Notes |
 |-------|-------|-------|
-| `GET /api/staff/team-members/assignable` | staff | Canonical URL for listing assignable staff candidates from customer flows. RBAC is customer-driven (`customers.roles.view` page guard + `customers.roles.manage` OR `customers.activities.manage` handler check) — see the route file for details. |
+| `GET /api/staff/team-members/assignable` | staff | Canonical URL for listing assignable staff candidates from customer flows. RBAC is customer-driven and checked in the handler per authorized organization: `customers.interactions.manage` (calendar participant picker), or `customers.roles.view` with `customers.roles.manage` OR `customers.activities.manage` — see the route file for details. |
 
 Replaces the deprecated `GET /api/customers/assignable-staff`, which now returns `308 Permanent Redirect` and will be removed no earlier than the next major release.
 

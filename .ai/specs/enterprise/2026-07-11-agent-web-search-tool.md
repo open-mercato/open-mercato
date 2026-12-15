@@ -504,6 +504,7 @@ Notes: `tsconfig.json` sets `types: ["node"]` — this pure-lib package pulls no
 
 ## Changelog
 
+- **2026-12-10** — #11737: `OptionField` gained an optional `default` (additive), filled for boolean and enum options from the schema's JSON Schema `default` annotation (`.meta({ default })`). The settings page offers an explicit "Default" choice that leaves the key out of `adapterOptions`. `TC-AGENT-WEBSEARCH-002` covers the default, explicit override, and reset through the browser and settings API.
 - **2026-12-10** — #9438 review autofix: recorded `@kmrosiek`'s Emergency Security Exception waiver, preferred `'url'` over earlier chained Zod string formats in `describeOptionsSchema`, added inline fallback/OpenAPI wording for `reenterCredentials`, and added live API integration test `__integration__/TC-AGENT-WEBSEARCH-002.spec.ts`.
 - 2026-12-05 — #11736: web-search settings saves are optimistically locked. GET and PUT
   return `updatedAt` (the tenant row's version, `null` while the tenant has none); PUT answers

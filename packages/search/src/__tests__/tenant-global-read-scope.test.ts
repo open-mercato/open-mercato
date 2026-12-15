@@ -74,6 +74,8 @@ function createRecordingDb(rows: unknown[] = []) {
     having: jest.fn(() => chain),
     orderBy: jest.fn(() => chain),
     limit: jest.fn(() => chain),
+    offset: jest.fn(() => chain),
+    as: jest.fn(() => chain),
     execute: jest.fn().mockResolvedValue(rows),
     where: jest.fn((columnOrCallback: unknown, op?: unknown, value?: unknown) => {
       if (typeof columnOrCallback === 'function') {

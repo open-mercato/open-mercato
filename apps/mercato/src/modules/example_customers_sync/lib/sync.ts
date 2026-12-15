@@ -25,7 +25,7 @@ import {
   upsertExampleCustomerInteractionMapping,
 } from './mappings'
 import {
-  buildExampleCustomersSyncCommandContext,
+  buildExampleCustomersSyncCommandOptions,
   createScopedSyncContainer,
   EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN,
   EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN,
@@ -296,7 +296,7 @@ async function deleteMappedExampleTodo(params: {
   mapping: ExampleCustomerInteractionMapping
 }): Promise<void> {
   const commandBus = params.container.resolve('commandBus') as CommandBus
-  const commandContext = buildExampleCustomersSyncCommandContext(
+  const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
     params.container,
     params.scope,
     EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN,
@@ -305,6 +305,7 @@ async function deleteMappedExampleTodo(params: {
     await commandBus.execute<{ id: string }, Todo>('example.todos.delete', {
       input: { id: params.mapping.todoId },
       ctx: commandContext,
+      metadata: commandMetadata,
     })
   } catch (error) {
     if (!isNotFoundError(error)) throw error
@@ -430,7 +431,7 @@ export async function syncCustomerInteractionToExampleTodo(
     }
 
     const commandBus = container.resolve('commandBus') as CommandBus
-    const commandContext = buildExampleCustomersSyncCommandContext(
+    const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
       container,
       scope,
       EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN,
@@ -454,6 +455,7 @@ export async function syncCustomerInteractionToExampleTodo(
             ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
           },
           ctx: commandContext,
+          metadata: commandMetadata,
         })
         await updateMappingAfterSync(em, {
           ...scope,
@@ -476,6 +478,7 @@ export async function syncCustomerInteractionToExampleTodo(
           ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
         },
         ctx: commandContext,
+        metadata: commandMetadata,
       })
 
       await updateMappingAfterSync(em, {
@@ -496,6 +499,7 @@ export async function syncCustomerInteractionToExampleTodo(
           ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
         },
         ctx: commandContext,
+        metadata: commandMetadata,
       })
       await updateMappingAfterSync(em, {
         ...scope,
@@ -557,7 +561,7 @@ export async function syncExampleTodoToCanonicalInteraction(
 
   try {
     const commandBus = container.resolve('commandBus') as CommandBus
-    const commandContext = buildExampleCustomersSyncCommandContext(
+    const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
       container,
       scope,
       EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN,
@@ -568,6 +572,7 @@ export async function syncExampleTodoToCanonicalInteraction(
         await commandBus.execute<Record<string, unknown>, { interactionId: string }>('customers.interactions.delete', {
           input: { body: { id: mapping.interactionId } },
           ctx: commandContext,
+          metadata: commandMetadata,
         })
       } catch (error) {
         if (!isNotFoundError(error)) throw error
@@ -585,6 +590,7 @@ export async function syncExampleTodoToCanonicalInteraction(
         await commandBus.execute<Record<string, unknown>, { interactionId: string }>('customers.interactions.delete', {
           input: { body: { id: mapping.interactionId } },
           ctx: commandContext,
+          metadata: commandMetadata,
         })
       } catch (error) {
         if (!isNotFoundError(error)) throw error
@@ -634,6 +640,7 @@ export async function syncExampleTodoToCanonicalInteraction(
         } : {}),
       },
       ctx: commandContext,
+      metadata: commandMetadata,
     })
 
     if (strategy.lifecycleCommandId === 'customers.interactions.complete') {
@@ -643,6 +650,7 @@ export async function syncExampleTodoToCanonicalInteraction(
           ...(patch.occurredAt ? { occurredAt: patch.occurredAt } : {}),
         },
         ctx: commandContext,
+        metadata: commandMetadata,
       })
     }
 
@@ -734,7 +742,7 @@ async function ensureCanonicalInteractionForLegacyLink(
   })
 
   const commandBus = container.resolve('commandBus') as CommandBus
-  const commandContext = buildExampleCustomersSyncCommandContext(
+  const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
     container as never,
     scope,
     EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN,
@@ -757,6 +765,7 @@ async function ensureCanonicalInteractionForLegacyLink(
         ...(Object.keys(patch.customValues).length > 0 ? { customValues: patch.customValues } : {}),
       },
       ctx: commandContext,
+      metadata: commandMetadata,
     })
     return { interactionId: result.result.interactionId, created: true }
   } catch (error) {

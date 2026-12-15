@@ -11,6 +11,7 @@ const mockCreateUser = jest.fn()
 const mockCreateEmailVerification = jest.fn()
 const mockEmitCustomerAccountsEvent = jest.fn()
 const mockFindOneRole = jest.fn()
+const mockProvisionDefaults = jest.fn()
 const mockFindOneOrganization = jest.fn()
 const mockFlush = jest.fn()
 const mockPersist = jest.fn()
@@ -49,6 +50,10 @@ const mockEm = {
 let mockEncryptionService: TenantDataEncryptionService | null = null
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
+
+jest.mock('../../lib/defaultCustomerRoles', () => ({
+  provisionDefaultCustomerRoles: (...args: unknown[]) => mockProvisionDefaults(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const logger = {
@@ -146,7 +151,8 @@ describe('POST /api/customer_accounts/signup', () => {
     mockFindByEmail.mockResolvedValue(null)
     mockCreateEmailVerification.mockResolvedValue('verification-token')
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
-    mockFindOneRole.mockResolvedValue(null)
+    mockFindOneRole.mockReset().mockResolvedValue(null)
+    mockProvisionDefaults.mockResolvedValue(undefined)
     mockFindOneOrganization.mockResolvedValue({ id: organizationId, tenant: { id: tenantId } })
     mockCreate.mockReturnValue({ id: 'user-role-link' })
     mockFlush.mockResolvedValue(undefined)
@@ -216,6 +222,16 @@ describe('POST /api/customer_accounts/signup', () => {
       'New User',
       { tenantId, organizationId },
     )
+    expect(mockFindOneRole).toHaveBeenCalledWith(expect.any(Function), {
+      tenantId,
+      organizationId,
+      isDefault: true,
+      deletedAt: null,
+    })
+    expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+      role: expect.objectContaining({ id: defaultRoleId }),
+    }))
+    expect(mockProvisionDefaults).not.toHaveBeenCalled()
     expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
     expect(mockPersist).toHaveBeenCalledWith(expect.objectContaining({ id: newUserId, passwordHash: null }))
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.user.created', {
@@ -228,6 +244,35 @@ describe('POST /api/customer_accounts/signup', () => {
     expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
     expect(mockPasswordHash).not.toHaveBeenCalled()
   })
+  test('provisions and assigns the organization default when signup arrives before setup', async () => {
+    const role = { id: defaultRoleId, isDefault: true, organizationId }
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(role)
+
+    const result = await POST(makeRequest({ email: 'new@example.com', displayName: 'New User', tenantId, organizationId }))
+
+    expect(result.status).toBe(202)
+    expect(mockProvisionDefaults).toHaveBeenCalledWith(mockEm, { tenantId, organizationId })
+    expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ role }))
+  })
+
+  test.each([
+    ['unmarked', null],
+    ['retired', new Date('2026-01-01')],
+  ])('does not assign or provision a role when the local Buyer is %s', async (_state, deletedAt) => {
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: defaultRoleId, isDefault: false, deletedAt })
+
+    const result = await POST(makeRequest({ email: 'new@example.com', displayName: 'New User', tenantId, organizationId }))
+
+    expect(result.status).toBe(202)
+    expect(mockFindOneRole).toHaveBeenNthCalledWith(2, expect.any(Function), {
+      tenantId,
+      organizationId,
+      slug: { $in: ['buyer', `buyer:${organizationId}`] },
+    })
+    expect(mockProvisionDefaults).not.toHaveBeenCalled()
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
   test('does not create a tenant continuation for a mismatched persisted organization binding', async () => {
     mockExecute.mockResolvedValue([])
     const response = await POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId }))

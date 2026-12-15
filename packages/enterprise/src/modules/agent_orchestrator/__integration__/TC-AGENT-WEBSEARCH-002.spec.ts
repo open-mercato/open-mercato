@@ -12,6 +12,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { loginAs } from './helpers/evalReportFixtures'
 
 type InstalledAdapterSnapshot = {
   id: string
@@ -31,6 +32,7 @@ type TenantFixture = {
   managerRoleId: string | null
   managerUserId: string | null
   managerToken: string | null
+  managerCredentials: { email: string; password: string } | null
   readerRoleId: string | null
   readerUserId: string | null
   readerToken: string | null
@@ -43,6 +45,7 @@ function emptyFixture(): TenantFixture {
     managerRoleId: null,
     managerUserId: null,
     managerToken: null,
+    managerCredentials: null,
     readerRoleId: null,
     readerUserId: null,
     readerToken: null,
@@ -116,6 +119,7 @@ async function populateTenantActors(
     roles: [managerRoleId],
   })
   fixture.managerToken = await getAuthToken(request, managerEmail, managerPassword)
+  fixture.managerCredentials = { email: managerEmail, password: managerPassword }
 
   if (includeReader) {
     const readerRoleId = await createRoleFixture(request, superadminToken, {
@@ -318,4 +322,49 @@ test.describe('TC-AGENT-WEBSEARCH-002: web-search credential retargeting protect
       await cleanupTenantActors(request, superadminToken, tenantA)
     }
   })
+})
+
+test('the web-search settings UI persists an override and clears it when restored to Default', async ({ page, request }) => {
+  const superadminToken = await getAuthToken(request, 'superadmin')
+  const fixture = emptyFixture()
+  try {
+    await populateTenantActors(request, superadminToken, fixture, 'defaults', false)
+    const credentials = fixture.managerCredentials
+    const token = fixture.managerToken
+    if (!credentials || !token) throw new Error('[internal] Web-search manager fixture was not created')
+
+    await loginAs(page, credentials.email, credentials.password)
+    await page.goto('/backend/settings/web-search')
+    const adapter = page.getByRole('group', { name: 'tavily', exact: true })
+    await adapter.getByRole('button', { name: 'Configure', exact: true }).click()
+    const content = adapter.getByRole('combobox', { name: 'Include content' })
+    const save = page.getByRole('button', { name: 'Save', exact: true })
+    await expect(content).toHaveText('Default (Off)')
+    await expect(save).toBeDisabled()
+
+    await content.click()
+    await page.getByRole('option', { name: 'On', exact: true }).click()
+    const saved = page.waitForResponse((response) =>
+      response.url().endsWith(ROUTE) && response.request().method() === 'PUT',
+    )
+    await save.click()
+    expect((await saved).status()).toBe(200)
+    await expect(save).toBeDisabled()
+    expect(adapterOf(await readSettings(request, token), 'tavily').options).toMatchObject({ includeContent: true })
+
+    await page.reload()
+    await adapter.getByRole('button', { name: 'Configure', exact: true }).click()
+    await expect(content).toHaveText('On')
+    await content.click()
+    await page.getByRole('option', { name: 'Default (Off)', exact: true }).click()
+    const reset = page.waitForResponse((response) =>
+      response.url().endsWith(ROUTE) && response.request().method() === 'PUT',
+    )
+    await save.click()
+    expect((await reset).status()).toBe(200)
+    await expect(save).toBeDisabled()
+    expect(adapterOf(await readSettings(request, token), 'tavily').options).not.toHaveProperty('includeContent')
+  } finally {
+    await cleanupTenantActors(request, superadminToken, fixture)
+  }
 })

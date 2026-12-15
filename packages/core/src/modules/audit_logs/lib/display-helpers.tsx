@@ -1,5 +1,5 @@
 import * as React from 'react'
-import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import {
   Accordion,
   AccordionContent,
@@ -7,9 +7,14 @@ import {
   AccordionTrigger,
 } from '@open-mercato/ui/primitives/accordion'
 import type { ChangeRow } from './changeRows'
-import { isRecord } from './changeRows'
-export { extractChangeRows, isRecord } from './changeRows'
-export type { ChangeRow } from './changeRows'
+import { formatChangeFieldValue, isRecord } from './changeRows'
+export {
+  extractChangeRows,
+  formatChangeFieldValue,
+  isRecord,
+  registerChangeFieldValueFormatter,
+} from './changeRows'
+export type { ChangeFieldTranslateFn, ChangeFieldValueFormatter, ChangeRow } from './changeRows'
 
 export function humanizeField(field: string) {
   return field
@@ -53,6 +58,20 @@ export function safeStringify(value: unknown) {
 export function formatResourceKind(resourceKind: string | null, t?: TranslateFn) {
   const prefix = auditLabelPrefix(resourceKind)
   return prefix && t && resourceKind ? t(`${prefix}.label`, resourceKind) : resourceKind
+}
+
+const LABELED_CONTEXT_KEYS = new Set(['channel', 'principal'])
+const CONTEXT_VALUE_TOKEN = /^[a-z][a-z0-9_-]*$/
+
+export function formatAccessContextValue(
+  resourceKind: string | null,
+  key: string,
+  value: string,
+  t?: TranslateFn,
+) {
+  const prefix = auditLabelPrefix(resourceKind)
+  if (!prefix || !t || !LABELED_CONTEXT_KEYS.has(key) || !CONTEXT_VALUE_TOKEN.test(value)) return value
+  return t(`${prefix}.context.${key}.${value}`, value)
 }
 
 export function formatResource(
@@ -101,6 +120,7 @@ export type ChangedFieldsTableProps = {
 }
 
 export function ChangedFieldsTable({ changeRows, noneLabel, t, resourceKind = null, baseLabel, beforeLabel, afterLabel }: ChangedFieldsTableProps) {
+  const locale = useOptionalLocale()
   const columns: Array<{ key: 'base' | 'from' | 'to'; label: string }> = []
   if (baseLabel) columns.push({ key: 'base', label: baseLabel })
   columns.push(
@@ -139,7 +159,7 @@ export function ChangedFieldsTable({ changeRows, noneLabel, t, resourceKind = nu
                         <span className="mb-0.5 block text-xs font-medium uppercase tracking-wide text-muted-foreground @lg/changes:hidden">
                           {label}
                         </span>
-                        {renderValue(row[key], noneLabel)}
+                        {renderValue(formatChangeFieldValue(row.field, row[key], t, locale), noneLabel)}
                       </td>
                     ))}
                   </tr>

@@ -2811,7 +2811,7 @@ export default function DealsKanbanPage(): React.ReactElement {
               Each gutter sized exactly to the 36px arrow button — no extra padding/gap so the
               scroller keeps as much horizontal room as possible (= more lanes fit). The buttons
               are absolute inside the gutter so they never overlap card content. */}
-          <div className="flex items-stretch">
+          <div className="isolate flex items-stretch">
             {/*
               Lane rail reads as an elevated tab over the kanban scroller (round-2 UX item 31,
               revised): `bg-card shadow-lg` gives it a real surface and a soft drop-shadow;

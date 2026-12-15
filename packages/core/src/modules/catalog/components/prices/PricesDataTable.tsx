@@ -16,6 +16,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { useBatchLabels } from './useBatchLabels'
 import { normalizePriceRecord, type NormalizedPriceRecord } from './normalizePriceRecord'
 
@@ -54,6 +55,11 @@ function formatQuantityRange(row: PriceRow, t: TranslateFn): string {
 
 export default function PricesDataTable({ productId }: { productId?: string } = {}) {
   const t = useT()
+  const { channelsPath, customersPath, customerPaths } = useCatalogCommercialLookups()
+  const resolvedCustomerPaths = React.useMemo(
+    () => (customerPaths?.length ? customerPaths : (customersPath ? [customersPath] : [])),
+    [customerPaths, customersPath],
+  )
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
@@ -142,15 +148,10 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
     const label = typeof item.displayName === 'string' ? item.displayName : (typeof item.display_name === 'string' ? item.display_name : id)
     return { id, label }
   }, [])
-  // A price rule's customerId can be a person or a company — the two entities
-  // are not unioned behind a single endpoint, so labels must be resolved
-  // against both and merged (same pattern as the CRM-link pickers).
-  const customerPeopleLabels = useBatchLabels('/api/customers/people', customerIds, mapCustomer)
-  const customerCompanyLabels = useBatchLabels('/api/customers/companies', customerIds, mapCustomer)
-  const customerLabels = React.useMemo(
-    () => ({ ...customerPeopleLabels, ...customerCompanyLabels }),
-    [customerPeopleLabels, customerCompanyLabels],
-  )
+  // A price rule's customerId can resolve against any customer lookup path
+  // contributed by the Customers module (people and companies), or stay
+  // disabled when Customers is not installed.
+  const customerLabels = useBatchLabels(resolvedCustomerPaths, customerIds, mapCustomer)
 
   const channelIds = React.useMemo(() => rows.map((row) => row.channelId).filter((id): id is string => !!id), [rows])
   const mapChannel = React.useCallback((item: Record<string, unknown>) => {
@@ -159,7 +160,7 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
     const label = typeof item.name === 'string' ? item.name : id
     return { id, label }
   }, [])
-  const channelLabels = useBatchLabels('/api/sales/channels', channelIds, mapChannel)
+  const channelLabels = useBatchLabels(channelsPath, channelIds, mapChannel)
 
   const handleDelete = React.useCallback(async (row: PriceRow) => {
     const confirmed = await confirm({

@@ -6,6 +6,13 @@ import {
   updateDictionaryEntrySchema,
 } from '@open-mercato/core/modules/dictionaries/data/validators'
 import { getPaymentProvider, getShippingProvider } from '../lib/providers'
+import { recurrenceInputSchema } from '../lib/recurrenceInput'
+
+export {
+  SALES_RECURRENCE_MAX_PERIOD_COUNT,
+  recurrenceInputSchema,
+  type RecurrenceInput,
+} from '../lib/recurrenceInput'
 import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
@@ -307,6 +314,7 @@ export const taxRateUpdateSchema = z
     id: uuid(),
   })
   .merge(taxRateCreateSchema.partial())
+  .extend({ customerGroupId: taxRateCreateSchema.shape.customerGroupId.nullable() })
 
 const statusDictionaryEntryCreateSchema = z.object({
   value: createDictionaryEntrySchema.shape.value,
@@ -808,6 +816,7 @@ export const primaryAddressCustomFields = {
 }
 
 export const orderCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
@@ -864,6 +873,7 @@ export const orderUpdateSchema = z
   .merge(orderCreateSchema.partial())
 
 export const quoteCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
   // columns. Checkout's idempotent quote creation (request_quote) sets
@@ -1223,6 +1233,7 @@ export const paymentCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   paymentMethodId: uuid().optional(),
   paymentReference: z.string().trim().max(191).optional(),
+  operationKey: z.string().trim().min(1).max(191).nullish(),
   statusEntryId: uuid().optional(),
   documentStatusEntryId: uuid().optional(),
   lineStatusEntryId: uuid().optional(),
@@ -1252,11 +1263,12 @@ export const paymentCreateSchema = scoped.extend({
     .optional(),
 })
 
+// A payment's operation key is set once, at create, and never changes.
 export const paymentUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(paymentCreateSchema.partial())
+  .merge(paymentCreateSchema.omit({ operationKey: true }).partial())
 
 export const noteCreateSchema = scoped.extend({
   contextType: z.enum(['order', 'quote', 'invoice', 'credit_memo']),

@@ -54,7 +54,8 @@ jest.mock('../lib/guardrails/syncGroundingSets', () => ({
 }))
 
 import { z } from 'zod'
-import { AgentCallSettingsUnsupportedError, AgentRuntimeService, AgentRunTimeoutError } from '../lib/runtime/agentRuntime'
+import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
+import { AgentCallSettingsUnsupportedError, AgentRunTimeoutError } from '../lib/runtime/errors'
 import { registerFileAgent, getAgentEntry, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { resetAgentAdmissionForTests, isAgentCapacityError } from '../lib/runtime/admission'
 
@@ -80,7 +81,7 @@ function registerInProcessAgent(id: string): AgentRegistryEntry {
     label: 'Protection test agent',
     description: 'Researcher agent for runtime-protection tests.',
     instructions: 'inform',
-    runtime: 'in-process',
+    runtime: 'native',
   }
   registerFileAgent(entry)
   return entry

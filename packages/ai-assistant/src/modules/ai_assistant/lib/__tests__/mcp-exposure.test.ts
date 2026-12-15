@@ -3,6 +3,7 @@ import {
   buildDirectMutationModeWarning,
   collectMcpExposureWarnings,
   findMcpExposureConfigError,
+  inspectMcpListCallerBreadth,
   listExposedMutationToolNames,
   filterToolsForCaller,
   isMcpMutationMode,
@@ -17,8 +18,13 @@ import {
 const baseConfig: McpExposureConfig = {
   allow: null,
   deny: [],
-  mutationMode: 'direct',
+  mutationMode: 'approval',
   includeAgentTools: true,
+}
+
+const directConfig: McpExposureConfig = {
+  ...baseConfig,
+  mutationMode: 'direct',
 }
 
 function tool(name: string, extra: Partial<McpExposableTool> = {}): McpExposableTool {
@@ -113,16 +119,14 @@ describe('resolveMcpExposureConfig', () => {
     expect(resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: ' DENY ' }, {}).mutationMode).toBe('deny')
   })
 
-  it('defaults mutation mode to approval when NODE_ENV=production and unset', () => {
-    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, {})).toEqual({
-      ...baseConfig,
-      mutationMode: 'approval',
-    })
+  it('defaults mutation mode to approval across all environments when unset or blank', () => {
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, {})).toEqual(baseConfig)
     expect(resolveMcpExposureConfig({ NODE_ENV: ' PRODUCTION ', OM_MCP_MUTATION_MODE: '  ' }, {}).mutationMode).toBe(
       'approval',
     )
-    expect(resolveMcpExposureConfig({ NODE_ENV: 'development' }, {}).mutationMode).toBe('direct')
-    expect(resolveMcpExposureConfig({ NODE_ENV: 'test' }, {}).mutationMode).toBe('direct')
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'development' }, {}).mutationMode).toBe('approval')
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'test' }, {}).mutationMode).toBe('approval')
+    expect(resolveMcpExposureConfig({}, {}).mutationMode).toBe('approval')
   })
 
   it('honors explicit env and CLI overrides in production', () => {
@@ -391,14 +395,14 @@ describe('direct mutation mode startup warning', () => {
   ]
 
   it('lists exposed mutation tool names sorted, excluding hidden and read tools', () => {
-    expect(listExposedMutationToolNames(baseConfig, tools)).toEqual([
+    expect(listExposedMutationToolNames(directConfig, tools)).toEqual([
       'catalog.delete_product',
       'customers.update_person',
     ])
   })
 
   it('warns in direct mode with the tool names and the approval hint', () => {
-    const warning = buildDirectMutationModeWarning(baseConfig, tools)
+    const warning = buildDirectMutationModeWarning(directConfig, tools)
     expect(warning).toContain('catalog.delete_product, customers.update_person')
     expect(warning).toContain('OM_MCP_MUTATION_MODE=approval')
     expect(warning).toContain('run without approval over MCP:')
@@ -409,6 +413,31 @@ describe('direct mutation mode startup warning', () => {
   it('does not warn outside direct mode or without exposed mutation tools', () => {
     expect(buildDirectMutationModeWarning({ ...baseConfig, mutationMode: 'approval' }, tools)).toBeNull()
     expect(buildDirectMutationModeWarning({ ...baseConfig, mutationMode: 'deny' }, tools)).toBeNull()
-    expect(buildDirectMutationModeWarning(baseConfig, [tool('customers.list_people')])).toBeNull()
+    expect(buildDirectMutationModeWarning(directConfig, [tool('customers.list_people')])).toBeNull()
+  })
+})
+
+describe('inspectMcpListCallerBreadth', () => {
+  it('flags isSuperAdmin and global wildcard "*" callers without flagging narrow wildcards', () => {
+    expect(inspectMcpListCallerBreadth({ features: [], isSuperAdmin: true })).toEqual({
+      isBroad: true,
+      isSuperAdmin: true,
+      hasWildcard: false,
+    })
+    expect(inspectMcpListCallerBreadth({ features: [' * ', 'customers.people.view'], isSuperAdmin: false })).toEqual({
+      isBroad: true,
+      isSuperAdmin: false,
+      hasWildcard: true,
+    })
+    expect(inspectMcpListCallerBreadth({ features: ['*'], isSuperAdmin: true })).toEqual({
+      isBroad: true,
+      isSuperAdmin: true,
+      hasWildcard: true,
+    })
+    expect(inspectMcpListCallerBreadth({ features: ['customers.*', 'catalog.products.view'], isSuperAdmin: false })).toEqual({
+      isBroad: false,
+      isSuperAdmin: false,
+      hasWildcard: false,
+    })
   })
 })

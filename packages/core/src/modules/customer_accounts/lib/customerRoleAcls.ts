@@ -23,6 +23,9 @@ import {
   CustomerRole,
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { collectDefaultCustomerRoleFeatures } from './customerRoleAclSync'
+export { collectDefaultCustomerRoleFeatures }
+import { findCustomerRolesForGrant } from './customerRoleSlugs'
 import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
 export type CustomerRoleAclSyncResult = {
@@ -36,19 +39,9 @@ export async function ensureDefaultCustomerRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules: Module[],
+  options: { precomputedFeaturesByRole?: Record<string, string[]> } = {},
 ): Promise<CustomerRoleAclSyncResult> {
-  const featuresByRole: Record<string, string[]> = {}
-
-  for (const mod of modules) {
-    const customerRoleFeatures = mod.setup?.defaultCustomerRoleFeatures
-    if (!customerRoleFeatures) continue
-    for (const [roleSlug, features] of Object.entries(customerRoleFeatures)) {
-      if (!features || !features.length) continue
-      if (!featuresByRole[roleSlug]) featuresByRole[roleSlug] = []
-      featuresByRole[roleSlug].push(...features)
-    }
-  }
-
+  const featuresByRole = options.precomputedFeaturesByRole ?? collectDefaultCustomerRoleFeatures(modules)
   const result: CustomerRoleAclSyncResult = { updatedRoleSlugs: [], addedFeatures: [] }
   const roleSlugs = Object.keys(featuresByRole)
   if (!roleSlugs.length) return result
@@ -56,28 +49,52 @@ export async function ensureDefaultCustomerRoleAcls(
 
   const added = new Set<string>()
   for (const roleSlug of roleSlugs) {
-    const role = await em.findOne(CustomerRole, { tenantId, slug: roleSlug, deletedAt: null })
-    if (!role) continue
+    for (const role of await findCustomerRolesForGrant(em, tenantId, roleSlug)) {
+      const acl = await em.findOne(CustomerRoleAcl, { role: role.id, tenantId })
+      if (!acl) continue
 
-    const acl = await em.findOne(CustomerRoleAcl, { role: role.id as any, tenantId })
-    if (!acl) continue
+      const currentFeatures = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
+      const merged = Array.from(new Set([...currentFeatures, ...featuresByRole[roleSlug]]))
+      const changed =
+        merged.length !== currentFeatures.length ||
+        merged.some((value, index) => value !== currentFeatures[index])
+      if (!changed) continue
 
-    const currentFeatures = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
-    const merged = Array.from(new Set([...currentFeatures, ...featuresByRole[roleSlug]]))
-    const changed =
-      merged.length !== currentFeatures.length ||
-      merged.some((value, index) => value !== currentFeatures[index])
-    if (!changed) continue
-
-    const known = new Set(currentFeatures)
-    acl.featuresJson = merged
-    em.persist(acl)
-    result.updatedRoleSlugs.push(roleSlug)
-    for (const feature of merged) {
-      if (!known.has(feature)) added.add(feature)
+      const known = new Set(currentFeatures)
+      acl.featuresJson = merged
+      em.persist(acl)
+      result.updatedRoleSlugs.push(role.slug)
+      for (const feature of merged) {
+        if (!known.has(feature)) added.add(feature)
+      }
     }
   }
   result.addedFeatures = Array.from(added)
-  await em.flush()
+  if (result.updatedRoleSlugs.length > 0) {
+    await em.flush()
+  }
   return result
+}
+
+export type CustomerRoleProvisioningState = {
+  count: number
+  latestUpdatedAt: Date | null
+}
+
+/**
+ * Row count and latest `updated_at` of `customer_roles`, across all tenants. The
+ * staff role ACL sync stores this next to its fingerprint so that customer roles
+ * provisioned after the last full sync are not skipped by `--if-changed`.
+ */
+export async function readCustomerRoleProvisioningState(em: EntityManager): Promise<CustomerRoleProvisioningState> {
+  if (!isRegisteredModuleEntity(em, CustomerRole, 'customer_accounts.CustomerRole')) {
+    return { count: 0, latestUpdatedAt: null }
+  }
+  const count = await em.count(CustomerRole, {})
+  const latest = await em.findOne(
+    CustomerRole,
+    { updatedAt: { $ne: null } },
+    { orderBy: { updatedAt: 'desc' }, fields: ['id', 'updatedAt'] },
+  )
+  return { count, latestUpdatedAt: latest?.updatedAt ?? null }
 }

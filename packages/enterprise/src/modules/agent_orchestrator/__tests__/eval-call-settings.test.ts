@@ -318,23 +318,7 @@ describe('defineAgent allowRuntimeOverride', () => {
     expect(resolveAllowRuntimeOverride(definition)).toBe(false)
   })
 
-  it('forwards the deprecated allowRuntimeModelOverride alias', () => {
-    const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.alias_off', allowRuntimeModelOverride: false })
-    expect(definition.allowRuntimeModelOverride).toBe(false)
-    expect(resolveAllowRuntimeOverride(definition)).toBe(false)
-  })
-
-  it('lets the canonical flag win over the deprecated alias', () => {
-    const definition = defineAgent({
-      ...baseAgent,
-      id: 'eval_call_settings.canonical_wins',
-      allowRuntimeOverride: true,
-      allowRuntimeModelOverride: false,
-    })
-    expect(resolveAllowRuntimeOverride(definition)).toBe(true)
-  })
-
-  it('leaves both flags unset when the agent declares neither', () => {
+  it('leaves the override flags unset when the agent declares none', () => {
     const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.override_default' })
     expect('allowRuntimeOverride' in definition).toBe(false)
     expect('allowRuntimeModelOverride' in definition).toBe(false)
