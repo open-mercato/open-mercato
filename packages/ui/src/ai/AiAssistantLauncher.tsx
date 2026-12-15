@@ -59,6 +59,7 @@ import { Kbd, KbdShortcut } from '../primitives/kbd'
 import { useAiDock } from './AiDock'
 import { useAiChatSessions } from './AiChatSessions'
 import { useAiAssistantAvailable } from './useAiAssistantAvailable'
+import { fetchAiAssistantAgents } from './fetchAiAssistantAgents'
 import { ChatPaneTabs } from './ChatPaneTabs'
 import { ConversationShareButton } from './ConversationShareButton'
 import { AiIcon } from './AiIcon'
@@ -141,7 +142,6 @@ interface HealthResponse {
   status?: string | null
 }
 
-const DEFAULT_AGENTS_ENDPOINT = '/api/ai_assistant/ai/agents'
 const DEFAULT_HEALTH_ENDPOINT = '/api/ai_assistant/health'
 const AI_ASSISTANT_DOCS_URL = 'https://docs.openmercato.com/framework/ai-assistant/overview'
 const AI_ASSISTANT_SETTINGS_DOCS_URL = 'https://docs.openmercato.com/framework/ai-assistant/settings'
@@ -215,7 +215,7 @@ export function AiAssistantLauncher(props: AiAssistantLauncherProps) {
 
 function AiAssistantLauncherContent({
   variant: _variant = 'topbar',
-  agentsEndpoint = DEFAULT_AGENTS_ENDPOINT,
+  agentsEndpoint,
   healthEndpoint = DEFAULT_HEALTH_ENDPOINT,
   skipHealthCheck = false,
   disableGlobalShortcut = false,
@@ -329,10 +329,7 @@ function AiAssistantLauncherContent({
   React.useEffect(() => {
     if (agentsLoaded) return
     let cancelled = false
-    apiCall<AgentsResponse>(agentsEndpoint, {
-      credentials: 'same-origin',
-      headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
-    })
+    fetchAiAssistantAgents<AgentsResponse>(agentsEndpoint)
       .then((call) => {
         if (cancelled) return
         if (!call.ok) {
@@ -646,7 +643,7 @@ function AiAssistantLauncherContent({
                           {agent.description}
                         </span>
                       ) : null}
-                      <span className="block truncate font-mono text-[10px] text-muted-foreground/80">
+                      <span className="block truncate font-mono text-overline text-muted-foreground">
                         {agent.id}
                       </span>
                     </span>

@@ -23,6 +23,7 @@ import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import '../../events'
 import '../../../payment_gateways/events'
 import '../../../query_index/events'
+import '../../../sales/events'
 import { WorkflowInstance } from '../../data/entities'
 import * as activityExecutor from '../activity-executor'
 import type { ActivityDefinition, ActivityContext } from '../activity-executor'
@@ -326,7 +327,7 @@ describe('Activity Executor (Unit Tests)', () => {
         activityName: 'Order Created Event',
         activityType: 'EMIT_EVENT',
         config: {
-          eventName: 'order.created',
+          eventName: 'workflows.example.order_created',
           payload: {
             orderId: 'order-123',
             status: 'pending',
@@ -346,10 +347,10 @@ describe('Activity Executor (Unit Tests)', () => {
 
       expect(result.success).toBe(true)
       expect(result.output.emitted).toBe(true)
-      expect(result.output.eventName).toBe('order.created')
+      expect(result.output.eventName).toBe('workflows.example.order_created')
       expect(result.output.payload).not.toHaveProperty('organizationIds')
       expect(mockEventBus.emitEvent).toHaveBeenCalledWith(
-        'order.created',
+        'workflows.example.order_created',
         expect.objectContaining({
           orderId: 'order-123',
           status: 'pending',
@@ -1013,6 +1014,150 @@ describe('Activity Executor (Unit Tests)', () => {
       expect(result.success).toBe(false)
       expect(result.error).toContain('command is not authorized')
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
+    describe('refusals that no retry can change (#11272)', () => {
+      const salesOrderApprovalRetryPolicy = {
+        maxAttempts: 3,
+        initialIntervalMs: 1000,
+        backoffCoefficient: 2,
+        maxIntervalMs: 10000,
+      }
+
+      afterEach(() => {
+        jest.useRealTimers()
+      })
+
+      async function runWithoutBackoff(
+        activity: ActivityDefinition,
+        context: ActivityContext,
+      ) {
+        jest.useFakeTimers()
+        const pending = activityExecutor.executeActivity(mockEm, mockContainer, activity, context)
+        const settled = jest.fn()
+        pending.then(settled, settled)
+        for (let tick = 0; tick < 50 && !settled.mock.calls.length; tick += 1) {
+          await Promise.resolve()
+        }
+        expect(settled).toHaveBeenCalled()
+        expect(jest.getTimerCount()).toBe(0)
+        return pending
+      }
+
+      test('fails an event-triggered UPDATE_ENTITY on the first attempt without sleeping through the backoff', async () => {
+        const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: {} }) }
+        registerWorkflowSafeCommands([
+          { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
+        ])
+        mockContainer.resolve.mockReturnValue(mockCommandBus)
+
+        const result = await runWithoutBackoff(
+          {
+            activityId: 'set_pending_status',
+            activityName: 'Set Order to Pending Approval',
+            activityType: 'UPDATE_ENTITY',
+            config: { commandId: 'sales.orders.update', input: { id: 'order-123' } },
+            retryPolicy: salesOrderApprovalRetryPolicy,
+          },
+          { ...mockContext, userId: undefined },
+        )
+
+        expect(result.success).toBe(false)
+        expect(result.retryCount).toBe(1)
+        expect(result.error).toBe('Activity failed after 1 attempts: UPDATE_ENTITY requires an authenticated workflow user')
+        expect(mockLoggerInstance.error).not.toHaveBeenCalledWith('Activity failed; will retry', expect.anything())
+        expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      })
+
+      test('fails an UPDATE_ENTITY for an undeclared command on the first attempt', async () => {
+        const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: {} }) }
+        mockContainer.resolve.mockReturnValue(mockCommandBus)
+
+        const result = await runWithoutBackoff(
+          {
+            activityId: 'set_pending_status',
+            activityName: 'Set Order to Pending Approval',
+            activityType: 'UPDATE_ENTITY',
+            config: { commandId: 'sales.orders.update', input: { id: 'order-123' } },
+            retryPolicy: salesOrderApprovalRetryPolicy,
+          },
+          mockContext,
+        )
+
+        expect(result.success).toBe(false)
+        expect(result.retryCount).toBe(1)
+        expect(result.error).toContain('command is not allowed')
+        expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      })
+
+      test('keeps retrying a permission denial, which a transient RBAC lookup failure also produces', async () => {
+        const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: { ok: true }, logEntry: null }) }
+        const mockRbacService = {
+          userHasAllFeatures: jest.fn()
+            .mockRejectedValueOnce(new Error('timeout exceeded when trying to connect'))
+            .mockResolvedValueOnce(true),
+        }
+        registerWorkflowSafeCommands([
+          { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
+        ])
+        mockContainer.resolve.mockImplementation((name: string) => {
+          if (name === 'rbacService') return mockRbacService
+          if (name === 'commandBus') return mockCommandBus
+          throw new Error(`Unexpected service: ${name}`)
+        })
+
+        const result = await activityExecutor.executeActivity(
+          mockEm,
+          mockContainer,
+          {
+            activityId: 'set_pending_status',
+            activityName: 'Set Order to Pending Approval',
+            activityType: 'UPDATE_ENTITY',
+            config: { commandId: 'sales.orders.update', input: { id: 'order-123' } },
+            retryPolicy: { maxAttempts: 2, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+          },
+          mockContext,
+        )
+
+        expect(result.success).toBe(true)
+        expect(result.retryCount).toBe(1)
+        expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledTimes(2)
+        expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+      })
+
+      test('still retries a command failure that a later attempt can recover from', async () => {
+        const mockCommandBus = {
+          execute: jest.fn()
+            .mockRejectedValueOnce(new Error('deadlock detected'))
+            .mockResolvedValueOnce({ result: { ok: true }, logEntry: null }),
+        }
+        const mockRbacService = { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
+        registerWorkflowSafeCommands([
+          { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
+        ])
+        mockContainer.resolve.mockImplementation((name: string) => {
+          if (name === 'rbacService') return mockRbacService
+          if (name === 'commandBus') return mockCommandBus
+          throw new Error(`Unexpected service: ${name}`)
+        })
+
+        const result = await activityExecutor.executeActivity(
+          mockEm,
+          mockContainer,
+          {
+            activityId: 'set_pending_status',
+            activityName: 'Set Order to Pending Approval',
+            activityType: 'UPDATE_ENTITY',
+            config: { commandId: 'sales.orders.update', input: { id: 'order-123' } },
+            retryPolicy: { maxAttempts: 2, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+          },
+          mockContext,
+        )
+
+        expect(result.success).toBe(true)
+        expect(result.retryCount).toBe(1)
+        expect(mockCommandBus.execute).toHaveBeenCalledTimes(2)
+      })
     })
 
     // ------------------------------------------------------------------

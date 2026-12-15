@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { render, screen } from '@testing-library/react'
+import { Select, SelectContent, SelectItem, SelectTrigger } from '../../primitives/select'
 import { ContentSecurityPolicyProvider, useContentSecurityPolicyNonce } from '../ContentSecurityPolicyProvider'
 import { BrandStyleRuntime } from '../BrandStyleRuntime'
 import { BRAND_STYLE_ELEMENT_ID, saveBrandStyle } from '../brand-style'
@@ -13,6 +14,19 @@ afterEach(() => {
   saveBrandStyle(null)
   window.localStorage.clear()
   delete (globalThis as typeof globalThis & { __webpack_nonce__?: string }).__webpack_nonce__
+})
+
+it('authorizes the viewport stylesheet when a select opens in a portal', () => {
+  render(
+    <ContentSecurityPolicyProvider nonce="documentNonce">
+      <Select defaultOpen>
+        <SelectTrigger aria-label="Destination" />
+        <SelectContent><SelectItem value="archive">Archive</SelectItem></SelectContent>
+      </Select>
+    </ContentSecurityPolicyProvider>,
+  )
+  const viewport = document.querySelector('[data-radix-select-viewport]')
+  expect(viewport?.previousElementSibling).toHaveAttribute('nonce', 'documentNonce')
 })
 
 it('keeps the original document nonce across client navigation', () => {

@@ -28,6 +28,7 @@ export type RuntimePrincipal = {
   organizationId: string
   tenantId: string
   submissionId: string
+  invitationExpiresAt?: Date
 }
 
 export type ResolveRuntimePrincipalArgs = {
@@ -68,7 +69,8 @@ export async function resolveRuntimePrincipal(
       if (
         !invitation ||
         invitation.submissionId !== submissionId ||
-        INVITATION_ACCESS_CLOSED_STATUSES.has(invitation.status)
+        INVITATION_ACCESS_CLOSED_STATUSES.has(invitation.status) ||
+        (invitation.expiresAt != null && invitation.expiresAt.getTime() <= Date.now())
       ) {
         return null
       }
@@ -87,6 +89,7 @@ export async function resolveRuntimePrincipal(
         organizationId: submission.organizationId,
         tenantId: submission.tenantId,
         submissionId,
+        ...(invitation.expiresAt ? { invitationExpiresAt: invitation.expiresAt } : {}),
       }
     }
     // A present-but-invalid bearer token does not fall through to customer

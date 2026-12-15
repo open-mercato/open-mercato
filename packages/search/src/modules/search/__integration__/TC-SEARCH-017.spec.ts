@@ -6,6 +6,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers', 'progress'] }
+
 type SearchSettingsResponse = {
   settings?: {
     strategies?: Array<{ id?: unknown; available?: unknown }>

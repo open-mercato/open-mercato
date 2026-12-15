@@ -11,6 +11,8 @@ import {
   seedInboundMessage,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type ReassignLog = { id: string; undoToken: string | null; executionState: string }
 
 /**

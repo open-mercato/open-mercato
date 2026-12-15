@@ -1,0 +1,171 @@
+import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { Client } from 'pg'
+import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import type { StartedTestContainer } from 'testcontainers'
+import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { resolveStatementTable } from '@open-mercato/shared/lib/db/requestCost'
+import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { EntityIndexRow, EntityIndexCoverage } from '@open-mercato/core/modules/query_index/data/entities'
+import { HybridQueryEngine } from '@open-mercato/core/modules/query_index/lib/engine'
+import * as customerEntities from '../../data/entities'
+import { GET as getPeople } from '../people/route'
+import { GET as getCompanies } from '../companies/route'
+import { GET as getDeals } from '../deals/route'
+
+const mockResolve = jest.fn()
+const mockActor = {
+  sub: '11111111-1111-4111-8111-111111111111',
+  tenantId: '22222222-2222-4222-8222-222222222222',
+  orgId: '33333333-3333-4333-8333-333333333333',
+  roles: ['admin'],
+}
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => ({ resolve: mockResolve }) }))
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => mockActor, getAuthFromCookies: async () => mockActor }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async () => ({ selectedId: mockActor.orgId, filterIds: [mockActor.orgId], allowedIds: [mockActor.orgId], tenantId: mockActor.tenantId }),
+}))
+
+const resources = [
+  { name: 'people', handler: getPeople, entity: 'customers:customer_entity', kind: 'person', prefix: 1, field: 'primary_email' },
+  { name: 'companies', handler: getCompanies, entity: 'customers:customer_entity', kind: 'company', prefix: 2, field: 'primary_email' },
+  { name: 'deals', handler: getDeals, entity: 'customers:customer_deal', kind: null, prefix: 3, field: 'title' },
+] as const
+const fixtureCount = 108
+const includedCount = 105
+const pageSize = 50
+const ciphertext = 'QUFBQUFBQUFBQUFB:QUFB:QUFBQUFBQUFBQUFBQQ==:v1'
+const fixedTime = new Date('2026-01-01T00:00:00.000Z')
+const postgresSuite = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+const fixtureId = (prefix: number, index: number) => `44444444-4444-4444-8444-${String(prefix).padStart(2, '0')}${String(index).padStart(10, '0')}`
+type Measurement = { resource: string; scenario: string; page: number; total: number; ids: string[]; samples: Array<{ statements: number; byTable: Record<string, number> }> }
+
+postgresSuite('CRM advanced-filter request SQL measurements (#12231)', () => {
+  let postgres: StartedTestContainer | undefined
+  let orm: MikroORM<PostgreSqlDriver> | undefined
+  let requestStatements: string[] | null = null
+  const measurements: Measurement[] = []
+  const originalQuery = Client.prototype.query
+  const encryption = { getEncryptedFieldNames: async (entity: string) => entity === 'customers:customer_entity' ? ['primary_email'] : entity === 'customers:customer_deal' ? ['title'] : [] }
+
+  beforeAll(async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes', ENABLE_CRUD_API_CACHE: 'false' })
+    jest.spyOn(Client.prototype, 'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+      const input = args[0]
+      const statement = typeof input === 'string' ? input : input && typeof input === 'object' && 'text' in input ? input.text : null
+      if (typeof statement === 'string') requestStatements?.push(statement)
+      return Reflect.apply(originalQuery, this, args)
+    } as typeof originalQuery)
+    const { GenericContainer, Wait } = await import('testcontainers')
+    const password = randomUUID()
+    postgres = await new GenericContainer('postgres:17-alpine')
+      .withEnvironment({ POSTGRES_DB: 'crm_measurement', POSTGRES_USER: 'crm_measurement', POSTGRES_PASSWORD: password })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+      .start()
+    orm = await MikroORM.init({
+      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, EntityIndexRow, EntityIndexCoverage],
+      host: postgres.getHost(), port: postgres.getMappedPort(5432), dbName: 'crm_measurement', user: 'crm_measurement', password,
+    })
+    await orm.schema.create()
+    const em = orm.em.fork()
+    const database = em.getKysely()
+    await database.schema.createTable('search_tokens')
+      .addColumn('entity_type', 'text').addColumn('entity_id', 'text').addColumn('field', 'text')
+      .addColumn('token_hash', 'text').addColumn('tenant_id', 'uuid').addColumn('organization_id', 'uuid').execute()
+    const scope = { tenantId: mockActor.tenantId, organizationId: mockActor.orgId }
+    for (const resource of resources) {
+      for (let index = 0; index < fixtureCount; index += 1) {
+        const id = fixtureId(resource.prefix, index)
+        const timestamps = { createdAt: new Date(fixedTime.getTime() + index * 1000), updatedAt: fixedTime }
+        if (resource.kind) {
+          const entity = em.create(customerEntities.CustomerEntity, { id, ...scope, ...timestamps, kind: resource.kind, displayName: `Fixture ${index}`, status: 'open', primaryEmail: ciphertext })
+          if (resource.kind === 'person') em.create(customerEntities.CustomerPersonProfile, { id: fixtureId(4, index), ...scope, ...timestamps, entity })
+          else em.create(customerEntities.CustomerCompanyProfile, { id: fixtureId(5, index), ...scope, ...timestamps, entity })
+        } else {
+          em.create(customerEntities.CustomerDeal, { id, ...scope, ...timestamps, title: ciphertext, status: 'open' })
+        }
+        em.create(EntityIndexRow, { id: fixtureId(resource.prefix + 5, index), ...scope, ...timestamps, entityType: resource.entity, entityId: id, doc: {} }, { partial: true })
+        if (index === includedCount + 1) continue
+        const tokenScope = index === includedCount + 2 ? { ...scope, organizationId: '55555555-5555-4555-8555-555555555555' } : scope
+        const term = index === includedCount ? 'Daniel' : 'Omega'
+        for (const hash of tokenizeText(term, resolveSearchConfig()).hashes) {
+          await database.insertInto('search_tokens').values({ entity_type: resource.entity, entity_id: id, field: resource.field, token_hash: hash, tenant_id: tokenScope.tenantId, organization_id: tokenScope.organizationId }).execute()
+        }
+      }
+    }
+    for (const [entityType, count] of [['customers:customer_entity', fixtureCount * 2], ['customers:customer_deal', fixtureCount]] as const) {
+      em.create(EntityIndexCoverage, { id: randomUUID(), ...scope, entityType, baseCount: count, indexedCount: count }, { partial: true })
+    }
+    await em.flush()
+  }, 120_000)
+
+  afterAll(async () => {
+    try {
+      await orm?.close(true)
+    } finally {
+      await postgres?.stop()
+      jest.restoreAllMocks()
+    }
+  })
+
+  test.each(resources)('$name: preserves paginated contents and measures actual SQL', async (resource) => {
+    if (!orm) throw new Error('[internal] measurement database was not initialized')
+    const em = orm.em.fork()
+    const basic = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
+    const engine = new HybridQueryEngine(em, basic, undefined, undefined, () => encryption)
+    mockResolve.mockImplementation((name: string) => {
+      if (name === 'em') return em
+      if (name === 'queryEngine') return engine
+      if (name === 'tenantEncryptionService') return encryption
+      if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+      throw new Error(`[internal] unregistered measurement dependency: ${name}`)
+    })
+    for (const scenario of ['ordinary', 'encrypted-exclusion']) {
+      const total = scenario === 'ordinary' ? fixtureCount : includedCount
+      for (const page of [1, 2, 3, 4]) {
+        const field = scenario === 'ordinary' ? 'status' : resource.field
+        const operator = scenario === 'ordinary' ? 'is' : 'does_not_contain'
+        const value = scenario === 'ordinary' ? 'open' : 'Daniel'
+        const query = new URLSearchParams(serializeTree(makeRuleTree({ field, operator, value })))
+        query.set('page', String(page))
+        query.set('pageSize', String(pageSize))
+        query.set('sortField', 'createdAt')
+        query.set('sortDir', 'asc')
+        const expected = Array.from({ length: total }, (_, index) => fixtureId(resource.prefix, index)).slice((page - 1) * pageSize, page * pageSize)
+        const measurement: Measurement = { resource: resource.name, scenario, page, total, ids: expected, samples: [] }
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          em.clear()
+          requestStatements = []
+          let response: Response
+          let statements: string[]
+          try {
+            response = await resource.handler(new Request(`http://localhost/api/customers/${resource.name}?${query}`))
+            statements = requestStatements
+          } finally {
+            requestStatements = null
+          }
+          expect(response.status).toBe(200)
+          const payload = await response.json() as { items: Array<{ id: string }>; total: number }
+          expect(payload.total).toBe(total)
+          expect(payload.items.map((item) => item.id)).toEqual(expected)
+          expect(statements.length).toBeGreaterThan(0)
+          if (attempt === 0) continue
+          const byTable: Record<string, number> = {}
+          for (const statement of statements) {
+            const table = resolveStatementTable(statement)
+            byTable[table] = (byTable[table] ?? 0) + 1
+          }
+          measurement.samples.push({ statements: statements.length, byTable })
+        }
+        measurements.push(measurement)
+      }
+    }
+    if (process.env.OM_CRM_SQL_REPORT) writeFileSync(process.env.OM_CRM_SQL_REPORT, JSON.stringify({ fixtureCount, includedCount, pageSize, measurements }, null, 2) + '\n')
+  })
+})

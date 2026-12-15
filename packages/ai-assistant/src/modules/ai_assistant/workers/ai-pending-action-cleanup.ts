@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
@@ -9,6 +10,7 @@ import {
   type AiAssistantEventId,
 } from '../events'
 import { AiPendingActionStateError } from '../lib/pending-action-types'
+import { runAiMaintenanceTenant } from '../database'
 import {
   clearPendingActionNotifications,
   isPendingActionNotifiable,
@@ -175,18 +177,9 @@ export async function runPendingActionCleanup(
   options: PendingActionCleanupRunOptions,
 ): Promise<PendingActionCleanupSummary> {
   const clock = options.now ?? new Date()
-  const repo = options.repo ?? new AiPendingActionRepository(options.em)
   const emitter = options.emitEvent ?? defaultEmitter
   const pageSize = Math.max(1, Math.min(500, options.pageSize ?? DEFAULT_PAGE_SIZE))
   const discoverTenants = options.discoverTenants ?? discoverTenantsDefault
-  const notifyContainer = options.container
-  const clearNotifications: PendingActionCleanupNotificationClearer | null =
-    options.clearNotifications ??
-    (notifyContainer
-      ? (pendingActionId, scope) =>
-          clearPendingActionNotifications(notifyContainer, pendingActionId, scope)
-      : null)
-
   const summary: PendingActionCleanupSummary = {
     tenantsScanned: 0,
     rowsProcessed: 0,
@@ -200,72 +193,84 @@ export async function runPendingActionCleanup(
     tenants = await discoverTenants(options.em, clock)
   } catch (error) {
     logger.error('Failed to discover tenants', { err: error })
+    reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_discovery_failed' })
     return summary
   }
 
   if (!tenants.length) return summary
 
   for (const scope of tenants) {
-    summary.tenantsScanned += 1
-    for (let page = 0; page < MAX_PAGES_PER_TENANT; page += 1) {
-      let expiredRows: AiPendingAction[]
-      try {
-        expiredRows = await repo.listExpired(
-          {
-            tenantId: scope.tenantId,
-            organizationId: scope.organizationId,
-            userId: null,
-          },
-          clock,
-          pageSize,
-        )
-      } catch (error) {
-        logger.error('listExpired failed for tenant', { tenantId: scope.tenantId, err: error })
-        break
-      }
-
-      if (!expiredRows.length) break
-
-      for (const row of expiredRows) {
-        summary.rowsProcessed += 1
+    await runAiMaintenanceTenant(scope, options.em, async (em, tenantContainer) => {
+      const notifyContainer = tenantContainer ?? options.container
+      const clearNotifications = options.clearNotifications ?? (notifyContainer
+        ? (pendingActionId: string, scope: TenantScope) => clearPendingActionNotifications(notifyContainer, pendingActionId, scope)
+        : null)
+      const repo = options.repo ?? new AiPendingActionRepository(em)
+      summary.tenantsScanned += 1
+      for (let page = 0; page < MAX_PAGES_PER_TENANT; page += 1) {
+        let expiredRows: AiPendingAction[]
         try {
-          const updated = await repo.setStatus(
-            row.id,
-            'expired',
+          expiredRows = await repo.listExpired(
             {
               tenantId: scope.tenantId,
               organizationId: scope.organizationId,
               userId: null,
             },
-            { resolvedByUserId: null, now: clock },
+            clock,
+            pageSize,
           )
-          summary.rowsExpired += 1
-          const payload = buildExpiredPayload(updated, scope, clock)
-          try {
-            await emitter('ai.action.expired', payload)
-          } catch (emitError) {
-            logger.warn('Failed to emit ai.action.expired', { pendingActionId: row.id, err: emitError })
-          }
-          if (clearNotifications && isPendingActionNotifiable(updated)) {
-            try {
-              await clearNotifications(updated.id, scope)
-            } catch (clearError) {
-              logger.warn('Failed to clear pending action notifications', { pendingActionId: row.id, err: clearError })
-            }
-          }
         } catch (error) {
-          if (error instanceof AiPendingActionStateError) {
-            summary.rowsSkipped += 1
-            logger.info('Skipping pending action: concurrent transition already occurred', { pendingActionId: row.id, from: error.from, to: error.to })
-            continue
-          }
-          summary.rowsErrored += 1
-          logger.error('Failed to expire pending action', { pendingActionId: row.id, err: error })
+          logger.error('listExpired failed for tenant', { tenantId: scope.tenantId, err: error })
+          reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_list_expired_failed' })
+          break
         }
-      }
 
-      if (expiredRows.length < pageSize) break
-    }
+        if (!expiredRows.length) break
+
+        for (const row of expiredRows) {
+          summary.rowsProcessed += 1
+          try {
+            const updated = await repo.setStatus(
+              row.id,
+              'expired',
+              {
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                userId: null,
+              },
+              { expectedStatus: 'pending', resolvedByUserId: null, now: clock },
+            )
+            summary.rowsExpired += 1
+            const payload = buildExpiredPayload(updated, scope, clock)
+            try {
+              await emitter('ai.action.expired', payload)
+            } catch (emitError) {
+              logger.warn('Failed to emit ai.action.expired', { pendingActionId: row.id, err: emitError })
+              reportTelemetryError(emitError, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_emit_failed' })
+            }
+            if (clearNotifications && isPendingActionNotifiable(updated)) {
+              try {
+                await clearNotifications(updated.id, scope)
+              } catch (clearError) {
+                logger.warn('Failed to clear pending action notifications', { pendingActionId: row.id, err: clearError })
+                reportTelemetryError(clearError, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_clear_notifications_failed' })
+              }
+            }
+          } catch (error) {
+            if (error instanceof AiPendingActionStateError) {
+              summary.rowsSkipped += 1
+              logger.info('Skipping pending action: concurrent transition already occurred', { pendingActionId: row.id, from: error.from, to: error.to })
+              continue
+            }
+            summary.rowsErrored += 1
+            logger.error('Failed to expire pending action', { pendingActionId: row.id, err: error })
+            reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_expire_failed' })
+          }
+        }
+
+        if (expiredRows.length < pageSize) break
+      }
+    })
   }
 
   return summary

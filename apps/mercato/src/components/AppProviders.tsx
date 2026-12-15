@@ -20,12 +20,11 @@ type AppProvidersProps = {
   dict: Dict
   localeLocked: boolean
   supportedLocales: readonly Locale[]
-  demoModeEnabled: boolean
   noticeBarsEnabled: boolean
   nonce?: string
 }
 
-export function AppProviders({ children, locale, dict, localeLocked, supportedLocales, demoModeEnabled, noticeBarsEnabled, nonce }: AppProvidersProps) {
+export function AppProviders({ children, locale, dict, localeLocked, supportedLocales, noticeBarsEnabled, nonce }: AppProvidersProps) {
   const profile = resolveClientBootstrapProfile(usePathname())
   return (
     <ContentSecurityPolicyProvider nonce={nonce}>
@@ -34,8 +33,8 @@ export function AppProviders({ children, locale, dict, localeLocked, supportedLo
           <ComponentOverridesBootstrap profile={profile}>
             <ThemeProvider>
               <QueryProvider>
-                <FrontendLayout footer={<AuthFooter />}>{children}</FrontendLayout>
-                {noticeBarsEnabled ? <GlobalNoticeBars demoModeEnabled={demoModeEnabled} /> : null}
+                <FrontendLayout footer={<AuthFooter hideOnLogin />}>{children}</FrontendLayout>
+                {noticeBarsEnabled ? <GlobalNoticeBars /> : null}
               </QueryProvider>
             </ThemeProvider>
           </ComponentOverridesBootstrap>

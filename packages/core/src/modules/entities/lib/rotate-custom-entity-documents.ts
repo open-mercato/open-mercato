@@ -24,6 +24,7 @@ type RotationOptions = {
   tenantId: string | null
   organizationId: string | null
   dryRun: boolean
+  beforeBatch?: () => Promise<void>
   signal?: AbortSignal
   batchSize?: number
   resumeCursor?: RotationKeyProviders['resumeCursor']
@@ -98,6 +99,7 @@ export async function rotateCustomEntityDocuments(
   let cursor: string | null = resumedCursor?.[0] ?? null
   let updated = 0
   for (;;) {
+    if (options.beforeBatch) await options.beforeBatch()
     options.signal?.throwIfAborted()
     const predicates = ['true']
     const parameters: unknown[] = []
@@ -185,7 +187,7 @@ export async function rotateCustomEntityDocuments(
       if (!tenantId || !options.encryptionService.isEnabled()) {
         throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption requires an available tenant key')
       }
-      const currentDek = await options.encryptionService.getDek(tenantId)
+      const currentDek = await options.encryptionService.getWriteDek(tenantId)
       if (options.oldKms && !oldDeks.has(tenantId)) {
         if (oldDeks.size >= MAX_SCOPE_CACHE) oldDeks.delete(oldDeks.keys().next().value!)
         oldDeks.set(tenantId, await options.oldKms.getTenantDek(tenantId))

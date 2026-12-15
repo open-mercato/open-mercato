@@ -83,6 +83,15 @@ export async function insertEvalSuiteRunFixture(seed: EvalSuiteRunSeed): Promise
   return id
 }
 
+export async function markEvalSuiteRunMeasurable(id: string): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      'update agent_eval_suite_runs set error_count = 0, pass_score = coalesce(pass_score, 1) where id = $1',
+      [id],
+    )
+  })
+}
+
 export async function deleteEvalSuiteRunsByIds(ids: string[]): Promise<void> {
   if (ids.length === 0) return
   await withClient(async (client) => {

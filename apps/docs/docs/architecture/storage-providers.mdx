@@ -1,0 +1,442 @@
+---
+title: Pluggable storage providers
+description: Call platform storage providers from custom module code via storageProviderService or HTTP (/api/storage-providers/*), and register OSS, Enterprise cloud, or custom npm storage drivers.
+---
+
+Open Mercato provides a platform-wide **pluggable storage provider** layer so any built-in or custom module can store, stream, read, list, delete, sign, probe, and publish files across local disk or cloud object storage without importing `attachments` internals or cloud SDKs.
+
+- **Default MIT provider (`open-mercato/local`)**: `@open-mercato/storage-provider-local` is registered and enabled by default in `src/providers/storage.ts`.
+- **Opt-in MIT provider (`open-mercato/s3`)**: `@open-mercato/storage-s3` adds Amazon S3 and S3-compatible object storage (MinIO, DigitalOcean Spaces, Backblaze B2) when `OM_ENABLE_STORAGE_S3=true`.
+- **Commercial Enterprise cloud providers (`packages/enterprise-storage-*`)**: Cloudflare R2 (`@open-mercato/enterprise-storage-cloudflare-r2`), Google Cloud Storage (`@open-mercato/enterprise-storage-gcs`), and Azure Blob Storage (`@open-mercato/enterprise-storage-azure-blob`) require `OM_ENABLE_ENTERPRISE_MODULES=true` and fail closed otherwise.
+- **Zero-secret configuration & strict tenant isolation**: Every call through `storageProviderService` requires both `tenantId` and `organizationId` and scopes keys automatically. Credentials stay in environment variables or the Integration Marketplace credential store — never in partition `configJson` or caller configs.
+
+## Provider matrix
+
+| Provider | Driver key | Provider ID | npm package | Edition & license | Signed URLs | List objects |
+|---|---|---|---|---|---|---|
+| Local filesystem (default) | `local` | `open-mercato/local` | `@open-mercato/storage-provider-local` | **OSS (MIT)** | No | Yes |
+| Amazon S3 / S3-compatible | `s3` | `open-mercato/s3` | `@open-mercato/storage-s3` | **OSS (MIT, opt-in)** | Yes | Yes |
+| Cloudflare R2 | `cloudflare-r2` | `open-mercato/cloudflare-r2` | `@open-mercato/enterprise-storage-cloudflare-r2` | **Enterprise** (Commercial) | Yes | Yes |
+| Google Cloud Storage | `gcs` | `open-mercato/gcs` | `@open-mercato/enterprise-storage-gcs` | **Enterprise** (Commercial) | Yes | Yes |
+| Azure Blob Storage | `azure-blob` | `open-mercato/azure-blob` | `@open-mercato/enterprise-storage-azure-blob` | **Enterprise** (Commercial) | Yes | Yes |
+
+---
+
+## Calling storage providers from module code (DI)
+
+Every server-side boundary in Open Mercato (API routes, queue workers, event subscribers, commands, and CLI tasks) can resolve `storageProviderService` from the Awilix DI container. Your module only imports types and constants from `@open-mercato/shared/lib/storage/*` — zero coupling to `@open-mercato/core/modules/attachments` or provider packages.
+
+### 1. Resolve `storageProviderService` and pick a scoped client
+
+```ts
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  STORAGE_PROVIDER_SERVICE_DI_KEY,
+  type StorageProviderService,
+} from '@open-mercato/shared/lib/storage/storage-service'
+
+const container = await createRequestContainer()
+const storage = container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
+
+// Inspect the sanitized provider catalog (status, capabilities, edition)
+const providers = storage.listProviders()
+const defaultKey = storage.getDefaultProviderKey()
+
+// Both tenantId and organizationId are mandatory; partial scopes are rejected
+const scope = { tenantId: auth.tenantId, organizationId }
+```
+
+Choose one of four client factories on `storageProviderService`:
+
+| Method | When to use |
+|---|---|
+| `storage.forDefault({ scope, namespace })` | Use the deployment's default provider (`OM_DEFAULT_STORAGE_PROVIDER`, defaulting to `local`). Recommended for most custom modules. |
+| `storage.forProvider(providerKeyOrId, { scope, namespace, config?, isSuperAdmin? })` | Target a specific registered provider by `driverKey` (`'local'`, `'s3'`, `'cloudflare-r2'`, `'gcs'`, `'azure-blob'`) or provider ID (`'open-mercato/local'`). |
+| `storage.forPartition(partitionCode, scope)` | Reuse the driver and non-secret config bound to an Attachment Partition (configured in **Settings → Attachments → Partitions**). |
+| `storage.forObject({ providerKey, key, partitionCode? }, scope)` | Resolve the exact provider that owns a previously stored object reference so reads and deletes keep working even after a partition changes its default driver. |
+
+```ts
+// Default provider (respects OM_DEFAULT_STORAGE_PROVIDER)
+const defaultClient = await storage.forDefault({
+  scope,
+  namespace: 'invoices',
+})
+
+// Explicit provider by driverKey or providerId
+const r2Client = await storage.forProvider('cloudflare-r2', {
+  scope,
+  namespace: 'invoices',
+  isSuperAdmin: auth.isSuperAdmin === true,
+})
+
+// Reuse an Attachment Partition's configured provider
+const partitionClient = await storage.forPartition('documents', scope)
+
+// Re-open an existing object by its saved reference
+const existingClient = await storage.forObject(
+  { providerKey: record.storageProviderKey, key: record.storageKey },
+  scope,
+)
+```
+
+:::info
+Namespace rules: `namespace` must match `/^[a-z0-9][a-z0-9._-]{0,63}$/` and cannot be `'public'` (which is reserved as the public-visibility prefix).
+:::
+
+### 2. Store private and public objects (`putObject` / `putStream`)
+
+By default, `putObject` and `putStream` store **private** objects under `<namespace>/org_<orgId>/tenant_<tenantId>/<timestamp>_<random>_<fileName>`. Pass `visibility: 'public'` to store under the isolated `public/` prefix and receive a verified `publicUrl`:
+
+```ts
+// Private object (default) — never accessible on public URLs
+const privateObj = await defaultClient.putObject({
+  namespace: 'invoices',
+  fileName: 'invoice-2026-001.pdf',
+  buffer: pdfBuffer,
+  contentType: 'application/pdf',
+})
+// privateObj.key         -> "invoices/org_<orgId>/tenant_<tenantId>/17657..._invoice-2026-001.pdf"
+// privateObj.downloadUrl -> "/api/storage-providers/local/objects/download?key=..."
+// privateObj.publicUrl   -> undefined
+
+// Public object — stored under public/ prefix with an HMAC-verified publicUrl
+const publicObj = await defaultClient.putObject({
+  namespace: 'catalog-media',
+  fileName: 'hero-banner.png',
+  buffer: pngBuffer,
+  contentType: 'image/png',
+  visibility: 'public',
+})
+// publicObj.key       -> "public/catalog-media/org_<orgId>/tenant_<tenantId>/17657..._hero-banner.png"
+// publicObj.publicUrl -> "/api/storage-providers/public/<hmac-token>/hero-banner.png"
+```
+
+For large files, stream directly instead of buffering the entire payload in memory:
+
+```ts
+import fs from 'node:fs'
+
+const streamed = await defaultClient.putStream({
+  namespace: 'exports',
+  fileName: 'orders-export.csv',
+  stream: fs.createReadStream(tempCsvPath),
+  contentType: 'text/csv; charset=utf-8',
+  sizeHintBytes: stat.size,
+  visibility: 'private',
+})
+```
+
+All drivers enforce conditional create-only writes (`wx` on local disk, `If-None-Match: *` on S3/R2/Azure, `ifGenerationMatch: 0` on GCS) so concurrent uploads never silently overwrite an existing object. Tenant quota hooks are enforced automatically when wired (`enforceQuota` defaults to `true`).
+
+### 3. Read, stream, and materialize temporary local files
+
+Every read method re-validates that `key` belongs to the caller's `{ tenantId, organizationId }` (and `namespace` when passed), rejecting cross-tenant or path-traversal keys with `scope_violation` / `path_traversal`.
+
+```ts
+// Read into a Buffer
+const { buffer, contentType } = await defaultClient.getObject({
+  namespace: 'invoices',
+  key: privateObj.key,
+})
+
+// Stream directly (falls back to Readable.from(buffer) if the driver lacks streamingDownload)
+const stream = await defaultClient.getStream({
+  namespace: 'invoices',
+  key: privateObj.key,
+})
+
+// Materialize to a local file path for CLI/OCR tools — ALWAYS clean up in finally
+const { filePath, cleanup } = await defaultClient.toLocalPath({
+  namespace: 'invoices',
+  key: privateObj.key,
+})
+try {
+  await runExternalTool(filePath)
+} finally {
+  await cleanup()
+}
+```
+
+### 4. List and delete objects
+
+```ts
+// List private objects within the caller's tenant/org and namespace
+const listed = await defaultClient.listObjects({
+  namespace: 'invoices',
+  prefix: '',
+  maxKeys: 50,
+})
+
+for (const file of listed.files) {
+  console.log(file.key, file.size, file.lastModified)
+}
+
+// Delete a stored object (strictly scoped to tenant/org)
+await defaultClient.deleteObject({
+  namespace: 'invoices',
+  key: privateObj.key,
+})
+
+// Clean up an incomplete/aborted upload (safe to call in catch blocks)
+await defaultClient.deletePendingUpload({
+  namespace: 'invoices',
+  key: pendingKey,
+})
+```
+
+:::note
+`listObjects({ namespace })` lists private objects stored under `<namespace>/org_<orgId>/tenant_<tenantId>/`. Public objects live under the isolated `public/<namespace>/org_<orgId>/tenant_<tenantId>/` prefix so public and private assets can never mix; persist the returned `key` (and `providerKey`) on your domain entity when storing public files.
+:::
+
+### 5. Public links and CDN mode (`getPublicUrl`)
+
+`getPublicUrl` mints a link **only** for keys uploaded with `visibility: 'public'`. Passing a private key throws `StorageDriverError('scope_violation')`.
+
+```ts
+// Signed app capability link (served anonymously by GET /api/storage-providers/public/[token]/[slug])
+const link = defaultClient.getPublicUrl({
+  key: publicObj.key,
+  fileName: 'hero-banner.png',
+  expiresInSeconds: 3600, // optional; omit for non-expiring immutable public link
+  mode: 'app',
+})
+
+// Optional direct CDN URL when OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL is configured
+// (falls back to 'app' mode when no CDN base URL is set)
+const cdnLink = defaultClient.getPublicUrl({
+  key: publicObj.key,
+  mode: 'cdn',
+})
+```
+
+Set `STORAGE_PUBLIC_URL_SECRET` (minimum 16 characters) in production to sign public capability tokens with a dedicated HMAC-SHA256 secret (otherwise derived via HKDF from `JWT_SECRET` / `AUTH_SECRET`). To serve public objects directly from a CDN or custom domain, set `OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL` (for example `OM_STORAGE_R2_PUBLIC_BASE_URL=https://cdn.example.com` or `OM_STORAGE_S3_PUBLIC_BASE_URL=https://assets.example.com`).
+
+### 6. Pre-signed cloud URLs (`getSignedUrl`) and health probes (`probe`)
+
+Check `client.capabilities.signedUrls` before calling `getSignedUrl` (cloud drivers support it; `local` does not and throws `capability_unsupported`):
+
+```ts
+if (client.capabilities.signedUrls) {
+  const signedDownload = await client.getSignedUrl({
+    namespace: 'invoices',
+    key: privateObj.key,
+    operation: 'download',
+    expiresInSeconds: 900,
+  })
+  // signedDownload.url, signedDownload.expiresAt
+}
+
+// Non-destructive connectivity & credentials check
+const health = await client.probe(request.signal)
+if (!health.ok) {
+  console.warn('Storage provider unhealthy:', health.code, health.detail)
+}
+```
+
+### 7. Handle `StorageDriverError` cleanly
+
+Use `isStorageDriverError(error)` (never `instanceof` across package boundaries) to map typed storage errors without leaking secrets or raw cloud SDK exceptions:
+
+```ts
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
+
+try {
+  const { buffer } = await client.getObject({ namespace: 'invoices', key })
+  return buffer
+} catch (error) {
+  if (isStorageDriverError(error)) {
+    switch (error.code) {
+      case 'object_not_found':
+        return null
+      case 'edition_unavailable':
+        // Enterprise driver requested while OM_ENABLE_ENTERPRISE_MODULES !== 'true'
+        throw new Error('Enterprise storage provider is not enabled')
+      case 'scope_violation':
+      case 'permission_denied':
+        throw new Error('Access denied')
+      case 'object_already_exists':
+        throw new Error('Target key already exists')
+      case 'capability_unsupported':
+        throw new Error('Operation not supported by this storage provider')
+      default:
+        throw error
+    }
+  }
+  throw error
+}
+```
+
+### 8. Using storage in workers and CLI commands
+
+Workers and CLI commands receive the DI container directly and use the exact same `storageProviderService` API:
+
+```ts
+import {
+  STORAGE_PROVIDER_SERVICE_DI_KEY,
+  type StorageProviderService,
+} from '@open-mercato/shared/lib/storage/storage-service'
+
+export default async function handleExportJob(
+  job: { payload: { tenantId: string; organizationId: string; csv: string } },
+  ctx: { resolve: <T>(name: string) => T },
+) {
+  const storage = ctx.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
+  const client = await storage.forDefault({
+    scope: {
+      tenantId: job.payload.tenantId,
+      organizationId: job.payload.organizationId,
+    },
+    namespace: 'exports',
+  })
+
+  return client.putObject({
+    namespace: 'exports',
+    fileName: `export-${Date.now()}.csv`,
+    buffer: Buffer.from(job.payload.csv, 'utf8'),
+    contentType: 'text/csv; charset=utf-8',
+    visibility: 'private',
+  })
+}
+```
+
+### Complete working example (`example` module)
+
+The reference `example` module ships a complete, compiling server-side API route and interactive Admin UI page demonstrating `storageProviderService`:
+
+- **Server route (DI calls):** [`apps/mercato/src/modules/example/api/storage-demo/route.ts`](https://github.com/open-mercato/open-mercato/blob/main/apps/mercato/src/modules/example/api/storage-demo/route.ts) — resolves `storageProviderService`, lists registered providers, probes connectivity, stores private and public text objects, reads previews, mints public URLs, deletes objects, and maps `StorageDriverError` codes.
+- **Interactive UI:** `/backend/storage-providers` ([`apps/mercato/src/modules/example/backend/storage-providers/page.tsx`](https://github.com/open-mercato/open-mercato/blob/main/apps/mercato/src/modules/example/backend/storage-providers/page.tsx)).
+
+---
+
+## Calling storage providers over HTTP (`/api/storage-providers/*`)
+
+Frontend code, external integrations, and CLI scripts can also call the provider-agnostic HTTP API directly. Every authenticated route enforces tenant+organization scope automatically; anonymous access is limited strictly to verified public capability URLs.
+
+### Endpoint reference
+
+| Method | Path | Auth / ACL | Description |
+|---|---|---|---|
+| `GET` | `/api/storage-providers` | `storage_providers.view` (or `storage_providers.manage` / `attachments.manage`) | List registered providers, capabilities, edition/env status, and default provider key. |
+| `POST` | `/api/storage-providers/[provider]/objects` | `storage_providers.manage` | Upload a `multipart/form-data` object (`file`, `namespace`, optional `visibility=private\|public`, `fileName`). |
+| `GET` | `/api/storage-providers/[provider]/objects` | `storage_providers.manage` | List private objects in a namespace (`?namespace=...&prefix=...&maxKeys=...&continuationToken=...`). |
+| `GET` | `/api/storage-providers/[provider]/objects/download` | `storage_providers.manage` | Download or stream a scoped object (`?key=...&download=true\|false`). |
+| `DELETE` | `/api/storage-providers/[provider]/objects` | `storage_providers.manage` | Delete a scoped object (`{ "key": "...", "namespace": "..." }`). |
+| `POST` | `/api/storage-providers/[provider]/objects/public-url` | `storage_providers.manage` | Mint a public URL (`app` or `cdn` mode) for an object stored with `visibility: "public"`. |
+| `GET` | `/api/storage-providers/public/[token]/[slug]` | **Public (HMAC token)** | Serve a verified public object anonymously with `X-Content-Type-Options: nosniff` and safe `Content-Disposition`. |
+| `POST` | `/api/storage-providers/[provider]/objects/signed-url` | `storage_providers.manage` | Generate a signed download URL or a server-fenced one-time upload relay URL (requires `capabilities.signedUrls`). |
+| `PUT` | `/api/storage-providers/[provider]/objects/signed-upload/[token]` | **One-time upload token** | Upload bytes to a server-fenced upload URL returned by `signed-url` (enforces quota, MIME, and size limits). |
+| `POST` | `/api/storage-providers/[provider]/probe` | `storage_providers.manage` | Run a non-destructive connectivity and credentials check against the provider. |
+
+### HTTP examples
+
+```bash
+# 1. Inspect available storage providers
+curl -H "Authorization: Bearer $TOKEN" \
+  "$BASE_URL/api/storage-providers"
+
+# 2. Upload a public object to the local (or any active) provider
+curl -X POST "$BASE_URL/api/storage-providers/local/objects" \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "namespace=marketing" \
+  -F "visibility=public" \
+  -F "file=@./banner.png"
+# Returns: { "key": "public/marketing/org_.../tenant_.../...", "downloadUrl": "...", "publicUrl": "/api/storage-providers/public/<token>/banner.png" }
+
+# 3. Fetch the public object anonymously (no Authorization header needed)
+curl -i "$BASE_URL/api/storage-providers/public/<token>/banner.png"
+
+# 4. List private objects in a namespace
+curl -H "Authorization: Bearer $TOKEN" \
+  "$BASE_URL/api/storage-providers/local/objects?namespace=marketing&maxKeys=50"
+
+# 5. Probe provider health
+curl -X POST "$BASE_URL/api/storage-providers/local/probe" \
+  -H "Authorization: Bearer $TOKEN"
+
+# 6. Delete a scoped object
+curl -X DELETE "$BASE_URL/api/storage-providers/local/objects" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"key":"public/marketing/org_.../tenant_.../banner.png"}'
+```
+
+From a React admin page or widget, use `apiCall` from `@open-mercato/ui/backend/utils/apiCall`:
+
+```ts
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+
+const catalog = await apiCall<{ items: Array<{ driverKey: string; status: string }>; defaultProviderKey: string }>(
+  '/api/storage-providers',
+)
+
+const form = new FormData()
+form.append('namespace', 'marketing')
+form.append('visibility', 'private')
+form.append('file', selectedFile)
+
+const uploaded = await apiCall<{ key: string; downloadUrl: string }>(
+  '/api/storage-providers/local/objects',
+  { method: 'POST', body: form },
+)
+```
+
+---
+
+## Registering and configuring providers (`src/providers/storage.ts`)
+
+An application owns its storage provider manifest in `src/providers/storage.ts` (`apps/mercato/src/providers/storage.ts` in the monorepo, or `src/providers/storage.ts` in a standalone app). Registrations are static and lazy — a provider package is only imported when selected at runtime.
+
+1. Install the provider package in your application workspace.
+2. Add a `defineStorageProviderRegistration(...)` entry to `src/providers/storage.ts`.
+3. Run `yarn generate` to regenerate `.mercato/generated/storage-providers.generated.ts`.
+4. Set `OM_DEFAULT_STORAGE_PROVIDER` (optional, default `local`), any provider-specific environment variables, and `OM_ENABLE_ENTERPRISE_MODULES=true` when enabling commercial Enterprise cloud drivers, then restart web, worker, and CLI processes.
+
+```ts title="src/providers/storage.ts"
+import localPkg from '@open-mercato/storage-provider-local/package.json' with { type: 'json' }
+import r2Pkg from '@open-mercato/enterprise-storage-cloudflare-r2/package.json' with { type: 'json' }
+import {
+  defineStorageProviderRegistration,
+  type StorageProviderRegistration,
+} from '@open-mercato/shared/lib/storage/storage-driver'
+
+export const storageProviders: readonly StorageProviderRegistration[] = [
+  defineStorageProviderRegistration({
+    packageMetadata: localPkg,
+    load: () => import('@open-mercato/storage-provider-local').then((mod) => mod.default),
+    settings: (env = process.env) => ({
+      storageRoot: env.STORAGE_LOCAL_ROOT?.trim() || env.ATTACHMENTS_STORAGE_ROOT?.trim() || undefined,
+    }),
+  }),
+  defineStorageProviderRegistration({
+    packageMetadata: r2Pkg,
+    load: () => import('@open-mercato/enterprise-storage-cloudflare-r2').then((mod) => mod.default),
+    settings: (env = process.env) => ({
+      accountId: env.OM_STORAGE_R2_ACCOUNT_ID?.trim() || undefined,
+      bucket: env.OM_STORAGE_R2_BUCKET?.trim() || undefined,
+      accessKeyId: env.OM_STORAGE_R2_ACCESS_KEY_ID?.trim() || undefined,
+      secretAccessKey: env.OM_STORAGE_R2_SECRET_ACCESS_KEY?.trim() || undefined,
+      jurisdiction: env.OM_STORAGE_R2_JURISDICTION?.trim() || undefined,
+    }),
+  }),
+]
+
+// Move any retired provider key here when removing a registration so historical
+// records fail closed instead of silently falling back to local disk.
+export const retiredStorageProviderKeys: readonly string[] = []
+```
+
+### Authoring a custom npm storage driver
+
+To build your own provider package:
+
+1. Declare `"openMercato": { "storageDriver": { "id": "acme/my-storage", "driverKey": "my-storage", "edition": "oss", ... } }` in the package's `package.json`.
+2. Export a default driver created with `defineStorageDriver(...)` from `@open-mercato/shared/lib/storage/storage-driver`.
+3. Validate your driver against the shared conformance suite `describeStorageDriverContract(...)` from `@open-mercato/shared/lib/storage/testing/conformance`.
+4. Register it in `src/providers/storage.ts` and run `yarn generate`.
+
+## See also
+
+- [Infrastructure providers](./infrastructure-providers) — overview of all provider registries under `src/providers/`.
+- [Storage Hub (S3)](../user-guide/storage-hub) — operator setup for S3 Integration Marketplace credentials and Attachment Partitions.
+- [Attachments REST API](../api/attachments) — entity-linked attachment records and strict storage policy.
+- [Reference Example Module](../framework/modules/reference-example-module) — live reference code in `apps/mercato/src/modules/example/`.

@@ -329,6 +329,7 @@
   "resources.resources.detail.activities.dictionary.prompt": "유형 이름을 입력하세요",
   "resources.resources.detail.activities.dictionary.save": "저장",
   "resources.resources.detail.activities.dictionary.saveShortcut": "Cmd/Ctrl + Enter",
+  "resources.resources.detail.activities.dictionary.unavailable": "사전 모듈이 비활성화되어 활동 유형을 사용할 수 없습니다.",
   "resources.resources.detail.activities.dictionary.valueLabel": "이름",
   "resources.resources.detail.activities.dictionary.valuePlaceholder": "이름",
   "resources.resources.detail.activities.editTitle": "활동 편집",

@@ -105,7 +105,24 @@ describe('passwordPolicy', () => {
       'At least {min} characters',
       { min: 12 },
     )
+    expect(translate).toHaveBeenCalledWith(
+      'custom.password.maxBytes',
+      'At most {max} bytes (UTF-8)',
+      { max: 72 },
+    )
     expect(translate).toHaveBeenCalledWith('custom.password.separator', ', ')
+  })
+
+  it('passes the default maximum password description and its limit to the translator', () => {
+    const translate = jest.fn((_key: string, fallback: string) => fallback)
+
+    formatPasswordRequirements(getPasswordPolicy({}), translate)
+
+    expect(translate).toHaveBeenCalledWith(
+      'auth.password.requirements.maxBytes',
+      'Up to {max} characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)',
+      { max: 72 },
+    )
   })
 
   it('returns ordered violations for passwords that fail enabled checks', () => {

@@ -5,8 +5,23 @@ import { withTenantActiveScheduleSlot } from '../lib/activeScheduleLimits.js'
 import type { BullMQSchedulerService } from './bullmqSchedulerService.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createInvalidScheduleValueError } from '@open-mercato/shared/lib/schedule/invalidScheduleValue'
+import { clearScheduleSyncDeferred, markScheduleSyncDeferred } from '../lib/deferredScheduleSync.js'
 
 const logger = createLogger('scheduler')
+
+function executionSettings(schedule: ScheduledJob): string {
+  return JSON.stringify([
+    schedule.scheduleType,
+    schedule.scheduleValue,
+    schedule.timezone,
+    schedule.targetType,
+    schedule.targetQueue ?? null,
+    schedule.targetCommand ?? null,
+    schedule.targetPayload ?? null,
+    schedule.requireFeature ?? null,
+    schedule.isEnabled,
+  ])
+}
 
 export interface ScheduleRegistration {
   id: string
@@ -28,6 +43,18 @@ export interface ScheduleRegistration {
   description?: string
 }
 
+/**
+ * Joins a registration to a caller-owned transaction. With `em` the schedule row is
+ * written through that manager (no fork, so it commits or rolls back with the caller).
+ * With `afterCommit` the BullMQ sync is handed to the caller to run after its commit;
+ * a failure of that deferred sync propagates to the caller, and committed schedules
+ * are recovered by `BullMQSchedulerService.syncAll()`.
+ */
+export interface ScheduleRegistrationOptions {
+  em?: EntityManager
+  afterCommit?: (callback: () => Promise<void>) => void
+}
+
 export class SchedulerService {
   constructor(
     private em: () => EntityManager,
@@ -37,8 +64,11 @@ export class SchedulerService {
   /**
    * Register a new schedule (upsert)
    */
-  async register(registration: ScheduleRegistration): Promise<void> {
-    const em = this.em().fork()
+  async register(registration: ScheduleRegistration, options: ScheduleRegistrationOptions = {}): Promise<void> {
+    if (options.em && !options.afterCommit) {
+      throw new Error('[internal] schedulerService.register: a caller transaction (em) requires afterCommit so BullMQ sync waits for the commit')
+    }
+    const em = options.em ?? this.em().fork()
     
     // Validate scope consistency
     this.validateScope(registration)
@@ -70,25 +100,53 @@ export class SchedulerService {
     const changedToUserSource = schedule?.sourceType !== 'user' && nextSourceType === 'user'
     const activatesSchedule = nextSourceType === 'user' && nextIsEnabled && (schedule?.isEnabled !== true || tenantChanged || changedToUserSource)
 
+    const deferSync = Boolean(options.em && options.afterCommit)
     await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
       if (schedule) {
+        const nextOrgId = registration.organizationId || null
+        const nextTimezone = registration.timezone || 'UTC'
+        const nextQueue = registration.targetQueue || null
+        const nextCommand = registration.targetCommand || null
+        const nextPayload = (registration.targetPayload as Record<string, unknown>) || null
+        const nextRequireFeature = registration.requireFeature || null
+        const nextSourceModule = registration.sourceModule || null
+        const nextEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
+        const semanticChanged = (
+          schedule.scopeType !== registration.scopeType
+          || (schedule.organizationId || null) !== nextOrgId
+          || (schedule.tenantId || null) !== nextTenantId
+          || schedule.scheduleType !== registration.scheduleType
+          || schedule.scheduleValue !== registration.scheduleValue
+          || schedule.timezone !== nextTimezone
+          || schedule.targetType !== registration.targetType
+          || (schedule.targetQueue || null) !== nextQueue
+          || (schedule.targetCommand || null) !== nextCommand
+          || JSON.stringify(schedule.targetPayload ?? null) !== JSON.stringify(nextPayload)
+          || (schedule.requireFeature || null) !== nextRequireFeature
+          || schedule.sourceType !== nextSourceType
+          || (schedule.sourceModule || null) !== nextSourceModule
+          || schedule.isEnabled !== nextEnabled
+        )
         // Update existing
         schedule.name = registration.name
         schedule.description = registration.description || null
         schedule.scopeType = registration.scopeType
-        schedule.organizationId = registration.organizationId || null
-        schedule.tenantId = registration.tenantId || null
+        schedule.organizationId = nextOrgId
+        schedule.tenantId = nextTenantId
         schedule.scheduleType = registration.scheduleType
         schedule.scheduleValue = registration.scheduleValue
-        schedule.timezone = registration.timezone || 'UTC'
+        schedule.timezone = nextTimezone
         schedule.targetType = registration.targetType
-        schedule.targetQueue = registration.targetQueue || null
-        schedule.targetCommand = registration.targetCommand || null
-        schedule.targetPayload = registration.targetPayload as Record<string, unknown> || null
-        schedule.requireFeature = registration.requireFeature || null
+        schedule.targetQueue = nextQueue
+        schedule.targetCommand = nextCommand
+        schedule.targetPayload = nextPayload
+        schedule.requireFeature = nextRequireFeature
         schedule.sourceType = nextSourceType
-        schedule.sourceModule = registration.sourceModule || null
-        schedule.isEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
+        schedule.sourceModule = nextSourceModule
+        schedule.isEnabled = nextEnabled
+        if (semanticChanged) {
+          schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+        }
         schedule.nextRunAt = nextRunAt
         schedule.updatedAt = new Date()
       } else {
@@ -117,20 +175,36 @@ export class SchedulerService {
         })
         em.persist(schedule)
       }
+      if (deferSync) markScheduleSyncDeferred(schedule)
     })
+    if (!schedule) return
 
-    // Sync with BullMQ if available
-    if (this.bullmqService && schedule) {
-      try {
-        if (schedule.isEnabled) {
-          await this.bullmqService.register(schedule)
-        } else {
-          await this.bullmqService.unregister(schedule.id)
+    if (deferSync && options.afterCommit) {
+      const committedSchedule = schedule
+      options.afterCommit(async () => {
+        try {
+          await this.syncScheduleWithBullMQ(committedSchedule)
+        } finally {
+          clearScheduleSyncDeferred(committedSchedule)
         }
-      } catch (error: unknown) {
-        logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
-        // Don't throw - DB is source of truth, BullMQ sync is best-effort
-      }
+      })
+      return
+    }
+
+    try {
+      await this.syncScheduleWithBullMQ(schedule)
+    } catch (error: unknown) {
+      logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
+      // Don't throw - DB is source of truth, BullMQ sync is best-effort
+    }
+  }
+
+  private async syncScheduleWithBullMQ(schedule: ScheduledJob): Promise<void> {
+    if (!this.bullmqService) return
+    if (schedule.isEnabled) {
+      await this.bullmqService.register(schedule)
+    } else {
+      await this.bullmqService.unregister(schedule.id)
     }
   }
 
@@ -207,6 +281,7 @@ export class SchedulerService {
     }
     
     await withTenantActiveScheduleSlot(em, schedule.tenantId, activatesSchedule, () => {
+      const previousExecutionSettings = executionSettings(schedule)
       // Apply changes
       if (changes.name !== undefined) schedule.name = changes.name
       if (changes.description !== undefined) schedule.description = changes.description || null
@@ -236,6 +311,10 @@ export class SchedulerService {
         // targetType not changing, but allow updating individual target fields
         if (changes.targetQueue !== undefined) schedule.targetQueue = changes.targetQueue || null
         if (changes.targetCommand !== undefined) schedule.targetCommand = changes.targetCommand || null
+      }
+
+      if (executionSettings(schedule) !== previousExecutionSettings) {
+        schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
       }
 
       if (nextRunAt) {

@@ -25,9 +25,12 @@ const mockEm = {
   nativeUpdate: jest.fn(),
 }
 
+const mockReserveEmailBudget = jest.fn()
+
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'externalEmailBudget') return { reserve: mockReserveEmailBudget }
     return null
   }),
 }
@@ -105,6 +108,7 @@ function setupHappyPath() {
 describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockReserveEmailBudget.mockReset().mockResolvedValue(null)
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.flush.mockResolvedValue(undefined)
     mockEm.nativeUpdate.mockResolvedValue(1)
@@ -131,6 +135,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
     expect(payload.sentMessageId).toBe('sent-msg-1')
+    expect(mockReserveEmailBudget).toHaveBeenCalledWith({ tenantId: 'tenant-1', userId: 'user-1' }, 'customer@example.com')
     expect(mockResendSend).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'customer@example.com',
@@ -280,6 +285,9 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
     expect(mockEm.nativeUpdate).toHaveBeenCalled()
     // The claim must be issued before the external email provider is invoked.
     expect(mockEm.nativeUpdate.mock.invocationCallOrder[0]).toBeLessThan(
+      mockReserveEmailBudget.mock.invocationCallOrder[0],
+    )
+    expect(mockReserveEmailBudget.mock.invocationCallOrder[0]).toBeLessThan(
       mockResendSend.mock.invocationCallOrder[0],
     )
   })
@@ -293,8 +301,41 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
     expect(response.status).toBe(409)
     expect(payload.error).toContain('already in progress')
+    expect(mockReserveEmailBudget).not.toHaveBeenCalled()
     expect(mockResendSend).not.toHaveBeenCalled()
     expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it.each([429, 503])('preserves the budget response %s and leaves the reply unsent and retryable', async (status) => {
+    setupHappyPath()
+    mockReserveEmailBudget.mockResolvedValueOnce(Response.json(
+      { error: 'Email budget denied' },
+      { status, headers: { 'Retry-After': '60' } },
+    ))
+
+    const response = await POST(makeRequest())
+
+    expect(response.status).toBe(status)
+    expect(response.headers.get('Retry-After')).toBe('60')
+    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockResendSend).not.toHaveBeenCalled()
+  })
+
+  it('refuses delivery if the budget service is not registered', async () => {
+    setupHappyPath()
+    const resolveService = mockContainer.resolve.getMockImplementation()
+    mockContainer.resolve.mockImplementation((name: string) => name === 'externalEmailBudget' ? null : resolveService?.(name) ?? null)
+
+    try {
+      const response = await POST(makeRequest())
+
+      expect(response.status).toBe(503)
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockResendSend).not.toHaveBeenCalled()
+    } finally {
+      if (resolveService) mockContainer.resolve.mockImplementation(resolveService)
+    }
   })
 
   it('returns 502 when Resend fails', async () => {

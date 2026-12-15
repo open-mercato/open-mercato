@@ -133,6 +133,8 @@ No new table or column. Additive indexes, with each module's snapshot: `mfa_chal
 
 ## Implementation Plan
 
+These phases are required rollout work under the [Data Exit implementation plan](2026-12-08-data-exit-gdpr-subject-erasure.md#-implementation-plan). Give each enabled module an owner-tested declaration for every stored or derived data class, with a reasoned exemption where no subject operation applies. The table inventory and runtime coverage must account for classes outside this initial matrix. Each owner implements its own export projection and erasure policy. Use the Enterprise caller for operator execution and the shared contract for module-level tests. The program closes after all supported module groups have landed and the coverage and residue checks pass.
+
 ### Phase 1: security
 1. `security.mfa` class and handler; unit tests: export has no secret, erase removes every table's rows, another user untouched.
 2. `auth.user.deleted` subscriber; TC-SEC-PRIV-003.
@@ -185,5 +187,9 @@ All tests create their own users, locks and processes through API fixtures and c
 Compliant — ready once the OSS contract and the privacy module land.
 
 ## Changelog
+
+### 2026-12-09
+
+- Linked required module waves and Enterprise Data Exit driver ownership.
 ### 2026-11-20
 - Rewritten to minimal GDPR scope.

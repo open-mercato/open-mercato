@@ -14,7 +14,7 @@ import {
 import { expectOperation, redoByLogId, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
 test.describe('TC-DIR-022: Organization mutation actor scope (#8677)', () => {
-  test('uses the role grant in every organization view and in the settings list', async ({ page, request }) => {
+  test('uses the role grant in views and edits a scoped child without changing its hidden parent', async ({ page, request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(adminToken)
     const stamp = randomUUID().slice(0, 8)
@@ -57,6 +57,30 @@ test.describe('TC-DIR-022: Organization mutation actor scope (#8677)', () => {
       await page.goto('/backend/directory/organizations')
       await expect(page.getByRole('row', { name: new RegExp(childName) })).toBeVisible()
       await expect(page.getByRole('row', { name: new RegExp(parentName) })).toHaveCount(0)
+
+      await setRoleAclFeatures(request, adminToken, {
+        roleId, features: ['directory.organizations.view', 'directory.organizations.manage'], organizations: [childId],
+      })
+      expect((await postForm(page.request, '/api/auth/login', { email, password })).status()).toBe(200)
+      const rolesRequests: string[] = []
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === '/api/auth/roles') rolesRequests.push(request.url())
+      })
+      await page.goto(`/backend/directory/organizations/${childId}/edit`)
+      await expect(page.getByRole('textbox', { name: /^Name\b/ })).toHaveValue(childName)
+      const slug = `qa-scoped-${stamp}`
+      await page.getByRole('textbox', { name: 'Slug', exact: true }).fill(slug)
+      const save = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/directory/organizations' && response.request().method() === 'PUT')
+      await page.getByRole('button', { name: 'Save', exact: true }).first().click()
+      expect((await save).status()).toBe(200)
+      expect(rolesRequests).toEqual([])
+
+      const saved = await apiRequest(request, 'GET', `/api/directory/organizations?view=manage&ids=${childId}`, {
+        token: adminToken,
+      })
+      expect(saved.status()).toBe(200)
+      expect(await readJsonSafe(saved)).toMatchObject({ items: [{ id: childId, name: childName, slug, parentId }] })
     } finally {
       for (const cleanup of cleanups.reverse()) await cleanup()
     }

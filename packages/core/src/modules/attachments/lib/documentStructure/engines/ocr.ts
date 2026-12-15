@@ -39,7 +39,8 @@ const logger = createLogger('attachments').child({ component: 'document-structur
 
 export type OcrPageProcessor = {
   readonly available: boolean
-  processImageBuffer(input: OcrImageBufferInput): Promise<string>
+  readonly provenance?: { providerId: string; packageVersion: string | null }
+  processImageBuffer(input: OcrImageBufferInput & { signal?: AbortSignal }): Promise<string>
 }
 
 export type OcrPdfPagePreparer = (
@@ -72,6 +73,13 @@ export type OcrFallbackOutcome = {
   cappedPages: number[]
   failedPages: number[]
   ocrSkipped: boolean
+  ocrProviderUnavailable?: boolean
+  ocrProvenance?: {
+    providerId: string
+    packageVersion: string | null
+    attemptedPages: number
+    succeededPages: number
+  }
 }
 
 export class DocumentStructureOcrUnavailableError extends Error {
@@ -83,14 +91,33 @@ export class DocumentStructureOcrUnavailableError extends Error {
   }
 }
 
+export class DocumentStructureOcrProviderFailedError extends Error {
+  readonly code = 'ocr_provider_unavailable'
+
+  constructor(message = '[internal] configured OCR provider is unavailable') {
+    super(message)
+    this.name = 'DocumentStructureOcrProviderFailedError'
+  }
+}
+
 export function resolveEffectiveOcrMode(requested: DocumentOcrMode | undefined, partitionRequiresOcr: boolean): DocumentOcrMode {
   if (!partitionRequiresOcr) return 'never'
   return requested ?? 'auto'
 }
 
-async function createDefaultOcrService(): Promise<OcrPageProcessor> {
-  const { OcrService } = await import('../../ocrService')
-  return new OcrService()
+type ResolvedOcrProcessor =
+  | { kind: 'ready'; processor: OcrPageProcessor }
+  | { kind: 'disabled' }
+  | { kind: 'explicit_unavailable' }
+
+async function resolveDefaultOcrProcessor(): Promise<ResolvedOcrProcessor> {
+  const { resolveAttachmentOcrHost } = await import('../../ocrHost')
+  const host = await resolveAttachmentOcrHost()
+  if (host.kind === 'ready') return { kind: 'ready', processor: host.processor }
+  if (host.kind === 'unavailable' && host.isExplicitSelection) {
+    return { kind: 'explicit_unavailable' }
+  }
+  return { kind: 'disabled' }
 }
 
 const defaultPreparePdfPages: OcrPdfPagePreparer = async (filePath, options) => {
@@ -146,9 +173,12 @@ function resolveMergedEngineName(blocks: readonly DocumentBlock[], ocrPageCount:
   return blocks.every((block) => block.source === 'ocr') ? 'ocr' : 'mixed'
 }
 
-async function resolveOcrProcessor(options: OcrStructureOptions): Promise<OcrPageProcessor | null> {
-  const processor = options.ocrService ? options.ocrService() : await createDefaultOcrService()
-  return processor && processor.available ? processor : null
+async function resolveOcrProcessor(options: OcrStructureOptions): Promise<ResolvedOcrProcessor> {
+  if (options.ocrService) {
+    const processor = options.ocrService()
+    return processor && processor.available ? { kind: 'ready', processor } : { kind: 'disabled' }
+  }
+  return resolveDefaultOcrProcessor()
 }
 
 export async function applyOcrFallback(
@@ -167,8 +197,12 @@ export async function applyOcrFallback(
   }
   if (candidates.length === 0) return { ...unchanged, ocrSkipped: false }
   if (mode === 'never') return unchanged
-  const processor = await resolveOcrProcessor(options)
-  if (!processor) return unchanged
+  const resolved = await resolveOcrProcessor(options)
+  if (resolved.kind === 'disabled') return unchanged
+  if (resolved.kind === 'explicit_unavailable') {
+    return { ...unchanged, ocrSkipped: false, ocrProviderUnavailable: true }
+  }
+  const processor = resolved.processor
 
   const maxPages = Math.max(0, Math.floor((options.maxPages ?? resolveMaxOcrPages)()))
   const selectedPages = candidates.slice(0, maxPages)
@@ -198,7 +232,7 @@ export async function applyOcrFallback(
       throwIfDocumentStructureAborted(input.signal)
       try {
         const text = await runInSlot(() =>
-          processor.processImageBuffer({ imageBuffer, mediaType: PDF_RENDER_MEDIA_TYPE, model }),
+          processor.processImageBuffer({ imageBuffer, mediaType: PDF_RENDER_MEDIA_TYPE, model, signal: input.signal }),
         )
         ocrPages.push(pageNumber)
         const pageBlocks = ocrTextToBlocks(text, pageNumber)
@@ -213,6 +247,7 @@ export async function applyOcrFallback(
   const resolvedPages = new Set(ocrPages)
   const blocks = mergeOcrBlocksByPage(input.result.blocks, ocrBlocksByPage)
   const ocrPageCount = input.result.ocrPageCount + ocrPages.length
+  const attemptedPages = ocrPages.length + failedPages.length
   return {
     result: {
       ...input.result,
@@ -225,6 +260,16 @@ export async function applyOcrFallback(
     cappedPages,
     failedPages,
     ocrSkipped: false,
+    ...(attemptedPages > 0 && processor.provenance
+      ? {
+          ocrProvenance: {
+            providerId: processor.provenance.providerId,
+            packageVersion: processor.provenance.packageVersion,
+            attemptedPages,
+            succeededPages: ocrPages.length,
+          },
+        }
+      : {}),
   }
 }
 
@@ -254,8 +299,10 @@ export function createOcrStructureEngine(options: OcrStructureOptions = {}): Doc
       const maxBytes = resolveMaxBytes()
       const stats = await fs.stat(input.filePath)
       if (stats.size > maxBytes) throw new DocumentStructureFileTooLargeError(stats.size, maxBytes)
-      const processor = await resolveOcrProcessor(options)
-      if (!processor) throw new DocumentStructureOcrUnavailableError()
+      const resolved = await resolveOcrProcessor(options)
+      if (resolved.kind === 'disabled') throw new DocumentStructureOcrUnavailableError()
+      if (resolved.kind === 'explicit_unavailable') throw new DocumentStructureOcrProviderFailedError()
+      const processor = resolved.processor
       const imageBuffer = await fs.readFile(input.filePath)
       throwIfDocumentStructureAborted(input.signal)
       const runInSlot = options.runInSlot ?? defaultRunInSlot
@@ -273,6 +320,7 @@ export function createOcrStructureEngine(options: OcrStructureOptions = {}): Doc
             imageBuffer,
             mediaType: resolveImageMediaType(input.mimeType, input.extension),
             model: input.ocrModel ?? undefined,
+            signal: input.signal,
           }),
         )
         return { ...baseResult, blocks: ocrTextToBlocks(text, 1), ocrPageCount: 1, unreadablePages: [] }

@@ -53,7 +53,7 @@ function matchesFilter(row: ActionLogQueryRow, filter: Record<PropertyKey, unkno
       continue
     }
 
-    const actual = row[key]
+    const actual = key === 'strippedAt' && row[key] === undefined ? null : row[key]
     if (expected !== null && typeof expected === 'object') {
       if ('$in' in expected && Array.isArray(expected.$in)) {
         if (!expected.$in.includes(actual)) return false
@@ -124,7 +124,7 @@ export function buildActionLogQueryHarness(
   const tenantEncryptionService = options.encryptionEnabled
     ? {
         isEnabled: () => true,
-        getDek: async () => null,
+        getReadDeks: async () => [],
         decryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => payload,
       }
     : undefined

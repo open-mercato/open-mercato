@@ -57,27 +57,38 @@ const { resultSchema } = compileOutcome({
   schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['actions', 'confidence', 'rationale'],
+    required: ['options', 'rationale'],
     properties: {
-      actions: {
+      options: {
         type: 'array',
         minItems: 1,
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['type', 'payload'],
+          required: ['actions', 'confidence'],
           properties: {
-            type: { const: 'set_stage' },
-            payload: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['stage'],
-              properties: { stage: { type: 'string', minLength: 1 } },
+            actions: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['type', 'payload'],
+                properties: {
+                  type: { const: 'set_stage' },
+                  payload: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['stage'],
+                    properties: { stage: { type: 'string', minLength: 1 } },
+                  },
+                },
+              },
             },
+            confidence: { type: 'number', minimum: 0, maximum: 1 },
           },
         },
       },
-      confidence: { type: 'number', minimum: 0, maximum: 1 },
       rationale: { type: 'string', minLength: 1 },
     },
   },
@@ -148,7 +159,7 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
   // `em` needs a `fork()` because the runner forks it for the (mocked) trace ingest.
   const em = { fork: () => ({}) }
   const agentRunSessionStore = new InMemoryAgentRunSessionStore()
-  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore }
+  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore, tenantEncryptionService: {} }
   if (options.capturePolicy !== undefined) {
     registrations.moduleConfigService = { getRecord: async () => ({ value: options.capturePolicy }) }
   }
@@ -164,8 +175,7 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
 const validOutcome = {
   kind: 'proposal',
   proposal: {
-    actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }],
-    confidence: 0.9,
+    options: [{ actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }], confidence: 0.9 }],
     rationale: 'Known issue with a documented fix.',
   },
 }

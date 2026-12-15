@@ -4,7 +4,8 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { ProgressService, ProgressServiceContext } from '../../../progress/lib/progressService'
+import type { ProgressServiceContext } from '../../../progress/lib/progressService'
+import { requireCatalogProgressService } from '../bulkProgress'
 import type { CatalogCategorizationService } from './categorizationService'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from './bulkLimits'
 import { createProductSuggester, type ProductSuggester } from './suggestProduct'
@@ -98,7 +99,7 @@ export async function categorizeProductsWithProgress(params: {
 }): Promise<CatalogProductAiCategorizeSummary> {
   const { container, progressJobId, ids, scope } = params
   const sleep = params.deps?.sleep ?? defaultSleep
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = requireCatalogProgressService(container, 'product AI categorization')
   const categorizationService = container.resolve('catalogCategorizationService') as CatalogCategorizationService
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
@@ -118,9 +119,6 @@ export async function categorizeProductsWithProgress(params: {
       commandContext,
     })
 
-  await progressService.startJob(progressJobId, progressContext)
-  await progressService.updateProgress(progressJobId, { totalCount: ids.length, processedCount: 0 }, progressContext)
-
   const summary: CatalogProductAiCategorizeSummary = {
     processedCount: 0,
     suggestedCount: 0,
@@ -128,6 +126,17 @@ export async function categorizeProductsWithProgress(params: {
     failedCount: 0,
     failedItems: [],
   }
+
+  const startedJob = await progressService.startJob(progressJobId, progressContext)
+  if (
+    startedJob?.status === 'completed'
+    || startedJob?.status === 'cancelled'
+    || startedJob?.status === 'failed'
+  ) {
+    return summary
+  }
+
+  await progressService.updateProgress(progressJobId, { totalCount: ids.length, processedCount: 0 }, progressContext)
 
   const recordFailure = (productId: string, code: string) => {
     summary.failedCount += 1

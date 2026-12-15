@@ -52,16 +52,23 @@ jobs:
           ref: ${{ github.event.inputs.branch }}
 
       - name: Validate PR number (optional)
+        id: validate_pr
         if: ${{ github.event.inputs.pr_number != '' }}
         shell: bash
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
-          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,14}$ ]]; then
+          if ! [[ "$PR_NUMBER" =~ ^0*([1-9][0-9]*)$ ]]; then
             echo "pr_number must be a positive integer"
             exit 1
           fi
+          NORMALIZED_PR_NUMBER="${BASH_REMATCH[1]}"
+          if [[ ${#NORMALIZED_PR_NUMBER} -gt 16 ]] || (( NORMALIZED_PR_NUMBER > 9007199254740991 )); then
+            echo "pr_number exceeds the safe integer range"
+            exit 1
+          fi
+          echo "pr_number=$NORMALIZED_PR_NUMBER" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -201,7 +208,7 @@ jobs:
         if: ${{ github.event.inputs.pr_number != '' }}
         uses: actions/github-script@v7
         env:
-          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_NUMBER: ${{ steps.validate_pr.outputs.pr_number }}
           QA_SLOT: ${{ steps.meta.outputs.slot }}
         with:
           script: |
@@ -221,7 +228,7 @@ jobs:
         if: ${{ github.event.inputs.pr_number != '' }}
         uses: actions/github-script@v7
         env:
-          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_NUMBER: ${{ steps.validate_pr.outputs.pr_number }}
           QA_SLOT: ${{ steps.meta.outputs.slot }}
           QA_IMAGE: ${{ steps.meta.outputs.image_full }}
           QA_BRANCH: ${{ inputs.branch }}
