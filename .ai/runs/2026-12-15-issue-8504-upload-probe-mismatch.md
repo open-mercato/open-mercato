@@ -37,8 +37,8 @@ Supersede PR #12587 on top of current `main` with zero merge conflicts and green
 
 ### Phase 2: Validation and live integration verification
 
-- [ ] 2.1 Install dependencies, build workspace, and run targeted CI checks
-- [ ] 2.2 Boot ephemeral app via om-prepare-test-env and run TC-WC-037 live
+- [x] 2.1 Install dependencies, build workspace, and run targeted CI checks — a4e8e0655a
+- [x] 2.2 Boot ephemeral app via om-prepare-test-env and run TC-WC-037 live — a4e8e0655a
 
 ### Phase 3: Review, QA evidence, and PR finalization
 
