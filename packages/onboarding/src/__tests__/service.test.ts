@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 import { OnboardingService } from '../modules/onboarding/lib/service'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
@@ -67,16 +67,34 @@ function createMockEm(overrides: Record<string, unknown> = {}): MockEm {
   const persist = jest.fn(function persist(this: unknown) {
     return { flush }
   })
-  return {
+  const em = {
     findOne: jest.fn().mockResolvedValue(null),
     create: jest.fn().mockImplementation((_entity: unknown, data: Record<string, unknown>) => data),
     persist,
     flush,
+    transactional: jest.fn(async (callback: (manager: EntityManager) => Promise<unknown>) => {
+      const result = await callback(em)
+      await flush()
+      return result
+    }),
     ...overrides,
   } as unknown as MockEm
+  return em
 }
 
-type DbRow = { id: string; status: string; processingStartedAt: Date | null }
+type DbRow = {
+  id: string
+  status: string
+  processingStartedAt: Date | null
+  tenantId?: string | null
+  tokenHash?: string
+  expiresAt?: Date
+}
+
+function sameValue(left: unknown, right: unknown) {
+  if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime()
+  return left === right
+}
 
 // EntityManager mock backed by a single persisted row. `nativeUpdate` honours the
 // status guard in its WHERE clause (so it returns 0 when the row has already moved
@@ -90,12 +108,16 @@ function createRowBackedEm(dbRow: DbRow, trackedEntity?: OnboardingRequest): Ent
   })
   const nativeUpdate = jest.fn(
     async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
-      const matches = Object.entries(where).every(
-        ([key, value]) => (dbRow as unknown as Record<string, unknown>)[key] === value,
-      )
+      const matches = Object.entries(where).every(([key, value]) => {
+        if (key === 'expiresAt' && value && typeof value === 'object' && '$gt' in value && value.$gt instanceof Date) {
+          return dbRow.expiresAt != null && dbRow.expiresAt > value.$gt
+        }
+        return sameValue((dbRow as unknown as Record<string, unknown>)[key] ?? null, value)
+      })
       if (!matches) return 0
       if ('status' in data) dbRow.status = data.status as string
       if ('processingStartedAt' in data) dbRow.processingStartedAt = (data.processingStartedAt as Date | null) ?? null
+      if ('tenantId' in data) dbRow.tenantId = data.tenantId as string
       return 1
     },
   )
@@ -142,7 +164,7 @@ describe('OnboardingService', () => {
           { emailHash: { $in: lookupHashCandidates('user@example.com') } },
           { email: 'user@example.com', emailHash: null },
         ],
-      }, undefined)
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     })
 
     it('throws PENDING_REQUEST when within cooldown', async () => {
@@ -150,6 +172,128 @@ describe('OnboardingService', () => {
       const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
       const service = new OnboardingService(em)
       await expect(service.createOrUpdateRequest(makeStartInput())).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+    })
+
+    it('resends verification while retaining the pending signup details', async () => {
+      const existing = makeRequest({ lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000) })
+      const originalTokenHash = existing.tokenHash
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request, token } = await service.createOrUpdateRequest(makeStartInput({
+        organizationName: 'Updated workspace',
+        marketingConsent: true,
+      }))
+
+      expect(request).toMatchObject({
+        status: 'pending',
+        organizationName: 'Acme Corp',
+        passwordHash: 'hashed',
+        marketingConsent: false,
+        tokenHash: hashToken(token),
+      })
+      expect(request.tokenHash).not.toBe(originalTokenHash)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows a fresh signup when the pending request has expired', async () => {
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        expiresAt: new Date(Date.now() - 1000),
+      })
+      const service = new OnboardingService(createMockEm({ findOne: jest.fn().mockResolvedValue(existing) }))
+
+      await expect(service.createOrUpdateRequest(makeStartInput({ organizationName: 'Fresh workspace' })))
+        .resolves.toMatchObject({ request: { organizationName: 'Fresh workspace', passwordHash: 'hashed_password' } })
+    })
+
+    it('keeps processing active when a resend arrives during provisioning', async () => {
+      const processingStartedAt = new Date(Date.now() - 60 * 1000)
+      const existing = makeRequest({
+        status: 'processing',
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        processingStartedAt,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput()))
+        .rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+      expect(existing).toMatchObject({ status: 'processing', processingStartedAt, tokenHash: hashToken('some-token') })
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('concurrent first signups', () => {
+    it('treats a lost insert race on the email hash as a pending request', async () => {
+      const raceError = Object.assign(new Error('duplicate key value violates unique constraint "onboarding_requests_email_hash_unique"'), { code: '23505' })
+      const em = createMockEm({ transactional: jest.fn().mockRejectedValue(raceError) })
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput()))
+        .rejects.toThrow('PENDING_REQUEST:1')
+    })
+
+    it('rethrows other unique violations', async () => {
+      const otherError = Object.assign(new Error('duplicate key value violates unique constraint "onboarding_requests_token_hash_unique"'), { code: '23505' })
+      const em = createMockEm({ transactional: jest.fn().mockRejectedValue(otherError) })
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput())).rejects.toBe(otherError)
+    })
+  })
+
+  describe('terms snapshot', () => {
+    const termsSnapshot = {
+      termsDocumentId: 'doc-2',
+      termsDocumentVersion: 2,
+      termsDocumentContentHash: 'hash-2',
+    }
+
+    it('stores the terms snapshot on a new signup', async () => {
+      const em = createMockEm()
+      await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
+      expect(em.create.mock.calls[0][1]).toMatchObject(termsSnapshot)
+    })
+
+    it('stores the new terms snapshot when an expired signup is started again', async () => {
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        expiresAt: new Date(Date.now() - 1000),
+        termsDocumentId: 'doc-1',
+        termsDocumentVersion: 1,
+        termsDocumentContentHash: 'hash-1',
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const { request } = await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
+      expect(request).toMatchObject(termsSnapshot)
+    })
+
+    it('keeps the accepted terms snapshot when an active pending signup gets a reminder', async () => {
+      const accepted = {
+        termsDocumentId: 'doc-1',
+        termsDocumentVersion: 1,
+        termsDocumentContentHash: 'hash-1',
+      }
+      const existing = makeRequest({ lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000), ...accepted })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const { request } = await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
+      expect(request).toMatchObject(accepted)
+    })
+  })
+
+  describe('clearLastEmailSent', () => {
+    it('persists through a direct update bound to the current token', async () => {
+      const request = makeRequest({ lastEmailSentAt: new Date() })
+      const nativeUpdate = jest.fn().mockResolvedValue(1)
+      const em = createMockEm({ nativeUpdate })
+
+      await new OnboardingService(em).clearLastEmailSent(request)
+
+      expect(nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: 'req-1', tokenHash: request.tokenHash },
+        { lastEmailSentAt: null },
+      )
+      expect(request.lastEmailSentAt).toBeNull()
+      expect(em.flush).not.toHaveBeenCalled()
     })
   })
 
@@ -165,13 +309,45 @@ describe('OnboardingService', () => {
 
   describe('markCompleted', () => {
     it('sets status to completed and clears passwordHash', async () => {
-      const request = makeRequest({ passwordHash: 'secret' })
-      const em = createMockEm()
-      const service = new OnboardingService(em)
-      await service.markCompleted(request, { tenantId: 't', organizationId: 'o', userId: 'u' })
+      const claimedAt = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: claimedAt }
+      const request = makeRequest({ passwordHash: 'secret', status: 'processing', processingStartedAt: claimedAt })
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const completed = await service.markCompleted(request, { tenantId: 't', organizationId: 'o', userId: 'u' })
+
+      expect(completed).toBe(true)
+      expect(dbRow.status).toBe('completed')
+      expect(dbRow.processingStartedAt).toBeNull()
       expect(request.status).toBe('completed')
       expect(request.passwordHash).toBeNull()
-      expect(em.flush).toHaveBeenCalled()
+    })
+
+    it('does not complete a request whose processing lease moved to a newer run', async () => {
+      const staleLease = new Date(Date.now() - 20 * 60 * 1000)
+      const newerLease = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: newerLease, tenantId: 't-new' }
+      const request = makeRequest({ status: 'processing', processingStartedAt: staleLease })
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const completed = await service.markCompleted(request, { tenantId: 't-old', organizationId: 'o', userId: 'u' })
+
+      expect(completed).toBe(false)
+      expect(dbRow).toEqual({ id: 'req-1', status: 'processing', processingStartedAt: newerLease, tenantId: 't-new' })
+      expect(request.status).toBe('processing')
+      expect(request.passwordHash).toBe('hashed')
+    })
+
+    it('does not complete a request that was moved back to pending', async () => {
+      const heldSince = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'pending', processingStartedAt: null }
+      const request = makeRequest({ status: 'processing', processingStartedAt: heldSince })
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const completed = await service.markCompleted(request, { tenantId: 't', organizationId: 'o', userId: 'u' }, heldSince)
+
+      expect(completed).toBe(false)
+      expect(dbRow.status).toBe('pending')
     })
   })
 
@@ -181,11 +357,16 @@ describe('OnboardingService', () => {
   // request that lost the race can never clobber a sibling that already completed.
   describe('startProcessing (atomic claim, #2742)', () => {
     it('lets only one concurrent caller claim a pending request', async () => {
-      const dbRow: DbRow = { id: 'req-1', status: 'pending', processingStartedAt: null }
-      const em = createRowBackedEm(dbRow)
-      const service = new OnboardingService(em)
       const requestA = makeRequest({ id: 'req-1', status: 'pending', processingStartedAt: null })
       const requestB = makeRequest({ id: 'req-1', status: 'pending', processingStartedAt: null })
+      const dbRow: DbRow = {
+        id: requestA.id,
+        status: 'pending',
+        processingStartedAt: null,
+        tokenHash: requestA.tokenHash,
+        expiresAt: requestA.expiresAt,
+      }
+      const service = new OnboardingService(createRowBackedEm(dbRow))
 
       const claimedA = await service.startProcessing(requestA, new Date())
       const claimedB = await service.startProcessing(requestB, new Date())
@@ -193,6 +374,98 @@ describe('OnboardingService', () => {
       expect(claimedA).toBe(true)
       expect(claimedB).toBe(false)
       expect(dbRow.status).toBe('processing')
+    })
+
+    it.each([
+      { tokenHash: hashToken('renewed-verification') },
+      { expiresAt: new Date(0) },
+    ])('leaves the signup pending after a change to the token or expiry', async (changes) => {
+      const request = makeRequest()
+      const dbRow: DbRow = {
+        id: request.id,
+        status: 'pending',
+        processingStartedAt: null,
+        tokenHash: request.tokenHash,
+        expiresAt: request.expiresAt,
+        ...changes,
+      }
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      await expect(service.startProcessing(request, new Date())).resolves.toBe(false)
+      expect(dbRow.status).toBe('pending')
+    })
+  })
+
+  describe('renewProcessing (provisioning lease)', () => {
+    it('renews the lease of a request that is still processing', async () => {
+      const claimedAt = new Date(Date.now() - 30_000)
+      const renewedAt = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: claimedAt }
+      const request = makeRequest({ id: 'req-1', status: 'processing', processingStartedAt: claimedAt })
+      const service = new OnboardingService(createRowBackedEm(dbRow, request))
+
+      const renewed = await service.renewProcessing('req-1', new Date(claimedAt.getTime()), renewedAt)
+
+      expect(renewed).toBe(true)
+      expect(dbRow.status).toBe('processing')
+      expect(dbRow.processingStartedAt).toBe(renewedAt)
+      expect(request.processingStartedAt).toBe(claimedAt)
+    })
+
+    it('does not touch a request a concurrent worker already completed', async () => {
+      const dbRow: DbRow = { id: 'req-1', status: 'completed', processingStartedAt: null }
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const renewed = await service.renewProcessing('req-1', new Date(), new Date())
+
+      expect(renewed).toBe(false)
+      expect(dbRow.status).toBe('completed')
+      expect(dbRow.processingStartedAt).toBeNull()
+    })
+
+    it('does not renew a request that a newer run reclaimed after a reset', async () => {
+      const staleLease = new Date(Date.now() - 20 * 60 * 1000)
+      const newerLease = new Date(Date.now() - 1000)
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: newerLease }
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const renewed = await service.renewProcessing('req-1', staleLease, new Date())
+
+      expect(renewed).toBe(false)
+      expect(dbRow.processingStartedAt).toBe(newerLease)
+    })
+  })
+
+  describe('updateProvisioningIds', () => {
+    it('refreshes the provisioning lease in the same write that persists the ids', async () => {
+      const claimedAt = new Date(Date.now() - 10 * 60 * 1000)
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: claimedAt }
+      const request = makeRequest({ id: 'req-1', status: 'processing', processingStartedAt: claimedAt })
+      const service = new OnboardingService(createRowBackedEm(dbRow, request))
+      const before = Date.now()
+
+      const heldSince = await service.updateProvisioningIds(request, { tenantId: 't-1', organizationId: 'o-1', userId: 'u-1' })
+
+      expect(heldSince?.getTime()).toBeGreaterThanOrEqual(before)
+      expect(dbRow.processingStartedAt).toBe(heldSince)
+      expect(dbRow.tenantId).toBe('t-1')
+      expect(request.tenantId).toBe('t-1')
+      expect(request.processingStartedAt).toBe(heldSince)
+    })
+
+    it('does not record ids on a request a newer run reclaimed', async () => {
+      const staleLease = new Date(Date.now() - 20 * 60 * 1000)
+      const newerLease = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: newerLease, tenantId: null }
+      const request = makeRequest({ id: 'req-1', status: 'processing', processingStartedAt: staleLease })
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const heldSince = await service.updateProvisioningIds(request, { tenantId: 't-1', organizationId: 'o-1', userId: 'u-1' })
+
+      expect(heldSince).toBeNull()
+      expect(dbRow.tenantId).toBeNull()
+      expect(dbRow.processingStartedAt).toBe(newerLease)
+      expect(request.tenantId).toBeNull()
     })
   })
 
@@ -212,8 +485,9 @@ describe('OnboardingService', () => {
     })
 
     it('reverts a request that is still processing', async () => {
-      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: new Date() }
-      const request = makeRequest({ id: 'req-1', status: 'processing', processingStartedAt: new Date() })
+      const claimedAt = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: claimedAt }
+      const request = makeRequest({ id: 'req-1', status: 'processing', processingStartedAt: new Date(claimedAt.getTime()) })
       const em = createRowBackedEm(dbRow, request)
       const service = new OnboardingService(em)
 
@@ -223,5 +497,45 @@ describe('OnboardingService', () => {
       expect(dbRow.status).toBe('pending')
       expect(dbRow.processingStartedAt).toBeNull()
     })
+
+    it('does not revert a request that a newer run reclaimed', async () => {
+      const newerLease = new Date()
+      const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: newerLease }
+      const request = makeRequest({ id: 'req-1', status: 'processing', processingStartedAt: new Date(Date.now() - 60_000) })
+      const service = new OnboardingService(createRowBackedEm(dbRow))
+
+      const reverted = await service.resetProcessing(request)
+
+      expect(reverted).toBe(false)
+      expect(dbRow.status).toBe('processing')
+      expect(dbRow.processingStartedAt).toBe(newerLease)
+    })
+  })
+})
+
+describe('deferred preparation lifecycle binding', () => {
+  it('binds claim and heartbeat updates to the persisted request generation and workspace', async () => {
+    const nativeUpdate = jest.fn().mockResolvedValue(1)
+    const service = new OnboardingService({ nativeUpdate } as unknown as EntityManager)
+    const binding = { tenantId: 'tenant-a', organizationId: 'org-a', tokenHash: 'verified-token-hash' }
+    const now = new Date()
+    await service.claimPreparation('req-1', now, new Date(0), binding)
+    await service.renewPreparation('req-1', now, binding)
+    for (const call of nativeUpdate.mock.calls) {
+      expect(call[1]).toMatchObject({ id: 'req-1', status: 'completed', preparationCompletedAt: null, ...binding })
+    }
+  })
+
+  it('cannot complete a request generation that changed after its last read', async () => {
+    const nativeUpdate = jest.fn().mockResolvedValue(0)
+    const service = new OnboardingService({ nativeUpdate } as unknown as EntityManager)
+    const request = makeRequest({ status: 'completed', tenantId: 'tenant-a', organizationId: 'org-a', preparationStartedAt: new Date() })
+    await service.markPreparationCompleted(request, new Date())
+    expect(nativeUpdate).toHaveBeenCalledWith(OnboardingRequest, {
+      id: request.id, tokenHash: request.tokenHash, tenantId: 'tenant-a', organizationId: 'org-a',
+      status: 'completed', preparationCompletedAt: null, deletedAt: null,
+    }, expect.objectContaining({ preparationCompletedAt: expect.any(Date), preparationStartedAt: null }))
+    expect(request.preparationCompletedAt).toBeNull()
+    expect(request.preparationStartedAt).not.toBeNull()
   })
 })

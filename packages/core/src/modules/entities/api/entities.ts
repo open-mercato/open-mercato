@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
+import { resolveDefinitionScopeFromOrganizationScope } from '../lib/definition-scope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CustomEntity, CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
@@ -9,8 +11,9 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { isSystemEntitySelectable } from '@open-mercato/shared/lib/entities/system-entities'
 import { SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
 import { canReadEntityMetadata, getDeclaredCustomEntityRestriction } from '../lib/entityAcl'
 import {
   beginEntitiesMutationGuard,
@@ -29,12 +32,23 @@ export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId || (!auth.orgId && !auth.isSuperAdmin)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { resolve } = await createRequestContainer()
+  const container = await createRequestContainer()
+  const { resolve } = container
+  const organizationScope = await resolveOrganizationScopeForRequest({ auth, container, request: req })
+  if (
+    organizationScope.selectionRejected
+    || (auth.tenantId && organizationScope.tenantId && organizationScope.tenantId !== auth.tenantId)
+  ) throw forbidden()
+  const readScope = resolveDefinitionScopeFromOrganizationScope(auth, organizationScope)
+  if (
+    (organizationScope.allowedIds && (!readScope.organizationId || !organizationScope.allowedIds.includes(readScope.organizationId)))
+    || (organizationScope.filterIds && (!readScope.organizationId || !organizationScope.filterIds.includes(readScope.organizationId)))
+  ) throw forbidden()
   const em = resolve('em') as any
   const rbac = resolve('rbacService') as RbacService
   const acl = await rbac.loadAcl(auth.sub ?? '', {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    tenantId: readScope.tenantId,
+    organizationId: readScope.organizationId ?? null,
   })
 
   // Generated entities from code
@@ -52,8 +66,8 @@ export async function GET(req: Request) {
   // Custom user-defined entities (global/org/tenant scoped)
   const where: any = { isActive: true }
   where.$and = [
-    { $or: [ { organizationId: auth.orgId ?? undefined as any }, { organizationId: null } ] },
-    { $or: [ { tenantId: auth.tenantId ?? undefined as any }, { tenantId: null } ] },
+    { $or: [ { organizationId: readScope.organizationId ?? undefined as any }, { organizationId: null } ] },
+    { $or: [ { tenantId: readScope.tenantId ?? undefined as any }, { tenantId: null } ] },
   ]
   const customs = await em.find(CustomEntity as any, where as any, { orderBy: { entityId: 'asc' } as any })
   // Resolve overlay precedence: prefer organization/tenant-specific over global
@@ -109,7 +123,7 @@ export async function GET(req: Request) {
   const defsWhere: any = { isActive: true, entityId: { $in: Array.from(visibleEntityIds) } }
   defsWhere.$and = [
     //{ $or: [ { organizationId: auth.orgId ?? undefined as any }, { organizationId: null } ] }, // the entities and custom fields are defined per tenant
-    { tenantId: auth.tenantId ?? undefined as any },
+    { tenantId: readScope.tenantId ?? undefined as any },
   ]
   const defs = await em.find(CustomFieldDef as any, defsWhere as any)
   // Count distinct field names (keys) per entityId
@@ -131,21 +145,19 @@ export async function GET(req: Request) {
   return NextResponse.json({ items })
 }
 
+const entityWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   let body: any
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-  const parsed = upsertCustomEntitySchema.safeParse(body)
+  const parsed = entityWriteSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
   }
-  const input = parsed.data
-  // Distinguish "caller did not send the field" (apply tenant default-restricted
-  // policy on create) from "caller explicitly chose false".
-  const accessRestrictedExplicit = body != null && typeof body === 'object'
-    && Object.prototype.hasOwnProperty.call(body, 'accessRestricted')
+  let input = parsed.data
 
   const container = await createRequestContainer()
   const { resolve } = container
@@ -189,47 +201,25 @@ export async function POST(req: Request) {
     mutationPayload: input as unknown as Record<string, unknown>,
   })
   if (guard.blockedResponse) return guard.blockedResponse
-
-  const isCreate = !ent
-  if (!ent) ent = em.create(CustomEntity, { ...where, createdAt: new Date() })
-  ent.label = input.label
-  ent.description = input.description ?? null
-  ent.isActive = input.isActive ?? true
-  ent.labelField = input.labelField ?? ent.labelField ?? null
-  ent.defaultEditor = input.defaultEditor ?? ent.defaultEditor ?? null
-  ent.showInSidebar = input.showInSidebar ?? ent.showInSidebar ?? false
-  // Never silently flip a security control on a partial upsert. `access_restricted`
-  // changes ONLY when the caller explicitly sends the field. On create without it,
-  // fall back to the tenant default-restricted policy; on update without it, keep
-  // the entity's current value (a metadata-only update must not un-restrict).
-  if (accessRestrictedExplicit) {
-    ent.accessRestricted = input.accessRestricted === true
-  } else if (isCreate) {
-    let policyDefault = false
-    try {
-      const moduleConfigService = resolve('moduleConfigService') as {
-        getValue: (m: string, n: string, o?: { defaultValue?: unknown; scope?: { tenantId?: string | null } }) => Promise<unknown>
-      }
-      policyDefault = (await moduleConfigService.getValue('entities', 'newEntitiesRestrictedByDefault', {
-        defaultValue: false,
-        scope: { tenantId: auth.tenantId ?? null },
-      })) === true
-    } catch {}
-    ent.accessRestricted = policyDefault
-  } else {
-    ent.accessRestricted = ent.accessRestricted ?? false
+  if (guard.modifiedPayload) {
+    const transformed = entityWriteSchema.safeParse({ ...guard.modifiedPayload, entityId: input.entityId })
+    if (!transformed.success) {
+      return NextResponse.json({ error: 'Validation failed', details: transformed.error.flatten() }, { status: 400 })
+    }
+    input = transformed.data
   }
-  ent.updatedAt = new Date()
-  em.persist(ent)
+
+  ent = await persistCustomEntityMetadata(
+    em,
+    container,
+    where,
+    ent,
+    { ...input, accessRestricted: input.accessRestricted ?? false },
+    input.accessRestricted !== undefined,
+  )
   await em.flush()
   await guard.runAfterSuccess()
-  // Invalidate sidebar/nav cache for tenant scope (also when tenantId is null)
-  try {
-    const cache = (await createRequestContainer()).resolve('cache') as any
-    if (cache) {
-      await cache.deleteByTags([`nav:entities:${auth.tenantId || 'null'}`])
-    }
-  } catch {}
+  await invalidateCustomEntityNavigation(container, auth.tenantId)
   return NextResponse.json({ ok: true, item: { id: ent.id, entityId: ent.entityId, label: ent.label, description: ent.description ?? undefined } })
 }
 

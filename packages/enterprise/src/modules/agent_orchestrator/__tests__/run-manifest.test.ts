@@ -184,7 +184,7 @@ describe('run manifest builder', () => {
     expect(attributes['om.integrity.raw_output_key']).toBe('agent-trace-artifacts/raw-output.json')
   })
 
-  it('records principal-denied tools only in intersect mode', () => {
+  it('records principal-denied tools and explicit fallback metadata in intersect mode', () => {
     const withAcl = buildRunManifestAttributes(
       codeAgentInput({
         toolAcl: { mode: 'intersect', deniedByPrincipal: ['sales.update_order', 'customers.update_deal', 'sales.update_order'] },
@@ -192,12 +192,31 @@ describe('run manifest builder', () => {
     )
     expect(withAcl['om.tool_acl']).toEqual({
       mode: 'intersect',
+      effective_mode: 'intersect',
       denied_by_principal: ['customers.update_deal', 'sales.update_order'],
       denied_count: 2,
     })
     expect(
       buildRunManifestAttributes(codeAgentInput({ toolAcl: { mode: 'intersect', deniedByPrincipal: [] } }))['om.tool_acl'],
-    ).toEqual({ mode: 'intersect', denied_by_principal: [], denied_count: 0 })
+    ).toEqual({ mode: 'intersect', effective_mode: 'intersect', denied_by_principal: [], denied_count: 0 })
+    expect(
+      buildRunManifestAttributes(
+        codeAgentInput({
+          toolAcl: {
+            mode: 'intersect',
+            effectiveMode: 'caller',
+            fallbackReason: 'no_principal',
+            deniedByPrincipal: [],
+          },
+        }),
+      )['om.tool_acl'],
+    ).toEqual({
+      mode: 'intersect',
+      effective_mode: 'caller',
+      fallback_reason: 'no_principal',
+      denied_by_principal: [],
+      denied_count: 0,
+    })
     expect(buildRunManifestAttributes(codeAgentInput())).not.toHaveProperty('om.tool_acl')
     expect(buildRunManifestAttributes(codeAgentInput({ toolAcl: null }))).not.toHaveProperty('om.tool_acl')
   })

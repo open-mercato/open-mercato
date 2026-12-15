@@ -2,7 +2,7 @@
 
 **Status:** Ready for review.
 **Parent:** [App Spec: Xero Integration](2026-09-26-app-spec-xero-integration.md) § 7 Phase 1. The App Spec owns the business rules (matching, field ownership, field mapping, archive and merge handling, failure handling); this spec owns the technical design and the commit plan, and cites the App Spec instead of restating it. When the two disagree, the App Spec wins and this spec is corrected.
-**Depends on:** the OAuth2 grant lifecycle core, Phase 1 ([feature spec](2026-10-01-oauth2-grant-lifecycle-core.md), PR #7057, merged on 2026-10-21). This package uses only its public surface (`BACKWARD_COMPATIBILITY.md` → "OAuth2 Grant Lifecycle Core"); it imports no export marked `@internal`. The change that closes issue #7872 (App Spec § 10 #31), which keeps encrypted custom fields out of index-time search build contexts, lands before this phase's PR and carries the regression tests for the App Spec's Phase 1 criterion on those build contexts.
+**Depends on:** the OAuth2 grant lifecycle core, Phase 1 ([feature spec](2026-10-01-oauth2-grant-lifecycle-core.md), PR #7057, merged on 2026-10-21). This package uses only its public surface (`UPGRADE_NOTES.md` → "OAuth2 Grant Lifecycle Core"); it imports no export marked `@internal`. The change that closes issue #7872 (App Spec § 10 #31), which keeps encrypted custom fields out of index-time search build contexts, lands before this phase's PR and carries the regression tests for the App Spec's Phase 1 criterion on those build contexts.
 **Branching:** one implementation PR (#7337) against `main`, one commit per step. It served as the core's Q7 consumer gate before #7057 merged.
 
 ## TLDR
@@ -939,7 +939,7 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 - **Residual risk**: an organization with no `sync_xero` state can start fakes; it is visible on its tab.
 
 #### The seam depends on a non-contract core flag
-- **Scenario**: the core renames or removes `OM_ENABLE_TEST_OAUTH_GRANTS`, which its `BACKWARD_COMPATIBILITY.md` section lists under "Not contracts".
+- **Scenario**: the core renames or removes `OM_ENABLE_TEST_OAUTH_GRANTS`, which its `UPGRADE_NOTES.md` record lists under "Not contracts".
 - **Severity**: Low
 - **Affected area**: the test seam and the Playwright specs, never production
 - **Mitigation**: the flag is read in one place (`lib/testing/seam.ts`). The Playwright helper throws when the route answers 404 while the Playwright process has the flag on, so a rename fails CI loudly instead of skipping the specs.
@@ -967,7 +967,7 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 - **Residual risk**: an admin confirms the warning.
 
 #### Core paths outside the documented surface
-- **Scenario**: the package imports core paths that `BACKWARD_COMPATIBILITY.md` does not list: `data/entities` and `data/validators` of `customers` and `data_sync`, `data/entities` of `entities` and `integrations`, `data_sync/lib/{adapter,adapter-registry,id-mapping,sync-run-service,sync-schedule-service}`, `directory/utils/organizationScope`, `entities/lib/field-definitions` and `entities/api/definitions.cache`. A core refactor could move them without the deprecation protocol.
+- **Scenario**: the package imports core paths that neither `BACKWARD_COMPATIBILITY.md` nor its change records list: `data/entities` and `data/validators` of `customers` and `data_sync`, `data/entities` of `entities` and `integrations`, `data_sync/lib/{adapter,adapter-registry,id-mapping,sync-run-service,sync-schedule-service}`, `directory/utils/organizationScope`, `entities/lib/field-definitions` and `entities/api/definitions.cache`. A core refactor could move them without the deprecation protocol.
 - **Severity**: Low
 - **Affected area**: the adapter, default schedules and custom-field definitions
 - **Mitigation**: the package's typecheck and tests fail on such a move, in the same PR that makes it.

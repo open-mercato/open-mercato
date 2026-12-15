@@ -23,7 +23,7 @@ function createFakeEm() {
     return stores.get(entity)!
   }
   function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-    return Object.entries(where).every(([key, value]) => row[key] === value)
+    return Object.entries(where).every(([key, value]) => (value === null ? (row[key] ?? null) === null : row[key] === value))
   }
 
   const em = {
@@ -117,6 +117,22 @@ describe('ingestTrace', () => {
     expect(second.spansAppended).toBe(0)
     expect(second.toolCallsAppended).toBe(0)
     expect(storeFor(AgentRun)).toHaveLength(1)
+    expect(storeFor(AgentSpan)).toHaveLength(2)
+    expect(storeFor(AgentToolCall)).toHaveLength(1)
+  })
+
+  it('authorizes the selected run before updating it or adding spans', async () => {
+    const { em, storeFor } = createFakeEm()
+    const payload = basePayload()
+    await ingestTrace(em, SCOPE, payload)
+    const [run] = storeFor(AgentRun)
+    const prior = { ...run }
+    const assertRunScope = jest.fn().mockRejectedValue(new Error('[internal] rejected trace'))
+
+    await expect(ingestTrace(em, SCOPE, { ...payload, status: 'error' }, { assertRunScope }))
+      .rejects.toThrow('[internal] rejected trace')
+    expect(assertRunScope).toHaveBeenCalledWith(run)
+    expect(run).toEqual(prior)
     expect(storeFor(AgentSpan)).toHaveLength(2)
     expect(storeFor(AgentToolCall)).toHaveLength(1)
   })

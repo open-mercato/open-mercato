@@ -15,9 +15,11 @@ test('the changelog override owns deterministic upgrade-window reconciliation', 
   assert.match(changelogOverride, /whose `<from>` equals the changelog release immediately below/)
   assert.match(changelogOverride, /Patch releases shipped from a `release\/vX\.Y\.x` line carry no upgrade window/)
   assert.match(changelogOverride, /semantic-version equality, not substring matching/)
-  assert.match(changelogOverride, /More than one candidate, or a second section already targeting/)
+  assert.match(changelogOverride, /More than one matching `## <from> → \.\.\.` heading, or a second heading already targeting/)
   assert.match(changelogOverride, /Stop before edits and report the conflicting headings/)
   assert.match(changelogOverride, /An already aligned heading is an idempotent no-op/)
+  assert.match(changelogOverride, /upgrade-notes\/unreleased\/\*.md/)
+  assert.match(changelogOverride, /upgrade-notes\/versions\/<from>-to-<version>\.md/)
 })
 
 test('the changelog override requires a dual-surface migration companion', () => {
@@ -70,13 +72,17 @@ test('patch releases from a release line need no upgrade window', () => {
 
 test('the latest changelog upgrade window ships one aligned companion in both agent surfaces', () => {
   const changelog = fs.readFileSync(new URL('../../../../CHANGELOG.md', import.meta.url), 'utf8')
-  const upgradeNotes = fs.readFileSync(new URL('../../../../UPGRADE_NOTES.md', import.meta.url), 'utf8')
   const changelogReleases = upgradeWindowReleases(changelog)
   const currentRelease = changelogReleases[0]
   const previousRelease = changelogReleases[1]
   assert.ok(currentRelease, 'CHANGELOG.md must have a current release heading')
   assert.ok(previousRelease, 'CHANGELOG.md must have a previous release heading')
 
+  const versionFileName = `${previousRelease.version}-to-${currentRelease.version}.md`
+  const upgradeNotes = fs.readFileSync(
+    new URL(`../../../../upgrade-notes/versions/${versionFileName}`, import.meta.url),
+    'utf8',
+  )
   const upgradeWindows = Array.from(
     upgradeNotes.matchAll(/^## (\d+\.\d+\.\d+) → (\d+\.\d+\.\d+) \(([^)]+)\)$/gm),
     (match) => ({ fromVersion: match[1], toVersion: match[2], releaseMarker: match[3] }),
@@ -87,12 +93,15 @@ test('the latest changelog upgrade window ships one aligned companion in both ag
   assert.equal(
     matchingWindows.length,
     1,
-    `expected one upgrade window starting at ${previousRelease.version}`,
+    `expected one upgrade window starting at ${previousRelease.version} in ${versionFileName}`,
   )
   const matchingWindow = matchingWindows[0]
   assert.ok(matchingWindow, 'matching upgrade window must be present')
   assert.equal(matchingWindow.toVersion, currentRelease.version)
   assert.equal(matchingWindow.releaseMarker, currentRelease.date)
+
+  const rootIndex = fs.readFileSync(new URL('../../../../UPGRADE_NOTES.md', import.meta.url), 'utf8')
+  assert.ok(rootIndex.includes(versionFileName), `UPGRADE_NOTES.md index must link to ${versionFileName}`)
 
   const skillName = `om-auto-upgrade-${matchingWindow.fromVersion}-to-${matchingWindow.toVersion}`
   const monorepoSkill = fs.readFileSync(

@@ -20,6 +20,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findCurrentTimesheetStaffMember } from '../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -118,13 +119,7 @@ export async function GET(req: Request) {
 
     const em = (container.resolve('em') as EntityManager).fork()
     const scopeCtx = { tenantId, organizationId }
-    const ownMember = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      { userId: auth.sub, tenantId, organizationId, deletedAt: null },
-      {},
-      scopeCtx,
-    )
+    const ownMember = await findCurrentTimesheetStaffMember(em, auth, scopeCtx)
 
     let staffMemberId = ownMember?.id ?? null
     if (query.staffMemberId && query.staffMemberId !== ownMember?.id) {

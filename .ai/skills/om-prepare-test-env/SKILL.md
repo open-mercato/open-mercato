@@ -98,6 +98,12 @@ through `yarn mercato test:integration [filter]`.
 - For short diagnose/re-run loops against the SAME env that produced a failure, extend the TTL:
   `OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS=86400 yarn mercato test:integration <filter>` — but only
   when no source file changed since boot; otherwise rebuild (never test stale code).
+- `OM_INTEGRATION_PREBUILT_ARTIFACTS=1` is the CI switch for builds made outside the runner: it
+  skips the build pipeline entirely and fails loudly if the artifacts or their
+  `yarn mercato test record-build-env` record are missing, if the recorded build-shaping env
+  differs from the runner's, if the build inlined a `NEXT_PUBLIC_APP_URL`, or if the build came from
+  a different git commit than the current checkout. It only warns about uncommitted changes in the
+  checkout, so do not use it locally after editing sources.
 
 ## Stale-port zombie check
 

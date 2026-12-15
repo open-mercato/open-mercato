@@ -1,5 +1,6 @@
 import { eventsConfig } from '../events'
 import {
+  emitRunFailureDetected,
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../lib/guardrails/integrity/reviewRequestedEvent'
@@ -108,6 +109,58 @@ describe('run.review_requested', () => {
         { ...base, reviewRequest: { ruleId: 'rule-1', route: 'review', reasons: [] } },
         emit,
       ),
+    ).resolves.toBe(false)
+  })
+})
+
+describe('run.review_requested kind', () => {
+  it('carries the outcome kind when the review request names one', async () => {
+    const emit = jest.fn().mockResolvedValue(undefined)
+    await emitRunReviewRequested(
+      { ...base, reviewRequest: { ruleId: 'rule-1', route: 'review', reasons: ['output_empty'], kind: 'not_applicable' } },
+      emit,
+    )
+    expect(emit.mock.calls[0][1]).toMatchObject({ kind: 'not_applicable', reasons: ['output_empty'] })
+  })
+})
+
+describe('run.failure_detected', () => {
+  it('is declared as a server-side lifecycle event, never broadcast to browsers', () => {
+    const event = eventsConfig.events.find((entry) => entry.id === 'agent_orchestrator.run.failure_detected')
+    expect(event).toMatchObject({ entity: 'run', category: 'lifecycle' })
+    expect(event?.clientBroadcast).not.toBe(true)
+  })
+
+  it('emits a persistent event with the failure codes whatever the route', async () => {
+    const emit = jest.fn().mockResolvedValue(undefined)
+    const emitted = await emitRunFailureDetected(
+      { ...base, invokedByUserId: 'user-7', failureReport: { ruleId: 'rule-1', failures: ['tool_failed', 'retrieval_failed'] } },
+      emit,
+    )
+    expect(emitted).toBe(true)
+    expect(emit).toHaveBeenCalledWith(
+      'agent_orchestrator.run.failure_detected',
+      {
+        agentRunId: 'run-1',
+        agentId: 'demo.agent',
+        ruleId: 'rule-1',
+        failures: ['tool_failed', 'retrieval_failed'],
+        invokedByUserId: 'user-7',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+      { persistent: true },
+    )
+  })
+
+  it('does not emit without failures and never throws', async () => {
+    const emit = jest.fn()
+    expect(await emitRunFailureDetected({ ...base, failureReport: undefined }, emit)).toBe(false)
+    expect(await emitRunFailureDetected({ ...base, failureReport: { ruleId: 'r', failures: [] } }, emit)).toBe(false)
+    expect(emit).not.toHaveBeenCalled()
+    const failing = jest.fn().mockRejectedValue(new Error('bus down'))
+    await expect(
+      emitRunFailureDetected({ ...base, failureReport: { ruleId: 'r', failures: ['tool_failed'] } }, failing),
     ).resolves.toBe(false)
   })
 })

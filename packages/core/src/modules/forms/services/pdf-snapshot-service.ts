@@ -63,7 +63,15 @@ type Scope = {
 
 export type PdfSnapshotServiceErrorCode = 'NOT_FOUND' | 'NOT_SUBMITTED'
 
+/**
+ * `Symbol.for` so the brand survives module duplication across bundle
+ * boundaries. `instanceof` fails when a route or worker resolves the service
+ * from a separately loaded module copy.
+ */
+const PDF_SNAPSHOT_SERVICE_ERROR_MARKER = Symbol.for('@open-mercato/forms/PdfSnapshotServiceError')
+
 export class PdfSnapshotServiceError extends Error {
+  readonly [PDF_SNAPSHOT_SERVICE_ERROR_MARKER] = true
   readonly code: PdfSnapshotServiceErrorCode
   readonly httpStatus: number
 
@@ -73,6 +81,11 @@ export class PdfSnapshotServiceError extends Error {
     this.code = code
     this.httpStatus = httpStatus
   }
+}
+
+/** Brand check for PdfSnapshotServiceError, safe across bundle boundaries. */
+export function isPdfSnapshotServiceError(error: unknown): error is PdfSnapshotServiceError {
+  return typeof error === 'object' && error !== null && (PDF_SNAPSHOT_SERVICE_ERROR_MARKER in error)
 }
 
 /** One rendered question/answer pair inside a section. */
