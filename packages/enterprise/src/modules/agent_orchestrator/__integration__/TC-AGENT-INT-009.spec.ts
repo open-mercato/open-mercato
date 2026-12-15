@@ -134,6 +134,14 @@ test.describe('TC-AGENT-INT-009: trace review acknowledgement', () => {
       expect(detailBefore?.review ?? null).toBeNull()
       const updatedAt = detailBefore?.run?.updatedAt ?? detailBefore?.run?.updated_at ?? null
 
+      // Unauthorized role (no agent_orchestrator.guardrail.manage) -> 403 before lookup
+      const employeeToken = await getAuthToken(request, 'employee')
+      const forbiddenResp = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${held.runId}/review`, {
+        token: employeeToken,
+        data: { disposition: 'acknowledged' },
+      })
+      expect(forbiddenResp.status()).toBe(403)
+
       // Running trace -> 409
       const runningResp = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${runningRunId}/review`, {
         token,

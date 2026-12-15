@@ -2,6 +2,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { isRunReviewEligible } from '../data/validators'
 import { acknowledgeRunReviewCommand } from '../commands/reviewAcknowledgement'
+import { Migration20261215143336_agent_orchestrator } from '../migrations/Migration20261215143336_agent_orchestrator'
 import handleReviewAcknowledgedNotificationClear from '../subscribers/run-review-acknowledged-notification-clear'
 import {
   AGENT_RUN_FAILURE_DETECTED_NOTIFICATION,
@@ -487,5 +488,25 @@ describe('run-review-acknowledged-notification-clear subscriber', () => {
       RUN_ID,
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
+  })
+})
+
+describe('Migration20261215143336_agent_orchestrator', () => {
+  it('creates and cleanly drops agent_run_reviews with tenant/org index and unique run constraint', () => {
+    const queries: string[] = []
+    const migration = new Migration20261215143336_agent_orchestrator({} as never, {} as never)
+    jest.spyOn(migration, 'addSql').mockImplementation((sql) => {
+      queries.push(String(sql))
+    })
+
+    migration.up()
+    expect(queries).toHaveLength(3)
+    expect(queries[0]).toContain('create table "agent_run_reviews"')
+    expect(queries[1]).toContain('create index "agent_run_reviews_tenant_org_idx"')
+    expect(queries[2]).toContain('add constraint "agent_run_reviews_run_uq" unique ("tenant_id", "organization_id", "agent_run_id")')
+
+    queries.length = 0
+    migration.down()
+    expect(queries).toEqual(['drop table if exists "agent_run_reviews" cascade;'])
   })
 })
