@@ -442,4 +442,36 @@ describe('CrudForm reliability (UI-01, UI-03, UI-04, UI-05, UI-07)', () => {
       view.unmount()
     }
   })
+
+  it('UI-01 / UMES: save-lifecycle context.setFormValue in onAfterSave does not suppress successRedirect', async () => {
+    pushMock.mockClear()
+    const onDirtyChange = jest.fn()
+    triggerEventMock.mockImplementation(async (event: string, data: unknown, context?: { setFormValue?: (id: string, value: unknown) => void; resourceId?: string }) => {
+      if (event === 'onAfterSave' && typeof context?.setFormValue === 'function') {
+        context.setFormValue('_example', { priority: 'critical', priorityId: 'prio-1', priorityUpdatedAt: '2026-12-15T00:00:00.000Z' })
+      }
+      return { ok: true, data }
+    })
+
+    const view = renderWithProviders(
+      <CrudForm
+        title="Create Person"
+        injectionSpotId="crud-form:customers.person"
+        fields={[{ id: 'name', label: 'Name', type: 'text' }]}
+        initialValues={{ name: '' }}
+        onDirtyChange={onDirtyChange}
+        onSubmit={async () => ({ resourceId: 'person-42' })}
+        successRedirect={(_values, result) => `/backend/customers/people-v2/${result?.resourceId ?? ''}`}
+      />,
+    )
+
+    fireEvent.change(view.getByRole('textbox'), { target: { value: 'Ada Lovelace' } })
+    await submitForm(view.container)
+
+    await waitFor(() => {
+      expect(pushMock).toHaveBeenCalledWith('/backend/customers/people-v2/person-42')
+    })
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    view.unmount()
+  })
 })

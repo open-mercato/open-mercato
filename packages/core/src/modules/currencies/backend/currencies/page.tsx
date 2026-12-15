@@ -79,6 +79,7 @@ export default function CurrenciesPage() {
         params.set('pageSize', '50')
         if (search) params.set('search', search)
         if (filters.isBase === true) params.set('isBase', 'true')
+        if (filters.isBase === false) params.set('isBase', 'false')
         if (filters.isActive === 'true') params.set('isActive', 'true')
         if (filters.isActive === 'false') params.set('isActive', 'false')
 

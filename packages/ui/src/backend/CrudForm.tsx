@@ -3521,6 +3521,15 @@ function CrudFormImpl<
     const submittedFormGeneration = formGenerationRef.current
     const submittedFieldRevisions = new Map(fieldRevisionByIdRef.current)
     const submittedValuesForBaseline = { ...(valuesRef.current as Record<string, unknown>) }
+    const setSaveLifecycleFormValue = (id: string, value: unknown) => {
+      if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
+      submittedValuesForBaseline[id] = value
+      const current = valuesRef.current
+      if (Object.is(current[id], value)) return
+      const nextValues = { ...current, [id]: value } as CrudFormValues<TValues>
+      valuesRef.current = nextValues
+      setValues(nextValues)
+    }
     const filterCurrentFieldErrors = (candidateErrors: Record<string, string>): Record<string, string> => {
       if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return {}
       const changedFieldIds: string[] = []
@@ -3841,7 +3850,10 @@ function CrudFormImpl<
     // Trigger onSave event for injection widgets
     if (resolvedInjectionSpotId) {
       try {
-        await triggerInjectionEvent('onSave', submitValues, injectionContext)
+        await triggerInjectionEvent('onSave', submitValues, {
+          ...injectionContext,
+          setFormValue: setSaveLifecycleFormValue,
+        })
       } catch (err) {
         logger.error('Error in onSave', { err })
         const message = err instanceof Error && err.message
@@ -3903,8 +3915,8 @@ function CrudFormImpl<
       }
       const createdResourceId = operation === 'create' && submitResult?.resourceId?.trim()
       const afterSaveContext = createdResourceId
-        ? { ...injectionContext, recordId: createdResourceId, resourceId: createdResourceId }
-        : injectionContext
+        ? { ...injectionContext, setFormValue: setSaveLifecycleFormValue, recordId: createdResourceId, resourceId: createdResourceId }
+        : { ...injectionContext, setFormValue: setSaveLifecycleFormValue }
       
       // Trigger onAfterSave event for injection widgets
       if (resolvedInjectionSpotId) {

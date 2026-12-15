@@ -3403,6 +3403,8 @@ function DataTableImpl<T extends RowData>({
     // page after it comes back empty. `total` is the cap rather than 0, so the
     // pager still renders — claim no range rather than "X to X" over no rows.
     const pageIsEmpty = data.length === 0
+    const displayStartItem = !totalIsCapped && (pageIsEmpty || startItem > endItem) ? 0 : startItem
+    const displayEndItem = !totalIsCapped && (pageIsEmpty || startItem > endItem) ? 0 : endItem
     const effectiveDuration = (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0)
       ? durationMs
       : measuredDurationMs ?? undefined
@@ -3459,8 +3461,8 @@ function DataTableImpl<T extends RowData>({
                 : t('ui.dataTable.pagination.resultsCapped', 'Showing {start} to {end} of {total}+ results', { start: startItem, end: endItem, total: pagination.total })
             }
             return durationLabel
-              ? t('ui.dataTable.pagination.resultsWithDuration', 'Showing {start} to {end} of {total} results in {duration}', { start: startItem, end: endItem, total: pagination.total, duration: durationLabel })
-              : t('ui.dataTable.pagination.results', 'Showing {start} to {end} of {total} results', { start: startItem, end: endItem, total: pagination.total })
+              ? t('ui.dataTable.pagination.resultsWithDuration', 'Showing {start} to {end} of {total} results in {duration}', { start: displayStartItem, end: displayEndItem, total: pagination.total, duration: durationLabel })
+              : t('ui.dataTable.pagination.results', 'Showing {start} to {end} of {total} results', { start: displayStartItem, end: displayEndItem, total: pagination.total })
           }}
           formatPageSizeLabel={(size) =>
             `${size} ${t('ui.dataTable.pagination.perPage', 'per page')}`

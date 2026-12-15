@@ -614,4 +614,39 @@ describe('customer list URL search state', () => {
       suppressFlash: true,
     })
   })
+
+  it.each([
+    ['people', CustomersPeoplePage, '/api/customers/people?'],
+    ['companies', CustomersCompaniesPage, '/api/customers/companies?'],
+  ] as const)('UI-14 (#12621): clamps an out-of-range URL page to the last valid page on %s', async (listName, ListPage, apiPrefix) => {
+    activePathname = `/backend/customers/${listName}`
+    activeQuery = 'page=999'
+    apiCallMock
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { items: [], total: 57, page: 999, totalPages: 3 },
+        cacheStatus: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { items: [{ id: 'row-last', display_name: 'Last Page Row' }], total: 57, page: 3, totalPages: 3 },
+        cacheStatus: null,
+      })
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => {
+      expect(dataTablePropsCapture.current?.data).toEqual([
+        expect.objectContaining({ id: 'row-last', name: 'Last Page Row' }),
+      ])
+    })
+
+    const requestedPages = apiCallMock.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith(apiPrefix))
+      .map((url) => new URL(url, 'http://test').searchParams.get('page'))
+    expect(requestedPages).toEqual(['999', '3'])
+    expect((dataTablePropsCapture.current?.pagination as { page: number }).page).toBe(3)
+    expect(replaceMock).toHaveBeenCalledWith(`/backend/customers/${listName}?page=3`, { scroll: false })
+  })
 })

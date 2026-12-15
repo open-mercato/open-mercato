@@ -443,10 +443,21 @@ export default function CustomersPeoplePage() {
         setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
+        const resolvedTotal = typeof payload.total === 'number' ? payload.total : items.length
+        const resolvedTotalPages = Math.max(1, typeof payload.totalPages === 'number' && Number.isFinite(payload.totalPages) ? payload.totalPages : 1)
+        const resolvedIsCapped = payload?.totalIsCapped === true
+        const requestedPage = Number.parseInt(new URLSearchParams(queryParams).get('page') ?? '1', 10)
+        if (!resolvedIsCapped && resolvedTotal > 0 && Number.isFinite(requestedPage) && requestedPage > resolvedTotalPages) {
+          setTotal(resolvedTotal)
+          setTotalPages(resolvedTotalPages)
+          setTotalIsCapped(false)
+          setPage(resolvedTotalPages)
+          return
+        }
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is PersonRow => !!row))
-        setTotal(typeof payload.total === 'number' ? payload.total : items.length)
-        setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
-        setTotalIsCapped(payload?.totalIsCapped === true)
+        setTotal(resolvedTotal)
+        setTotalPages(resolvedTotalPages)
+        setTotalIsCapped(resolvedIsCapped)
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)

@@ -5,7 +5,7 @@ import { createPersonFixture, deleteEntityIfExists, deletePersonIfExists } from 
 import { createStaffTeamMemberFixture, deleteStaffEntityIfExists } from '@open-mercato/core/helpers/integration/staffFixtures';
 
 export const integrationMeta = {
-  dependsOnModules: ['catalog', 'customers', 'staff'],
+  dependsOnModules: ['catalog', 'customers', 'staff', 'currencies'],
 };
 
 async function createServiceFixture(request: APIRequestContext, token: string, title: string): Promise<string> {
@@ -212,6 +212,12 @@ test('TC-UI-007 (UI-13 & UI-14 / #11096): CRM People and Companies restore page+
         await expect(unsupportedCol).not.toHaveAttribute('aria-sort');
       }
 
+      // #12621: out-of-range page clamps to the last valid page (page 2 for 22 items)
+      await page.goto(`${cfg.path}?search=${encodeURIComponent(stamp)}&page=999`);
+      await expect.poll(() => new URL(page.url()).searchParams.get('page')).toBe('2');
+      await expect(page.locator('tbody tr').first()).toBeVisible();
+      await expect(page.getByText(/21\s+(?:to|do)\s+22/i)).toBeVisible();
+
       page.off('request', handler);
     }
   } finally {
@@ -222,4 +228,91 @@ test('TC-UI-007 (UI-13 & UI-14 / #11096): CRM People and Companies restore page+
       await deleteEntityIfExists(request, token, '/api/customers/companies', id);
     }
   }
+});
+
+test('TC-UI-007 (#12618): Staff team member Details keeps edits typed during a slow save and persists them on second save', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin');
+  const stamp = `UI02-12618-${Date.now()}`;
+  const originalName = `${stamp} Original`;
+  const firstEdit = `${stamp} First`;
+  const secondEdit = `${stamp} Second`;
+  const memberId = await createStaffTeamMemberFixture(request, token, { displayName: originalName });
+
+  try {
+    await login(page, 'admin');
+    await page.goto(`/backend/staff/team-members/${memberId}`);
+
+    const displayNameInput = page.locator('[data-crud-field-id="displayName"] input').first();
+    await expect(displayNameInput).toHaveValue(originalName);
+
+    let releaseFirstPut: () => void = () => {};
+    const firstPutHeld = new Promise<void>((resolve) => {
+      releaseFirstPut = resolve;
+    });
+    let putCount = 0;
+
+    await page.route('**/api/staff/team-members*', async (route) => {
+      if (route.request().method() === 'PUT') {
+        putCount += 1;
+        if (putCount === 1) {
+          await firstPutHeld;
+        }
+      }
+      await route.continue();
+    });
+
+    await displayNameInput.fill(firstEdit);
+    await page.getByRole('button', { name: /^save$/i }).first().click();
+    await expect.poll(() => putCount).toBe(1);
+
+    // Edit while the first PUT is in flight
+    await displayNameInput.fill(secondEdit);
+    await expect(displayNameInput).toHaveValue(secondEdit);
+
+    // Release first PUT — must stay on the team member Details page with secondEdit intact
+    releaseFirstPut();
+    await page.waitForTimeout(400);
+    expect(page.url()).toContain(`/backend/staff/team-members/${memberId}`);
+    await expect(displayNameInput).toHaveValue(secondEdit);
+
+    // Second save persists secondEdit and redirects cleanly to the team members list
+    await page.getByRole('button', { name: /^save$/i }).first().click();
+    await expect.poll(() => putCount).toBe(2);
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/backend/staff/team-members');
+
+    // Reopen and verify secondEdit persisted
+    await page.goto(`/backend/staff/team-members/${memberId}`);
+    await expect(displayNameInput).toHaveValue(secondEdit);
+  } finally {
+    await deleteStaffEntityIfExists(request, token, '/api/staff/team-members', memberId);
+  }
+});
+
+test('TC-UI-007 (#12622): Currencies "Show only base currency" = No sends isBase=false and hides the base currency', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin');
+  const listRes = await apiRequest(request, 'GET', '/api/currencies/currencies?page=1&pageSize=50', { token });
+  expect(listRes.ok()).toBe(true);
+  const listBody = (await listRes.json()) as { items?: Array<{ code?: string; isBase?: boolean }> };
+  const baseCurrency = listBody.items?.find((item) => item.isBase === true);
+  test.skip(!baseCurrency?.code, 'Requires a seeded base currency to verify isBase=false filtering');
+
+  await login(page, 'admin');
+  const requests: URLSearchParams[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/currencies/currencies?')) {
+      requests.push(new URL(req.url()).searchParams);
+    }
+  });
+
+  await page.goto('/backend/currencies');
+  await expect(page.locator('tbody tr').first()).toBeVisible();
+
+  await page.getByRole('button', { name: /filters/i }).first().click();
+  const baseFilterTrigger = page.getByText(/show only base currency/i).locator('..').getByRole('combobox').first();
+  await baseFilterTrigger.click();
+  await page.getByRole('option', { name: /^no$/i }).click();
+  await page.getByRole('button', { name: /^apply$/i }).click();
+
+  await expect.poll(() => requests.some((params) => params.get('isBase') === 'false')).toBe(true);
+  await expect(page.locator('tbody').getByText(baseCurrency!.code!, { exact: true })).toHaveCount(0);
 });

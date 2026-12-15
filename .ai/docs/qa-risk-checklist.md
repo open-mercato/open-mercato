@@ -19,6 +19,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - A stale second tab shows its conflict only after the tab regains focus.
 - A form that saves other records must use each record's own version, or it raises a false conflict.
 - A record changed by the app itself, such as adding lines, must not raise a conflict for the same user.
+- On embedded `CrudForm` hosts (such as Staff team member Details), edit a field while a slow save is in flight: the form must stay on the same route with the newer edit retained and save cleanly on a second submit without losing the URL or raising a self-409.
 
 ## Permissions, tenants, sessions
 
@@ -83,6 +84,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - On URL-backed lists, change page-specific filters after typing a search and verify that both filters and the search survive reload.
 - Check late injected columns, saved views and default-hidden columns.
 - Check narrow widths: columns and row actions must stay reachable.
+- On URL-backed lists, open an out-of-range `?page=999` URL and verify it clamps to the last valid page rather than rendering an empty table with an inverted counter; when testing boolean `No`/`false` filters (such as Currencies "Show only base currency"), confirm the list query actually narrows instead of only displaying an active chip.
 
 ## Background work
 
