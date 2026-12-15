@@ -535,6 +535,59 @@ function resolvePatternLocale(locale: string | undefined): Locale | undefined {
   return resolved
 }
 
+function formatLocalizedLongToken(
+  token: string,
+  date: Date,
+  locale: string,
+  timeZone: string | null | undefined,
+): string | null {
+  const dateLength = token.match(/P+/)?.[0].length ?? 0
+  const timeLength = token.match(/p+/)?.[0].length ?? 0
+  if (dateLength > 4 || timeLength > 4 || (dateLength === 0 && timeLength === 0)) return null
+  const dateStyle = dateLength ? LONG_FORMAT_WIDTHS[dateLength - 1] : undefined
+  const timeStyle = timeLength ? LONG_FORMAT_WIDTHS[timeLength - 1] : undefined
+  const key = `long|${locale}|${timeZone ?? ''}|${dateStyle ?? ''}|${timeStyle ?? ''}`
+  try {
+    const formatter = getCachedPatternFormatter(
+      key,
+      () =>
+        new Intl.DateTimeFormat(locale, {
+          calendar: 'gregory',
+          ...(dateStyle ? { dateStyle } : {}),
+          ...(timeStyle ? { timeStyle } : {}),
+          ...(timeZone ? { timeZone } : {}),
+        }),
+    )
+    return formatter.format(date) || null
+  } catch {
+    return null
+  }
+}
+
+function inlineLocalizedLongTokens(
+  pattern: string,
+  date: Date,
+  locale: string | undefined,
+  timeZone: string | null | undefined,
+): string {
+  if (!locale || resolveDateFnsLocale(locale) || !/[Pp]/.test(pattern)) return pattern
+  try {
+    if (!Intl.DateTimeFormat.supportedLocalesOf(locale).length) return pattern
+  } catch {
+    return pattern
+  }
+  return pattern
+    .split(/('(?:[^']|'')*'?)/)
+    .map((part) => {
+      if (part.startsWith("'")) return part
+      return part.replace(/P+p+|P+|p+/g, (token) => {
+        const rendered = formatLocalizedLongToken(token, date, locale, timeZone)
+        return rendered ? `'${rendered.replace(/'/g, "''")}'` : token
+      })
+    })
+    .join('')
+}
+
 function formatDisplay(
   value: string | Date | null | undefined,
   locale: LocaleLike,
@@ -548,9 +601,10 @@ function formatDisplay(
   const formatLocale = settings.locale ?? intlLocale(locale)
   if (pattern) {
     const dateFnsLocale = resolvePatternLocale(formatLocale)
+    const localizedLongPattern = inlineLocalizedLongTokens(pattern, parsed, formatLocale, timeZone)
     const zonedPattern = timeZone
-      ? inlineZoneTokens(expandLongFormatTokens(pattern, dateFnsLocale), parsed, timeZone, formatLocale)
-      : pattern
+      ? inlineZoneTokens(expandLongFormatTokens(localizedLongPattern, dateFnsLocale), parsed, timeZone, formatLocale)
+      : localizedLongPattern
     return formatWithPublicDateFormat(timeZone ? new TZDate(parsed.getTime(), timeZone) : parsed, zonedPattern, dateFnsLocale)
   }
   // A pinned time pattern with no date-time pattern still decides the clock of Intl timestamps, so
@@ -694,7 +748,11 @@ export function formatLocalDisplayValue(value: Date, options: LocalDisplayValueO
   if (Number.isNaN(value.getTime())) return null
   const { withTime = false, locale, explicitFormat, settings = getActiveDateLocaleSettings() } = options
   const pattern = normalizeDateFormatPattern(explicitFormat) ?? (withTime ? settings.dateTimeFormat : settings.dateFormat)
-  if (pattern) return formatWithPublicDateFormat(value, pattern, locale)
+  if (pattern) {
+    const patternLocale = settings.locale ? resolvePatternLocale(settings.locale) : locale
+    const resolvedPattern = settings.locale ? inlineLocalizedLongTokens(pattern, value, settings.locale, null) : pattern
+    return formatWithPublicDateFormat(value, resolvedPattern, patternLocale)
+  }
   const formatLocale = settings.locale ?? locale?.code
   // Same clock rule as `formatDisplay`: a pinned time pattern alone decides 12/24-hour, so a picker
   // shows the clock the tables and detail fields show.

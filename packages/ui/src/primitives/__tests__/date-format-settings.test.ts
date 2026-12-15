@@ -61,6 +61,45 @@ describe('settings-aware display helpers', () => {
     expect(rendered).not.toMatch(/Wednesday|Wed|July|1st|3rd quarter|Anno Domini/)
   })
 
+  it.each([
+    ['fr-FR', { month: 'juillet' }],
+    ['it-IT', { month: 'luglio' }],
+    ['ru-RU', { month: 'июля' }],
+    ['ja-JP', { month: '7月' }],
+    ['pt-BR', { month: 'julho' }],
+    ['nl-NL', { month: 'juli' }],
+    ['zh-CN', { month: '7月' }],
+  ])('localizes P/p long format tokens via Intl for non-bundled locale %s', (locale, expected) => {
+    const instant = '2026-07-01T15:30:00.000Z'
+    const instantDate = new Date(instant)
+    const expectedShortDate = new Intl.DateTimeFormat(locale, {
+      calendar: 'gregory',
+      dateStyle: 'short',
+      timeZone: 'UTC',
+    }).format(instantDate)
+    const expectedShortTime = new Intl.DateTimeFormat(locale, {
+      calendar: 'gregory',
+      timeStyle: 'short',
+      timeZone: 'UTC',
+    }).format(instantDate)
+    const shortDate = formatDisplayDate(instant, 'en-US', settings({ locale, timeZone: 'UTC', dateFormat: 'P' }))
+    const shortTime = formatDisplayTime(instant, 'en-US', settings({ locale, timeZone: 'UTC', timeFormat: 'p' }))
+    const fullDateTime = formatDisplayDateTime(instant, 'en-US', settings({ locale, timeZone: 'UTC', dateTimeFormat: 'PPPppp' }))
+    const quoted = formatDisplayTime(instant, 'en-US', settings({ locale, timeZone: 'UTC', timeFormat: "'ppp' p" }))
+    const floating = formatDisplayDate('2026-07-01', 'en-US', settings({ locale, dateFormat: 'PPP' }))
+
+    expect(shortDate).toBe(expectedShortDate)
+    expect(shortDate).not.toBe('07/01/2026')
+    expect(shortTime).toBe(expectedShortTime)
+    expect(shortTime).not.toMatch(/3:30\s?PM/i)
+    expect(fullDateTime).toContain(expected.month)
+    expect(fullDateTime).not.toContain(' at ')
+    expect(fullDateTime).not.toMatch(/July|3:30:00 PM/)
+    expect(quoted).toBe(`ppp ${expectedShortTime}`)
+    expect(floating).toContain(expected.month)
+    expect(floating).not.toMatch(/July|1st/)
+  })
+
   it('renders an instant in the configured timezone', () => {
     expect(formatDisplayDate(INSTANT, 'en-US', settings({ timeZone: 'UTC' }))).toBe('Dec 31, 2026')
     expect(formatDisplayDate(INSTANT, 'en-US', settings({ timeZone: 'Europe/Warsaw' }))).toBe('Jan 1, 2027')
@@ -174,6 +213,13 @@ describe('formatLocalDisplayValue', () => {
       'May 9, 2026, 1:30 PM',
     )
     expect(formatLocalDisplayValue(afternoon, { locale: enUS, settings: pinned })).toBe('May 9, 2026')
+  })
+
+  it('uses settings.locale for pattern formatting on picked values too', () => {
+    expect(formatLocalDisplayValue(picked, { locale: enUS, settings: settings({ locale: 'fr-FR', dateFormat: 'd MMMM yyyy' }) })).toBe(
+      '9 mai 2026',
+    )
+    expect(formatLocalDisplayValue(picked, { locale: enUS, settings: settings({ locale: 'fr-FR', dateFormat: 'P' }) })).toBe('09/05/2026')
   })
 })
 
