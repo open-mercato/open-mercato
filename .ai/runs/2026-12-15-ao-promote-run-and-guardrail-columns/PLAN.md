@@ -13,8 +13,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Add promoted columns, indexes and backfill migration | inline | done | 7a6d502c9ab |
-| 2 | 2.1 | Persist typed guardrail check columns in persistVerdict | inline | todo | — |
+| 1 | 1.1 | Add promoted columns, indexes and backfill migration | inline | done | 10bab3337d1 |
+| 2 | 2.1 | Persist typed guardrail check columns in persistVerdict | inline | done | pending |
 | 2 | 2.2 | Read typed check columns in integrity summary and disposition | inline | todo | — |
 | 2 | 2.3 | Consume typed check fields in trace UI and GuardrailsCard | inline | todo | — |
 | 2 | 2.4 | Discriminate guardrail sets by the kind column | inline | todo | — |
