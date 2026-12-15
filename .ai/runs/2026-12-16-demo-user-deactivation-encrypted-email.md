@@ -1,0 +1,40 @@
+# Demo account deactivation with encrypted email
+
+Source advisory: GHSA-v9xh-93v6-9qxw
+
+## Goal
+
+Make self-service setup deactivate seeded demo accounts when their email is stored encrypted.
+
+## Scope
+
+Use the auth module's existing email lookup hashes while retaining plaintext compatibility. Keep the existing setup flags and deactivation behavior. Cover the lookup and setup path with defensive regression tests.
+
+## Implementation Plan
+
+### Phase 1: Auth fix
+
+1.1 Resolve seeded demo users using both supported email storage formats.
+
+1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite.
+
+### Phase 2: Verification
+
+2.1 Run the configured validation gate and obtain an independent review of the final code.
+
+## Risks
+
+Deactivation must continue to work on plaintext and legacy lookup-hash rows. Setup must avoid changing the credentials of accounts outside the intended demo identities.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Auth fix
+
+- [ ] 1.1 Resolve seeded demo users using both supported email storage formats.
+- [ ] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite.
+
+### Phase 2: Verification
+
+- [ ] 2.1 Run the configured validation gate and obtain an independent review of the final code.
