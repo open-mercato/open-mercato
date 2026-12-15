@@ -54,6 +54,60 @@ export function parseGcpCryptoKeyVersionName(value: string): {
   }
 }
 
+const CANONICAL_GCP_KMS_HOSTS = new Set([
+  'cloudkms.googleapis.com',
+  'private.googleapis.com',
+  'restricted.googleapis.com',
+])
+const REGIONAL_GCP_KMS_HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-cloudkms\.googleapis\.com$/
+const REP_GCP_KMS_HOST_PATTERN = /^cloudkms\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.rep\.googleapis\.com$/
+const PSC_GCP_KMS_HOST_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-)?cloudkms\.p\.googleapis\.com$/
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+export function parseAllowedGcpApiEndpoint(
+  value: string,
+  options: { allowInsecureLocalEndpoint?: boolean } = {},
+): string | null {
+  if (value.length === 0 || /[\s@/?#\\]/.test(value) || value.includes('://')) {
+    return null
+  }
+  let rawHost: string
+  let portStr: string | undefined
+  if (value.startsWith('[')) {
+    const ipv6Match = /^(\[::1\])(?::(\d+))?$/i.exec(value)
+    if (!ipv6Match) return null
+    rawHost = ipv6Match[1]
+    portStr = ipv6Match[2]
+  } else {
+    const hostPortMatch = /^([^:[\]]+)(?::(\d+))?$/.exec(value)
+    if (!hostPortMatch) return null
+    rawHost = hostPortMatch[1]
+    portStr = hostPortMatch[2]
+  }
+
+  const host = rawHost.toLowerCase()
+  if (portStr !== undefined) {
+    if (!/^[1-9]\d{0,4}$/.test(portStr)) return null
+    const port = Number.parseInt(portStr, 10)
+    if (port < 1 || port > 65535) return null
+  }
+
+  if (LOOPBACK_HOSTS.has(host)) {
+    if (options.allowInsecureLocalEndpoint !== true) return null
+    return portStr ? `${host}:${portStr}` : host
+  }
+
+  const isCanonicalGoogleHost =
+    CANONICAL_GCP_KMS_HOSTS.has(host)
+    || REGIONAL_GCP_KMS_HOST_PATTERN.test(host)
+    || REP_GCP_KMS_HOST_PATTERN.test(host)
+    || PSC_GCP_KMS_HOST_PATTERN.test(host)
+
+  if (!isCanonicalGoogleHost) return null
+  if (portStr !== undefined && portStr !== '443') return null
+  return portStr ? `${host}:${portStr}` : host
+}
+
 function parseIntSetting(fallback: number, min: number, max: number) {
   return z.preprocess((value) => {
     if (value === undefined || value === null || value === '') return fallback
@@ -70,12 +124,22 @@ const rawGcpSettingsSchema = z
     profileId: z.string().trim().regex(IDENTIFIER_PATTERN).optional(),
     settingsRevision: z.string().trim().min(1).max(64).optional(),
     allowedHistoricalCryptoKeys: z.array(z.string().trim().min(1)).max(64).optional(),
-    apiEndpoint: z.string().trim().min(1).optional(),
+    apiEndpoint: z.string().min(1).optional(),
     requestTimeoutMs: parseIntSetting(5_000, 500, 60_000),
     allowAutoRegisterScope: z.boolean().optional(),
+    allowInsecureLocalEndpoint: z.boolean().optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
+    if (data.apiEndpoint !== undefined) {
+      if (
+        !parseAllowedGcpApiEndpoint(data.apiEndpoint, {
+          allowInsecureLocalEndpoint: data.allowInsecureLocalEndpoint === true,
+        })
+      ) {
+        ctx.addIssue({ code: 'custom', path: ['apiEndpoint'], message: 'invalid_api_endpoint' })
+      }
+    }
     const key = parseGcpCryptoKeyName(data.cryptoKeyName)
     if (!key) {
       ctx.addIssue({ code: 'custom', path: ['cryptoKeyName'], message: 'invalid_crypto_key_resource' })
@@ -116,12 +180,17 @@ export type GcpKmsDriverSettings = {
   apiEndpoint?: string
   requestTimeoutMs: number
   allowAutoRegisterScope: boolean
+  allowInsecureLocalEndpoint?: boolean
 }
 
 export const gcpKmsDriverSettingsSchema = {
   safeParse(input: unknown) {
     const parsed = rawGcpSettingsSchema.safeParse(input)
     if (!parsed.success) return parsed
+    const allowLocal = parsed.data.allowInsecureLocalEndpoint === true
+    const normalizedEndpoint = parsed.data.apiEndpoint
+      ? parseAllowedGcpApiEndpoint(parsed.data.apiEndpoint, { allowInsecureLocalEndpoint: allowLocal })
+      : undefined
     const key = parseGcpCryptoKeyName(parsed.data.cryptoKeyName)!
     let explicitKeyVersionName: string | undefined
     if (parsed.data.explicitKeyVersion !== undefined) {
@@ -138,9 +207,10 @@ export const gcpKmsDriverSettingsSchema = {
       profileId: parsed.data.profileId ?? 'gcp-kms',
       settingsRevision: parsed.data.settingsRevision ?? 'v1',
       allowedHistoricalCryptoKeys: [...new Set(parsed.data.allowedHistoricalCryptoKeys ?? [])],
-      ...(parsed.data.apiEndpoint ? { apiEndpoint: parsed.data.apiEndpoint } : {}),
+      ...(normalizedEndpoint ? { apiEndpoint: normalizedEndpoint } : {}),
       requestTimeoutMs: parsed.data.requestTimeoutMs,
       allowAutoRegisterScope: parsed.data.allowAutoRegisterScope === true,
+      allowInsecureLocalEndpoint: allowLocal,
     }
     return { success: true as const, data: normalized }
   },
@@ -224,8 +294,22 @@ export function createGcpKmsEnvelopeAdapter(
 ): EnterpriseEnvelopeAdapter {
   requireEnterpriseKmsEnabled(options.env)
 
+  let validatedApiEndpoint: string | undefined
+  if (settings.apiEndpoint !== undefined) {
+    const normalizedEndpoint = parseAllowedGcpApiEndpoint(settings.apiEndpoint, {
+      allowInsecureLocalEndpoint: settings.allowInsecureLocalEndpoint === true,
+    })
+    if (!normalizedEndpoint) {
+      throw new EnterpriseKmsError(
+        'kek_not_allowed',
+        '[internal] Google Cloud KMS apiEndpoint is outside the allowed Google Cloud KMS endpoints.',
+      )
+    }
+    validatedApiEndpoint = normalizedEndpoint
+  }
+
   const client: GcpKmsClientLike = options.client ?? (new KeyManagementServiceClient({
-    ...(settings.apiEndpoint ? { apiEndpoint: settings.apiEndpoint } : {}),
+    ...(validatedApiEndpoint ? { apiEndpoint: validatedApiEndpoint } : {}),
   }) as unknown as GcpKmsClientLike)
 
   const allowedKekRefs = [

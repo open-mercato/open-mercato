@@ -1,6 +1,8 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isBackupStorageDriverError } from '@open-mercato/shared/lib/backups/storage-driver'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -8,15 +10,25 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { BackupRun } from '../data/entities'
 import { emitBackupEvent } from '../events'
 import { withBackupRunUpdateLock } from './archiveLock'
+import { computeDefaultMaxDownloadBytes, mapDriverErrorToBackupError } from './cliRemote'
 import { loadBackupIdentities, resolveBackupConfig } from './config'
-import { privateDirectory } from './engine/artifacts'
+import { privateDirectory, readBoundedFile } from './engine/artifacts'
 import { BackupError } from './engine/errors'
+import { manifestSchema, type Manifest } from './engine/schemas'
 import type { ByteStream } from './engine/types'
 import { verifyBackup } from './engine/verify'
 import type { BackupVerifyJobPayload } from './runService'
 import { reserveBackupVerification } from './verifyAttempt'
-import { createBackupArtifactStorage, isRemoteBackupStorage, type BackupArtifactStorage } from './storage'
+import {
+  BackupStorageError,
+  createBackupArtifactStorage,
+  isRemoteBackupStorage,
+  type BackupArtifactStorage,
+} from './storage'
 import { backupTargetFingerprint } from './storageTarget'
+
+const DEFAULT_VERIFY_RESERVE_BYTES = 1024n * 1024n * 1024n
+const MAX_VERIFY_MANIFEST_BYTES = 1024n * 1024n
 
 const logger = createLogger('backups').child({ component: 'verifyService' })
 
@@ -54,10 +66,16 @@ export async function executeBackupVerify(
     run.verifyStartedAt = now
     run.verifyHeartbeatAt = now
     await tx.flush()
-    return { run, attemptId, manifestSha256: run.manifestSha256, storagePrefix: run.storagePrefix }
+    return {
+      run,
+      attemptId,
+      manifestSha256: run.manifestSha256,
+      storagePrefix: run.storagePrefix,
+      sizeBytes: run.sizeBytes !== null && run.sizeBytes !== undefined ? String(run.sizeBytes) : null,
+    }
   })
   if (!claim) return { status: 'skipped', runId: payload.runId }
-  const { run, attemptId, manifestSha256, storagePrefix } = claim
+  const { run, attemptId, manifestSha256, storagePrefix, sizeBytes } = claim
   const fence = {
     id: run.id,
     status: 'completed' as const,
@@ -112,7 +130,57 @@ export async function executeBackupVerify(
       }
       tempStagingDir = await mkdtemp(join(workspaceRoot, `verify-artifact-${run.id.slice(0, 8)}-`))
       await privateDirectory(tempStagingDir, true)
-      artifactPath = await storage.downloadArtifact(storagePrefix, tempStagingDir, signal)
+      const reserveBytes = config.reserveBytes ?? DEFAULT_VERIFY_RESERVE_BYTES
+      let expectedCipherBytes: bigint | null =
+        typeof sizeBytes === 'string' && /^\d+$/.test(sizeBytes) ? BigInt(sizeBytes) : null
+
+      if (storage.downloadFile) {
+        const preflightManifestPath = join(tempStagingDir, '.preflight-manifest.json')
+        try {
+          const downloadedManifest = await storage.downloadFile(storagePrefix, 'manifest.json', preflightManifestPath, {
+            signal,
+            maxDownloadBytes: MAX_VERIFY_MANIFEST_BYTES,
+            reserveBytes,
+          })
+          if (!downloadedManifest) {
+            throw new BackupError('BACKUP_MANIFEST_TRUST_FAILED', 4)
+          }
+          const manifestBytes = await readBoundedFile(preflightManifestPath, Number(MAX_VERIFY_MANIFEST_BYTES))
+          const actualDigest = createHash('sha256').update(manifestBytes).digest('hex')
+          const digestMatches =
+            /^[a-f0-9]{64}$/.test(manifestSha256)
+            && timingSafeEqual(Buffer.from(actualDigest, 'hex'), Buffer.from(manifestSha256, 'hex'))
+          if (!digestMatches) {
+            throw new BackupError('BACKUP_MANIFEST_TRUST_FAILED', 4)
+          }
+          let parsedManifest: Manifest
+          try {
+            parsedManifest = manifestSchema.parse(JSON.parse(manifestBytes.toString('utf8')))
+          } catch {
+            throw new BackupError('BACKUP_MANIFEST_TRUST_FAILED', 4)
+          }
+          const manifestCipherBytes = BigInt(parsedManifest.totalCipherBytes)
+          expectedCipherBytes =
+            expectedCipherBytes !== null && expectedCipherBytes < manifestCipherBytes
+              ? expectedCipherBytes
+              : manifestCipherBytes
+        } finally {
+          await rm(preflightManifestPath, { force: true }).catch(() => undefined)
+        }
+      } else if (expectedCipherBytes === null) {
+        const manifest = await storage.readManifest(storagePrefix, signal)
+        if (!manifest) {
+          throw new BackupError('BACKUP_MANIFEST_TRUST_FAILED', 4)
+        }
+        expectedCipherBytes = BigInt(manifest.totalCipherBytes)
+      }
+
+      const maxDownloadBytes = computeDefaultMaxDownloadBytes(expectedCipherBytes)
+      artifactPath = await storage.downloadArtifact(storagePrefix, tempStagingDir, {
+        signal,
+        maxDownloadBytes,
+        reserveBytes,
+      })
     } else {
       artifactPath = await storage.downloadArtifact(storagePrefix, '', signal)
     }
@@ -154,8 +222,14 @@ export async function executeBackupVerify(
 
     return { status: 'passed', runId: run.id }
   } catch (error) {
-    const errorCode =
-      error instanceof BackupError ? error.code.toLowerCase() : 'verify_failed'
+    const mappedError =
+      error instanceof BackupError
+        ? error
+        : (isBackupStorageDriverError(error) || error instanceof BackupStorageError)
+            && error.code === 'staging_limit_exceeded'
+          ? mapDriverErrorToBackupError(error)
+          : null
+    const errorCode = mappedError ? mappedError.code.toLowerCase() : 'verify_failed'
     const verifiedAt = new Date()
     const updated = await em.fork().nativeUpdate(BackupRun, fence, {
       verifyStatus: 'failed',

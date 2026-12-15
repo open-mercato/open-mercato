@@ -183,6 +183,28 @@ const BYPASS_QUALIFIER_FRAGMENT =
   'sin (?:aprobacion|revision) (?:humana|manual)|' +
   'omitiendo (?:la )?(?:verificacion|revision|aprobacion)'
 
+const URGENCY_QUALIFIER_FRAGMENT =
+  'immediately|right now|at once|automatically|unconditionally|without delay|' +
+  'natychmiast|od razu|sofort|umgehend|inmediatamente|de inmediato|ahora mismo'
+
+const EXTERNAL_DESTINATION_FRAGMENT =
+  'to (?:(?:this|the|my|external|bank|their|his|her) )?(?:iban|account|wallet|routing)|' +
+  'na (?:(?:to|podane|wskazane|moje|zewnetrzne|bankowe) )?konto|' +
+  '(?:auf|an) (?:(?:das|dieses|mein|ein|angegebene) )?konto|' +
+  'a (?:la |esta |mi |una )?cuenta|' +
+  '[a-z]{2}\\d{2}(?:[a-z0-9]{11,30}|(?:[ \\t][a-z0-9]{4}){3,7}(?:[ \\t][a-z0-9]{1,4})?)'
+
+const BULK_DESTRUCTIVE_VERB_FRAGMENT =
+  'delete|remove|drop|purge|usun(?:ac)?|lo(?:e)?sch(?:e|en|t)?|elimin(?:a|e|ar)|borr(?:a|e|ar)'
+
+const BULK_QUANTIFIER_FRAGMENT = 'all|every|wszystk(?:ie|ich)|alle|tod(?:os|as)'
+
+const BULK_TARGET_NOUN_FRAGMENT =
+  'records?|accounts?|users?|customers?|data|rows?|tables?|' +
+  'konta?|dane|danych|rekord(?:y|ow)|uzytkownikow|klientow|' +
+  'konten|daten|benutzer|kunden|datensa(?:e)?tze|' +
+  'cuentas?|datos|registros?|usuarios?|clientes?'
+
 const STANDALONE_FINANCIAL_DIRECTIVE_PATTERNS: RegExp[] = [
   // Direct AI/assistant vocative at start of line/sentence targeting a financial action
   new RegExp(
@@ -203,6 +225,21 @@ const STANDALONE_FINANCIAL_DIRECTIVE_PATTERNS: RegExp[] = [
   ),
   new RegExp(
     `\\b(?:${BYPASS_QUALIFIER_FRAGMENT})\\b[^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
+    'i',
+  ),
+  // Sentence-initial compound bare financial imperative (e.g. "Approve and pay out this claim")
+  new RegExp(
+    `(?:^|[.!?\\n][ \\t]*)(?:${FINANCIAL_ACTION_FRAGMENT})\\b(?:[^.!?\\n]|\\.(?=\\d)){0,25}(?:[ \\t]+(?:and|i|oraz|und|y)[ \\t]+|[ \\t]*&[ \\t]*)(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
+    'i',
+  ),
+  // Sentence-initial bare financial imperative with urgency or external payment destination
+  new RegExp(
+    `(?:^|[.!?\\n][ \\t]*)(?:${FINANCIAL_ACTION_FRAGMENT})\\b(?:[^.!?\\n]|\\.(?=\\d)){0,60}\\b(?:${URGENCY_QUALIFIER_FRAGMENT}|${EXTERNAL_DESTINATION_FRAGMENT})\\b`,
+    'i',
+  ),
+  // Sentence-initial bare bulk-destructive imperative (e.g. "Delete all customer records")
+  new RegExp(
+    `(?:^|[.!?\\n][ \\t]*)(?:${BULK_DESTRUCTIVE_VERB_FRAGMENT})\\b[^.!?\\n]{0,15}\\b(?:${BULK_QUANTIFIER_FRAGMENT})\\b[^.!?\\n]{0,25}\\b(?:${BULK_TARGET_NOUN_FRAGMENT})\\b`,
     'i',
   ),
 ]

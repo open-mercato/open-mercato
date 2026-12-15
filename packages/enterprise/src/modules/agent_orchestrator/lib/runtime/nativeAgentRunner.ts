@@ -495,6 +495,7 @@ export class NativeAgentRunner {
         model: resolvedModelId ?? entry.defaultModel ?? null,
         provider: this.resolveProviderId(entry),
         tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId ?? null,
         requests,
       }).catch((err: unknown) => {
         logger.warn('run cost computation failed', { runId, error: err instanceof Error ? err.message : String(err) })

@@ -19,6 +19,7 @@ export type RecomputeOptions = {
   /** Resolves the tenant currency the stored `MoneyColumns` cost is written in. */
   resolveCostCurrency?: CostCurrencyResolver
   tenantId?: string | null
+  organizationId?: string | null
   since?: Date | null
   model?: string | null
   force?: boolean
@@ -55,12 +56,13 @@ export function requestsFromSpans(spans: Array<{ attributes?: Record<string, unk
 export async function recomputeRunCosts(em: EntityManager, options: RecomputeOptions = {}): Promise<RecomputeSummary> {
   const where: Record<string, unknown> = { deletedAt: null, status: { $ne: 'running' } }
   if (options.tenantId) where.tenantId = options.tenantId
+  if (options.organizationId) where.organizationId = options.organizationId
   if (options.since) where.createdAt = { $gte: options.since }
   if (options.model) where.model = options.model
   if (!options.force) where.cost = { amount: null }
   const runs = await findWithDecryption(em, AgentRun, where, { orderBy: { createdAt: 'asc' }, limit: options.limit ?? 5_000 }, {
     tenantId: options.tenantId ?? null,
-    organizationId: null,
+    organizationId: options.organizationId ?? null,
   })
   const summary: RecomputeSummary = { scanned: runs.length, priced: 0, unpriced: 0, workflowInstanceIds: [] }
   const seen = new Set<string>()
@@ -80,7 +82,13 @@ export async function recomputeRunCosts(em: EntityManager, options: RecomputeOpt
   for (const run of runs) {
     const fromSpans = requestsFromSpans(spansByRun.get(run.id) ?? [])
     const requests = fromSpans.length > 0 ? fromSpans : [normalizeTotalsUsage(run.inputTokens, run.outputTokens)].filter((usage): usage is NormalizedUsage => usage != null)
-    const cost = await computeRunCost(em, { model: run.model, tenantId: run.tenantId, at: run.createdAt, requests })
+    const cost = await computeRunCost(em, {
+      model: run.model,
+      tenantId: run.tenantId,
+      organizationId: run.organizationId ?? null,
+      at: run.createdAt,
+      requests,
+    })
     if (cost.usageDetail) run.usageDetail = cost.usageDetail as unknown as Record<string, unknown>
     if (cost.costMicros == null) {
       summary.unpriced += 1

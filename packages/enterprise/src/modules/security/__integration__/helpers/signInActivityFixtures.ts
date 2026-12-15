@@ -37,7 +37,14 @@ export type ActivityRow = {
 }
 
 type Actor = { tenantId: string; organizationId: string; userId: string; email: string; password: string }
-type LoginResult = { ok: boolean; token?: string; mfa_required?: boolean; challenge_id?: string; redirect?: string }
+type LoginResult = {
+  ok: boolean
+  token?: string
+  mfa_required?: boolean
+  challenge_id?: string
+  redirect?: string
+  deviceCookie?: string | null
+}
 
 const actorFeatures = [
   'security.profile.view', 'security.profile.manage', 'security.mfa.manage', 'notifications.view', 'dashboards.view',
@@ -124,6 +131,7 @@ export async function createActivityFixture(request: APIRequestContext) {
 export async function signIn(actor: Pick<Actor, 'email' | 'password'>, input: {
   userAgent?: string
   ip?: string
+  cookie?: string
   requireRole?: string
   status?: number
 } = {}) {
@@ -134,10 +142,22 @@ export async function signIn(actor: Pick<Actor, 'email' | 'password'>, input: {
   }
   return withCredentialIsolatedRequest(async (isolatedRequest) => {
     const response = await postForm(isolatedRequest, '/api/auth/login', data, {
-      headers: { 'User-Agent': input.userAgent ?? firefoxLinux, 'X-Forwarded-For': input.ip ?? fixtureIp },
+      headers: {
+        'User-Agent': input.userAgent ?? firefoxLinux,
+        'X-Forwarded-For': input.ip ?? fixtureIp,
+        ...(input.cookie ? { Cookie: input.cookie } : {}),
+      },
     })
     expect(response.status()).toBe(input.status ?? 200)
-    return await response.json() as LoginResult
+    const setCookies = response
+      .headersArray()
+      .filter((header) => header.name.toLowerCase() === 'set-cookie')
+      .map((header) => header.value)
+    const deviceCookieMatch = setCookies
+      .map((value) => /(?:^|,\s*)(om_device_id=[^;,\s]+)/.exec(value)?.[1] ?? null)
+      .find((value): value is string => Boolean(value))
+    const body = await response.json() as LoginResult
+    return { ...body, deviceCookie: deviceCookieMatch ?? null }
   })
 }
 
