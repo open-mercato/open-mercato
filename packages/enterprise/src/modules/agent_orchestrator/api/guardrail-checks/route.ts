@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { AgentGuardrailCheck } from '../../data/entities'
 import { guardrailCheckListQuerySchema } from '../../data/validators'
-import { readCheckRuleId } from '../../lib/guardrails/integrity/summary'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -37,6 +36,12 @@ const crud = makeCrudRoute<never, never, z.infer<typeof guardrailCheckListQueryS
       'phase',
       'kind',
       'result',
+      'rule_id',
+      'outcome',
+      'holds_auto_approval',
+      'dropped_count',
+      'repaired_count',
+      'shadow',
       'evidence',
       'organization_id',
       'tenant_id',
@@ -49,7 +54,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof guardrailCheckListQueryS
       result: 'result',
       createdAt: 'created_at',
     },
-    transformItem: (item: Record<string, unknown>) => ({ ...item, ruleId: readCheckRuleId(item.evidence) }),
     buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
       if (query.id) filters.id = { $eq: query.id }
@@ -58,6 +62,9 @@ const crud = makeCrudRoute<never, never, z.infer<typeof guardrailCheckListQueryS
       if (query.phase) filters.phase = { $eq: query.phase }
       if (query.kind) filters.kind = { $eq: query.kind }
       if (query.result) filters.result = { $eq: query.result }
+      if (query.ruleId) filters.rule_id = { $eq: query.ruleId }
+      if (query.outcome) filters.outcome = { $eq: query.outcome }
+      if (query.holdsAutoApproval !== undefined) filters.holds_auto_approval = { $eq: query.holdsAutoApproval }
       return filters
     },
   },
@@ -74,11 +81,16 @@ const guardrailCheckListItemSchema = z.object({
   phase: z.string(),
   kind: z.string(),
   result: z.string(),
+  rule_id: z.string().nullable().optional(),
+  outcome: z.string().nullable().optional(),
+  holds_auto_approval: z.boolean().optional(),
+  dropped_count: z.number().nullable().optional(),
+  repaired_count: z.number().nullable().optional(),
+  shadow: z.boolean().optional(),
   evidence: z.unknown().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
-  ruleId: z.string().nullable().optional(),
 })
 
 export const openApi = createAgentOrchestratorCrudOpenApi({

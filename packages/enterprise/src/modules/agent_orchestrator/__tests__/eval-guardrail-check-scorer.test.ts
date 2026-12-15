@@ -116,11 +116,11 @@ describe('guardrail_check scorer', () => {
 })
 
 describe('projectRunView guardrail checks', () => {
-  it('projects check rows with rule id and outcome from evidence and nothing else', () => {
+  it('projects check rows with the typed rule id and outcome columns and nothing else', () => {
     const run = { input: null, output: null, status: 'completed' } as unknown as AgentRun
     const rows = [
-      { kind: 'abstain_or_review', phase: 'output', result: 'warn', evidence: { ruleId: 'abstain', outcome: 'needs_review', reasons: ['x'] } },
-      { kind: 'pii', phase: 'input', result: 'pass', evidence: null },
+      { kind: 'abstain_or_review', phase: 'output', result: 'warn', ruleId: 'abstain', outcome: 'needs_review', evidence: { reasons: ['x'] } },
+      { kind: 'pii', phase: 'input', result: 'pass', ruleId: null, outcome: null, evidence: { ruleId: 'ignored' } },
     ] as unknown as AgentGuardrailCheck[]
     const view = projectRunView({ run, guardrailChecks: rows })
     expect(view.guardrailChecks).toEqual([

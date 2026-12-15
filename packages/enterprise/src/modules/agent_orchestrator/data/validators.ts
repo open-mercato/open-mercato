@@ -1004,6 +1004,12 @@ export const guardrailCheckListQuerySchema = z
     phase: guardrailPhase.optional(),
     kind: guardrailKind.optional(),
     result: guardrailResult.optional(),
+    ruleId: z.string().min(1).max(100).optional(),
+    outcome: z.string().min(1).max(32).optional(),
+    holdsAutoApproval: z.preprocess(
+      (value) => (typeof value === 'string' ? parseBooleanToken(value) ?? undefined : value),
+      z.boolean().optional(),
+    ),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
