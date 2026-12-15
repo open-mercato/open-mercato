@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const survivorId = '33333333-3333-4333-8333-333333333333'
@@ -15,21 +17,28 @@ const listGrantsForViewer = jest.fn(async (_em: unknown, _scope: unknown, _viewe
   { personEntityId: 'person-1', ownerUserId: 'mailbox-owner' },
 ])
 const listSharedChannelIds = jest.fn(async (_em: unknown, _scope: unknown, _viewer: unknown) => ['shared-channel'])
+let mockRecordAccessFixture: RecordAccessFixture | null = null
+
+function makeContainer() {
+  return {
+    hasRegistration: jest.fn((key: string) => key === 'crudMutationGuardService' || key === 'commandBus'),
+    resolve: jest.fn((key: string) => {
+      if (key === 'commandBus') return { execute: commandExecute }
+      if (key === 'crudMutationGuardService') return { validateMutation, afterMutationSuccess }
+      if (key === 'rbacService') return { userHasAllFeatures }
+      if (key === 'accessScopeQueryHook') return mockRecordAccessFixture?.queryHook ?? null
+      if (key === 'accessScopeFieldHook') return mockRecordAccessFixture?.fieldHook ?? null
+      throw new Error(`Unexpected dependency: ${key}`)
+    }),
+  }
+}
 
 const context = {
   auth: { tenantId, orgId: organizationId, sub: 'user-1', isApiKey: false },
   selectedOrganizationId: organizationId,
   em: { count: emCount },
   commandContext: { auth: { tenantId }, selectedOrganizationId: organizationId },
-  container: {
-    hasRegistration: jest.fn((key: string) => key === 'crudMutationGuardService' || key === 'commandBus'),
-    resolve: jest.fn((key: string) => {
-      if (key === 'commandBus') return { execute: commandExecute }
-      if (key === 'crudMutationGuardService') return { validateMutation, afterMutationSuccess }
-      if (key === 'rbacService') return { userHasAllFeatures }
-      throw new Error(`Unexpected dependency: ${key}`)
-    }),
-  },
+  container: makeContainer(),
 }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -70,7 +79,7 @@ import {
   registerEntityMergeParticipant,
   resetEntityMergeParticipantsForTests,
 } from '@open-mercato/shared/lib/entities/merge-participants'
-import { CustomerComment, CustomerDeal, CustomerInteraction } from '../../../../data/entities'
+import { CustomerComment, CustomerDeal, CustomerDealCompanyLink, CustomerDealPersonLink, CustomerInteraction } from '../../../../data/entities'
 import { GET, metadata, openApi, POST } from '../route'
 
 const validBody = {
@@ -111,6 +120,8 @@ function postRequest(body: unknown) {
 describe('customers Deal merge route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockRecordAccessFixture = null
+    context.container = makeContainer()
     context.auth.isApiKey = false
     userHasAllFeatures.mockResolvedValue(true)
     registryGuards.length = 0
@@ -281,10 +292,9 @@ describe('customers Deal merge route', () => {
     await expect(response.json()).resolves.toEqual({ ok: true, survivorId, sourceId })
     expect(afterMutationSuccess).toHaveBeenCalledTimes(2)
     expect(reportError).toHaveBeenCalledTimes(1)
-    expect(reportError).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ code: 'shared.route_mutation_guard_after_success_failed' }),
-    )
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'shared.route_mutation_guard_after_success_failed',
+    }))
   })
 
   describe('GET preview', () => {
@@ -443,6 +453,93 @@ describe('customers Deal merge route', () => {
       expect(response.status).toBe(404)
       expect(gatedPreview).not.toHaveBeenCalled()
       expect(openPreview).not.toHaveBeenCalled()
+    })
+
+    it('drops unreadable linked people and companies from both preview sides', async () => {
+      mockRecordAccessFixture = createRecordAccessFixture({
+        decisions: { 'customers:customer_entity': { kind: 'deny', reason: 'not-shared' } },
+      })
+      findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === CustomerDeal) return [dealRow(survivorId), dealRow(sourceId)]
+        if (entity === CustomerDealPersonLink) {
+          return [{
+            person: {
+              id: '66666666-6666-4666-8666-666666666666',
+              displayName: 'Hidden Person',
+              primaryEmail: 'hidden@example.com',
+              primaryPhone: '+48111222333',
+            },
+            isPrimary: true,
+          }]
+        }
+        if (entity === CustomerDealCompanyLink) {
+          return [{
+            company: {
+              id: '77777777-7777-4777-8777-777777777777',
+              displayName: 'Hidden Co',
+              primaryEmail: 'co@example.com',
+              primaryPhone: null,
+            },
+          }]
+        }
+        return []
+      })
+
+      const response = await GET(getRequest())
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.left.people).toEqual([])
+      expect(body.left.companies).toEqual([])
+      expect(body.right.people).toEqual([])
+      expect(body.right.companies).toEqual([])
+    })
+
+    it('projects hidden primaryEmail out of association subtitles when field access restricts it', async () => {
+      const personId = '66666666-6666-4666-8666-666666666666'
+      const companyId = '77777777-7777-4777-8777-777777777777'
+      mockRecordAccessFixture = createRecordAccessFixture({
+        fieldLevels: {
+          'customers:customer_entity': {
+            primaryEmail: 'hidden',
+            primaryPhone: 'masked',
+          },
+        },
+      })
+      findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === CustomerDeal) return [dealRow(survivorId), dealRow(sourceId)]
+        if (entity === CustomerDealPersonLink) {
+          return [{
+            person: {
+              id: personId,
+              displayName: 'Ada Lovelace',
+              primaryEmail: 'ada@example.com',
+              primaryPhone: '+48111222333',
+            },
+            isPrimary: true,
+          }]
+        }
+        if (entity === CustomerDealCompanyLink) {
+          return [{
+            company: {
+              id: companyId,
+              displayName: 'Acme Ltd',
+              primaryEmail: 'secret@acme.example',
+              primaryPhone: null,
+            },
+          }]
+        }
+        return []
+      })
+
+      const response = await GET(getRequest())
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.left.people).toEqual([{ id: personId, label: 'Ada Lovelace', subtitle: '••••', isPrimary: true }])
+      expect(body.left.companies).toEqual([{ id: companyId, label: 'Acme Ltd', subtitle: null }])
+      expect(JSON.stringify(body)).not.toContain('ada@example.com')
+      expect(JSON.stringify(body)).not.toContain('secret@acme.example')
     })
   })
 
