@@ -37,6 +37,11 @@ async function authorizeMutation<T extends { id?: string; companyEntityId?: stri
   return input
 }
 
+function serializeTimestamp(value: unknown): string | null {
+  const date = value instanceof Date ? value : typeof value === 'string' ? new Date(value) : null
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
+
 function serializeIdentifier(item: Record<string, unknown>) {
   const rawValue = item.raw_value ?? item.rawValue
   if ((typeof item.value === 'string' && isIdentifierCiphertext(item.value)) ||
@@ -52,9 +57,9 @@ function serializeIdentifier(item: Record<string, unknown>) {
     isPrimary: item.is_primary ?? item.isPrimary,
     normalizationVersion: item.normalization_version ?? item.normalizationVersion,
     verificationSource: item.verification_source ?? item.verificationSource ?? null,
-    verifiedAt: item.verified_at ?? item.verifiedAt ?? null,
-    createdAt: item.created_at ?? item.createdAt,
-    updatedAt: item.updated_at ?? item.updatedAt,
+    verifiedAt: serializeTimestamp(item.verified_at ?? item.verifiedAt),
+    createdAt: serializeTimestamp(item.created_at ?? item.createdAt),
+    updatedAt: serializeTimestamp(item.updated_at ?? item.updatedAt),
   }
 }
 

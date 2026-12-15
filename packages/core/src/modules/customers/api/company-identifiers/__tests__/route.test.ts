@@ -133,6 +133,21 @@ describe('company identifier routes', () => {
     expect(userHasAllFeatures).toHaveBeenCalledWith('api_key:key', ['customers.companies.view'], scope)
   })
 
+  it('serializes PostgreSQL timestamps to the same ISO versions returned by writes', async () => {
+    const { query } = setup()
+    query.mockResolvedValueOnce({
+      items: [{
+        ...identifier, created_at: '2026-12-05 00:00:00+00', updated_at: '2026-12-05 01:00:00.015+01',
+        verified_at: '2026-12-05 00:10:00.295+00', verification_source: 'fixture',
+      }],
+      page: 1, pageSize: 20, total: 1, totalPages: 1,
+    })
+    const response = await GET(request('GET', `?id=${id}`))
+    expect(await response.json()).toMatchObject({
+      items: [{ createdAt: updatedAt, updatedAt: '2026-12-05T00:00:00.015Z', verifiedAt: '2026-12-05T00:10:00.295Z' }],
+    })
+  })
+
   it('prevents a full export and repeat requests never hit a shared list cache', async () => {
     const { query } = setup()
     for (let attempt = 0; attempt < 2; attempt++) {

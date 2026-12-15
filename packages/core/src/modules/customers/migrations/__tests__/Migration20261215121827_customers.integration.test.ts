@@ -20,7 +20,7 @@ import {
 } from '../../commands/companyIdentifierRecords'
 import { initialCompanyIdentifiers } from '../../lib/companyIdentifierValues'
 import { defaultEncryptionMaps } from '../../encryption'
-import { backfillCompanyIdentifiers } from '../../lib/backfillCompanyIdentifiers'
+import { backfillCompanyIdentifierDigests, backfillCompanyIdentifiers } from '../../lib/backfillCompanyIdentifiers'
 import { hashCompanyIdentifier } from '../../lib/companyIdentifierLookup'
 import { Migration20261215121827_customers } from '../Migration20261215121827_customers'
 
@@ -34,6 +34,10 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
   let orm: MikroORM
   let encryptionService: TenantDataEncryptionService
   const previousIds = getEntityIds(false)
+  const system = {
+    container: createContainer(), auth: null, organizationScope: null, organizationIds: null,
+    selectedOrganizationId: null, systemActor: true,
+  }
   const dek = generateDek()
 
   beforeAll(async () => {
@@ -194,6 +198,14 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     await migrate('up')
     const companyEntityId = await createCompany(scope, 'DE009')
     const owner = { ...scope, companyEntityId }
+    await orm.em.fork().transactional(async (em) => {
+      const current = await findOneWithDecryption(em, customers.CustomerCompanyProfile, {
+        ...scope, entity: companyEntityId,
+      }, undefined, scope)
+      if (!current) throw new Error('[internal] Missing company profile')
+      expect(await writeCompanyTaxId(em, owner, current, 'DE009', translate, system)).toBeNull()
+      expect(await em.count(customers.CustomerCompanyIdentifier, owner)).toBe(0)
+    })
     const values = initialCompanyIdentifiers(null, [
       { category: 'tax', type: 'eu_vat', country: 'DE', value: 'de 00-9' },
       { category: 'registration', type: 'de_hrb', country: 'DE', value: 'HRB 143' },
@@ -217,12 +229,14 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     const read = async () => (await findWithDecryption(orm.em.fork(), customers.CustomerCompanyIdentifier,
       owner, { orderBy: { category: 'desc' } }, scope)).map(identifierSnapshot)
     await expect(orm.em.fork().transactional(async (em) =>
-      writeCompanyTaxId(em, owner, await profile(em), 'DE009', translate))).resolves.toBeNull()
+      writeCompanyTaxId(em, owner, await profile(em), 'DE009', translate, system))).resolves.toBeNull()
     await expect(read()).resolves.toEqual(created)
     await expect(orm.em.fork().transactional((em) =>
       assertIdentifierAvailable(em, owner, values[0], translate))).rejects.toMatchObject({ status: 409 })
+    await expect(orm.em.fork().transactional((em) =>
+      restoreCompanyIdentifiers(em, owner, [], null, translate))).rejects.toMatchObject({ status: 409 })
     const change = await orm.em.fork().transactional(async (em) =>
-      writeCompanyTaxId(em, owner, await profile(em), 'AB 07', translate))
+      writeCompanyTaxId(em, owner, await profile(em), 'AB 07', translate, system))
     expect(change).toMatchObject({
       before: created[0],
       after: { id: created[0].id, value: 'AB 07', type: 'generic_tax', country: null, verifiedAt: null, verificationSource: null },
@@ -230,12 +244,12 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     await expect(orm.em.fork().transactional((em) =>
       removeCompanyIdentifiers(em, owner, translate, created))).rejects.toMatchObject({ status: 409 })
     const logged = JSON.parse(JSON.stringify(change))
-    await orm.em.fork().transactional(async (em) => restoreCompanyTaxId(em, owner, await profile(em), 'DE009', logged, translate))
+    await orm.em.fork().transactional(async (em) => restoreCompanyTaxId(em, owner, await profile(em), 'DE009', logged, translate, system))
     expect((await profile(orm.em.fork())).taxId).toBe('DE009')
     const restored = await read()
     expect(restored).toEqual([{ ...created[0], updatedAt: expect.any(Date) }, created[1]])
     await expect(orm.em.fork().transactional(async (em) =>
-      restoreCompanyTaxId(em, owner, await profile(em), 'DE009', logged, translate))).rejects.toMatchObject({ status: 409 })
+      restoreCompanyTaxId(em, owner, await profile(em), 'DE009', logged, translate, system))).rejects.toMatchObject({ status: 409 })
     const snapshots = await orm.em.fork().transactional((em) => removeCompanyIdentifiers(em, owner, translate, restored))
     expect(await read()).toEqual([])
     await orm.em.fork().transactional((em) =>
@@ -246,9 +260,70 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     )
     expect(decryptWithAesGcm(persisted[0].value, dek)).toBe('DE009')
     expect(persisted[0].value_hash).toBe(keyed ? hashCompanyIdentifier('DE009', scope.organizationId) : null)
-    await orm.em.fork().transactional(async (em) => writeCompanyTaxId(em, owner, await profile(em), null, translate))
+    await orm.em.fork().transactional(async (em) => writeCompanyTaxId(em, owner, await profile(em), null, translate, system))
     expect((await read()).every((row) => row.deletedAt)).toBe(true)
     expect((await profile(orm.em.fork())).taxId).toBeNull()
+  })
+
+  it('rotates a scoped digest without rewriting ciphertext or invalidating the edit version', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const setup = orm.em.fork()
+    setup.create(EncryptionMap, {
+      ...scope, isActive: true, entityId: profileEntity, fieldsJson: [{ field: 'tax_id' }],
+      createdAt: new Date(), updatedAt: new Date(),
+    })
+    await setup.flush()
+    await migrate('up')
+    const previousKey = randomUUID()
+    process.env.LOOKUP_HASH_PEPPER = previousKey
+    const companyEntityId = await createCompany(scope, 'PL 001')
+    const cliScope = { tenantId: scope.tenantId.toUpperCase(), organizationId: scope.organizationId.toUpperCase() }
+    await backfill(cliScope)
+    type Stored = { id: string; updated_at: Date; raw_value: string; value: string; value_hash: string }
+    const stored = async () => (await setup.execute<Stored[]>(
+      'select id, updated_at, raw_value, value, value_hash from customer_company_identifiers where company_entity_id = ?',
+      [companyEntityId],
+    ))[0]
+    const before = await stored()
+    expect(before.value_hash).toBe(hashCompanyIdentifier('PL 001', scope.organizationId))
+    expect(decryptWithAesGcm(before.raw_value, dek)).toBe('PL 001')
+    process.env.LOOKUP_HASH_OLD_PEPPER = previousKey
+    process.env.LOOKUP_HASH_PEPPER = randomUUID()
+    const container = createContainer().register('tenantEncryptionService', asValue(encryptionService))
+    const rotate = (apply: boolean) => orm.em.fork().transactional((em) =>
+      backfillCompanyIdentifierDigests({ ...cliScope, em, container }, { apply }))
+    expect(await rotate(false)).toEqual({ scanned: 1, changed: 1 })
+    expect(await stored()).toEqual(before)
+    expect(await rotate(true)).toEqual({ scanned: 1, changed: 1 })
+    const valueHash = hashCompanyIdentifier('PL 001', scope.organizationId)
+    expect(valueHash).not.toBe(before.value_hash)
+    expect(await stored()).toEqual({ ...before, value_hash: valueHash })
+    delete process.env.LOOKUP_HASH_OLD_PEPPER
+    expect(await rotate(true)).toEqual({ scanned: 1, changed: 0 })
+  })
+
+  it('advances company and child versions even when the last write is ahead of the clock', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    await migrate('up')
+    const companyEntityId = await createCompany(scope, 'AB 004')
+    await backfill(scope)
+    const previous = new Date(Date.now() + 60_000)
+    const setup = orm.em.fork()
+    await setup.nativeUpdate(customers.CustomerEntity, { ...scope, id: companyEntityId }, { updatedAt: previous })
+    await setup.nativeUpdate(customers.CustomerCompanyIdentifier, { ...scope, companyEntityId }, { updatedAt: previous })
+    const em = orm.em.fork()
+    const company = await findOneWithDecryption(em, customers.CustomerEntity, { ...scope, id: companyEntityId }, {}, scope)
+    const identifier = await findOneWithDecryption(em, customers.CustomerCompanyIdentifier, { ...scope, companyEntityId }, {}, scope)
+    if (!company || !identifier) throw new Error('[internal] Missing company or identifier')
+    expect(company.updatedAt).toEqual(previous)
+    expect(identifier.updatedAt).toEqual(previous)
+    company.displayName = 'Edited'
+    identifier.rawValue = 'AB 004 '
+    await em.flush()
+    expect(company.updatedAt.getTime()).toBe(previous.getTime() + 1)
+    expect(identifier.updatedAt.getTime()).toBe(previous.getTime() + 1)
+    const reloaded = await findOneWithDecryption(orm.em.fork(), customers.CustomerCompanyIdentifier, { ...scope, companyEntityId }, {}, scope)
+    expect(reloaded?.updatedAt).toEqual(identifier.updatedAt)
   })
 
   it('rolls back earlier batches when a later VAT ID conflicts with an existing primary', async () => {
