@@ -267,5 +267,44 @@ describe('PostgresSearchTokenProvider read & predicate builders', () => {
     })
 
     expect(lookup).toEqual({ matched: true, ids: [] })
+
+    const exclusionPredicate = provider.buildExclusionPredicate({
+      expression: sql.ref('base.display_name'),
+      entity: 'customers:customer_entity',
+      field: 'display_name',
+      tokens: ['acme'],
+      legacyHashes: [],
+      recordIdColumn: 'base.id',
+      recordIdIsUuid: true,
+      organizationIdColumn: 'base.organization_id',
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      organizationScope: { ids: ['00000000-0000-4000-8000-000000000010'], includeNull: false },
+      readContext: null,
+    })
+    const exclusionCompiled = db
+      .selectFrom('customer_entities as base')
+      .select('base.id')
+      .where(exclusionPredicate)
+      .compile()
+    expect(exclusionCompiled.sql).toContain('where false')
+    expect(exclusionCompiled.sql).not.toContain('token_hash in ()')
+
+    const crossSourceFailDb = {
+      ...failOnQueryDb,
+      getExecutor: () => {
+        throw new Error('must not execute UNION ALL query with empty legacyHashes')
+      },
+    } as any
+    const crossSourceLookup = await provider.findEntityIdsAcrossSources(crossSourceFailDb, {
+      sources: [
+        { entityType: 'customers:customer_entity', fields: ['display_name'] },
+        { entityType: 'customers:customer_person_profile', fields: ['first_name'] },
+      ],
+      tokens: ['acme'],
+      legacyHashes: [],
+      scope: { tenantId: '00000000-0000-4000-8000-000000000001' },
+      maxCrossTenantScopes: 500,
+    })
+    expect(crossSourceLookup).toEqual({ matched: true, ids: [] })
   })
 })

@@ -138,6 +138,7 @@ export type {
   AssembleResult,
   RetrieveScope,
   RetrievedSnippet,
+  ContextViewerInput,
   ContextModule,
   ContextSourceDecl,
   ContextSourceHit,

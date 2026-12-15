@@ -7,6 +7,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   findDiskScanningGuardTests,
+  findFilesReferencingDeletedFiles,
+  findManifestProbeTests,
+  findTestsReferencingDeletedFiles,
   isIgnoredForUnitTests,
   isTestMatchAnchoredToRootDir,
   isRootUnitTestInfraPath,
@@ -105,8 +108,8 @@ test('workspaceDirForFile resolves packages/* and apps/* and returns null for ro
   assert.equal(workspaceDirForFile('package.json'), null)
 })
 
-test('isWorkspaceFullTestTrigger detects package.json, jest config/setup, and tsconfig files', () => {
-  assert.equal(isWorkspaceFullTestTrigger('package.json'), true)
+test('isWorkspaceFullTestTrigger detects jest config/setup and tsconfig files, not package.json', () => {
+  assert.equal(isWorkspaceFullTestTrigger('package.json'), false)
   assert.equal(isWorkspaceFullTestTrigger('jest.config.cjs'), true)
   assert.equal(isWorkspaceFullTestTrigger('jest.config.ts'), true)
   assert.equal(isWorkspaceFullTestTrigger('jest.setup.ts'), true)
@@ -232,10 +235,13 @@ test('planRelatedUnitTests runs related mode with absolute file paths', () => {
   }
 })
 
-test('planRelatedUnitTests runs full owning and consumer suites when source files are deleted', () => {
+test('planRelatedUnitTests runs only the owning and consumer tests that still import a deleted file', () => {
   const root = createFixtureRepo()
   try {
     writeFile(root, 'packages/core/src/modules/configs/__tests__/deleted-file.test.ts', "import '../deleted-file'\n")
+    writeFile(root, 'packages/core/src/modules/configs/__tests__/unrelated.test.ts', "import '../index'\n")
+    writeFile(root, 'packages/checkout/src/__tests__/uses-deleted.test.ts', "jest.mock('@open-mercato/core/modules/configs/deleted-file')\n")
+    writeFile(root, 'packages/checkout/src/__tests__/other.test.ts', "import '@open-mercato/core/modules/configs/deleted-file-v2'\n")
     writeFile(
       root,
       'packages/checkout/package.json',
@@ -255,15 +261,160 @@ test('planRelatedUnitTests runs full owning and consumer suites when source file
     ]) {
       const plan = planRelatedUnitTests({ repoRoot: root, changedFiles })
       assert.equal(plan.fullSuite, false)
+      assert.ok(plan.jestRuns.every((run) => run.mode === 'related'))
       assert.deepEqual(
-        plan.jestRuns.map(({ workspaceDir, mode, files }) => ({ workspaceDir, mode, files })),
+        plan.jestRuns
+          .filter((run) => run.guardTestPaths.length > 0)
+          .map(({ workspaceDir, guardTestPaths }) => ({ workspaceDir, guardTestPaths })),
         [
-          { workspaceDir: 'packages/channel-demo', mode: 'full', files: [] },
-          { workspaceDir: 'packages/checkout', mode: 'full', files: [] },
-          { workspaceDir: 'packages/core', mode: 'full', files: [] },
+          { workspaceDir: 'packages/checkout', guardTestPaths: ['src/__tests__/uses-deleted.test.ts'] },
+          { workspaceDir: 'packages/core', guardTestPaths: ['src/modules/configs/__tests__/deleted-file.test.ts'] },
         ],
       )
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('findTestsReferencingDeletedFiles matches the specifiers that still name a deleted file', () => {
+  const root = createFixtureRepo()
+  try {
+    const tests: Record<string, string> = {
+      'src/modules/configs/foo/__tests__/via-dot-dot-index.test.ts': "import '../index'\n",
+      'src/modules/configs/foo/via-dot-index.test.ts': "import './index'\n",
+      'src/modules/configs/__tests__/via-directory.test.ts': "import '../foo'\n",
+      'src/modules/configs/__tests__/via-explicit-index.test.ts': "import '../foo/index'\n",
+      'src/modules/configs/__tests__/via-explicit-index-ext.test.ts': "import '../foo/index.ts'\n",
+      'src/modules/configs/__tests__/via-package.test.ts': "jest.mock('@open-mercato/core/modules/configs/foo')\n",
+      'src/modules/configs/__tests__/sibling-name.test.ts': "import '../foobar'\n",
+      'src/modules/configs/__tests__/deleted-module.test.ts': "import '../gone.ts'\n",
+      'src/modules/configs/__tests__/longer-name.test.ts': "import '../gone-v2'\n",
+      'src/__tests__/entry-by-name.test.ts': "import '@open-mercato/core'\n",
+      'src/__tests__/entry-subpath.test.ts': "import '@open-mercato/core/modules/catalog'\n",
+      'src/__tests__/unrelated-src.test.ts': "import '../../../create-app/src/other'\n",
+      'src/modules/catalog/__tests__/catalog.test.ts': "import '../service'\n",
+    }
+    for (const [file, content] of Object.entries(tests)) writeFile(root, `packages/core/${file}`, content)
+
+    assert.deepEqual(
+      [...findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/modules/configs/foo/index.ts'])].sort(),
+      [
+        'src/modules/configs/__tests__/via-directory.test.ts',
+        'src/modules/configs/__tests__/via-explicit-index-ext.test.ts',
+        'src/modules/configs/__tests__/via-explicit-index.test.ts',
+        'src/modules/configs/__tests__/via-package.test.ts',
+        'src/modules/configs/foo/__tests__/via-dot-dot-index.test.ts',
+        'src/modules/configs/foo/via-dot-index.test.ts',
+      ].sort(),
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/modules/configs/gone.ts']),
+      ['src/modules/configs/__tests__/deleted-module.test.ts'],
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/index.ts']).filter((file) =>
+        file.startsWith('src/__tests__/'),
+      ),
+      ['src/__tests__/entry-by-name.test.ts'],
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/create-app/src/index.ts']).filter((file) =>
+        file.startsWith('src/__tests__/'),
+      ),
+      [],
+      'a package entry is matched by its package.json name, never by an arbitrary /src path',
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/modules/configs/__tests__/old.test.ts']),
+      [],
+    )
+    assert.deepEqual(findTestsReferencingDeletedFiles(root, 'packages/core', []), [])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+const EXPORT_PROBE_TEST = `import { execFileSync } from 'node:child_process'
+import path from 'node:path'
+const PROBE = path.join(__dirname, 'fixtures', 'resolve-export.mjs')
+export const resolveFromPackage = (specifier: string) => execFileSync(process.execPath, [PROBE, specifier]).toString()
+`
+
+function writeSharedExportProbe(root: string): void {
+  writeFile(root, 'packages/shared/package.json', JSON.stringify({ name: '@open-mercato/shared' }))
+  writeFile(root, 'packages/shared/jest.config.cjs', "module.exports = { testMatch: ['<rootDir>/src/**/*.test.ts'] }\n")
+  writeFile(root, 'packages/shared/src/lib/money/index.ts', 'export {}\n')
+  writeFile(root, 'packages/shared/src/lib/money/__tests__/packageExports.test.ts', EXPORT_PROBE_TEST)
+  writeFile(root, 'packages/shared/src/lib/money/__tests__/money.test.ts', "import '../index'\n")
+}
+
+test('planRelatedUnitTests runs the runtime manifest probes on a manifest-only edit', () => {
+  const root = createFixtureRepo()
+  try {
+    writeSharedExportProbe(root)
+    writeFile(root, 'packages/shared/src/lib/__tests__/reads-manifest.test.ts', "import pkg from '../../../package.json'\n")
+    writeFile(root, 'packages/shared/src/lib/__tests__/resolves.test.ts', "require.resolve('@open-mercato/shared/lib/money')\n")
+
+    assert.deepEqual(findManifestProbeTests(root, 'packages/shared'), [
+      'src/lib/__tests__/reads-manifest.test.ts',
+      'src/lib/__tests__/resolves.test.ts',
+      'src/lib/money/__tests__/packageExports.test.ts',
+    ].sort((a, b) => a.localeCompare(b)))
+
+    const plan = planRelatedUnitTests({ repoRoot: root, changedFiles: ['packages/shared/package.json'] })
+    assert.equal(plan.fullSuite, false)
+    const sharedRun = plan.jestRuns.find((run) => run.workspaceDir === 'packages/shared')
+    assert.ok(sharedRun, JSON.stringify(plan.jestRuns))
+    assert.equal(sharedRun.mode, 'related')
+    assert.ok(sharedRun.guardTestPaths.includes('src/lib/money/__tests__/packageExports.test.ts'))
+    assert.ok(!sharedRun.guardTestPaths.includes('src/lib/money/__tests__/money.test.ts'))
+
+    const sourceOnly = planRelatedUnitTests({ repoRoot: root, changedFiles: ['packages/shared/src/lib/money/index.ts'] })
+    const sourceOnlyRun = sourceOnly.jestRuns.find((run) => run.workspaceDir === 'packages/shared')
+    assert.ok(sourceOnlyRun)
+    assert.ok(!sourceOnlyRun.guardTestPaths.includes('src/lib/money/__tests__/packageExports.test.ts'))
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('planRelatedUnitTests selects the tests that reach a deleted child-process fixture directly or through a helper', () => {
+  const root = createFixtureRepo()
+  try {
+    writeSharedExportProbe(root)
+    writeFile(
+      root,
+      'packages/shared/src/lib/testing/probe.ts',
+      "import path from 'node:path'\nexport const probePath = path.join(__dirname, 'fixtures', 'spawn-probe.mjs')\n",
+    )
+    writeFile(root, 'packages/shared/src/lib/testing/helper.ts', "export { default } from '../money/legacy'\n")
+    writeFile(root, 'packages/shared/src/lib/testing/unrelated.ts', "export * from '../money/legacy-v2'\n")
+    writeFile(root, 'packages/shared/src/lib/testing/__tests__/spawn.test.ts', "import { probePath } from '../probe'\n")
+
+    const fixture = 'packages/shared/src/lib/money/__tests__/fixtures/resolve-export.mjs'
+    const direct = planRelatedUnitTests({ repoRoot: root, changedFiles: [fixture] })
+    const directRun = direct.jestRuns.find((run) => run.workspaceDir === 'packages/shared')
+    assert.ok(directRun, JSON.stringify(direct.jestRuns))
+    assert.deepEqual(directRun.guardTestPaths, ['src/lib/money/__tests__/packageExports.test.ts'])
+
+    const helperFixture = 'packages/shared/src/lib/testing/fixtures/spawn-probe.mjs'
+    const indirect = planRelatedUnitTests({ repoRoot: root, changedFiles: [helperFixture] })
+    const indirectRun = indirect.jestRuns.find((run) => run.workspaceDir === 'packages/shared')
+    assert.ok(indirectRun, JSON.stringify(indirect.jestRuns))
+    assert.equal(indirectRun.mode, 'related')
+    assert.deepEqual(indirectRun.files, [path.join(root, 'packages/shared/src/lib/testing/probe.ts')])
+
+    const deletedModule = findFilesReferencingDeletedFiles(root, 'packages/shared', ['packages/shared/src/lib/money/legacy.ts'])
+    assert.deepEqual(deletedModule.sourcePaths, [path.join(root, 'packages/shared/src/lib/testing/helper.ts')])
+    assert.deepEqual(deletedModule.testPaths, [])
+
+    writeFile(root, 'packages/core/src/lib/uses-shared.ts', "import '@open-mercato/shared/lib/money/legacy'\n")
+    writeFile(root, 'packages/core/src/lib/uses-other.ts', "import '@open-mercato/shared/lib/money/legacy-v2'\n")
+    assert.deepEqual(
+      findFilesReferencingDeletedFiles(root, 'packages/core', ['packages/shared/src/lib/money/legacy.ts']).sourcePaths,
+      [path.join(root, 'packages/core/src/lib/uses-shared.ts')],
+    )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -520,7 +671,7 @@ export const CROSS_PACKAGE_EXCEPTIONS = []
   }
 })
 
-test('planRelatedUnitTests switches to full mode on jest.config or package.json edit for that workspace only', () => {
+test('planRelatedUnitTests switches to full mode on a jest.config edit for that workspace only', () => {
   const root = createFixtureRepo()
   try {
     const plan = planRelatedUnitTests({
@@ -559,11 +710,11 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
 
     const pkgJsonPlan = planRelatedUnitTests({
       repoRoot: root,
-      changedFiles: ['packages/ui/package.json'],
+      changedFiles: ['packages/ui/package.json', 'packages/ui/src/Button.tsx'],
     })
     assert.equal(pkgJsonPlan.jestRuns.length, 1)
     assert.equal(pkgJsonPlan.jestRuns[0].workspaceDir, 'packages/ui')
-    assert.equal(pkgJsonPlan.jestRuns[0].mode, 'full')
+    assert.equal(pkgJsonPlan.jestRuns[0].mode, 'related')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -950,6 +1101,19 @@ test('planRelatedUnitTests schedules packed.smoke.test.ts when shared, kms-drive
       assert.equal(providerRun.mode, 'related')
       assert.deepEqual(providerRun.guardTestPaths, ['src/__tests__/packed.smoke.test.ts'])
     }
+
+    const smokeSelfEdit = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts'],
+    })
+    const smokeSelfRun = smokeSelfEdit.jestRuns.find(
+      (run) => run.workspaceDir === 'packages/search-token-provider-postgres',
+    )
+    assert.ok(smokeSelfRun, 'expected provider workspace run when packed.smoke.test.ts itself changes')
+    assert.deepEqual(smokeSelfRun.files, [
+      path.resolve(root, 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts'),
+    ])
+    assert.deepEqual(smokeSelfRun.guardTestPaths, [])
 
     const unrelated = planRelatedUnitTests({
       repoRoot: root,

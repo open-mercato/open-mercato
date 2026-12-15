@@ -88,7 +88,9 @@ try {
 } catch (error) {
   result = 'refused: ' + error.message
 }
-fs.writeFileSync(marker(role + '-result'), result)
+const resultPath = marker(role + '-result')
+fs.writeFileSync(resultPath + '.tmp', result)
+fs.renameSync(resultPath + '.tmp', resultPath)
 waitFor('exit')
 `
 
@@ -130,6 +132,62 @@ describe('server start lock', () => {
     handle.release()
 
     expect(fs.existsSync(lockPath)).toBe(false)
+  })
+
+  it('backs off and stops when exclusive publication keeps failing but the lock cannot be read', () => {
+    const lockPath = getServerStartLockPath(tempDir)
+    const conflict = Object.assign(new Error('lock already exists'), { code: 'EEXIST' })
+    const linkSpy = jest.spyOn(fs, 'linkSync').mockImplementation(() => {
+      if (linkSpy.mock.calls.length > 401) throw new Error('mock retry limit exceeded')
+      throw conflict
+    })
+    const waitSpy = jest.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
+
+    expect(() => acquireServerStartLock(tempDir)).toThrow(
+      `Cannot read the server start lock at ${lockPath} after repeated attempts.`,
+    )
+    expect(linkSpy).toHaveBeenCalledTimes(401)
+    expect(waitSpy).toHaveBeenCalledTimes(400)
+    expect(fs.readdirSync(path.dirname(lockPath))).toEqual([])
+  })
+
+  it('acquires the lock if a competing lock disappears before it can be read', () => {
+    const conflict = Object.assign(new Error('lock already exists'), { code: 'EEXIST' })
+    jest.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+      throw conflict
+    })
+    const waitSpy = jest.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
+
+    const handle = acquireServerStartLock(tempDir)
+    try {
+      expect(waitSpy).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(fs.readFileSync(handle.lockPath, 'utf8')).pid).toBe(process.pid)
+    } finally {
+      handle.release()
+    }
+
+    expect(fs.readdirSync(path.dirname(handle.lockPath))).toEqual([])
+  })
+
+  it('removes temporary lock files left by killed processes and keeps those of live ones', () => {
+    const lockPath = getServerStartLockPath(tempDir)
+    const lockDir = path.dirname(lockPath)
+    fs.mkdirSync(lockDir, { recursive: true })
+    const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const deadLockTemp = `server-start.lock.999999.${uuid}.tmp`
+    const deadGuardTemp = `server-start.lock.0123456789abcdef.0.takeover.999999.${uuid}.tmp`
+    const liveLockTemp = `server-start.lock.${process.ppid}.${uuid}.tmp`
+    const unrelated = 'notes.999999.tmp'
+    for (const name of [deadLockTemp, deadGuardTemp, liveLockTemp, unrelated]) {
+      fs.writeFileSync(path.join(lockDir, name), '{}')
+    }
+
+    const handle = acquireServerStartLock(tempDir)
+    try {
+      expect(fs.readdirSync(lockDir).sort()).toEqual([liveLockTemp, unrelated, 'server-start.lock'].sort())
+    } finally {
+      handle.release()
+    }
   })
 
   it('replaces a stale lock file', () => {

@@ -1,19 +1,19 @@
 ---
 name: om-auto-upgrade-0.4.10-to-0.5.0
-description: Migrate a downstream Open Mercato user codebase from 0.4.10 to 0.5.0. Executable companion to UPGRADE_NOTES.md — detects which codemod patterns are in use, applies them in place, typechecks, and reports what still needs human review. Triggers on "upgrade open-mercato to 0.5.0", "bump to 0.5.0", or "apply UPGRADE_NOTES migrations".
+description: Migrate a downstream Open Mercato user codebase from 0.4.10 to 0.5.0. Executable companion to upgrade-notes/versions/0.4.10-to-0.5.0.md — detects which codemod patterns are in use, applies them in place, typechecks, and reports what still needs human review. Triggers on "upgrade open-mercato to 0.5.0", "bump to 0.5.0", or "apply UPGRADE_NOTES migrations".
 ---
 
 # auto-upgrade-0.4.10-to-0.5.0
 
 Apply the Open Mercato 0.4.10 → 0.5.0 dependency-upgrade codemods to a user's downstream
-repository. Paired with [`UPGRADE_NOTES.md`](../../../UPGRADE_NOTES.md) — this skill is the
+repository. Paired with [`upgrade-notes/versions/0.4.10-to-0.5.0.md`](https://github.com/open-mercato/open-mercato/blob/main/upgrade-notes/versions/0.4.10-to-0.5.0.md) — this skill is the
 executable companion to that document for this specific version window.
 
 Context for this window:
 - `0.5.0` is the biggest Open Mercato release so far
 - it includes more than 250 fixes and improvements after the Hackathon in Sopot
 - several important dependency upgrades landed in the same release, which is why
-  `UPGRADE_NOTES.md` and this companion skill were added
+  `upgrade-notes/versions/0.4.10-to-0.5.0.md` and this companion skill were added
 
 ## Scope
 
@@ -158,7 +158,7 @@ Next steps:
   1. Inspect the TODO comments above.
   2. Commit the migration as a single `chore(deps): upgrade open-mercato 0.4.10 → 0.5.0` commit.
   3. If you use recharts, framer-motion, rate-limiter-flexible, or glob directly,
-     review UPGRADE_NOTES.md — those aren't auto-migratable.
+     review upgrade-notes/versions/0.4.10-to-0.5.0.md — those aren't auto-migratable.
 ```
 
 ### 5. What this skill does NOT do

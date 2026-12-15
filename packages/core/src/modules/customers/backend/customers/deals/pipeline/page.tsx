@@ -78,6 +78,7 @@ import {
 } from './components/QuickDealDialog'
 import { AddStageDialog, type AddStageContext } from './components/AddStageDialog'
 import { StatusFilterPopover } from './components/StatusFilterPopover'
+import { DealTypeFilterPopover, getDealTypeFilterParams, type DealTypeFilter } from './components/DealTypeFilterPopover'
 import { PipelineFilterPopover } from './components/PipelineFilterPopover'
 import { SortByPopover, type SortOption } from './components/SortByPopover'
 import { EntityFilterPopover, type EntityFilterOption } from './components/EntityFilterPopover'
@@ -151,6 +152,7 @@ type DealApiRecord = Record<string, unknown> & {
   id: string
   title?: string | null
   status?: string | null
+  deal_type?: string | null
   pipeline_stage?: string | null
   pipeline_id?: string | null
   pipeline_stage_id?: string | null
@@ -435,6 +437,8 @@ export default function DealsKanbanPage(): React.ReactElement {
   const [search, setSearch] = React.useState('')
   const [sortBy, setSortBy] = React.useState<SortOption>(DEFAULT_SORT)
   const [statusFilters, setStatusFilters] = React.useState<string[]>([])
+  const [dealTypeFilter, setDealTypeFilter] = React.useState<DealTypeFilter>({ mode: 'all' })
+  const dealTypeParams = React.useMemo(() => getDealTypeFilterParams(dealTypeFilter), [dealTypeFilter])
   const [ownerFilters, setOwnerFilters] = React.useState<string[]>([])
   const [peopleFilters, setPeopleFilters] = React.useState<string[]>([])
   const [companyFilters, setCompanyFilters] = React.useState<string[]>([])
@@ -626,6 +630,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     () => ({
       pipelineId: selectedPipelineId,
       search: search.trim(),
+      dealType: JSON.stringify(dealTypeParams),
       status: statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       owners: ownerFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       people: peopleFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
@@ -634,7 +639,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       closeTo: closeDateFilter.to ?? '',
       currency: currencyFilter ?? '',
     }),
-    [selectedPipelineId, search, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
+    [selectedPipelineId, search, dealTypeParams, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
   )
 
   // Aggregate query — gives accurate per-stage counts + totals (in base currency) across the entire pipeline,
@@ -648,6 +653,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${selectedPipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -657,7 +663,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     staleTime: 30_000,
     queryFn: async () => {
       if (!selectedPipelineId) return null
-      const params = new URLSearchParams()
+      const params = new URLSearchParams(dealTypeParams)
       params.set('pipelineId', selectedPipelineId)
       if (filterSignature.search.length) params.set('search', filterSignature.search)
       for (const status of statusFilters) params.append('status', status)
@@ -723,6 +729,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${filterSignature.pipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -751,7 +758,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         staleTime: 30_000,
         queryFn: async () => {
           if (!selectedPipelineId) return { items: [] as DealApiRecord[], total: 0 }
-          const params = new URLSearchParams()
+          const params = new URLSearchParams(dealTypeParams)
           params.set('page', '1')
           params.set('pageSize', String(LANE_PAGE_SIZE))
           params.set('pipelineId', selectedPipelineId)
@@ -788,6 +795,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     const dealsByStage = new Map<string, DealCardData[]>()
     const stageIdByDealId = new Map<string, string>()
     const allDeals: DealCardData[] = []
+    const loadedDealTypes = new Set<string>()
     let total = 0
     laneQueries.forEach((query, idx) => {
       const stage = lanes[idx]
@@ -807,6 +815,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         const mapped = mapDealRecord(item, fallbackTitle)
         if (!mapped) continue
         list.push(mapped)
+        if (item.deal_type) loadedDealTypes.add(item.deal_type)
         const stageId =
           typeof item.pipeline_stage_id === 'string' && item.pipeline_stage_id.trim().length
             ? item.pipeline_stage_id
@@ -817,7 +826,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       dealsByStage.set(stage.id, list)
       total += list.length
     })
-    return { dealsByStage, stageIdByDealId, allDeals, total }
+    return { dealsByStage, stageIdByDealId, allDeals, loadedDealTypes, total }
   }, [laneQueries, lanes, fallbackTitle, extraCardsByStage])
 
   const rawDeals = laneState.allDeals
@@ -917,7 +926,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       const requestGeneration = paginationGeneration.current
       setLoadingMoreByStage((prev) => ({ ...prev, [stageId]: true }))
       try {
-        const params = new URLSearchParams()
+        const params = new URLSearchParams(dealTypeParams)
         params.set('page', String(nextPage))
         params.set('pageSize', String(LANE_PAGE_SIZE))
         params.set('pipelineId', selectedPipelineId)
@@ -958,6 +967,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       loadingMoreByStage,
       extraCardsByStage,
       filterSignature.search,
+      dealTypeParams,
       statusFilters,
       ownerFilters,
       peopleFilters,
@@ -1726,6 +1736,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
   const handleResetView = React.useCallback(() => {
     setStatusFilters([])
+    setDealTypeFilter({ mode: 'all' })
     setOwnerFilters([])
     setPeopleFilters([])
     setCompanyFilters([])
@@ -2250,6 +2261,7 @@ export default function DealsKanbanPage(): React.ReactElement {
             valueAmount: deal.valueAmount,
             valueCurrency: deal.valueCurrency,
             probability: deal.probability,
+            dealType: typeof deal.record?.deal_type === 'string' ? deal.record.deal_type : null,
             expectedCloseAt: deal.expectedCloseAt,
             ownerUserId: deal.owner?.userId,
           },
@@ -2500,6 +2512,13 @@ export default function DealsKanbanPage(): React.ReactElement {
   const leadingChipsNode = (
     <>
       <StatusFilterPopover values={statusFilters} onApply={setStatusFilters} canReadDictionary={canViewPeople} />
+      {hasFeature(features, 'customers.deals.view') && (
+        <DealTypeFilterPopover
+          value={dealTypeFilter}
+          onApply={setDealTypeFilter}
+          loadedTokens={laneState.loadedDealTypes}
+        />
+      )}
       <PipelineFilterPopover
         pipelines={pipelineFilterOptions}
         selectedPipelineId={selectedPipelineId}
@@ -2792,7 +2811,7 @@ export default function DealsKanbanPage(): React.ReactElement {
               Each gutter sized exactly to the 36px arrow button — no extra padding/gap so the
               scroller keeps as much horizontal room as possible (= more lanes fit). The buttons
               are absolute inside the gutter so they never overlap card content. */}
-          <div className="flex items-stretch">
+          <div className="isolate flex items-stretch">
             {/*
               Lane rail reads as an elevated tab over the kanban scroller (round-2 UX item 31,
               revised): `bg-card shadow-lg` gives it a real surface and a soft drop-shadow;

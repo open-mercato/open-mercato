@@ -1,14 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { mfaChallengeIdSchema, mfaVerifySchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
 import { issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
 
-const requestSchema = z.object({
-  challengeId: z.string().min(1),
-  methodType: z.string().min(1),
-  payload: z.record(z.string(), z.unknown()).default({}),
-})
+const requestSchema = mfaVerifySchema.extend({ challengeId: mfaChallengeIdSchema })
 
 const responseSchema = z.object({
   ok: z.literal(true),
@@ -35,6 +32,9 @@ export async function POST(req: Request) {
   if (!challengeId || !methodType) {
     return securityApiError(400, 'challengeId and methodType are required.')
   }
+  if (!mfaChallengeIdSchema.safeParse(challengeId).success) {
+    return securityApiError(400, 'Invalid payload')
+  }
 
   try {
     const verified = await context.mfaVerificationService.verifyChallenge(
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
       methodType,
       payload,
       { request: req },
-      { userId: context.auth.sub },
+      { userId: context.auth.sub, tenantId: context.auth.tenantId ?? null, sessionId: context.auth.sid ?? null },
     )
     if (!verified) {
       return securityApiError(401, 'Invalid MFA verification code.')

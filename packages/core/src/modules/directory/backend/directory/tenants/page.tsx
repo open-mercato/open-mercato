@@ -107,7 +107,7 @@ export default function DirectoryTenantsPage() {
     return params.toString()
   }, [page, sorting, search, filters])
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: ['directory-tenants', queryParams, scopeVersion],
     queryFn: async (): Promise<TenantsResponse> => {
       return readApiResultOrThrow<TenantsResponse>(
@@ -218,6 +218,7 @@ export default function DirectoryTenantsPage() {
             />
           )}
           pagination={{ page, pageSize: 20, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          error={isError ? t('directory.tenants.list.error.load', 'Failed to load tenants') : null}
           isLoading={isLoading}
         />
       </PageBody>

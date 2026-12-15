@@ -5,8 +5,8 @@ import { checkPrivacyCoverage } from '@open-mercato/shared/modules/privacy-cover
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const BASELINE_PATH = path.join(__dirname, 'privacy-coverage-baseline.json')
 
-// Shrink this ceiling whenever a module ships its privacy.ts declaration. Never raise it.
-const MAX_BASELINE_TABLES = 329
+// Platform privacy coverage baseline is empty (0 remaining tables). Never raise this ceiling.
+const MAX_BASELINE_TABLES = 0
 
 function collectModuleRoots(): string[] {
   const packagesDir = path.join(REPO_ROOT, 'packages')

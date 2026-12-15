@@ -31,7 +31,7 @@ import {
   resolveToolReplayDecision,
   withToolReplayContext,
 } from './llm-adapters/tool-replay-context'
-import { resolveStagedToolInput } from './tool-input'
+import { resolveLocalizedStagedToolInput } from './tool-input'
 import { hasRequiredFeatures } from './auth'
 import { createCitationLedger, type CitationLedger } from './citation-ledger'
 import { CITE_SOURCES_TOOL_NAME, isCiteSourcesToolName, isCitingTool } from './citation-prompt'
@@ -369,7 +369,7 @@ function adaptToolToAiSdk(
           args && typeof args === 'object' && !Array.isArray(args)
             ? { ...(args as Record<string, unknown>) }
             : {}
-        const stagedInput = resolveStagedToolInput(tool.inputSchema, toolCallArgs)
+        const stagedInput = await resolveLocalizedStagedToolInput(tool.inputSchema, toolCallArgs)
         if (!stagedInput.success) {
           throw new Error(stagedInput.error)
         }

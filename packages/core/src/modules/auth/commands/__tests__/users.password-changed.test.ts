@@ -10,7 +10,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Session, User } from '../../data/entities'
+import { PasswordReset, Session, User } from '../../data/entities'
 
 const USER_ID = '523e4567-e89b-12d3-a456-426614174901'
 const ADMIN_ID = '523e4567-e89b-12d3-a456-426614174902'
@@ -54,6 +54,7 @@ function buildHarness() {
     findOne: async (entity: unknown, where: Record<string, unknown>) => (entity === User && !where?.$or
       ? {
           id: USER_ID,
+          email: 'ada@example.com',
           organizationId: 'org-1',
           tenantId: 'tenant-1',
           deletedAt: null,
@@ -172,21 +173,25 @@ describe('auth.users.update — auth.password.changed event', () => {
   })
 })
 
-describe('auth.users.update — email session revocation', () => {
+describe('auth.users.update — credential revocation', () => {
   beforeEach(() => jest.clearAllMocks())
 
-  it('deletes all sessions in the same transaction when the email really changes', async () => {
-    const ctx = buildContext(USER_ID)
-    const em = ctx.container.resolve('em') as EntityManager
-    await getUpdateHandler().execute({ id: USER_ID, email: 'changed@example.com' }, ctx)
-    expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: USER_ID })
-    expect(jest.mocked(em.nativeDelete).mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(em.commit).mock.invocationCallOrder[0])
-  })
+  it.each([{ password: 'New-Passw0rd!' }, { email: 'changed@example.com' }])(
+    'deletes sessions and unused reset credentials before committing a credential change',
+    async (changes) => {
+      const ctx = buildContext(ADMIN_ID)
+      const em = ctx.container.resolve('em') as EntityManager
+      await getUpdateHandler().execute({ id: USER_ID, ...changes }, ctx)
+      expect(em.nativeDelete).toHaveBeenNthCalledWith(1, Session, { user: USER_ID })
+      expect(em.nativeDelete).toHaveBeenNthCalledWith(2, PasswordReset, { user: USER_ID, usedAt: null })
+      expect(jest.mocked(em.nativeDelete).mock.invocationCallOrder[1]).toBeLessThan(jest.mocked(em.commit).mock.invocationCallOrder[0])
+    },
+  )
 
-  it('preserves sessions for ordinary edits', async () => {
+  it.each([{ name: 'Ada Lovelace' }, { email: 'ada@example.com' }])('preserves credentials when they do not change', async (changes) => {
     const ctx = buildContext(USER_ID)
     const em = ctx.container.resolve('em') as EntityManager
-    await getUpdateHandler().execute({ id: USER_ID, name: 'Ada Lovelace' }, ctx)
+    await getUpdateHandler().execute({ id: USER_ID, ...changes }, ctx)
     expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 

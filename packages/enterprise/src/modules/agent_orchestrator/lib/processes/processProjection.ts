@@ -5,10 +5,14 @@ import {
   AgentRun,
   type ProcessInstanceStatus,
 } from '../../data/entities'
-import { processSubjectSchema, type ProcessSubject } from '../../data/validators'
+import { processSubjectSchema, type ProcessMilestoneReached, type ProcessSubject } from '../../data/validators'
 import { emitAgentOrchestratorEvent } from '../../events'
 import { declaredOutcomeOf, type ProcessOutcome } from '../tasks/outcome'
-import { appendMilestoneReached, parseMilestonesReached } from '../tasks/milestones'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { moneyFromColumns, moneyToColumns, type MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { addMoney, currenciesEqual, type Money } from '@open-mercato/shared/lib/money'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'process-projection' })
 
 /**
  * Idempotent recompute-from-source maintenance of the `process_instances`
@@ -143,6 +147,62 @@ async function readDeclaredOutcome(
   }
 }
 
+type RunCostSource = {
+  id: string
+  cost?: MoneyColumns | null
+  costMinor?: number | null
+  currency?: string | null
+}
+
+export type RunCostTotal = {
+  /** Exact sum of the runs' Money costs; null when no run carries one. */
+  total: Money | null
+  /** Micros of every contributing run, legacy `cost_minor`-only runs included. */
+  micros: number | null
+  currency: string | null
+}
+
+function moneyToMicros(money: Money): number {
+  return Number(money.amount.times(1_000_000).round(0).toFixed(0))
+}
+
+/**
+ * Sums an execution's run costs. Runs with a Money cost are added exactly; all
+ * of them are priced in one currency, so a run in another currency is skipped
+ * (and logged once) rather than failing the projection. A legacy run carrying
+ * only `cost_minor` has no Currency to build a Money from, so it contributes to
+ * the derived micros / minor totals only, as it did before Money columns.
+ */
+export function sumRunCosts(runs: readonly RunCostSource[]): RunCostTotal {
+  let total: Money | null = null
+  let micros: number | null = null
+  let currency: string | null = null
+  let skippedRunId: string | null = null
+  for (const run of runs) {
+    if (run.cost && run.cost.amount != null && run.cost.currencyCode) {
+      const runCost = moneyFromColumns(run.cost)
+      if (total && !currenciesEqual(total.currency, runCost.currency)) {
+        skippedRunId ??= run.id
+        continue
+      }
+      total = total ? addMoney(total, runCost) : runCost
+      micros = (micros ?? 0) + moneyToMicros(runCost)
+      currency ??= runCost.currency.code
+      continue
+    }
+    if (run.costMinor == null) continue
+    micros = (micros ?? 0) + Number(run.costMinor) * 10_000
+    if (!currency && run.currency) currency = run.currency
+  }
+  if (skippedRunId) {
+    logger.warn('run cost in a different currency skipped from the execution total', {
+      runId: skippedRunId,
+      currency: total?.currency.code ?? null,
+    })
+  }
+  return { total, micros, currency }
+}
+
 export type RecomputeResult = { executionId: string; status: ProcessInstanceStatus } | null
 
 /**
@@ -173,10 +233,17 @@ export async function recomputeProcessInstance(
       { ...where, workflowInstanceId, deletedAt: null },
       {
         orderBy: { createdAt: 'asc' },
-        fields: ['id', 'agentId', 'costMinor', 'currency', 'stepId', 'createdAt', 'updatedAt'],
+        fields: ['id', 'agentId', 'costMinor', 'cost', 'currency', 'stepId', 'createdAt', 'updatedAt'],
       },
     ),
-    em.findOne(ProcessInstance, { ...where, workflowInstanceId, deletedAt: null }),
+    // Exclude `milestonesReached` so recompute's UPDATE never touches
+    // `milestones_reached` and cannot clobber milestones concurrently appended
+    // by `recordMilestoneReached`.
+    em.findOne(
+      ProcessInstance,
+      { ...where, workflowInstanceId, deletedAt: null },
+      { exclude: ['milestonesReached'] },
+    ),
   ])
 
   const hasActivity = proposals.length > 0 || runs.length > 0
@@ -191,13 +258,9 @@ export async function recomputeProcessInstance(
     new Set([...runs.map((r) => r.agentId), ...proposals.map((p) => p.agentId)]),
   ).sort((a, b) => a.localeCompare(b))
 
-  let costMinor: number | null = null
-  let currency: string | null = null
-  for (const run of runs) {
-    if (run.costMinor == null) continue
-    costMinor = (costMinor ?? 0) + Number(run.costMinor)
-    if (!currency && run.currency) currency = run.currency
-  }
+  const cost = sumRunCosts(runs)
+  const costMinor = cost.micros == null ? null : Math.round(cost.micros / 10_000)
+  const currency = cost.currency
 
   const timestamps = [...runs, ...proposals]
   // A row started by its process definition already knows when the EXECUTION was
@@ -205,9 +268,11 @@ export async function recomputeProcessInstance(
   const openedAt =
     existing?.openedAt ??
     (timestamps.length ? new Date(Math.min(...timestamps.map((row) => row.createdAt.getTime()))) : new Date())
-  const lastActivityAt = timestamps.length
-    ? new Date(Math.max(...timestamps.map((row) => (row.updatedAt ?? row.createdAt).getTime())))
-    : existing?.lastActivityAt ?? new Date()
+  const latestActivityMs = Math.max(
+    existing?.lastActivityAt?.getTime() ?? 0,
+    ...timestamps.map((row) => (row.updatedAt ?? row.createdAt).getTime()),
+  )
+  const lastActivityAt = latestActivityMs > 0 ? new Date(latestActivityMs) : new Date()
 
   // Latest known stage: an explicit lifecycle hint wins; otherwise the newest
   // agent-side stepId (proposals and runs both carry the workflow node id).
@@ -257,11 +322,13 @@ export async function recomputeProcessInstance(
   row.workflowId = opts.workflowId ?? row.workflowId ?? null
   row.workflowVersion = opts.workflowVersion ?? row.workflowVersion ?? null
   if (subject) {
+    const normalizedSubjectLabel = subject.subjectLabel?.trim() || null
     row.subjectType = subject.subjectType ?? row.subjectType ?? null
     row.subjectId = subject.subjectId ?? row.subjectId ?? null
-    row.subjectLabel = subject.subjectLabel ?? row.subjectLabel ?? null
+    row.subjectLabel = normalizedSubjectLabel ?? (row.subjectLabel?.trim() || null)
     row.subjectTitle = subject.subjectTitle ?? row.subjectTitle ?? null
     row.subjectValueMinor = subject.valueMinor ?? row.subjectValueMinor ?? null
+    row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null
     row.subjectFraud = subject.fraud ?? row.subjectFraud ?? null
     row.subjectFacets = subject.facets ?? row.subjectFacets ?? null
     if (subject.currency && !row.currency) row.currency = subject.currency
@@ -270,6 +337,7 @@ export async function recomputeProcessInstance(
   row.currentStage = currentStage
   row.agentIds = agentIds
   row.costMinor = costMinor
+  row.cost = cost.total ? moneyToColumns(cost.total) : null
   if (currency) row.currency = currency
   row.runCount = runs.length
   row.pendingProposalCount = pendingProposals.length
@@ -313,9 +381,10 @@ export async function recomputeProcessInstance(
 }
 
 /**
- * Records one business milestone a workflow emitted. Append-only and idempotent
- * per key — a retried step or a redelivered event must not make the business
- * narrative stutter.
+ * Records one business milestone a workflow emitted. Append-only, idempotent
+ * per key, and atomic under concurrent workflow branches: a single conditional
+ * PostgreSQL JSONB UPDATE acquires the row lock, checks key presence against
+ * the latest committed tuple, and appends in place without a JS read-modify-write.
  *
  * Deliberately NOT part of the recompute: a milestone is an event that HAPPENED,
  * not a value derivable from the current row, so it is the one field the
@@ -327,40 +396,70 @@ export async function recordMilestoneReached(
   workflowInstanceId: string,
   milestone: { key: string; at?: string; data?: Record<string, unknown> | null },
 ): Promise<RecomputeResult> {
-  const row = await em.findOne(ProcessInstance, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    workflowInstanceId,
-    deletedAt: null,
-  })
-  if (!row) return null
-
-  const reached = parseMilestonesReached(row.milestonesReached)
-  const next = appendMilestoneReached(reached, {
+  const entry: ProcessMilestoneReached = {
     key: milestone.key,
     at: milestone.at ?? new Date().toISOString(),
     data: milestone.data ?? null,
-  })
-  if (next === reached) return { executionId: row.id, status: row.status }
+  }
+  const now = new Date()
+  const connection = em.getConnection()
 
-  row.milestonesReached = next
-  row.lastActivityAt = new Date()
-  em.persist(row)
-  await em.flush()
+  const updated = (await connection.execute(
+    `update process_instances
+     set
+       milestones_reached = coalesce(milestones_reached, '[]'::jsonb) || ?::jsonb,
+       last_activity_at = greatest(last_activity_at, ?::timestamptz),
+       updated_at = ?::timestamptz
+     where tenant_id = ?
+       and organization_id = ?
+       and workflow_instance_id = ?
+       and deleted_at is null
+       and not exists (
+         select 1
+         from jsonb_array_elements(coalesce(milestones_reached, '[]'::jsonb)) as elem
+         where elem->>'key' = ?
+       )
+     returning id, status`,
+    [
+      JSON.stringify([entry]),
+      now,
+      now,
+      scope.tenantId,
+      scope.organizationId,
+      workflowInstanceId,
+      entry.key,
+    ],
+  )) as Array<{ id: string; status: ProcessInstanceStatus }>
 
-  try {
-    await emitAgentOrchestratorEvent('agent_orchestrator.process.updated', {
-      id: row.id,
-      workflowInstanceId: row.workflowInstanceId,
-      status: row.status,
-      tenantId: row.tenantId,
-      organizationId: row.organizationId,
-    })
-  } catch {
-    // ignore
+  if (Array.isArray(updated) && updated.length > 0) {
+    const row = updated[0]
+    try {
+      await emitAgentOrchestratorEvent('agent_orchestrator.process.updated', {
+        id: row.id,
+        workflowInstanceId,
+        status: row.status,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    } catch {
+      // ignore
+    }
+    return { executionId: row.id, status: row.status }
   }
 
-  return { executionId: row.id, status: row.status }
+  const existing = (await connection.execute(
+    `select id, status
+     from process_instances
+     where tenant_id = ?
+       and organization_id = ?
+       and workflow_instance_id = ?
+       and deleted_at is null
+     limit 1`,
+    [scope.tenantId, scope.organizationId, workflowInstanceId],
+  )) as Array<{ id: string; status: ProcessInstanceStatus }>
+
+  if (!Array.isArray(existing) || existing.length === 0) return null
+  return { executionId: existing[0].id, status: existing[0].status }
 }
 
 type ScopedEventPayload = {

@@ -102,6 +102,7 @@ export interface FullTextSearchDriver {
   search(query: string, options: FullTextSearchQuery): Promise<FullTextSearchHit[]>
   index(doc: FullTextSearchDocument): Promise<void>
   delete(recordId: string, tenantId: string): Promise<void>
+  deleteAndWait?(recordId: string, tenantId: string): Promise<void>
 
   // Batch operations (optional)
   bulkIndex?(docs: FullTextSearchDocument[]): Promise<void>

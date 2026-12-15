@@ -374,4 +374,57 @@ describe('order undo staleness check keeps array order inside JSON values', () =
     const { status } = await undoOrderUpdate(stored)
     expect(status).toBeNull()
   })
+
+  describe('shipment item and payment allocation custom fields', () => {
+    const childFieldDefs = [
+      { entityId: E.sales.sales_shipment_item, key: 'bins', configJson: { multi: true }, organizationId: ORG_ID, tenantId: TENANT_ID, isActive: true },
+      { entityId: E.sales.sales_payment_allocation, key: 'labels', configJson: { multi: true }, organizationId: ORG_ID, tenantId: TENANT_ID, isActive: true },
+    ]
+    const childFieldRow = (entityId: string, recordId: string, fieldKey: string, valueText: string) => ({
+      entityId,
+      recordId,
+      fieldKey,
+      valueText,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+    })
+
+    function withChildCustomFields(itemBins: string[], allocationLabels: string[]): StoredState {
+      const stored = buildStoredState()
+      stored.customFieldDefs = [...stored.customFieldDefs, ...childFieldDefs]
+      stored.customFieldRows = [
+        ...stored.customFieldRows,
+        ...itemBins.map((value) => childFieldRow(E.sales.sales_shipment_item, ITEM_A, 'bins', value)),
+        ...allocationLabels.map((value) => childFieldRow(E.sales.sales_payment_allocation, ALLOCATION_A, 'labels', value)),
+      ]
+      return stored
+    }
+
+    function logChildCustomFields(graph: LoggedGraph, itemBins: string[], allocationLabels: string[]) {
+      Object.assign(graph.shipments[0], { itemCustomFields: { [ITEM_A]: { bins: itemBins } } })
+      graph.payments[0].allocations = graph.payments[0].allocations.map((entry) =>
+        entry.id === ALLOCATION_A
+          ? { ...entry, customFields: { labels: allocationLabels } }
+          : { ...entry, customFields: null },
+      )
+    }
+
+    it('undoes when child multi-value custom fields read back in another order', async () => {
+      const stored = withChildCustomFields(['B2', 'A1'], ['vip', 'net30'])
+      const { status } = await undoOrderUpdate(stored, (graph) => logChildCustomFields(graph, ['A1', 'B2'], ['net30', 'vip']))
+      expect(status).toBeNull()
+    })
+
+    it('answers 409 when another actor changed a shipment item custom field', async () => {
+      const stored = withChildCustomFields(['C3'], ['net30'])
+      const { status } = await undoOrderUpdate(stored, (graph) => logChildCustomFields(graph, ['A1'], ['net30']))
+      expect(status).toBe(409)
+    })
+
+    it('answers 409 when another actor changed a payment allocation custom field', async () => {
+      const stored = withChildCustomFields(['A1'], ['net60'])
+      const { status } = await undoOrderUpdate(stored, (graph) => logChildCustomFields(graph, ['A1'], ['net30']))
+      expect(status).toBe(409)
+    })
+  })
 })

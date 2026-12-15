@@ -209,6 +209,15 @@ describe('defineAgentTool', () => {
     expect(runAiAgentObjectMock).not.toHaveBeenCalled()
   })
 
+  it('refuses to start a nested agent run on the external-runtime channel', async () => {
+    seedAgent()
+    const error = await buildTool()
+      .handler({ input: 'x' }, buildContext({ channel: 'external-runtime' }))
+      .catch((caught) => caught)
+    expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'execution_mode_not_supported' })
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+  })
+
   it('maps a runtime AgentPolicyError to AGENT_POLICY_DENIED', async () => {
     seedAgent()
     runAiAgentObjectMock.mockRejectedValue(new AgentPolicyError('execution_mode_not_supported', 'nope'))

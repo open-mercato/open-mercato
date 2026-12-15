@@ -34,14 +34,18 @@ function latestMtimeMs(targetPath: string, options: { excludeTests?: boolean } =
   return { mtimeMs: newestMtime, file: newestFile }
 }
 
+function hasBuiltDistOutput(distDir: string): boolean {
+  return existsSync(distDir) && latestMtimeMs(distDir).mtimeMs > 0
+}
+
 function findStaleSourceFile(workspaceDir: string): string | null {
   const distDir = path.join(workspaceDir, 'dist')
   const newestDist = latestMtimeMs(distDir)
-  if (newestDist.mtimeMs === 0) return null
 
   const newestSrc = latestMtimeMs(path.join(workspaceDir, 'src'), { excludeTests: true })
   const pkgStat = latestMtimeMs(path.join(workspaceDir, 'package.json'))
   const candidate = pkgStat.mtimeMs > newestSrc.mtimeMs ? pkgStat : newestSrc
+  if (newestDist.mtimeMs === 0) return candidate.file
   return candidate.mtimeMs > newestDist.mtimeMs ? candidate.file : null
 }
 
@@ -228,7 +232,7 @@ describe('packed @open-mercato/search-token-provider-postgres shared-only smoke'
     for (const workspace of PACKED_WORKSPACES) {
       const workspaceDir = path.join(REPO_ROOT, 'packages', workspace)
       const distDir = path.join(workspaceDir, 'dist')
-      if (!existsSync(distDir)) {
+      if (!hasBuiltDistOutput(distDir)) {
         execFileSync(process.execPath, ['build.mjs'], { cwd: workspaceDir, stdio: 'pipe', timeout: 120_000 })
       } else if (!process.env.CI) {
         const staleSource = findStaleSourceFile(workspaceDir)
@@ -302,5 +306,15 @@ describe('packed @open-mercato/search-token-provider-postgres shared-only smoke'
     // Production src edit newer than dist/ must flag stale dist.
     utimesSync(srcFile, tNew, tNew)
     expect(findStaleSourceFile(workDir)).toBe(srcFile)
+
+    // package.json edit newer than dist/ must also flag stale dist.
+    utimesSync(srcFile, tOld, tOld)
+    utimesSync(pkgFile, tNew, tNew)
+    expect(findStaleSourceFile(workDir)).toBe(pkgFile)
+
+    // Existing but empty dist/ directory (e.g., interrupted build) must be detected as missing/stale.
+    rmSync(distFile)
+    expect(hasBuiltDistOutput(path.join(workDir, 'dist'))).toBe(false)
+    expect(findStaleSourceFile(workDir)).toBe(pkgFile)
   })
 })

@@ -716,6 +716,7 @@ export const operationalDashboardResponseSchema = z.object({
   monthlyTrends: z.array(
     z.object({
       month: z.string(),
+      monthStart: z.string().optional(),
       receive: z.number(),
       allocate: z.number(),
     }),

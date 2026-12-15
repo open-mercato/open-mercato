@@ -257,9 +257,10 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
       tenantId: 't-steady',
       entityTypes: ['customers:customer_person_profile'],
     })
-    const singleQuery = executed.slice(beforeSingle).find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    const singleQuery = executed.slice(beforeSingle).find((q) => q.sql.toLowerCase().includes('as matching_records'))
     expect(singleQuery).toBeDefined()
     expect(singleQuery!.sql.toLowerCase()).toContain('0::integer as word_slot')
+    expect(singleQuery!.sql.toLowerCase()).not.toContain('count(distinct')
     expect(singleQuery!.parameters).toContainEqual(alphaHashes)
     expect(singleResults).toHaveLength(1)
     expect(singleResults[0]?.score).toBe(1)
@@ -433,6 +434,19 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(unionQuery).toBeDefined()
     expect(unionQuery!.sql.toLowerCase()).toContain('inner join "customer_people" as p')
     expect(unionQuery!.sql.toLowerCase()).toContain('"p"."entity_id"::text = st.entity_id')
+    expect(unionQuery!.sql.toLowerCase()).toContain('as matching_records')
+    expect(unionQuery!.sql.toLowerCase()).toMatch(/offset 0\s*\) as matching_records/)
+    expect(unionQuery!.sql.toLowerCase()).not.toContain('count(distinct')
+
+    const executedBeforeMultiWord = executed.length
+    await strategy.search('Ada Lovelace', {
+      tenantId: 'tenant-1',
+      organizationIds: ['org-1'],
+    })
+    const multiWordQuery = executed.slice(executedBeforeMultiWord).find((q) => q.sql.toLowerCase().includes('union all'))
+    expect(multiWordQuery).toBeDefined()
+    expect(multiWordQuery!.sql.toLowerCase()).toContain('count(distinct combined.token_hash) desc')
+    expect(multiWordQuery!.sql.toLowerCase()).not.toContain('matching_records')
   })
 
   it('M6: delete() omits organization_id predicate so org-scoped tokens are removed in compact_v2 and legacy_v1', async () => {
