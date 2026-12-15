@@ -280,6 +280,8 @@ export interface AiToolExternalOptions {
    * and refuses a call whose value differs.
    */
   subjectArg?: string
+  /** Entity type to require when the executor pins `subjectArg`. */
+  subjectEntityType?: string
   /** Explicit declaration that the tool addresses no subject record. */
   subjectFree?: boolean
 }

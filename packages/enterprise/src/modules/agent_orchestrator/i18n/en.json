@@ -282,6 +282,7 @@
   "agent_orchestrator.artifacts.promoted": "Attached",
   "agent_orchestrator.artifacts.title": "Files",
   "agent_orchestrator.audit.actions.chains": "On-behalf-of chains",
+  "agent_orchestrator.audit.autoApprovalPolicy.update": "Update auto-approval policy",
   "agent_orchestrator.audit.col.action": "Action",
   "agent_orchestrator.audit.col.agent": "Agent",
   "agent_orchestrator.audit.col.claim": "Subject",
