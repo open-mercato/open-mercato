@@ -16067,7 +16067,7 @@
             "runtime.bulk-operation-progress"
           ],
           "maxFiles": 10,
-          "maxBytes": 238514
+          "maxBytes": 243738
         }
       ],
       "forbidden": [
@@ -16107,7 +16107,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 262144,
+    "maxTotalContextBytes": 267368,
     "relatedCases": [
       "OMH-027",
       "OMH-037",
@@ -18296,7 +18296,7 @@
             "umes.injection-table"
           ],
           "maxFiles": 6,
-          "maxBytes": 205440
+          "maxBytes": 210664
         }
       ],
       "installedVersionFallback": {
@@ -18340,7 +18340,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 98304,
-    "maxTotalContextBytes": 270336,
+    "maxTotalContextBytes": 275560,
     "relatedCases": [
       "OMH-026",
       "OMH-027"
@@ -19661,7 +19661,7 @@
             "data.custom-fields"
           ],
           "maxFiles": 10,
-          "maxBytes": 217240
+          "maxBytes": 222464
         }
       ]
     },
@@ -19699,7 +19699,7 @@
     ],
     "maxContextFiles": 12,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 254844,
+    "maxTotalContextBytes": 260068,
     "relatedCases": [
       "OMH-004",
       "OMH-087",
@@ -19778,7 +19778,7 @@
             "umes.injection.datatable-bulk-action"
           ],
           "maxFiles": 10,
-          "maxBytes": 203965
+          "maxBytes": 209189
         }
       ]
     },
@@ -19820,7 +19820,7 @@
     ],
     "maxContextFiles": 12,
     "maxInitialContextBytes": 57344,
-    "maxTotalContextBytes": 244916,
+    "maxTotalContextBytes": 250140,
     "relatedCases": [
       "OMH-026",
       "OMH-027",
@@ -19901,7 +19901,7 @@
             "ui.form-edit"
           ],
           "maxFiles": 12,
-          "maxBytes": 241452
+          "maxBytes": 246676
         }
       ]
     },
@@ -19945,7 +19945,7 @@
     ],
     "maxContextFiles": 14,
     "maxInitialContextBytes": 98304,
-    "maxTotalContextBytes": 218964,
+    "maxTotalContextBytes": 224188,
     "relatedCases": [
       "OMH-026",
       "OMH-220"
@@ -20024,7 +20024,7 @@
             "events.crud-indexer-bridge"
           ],
           "maxFiles": 8,
-          "maxBytes": 238098
+          "maxBytes": 243322
         }
       ]
     },
@@ -20064,7 +20064,7 @@
     ],
     "maxContextFiles": 10,
     "maxInitialContextBytes": 73728,
-    "maxTotalContextBytes": 277248,
+    "maxTotalContextBytes": 282472,
     "relatedCases": [
       "OMH-031",
       "OMH-219"
@@ -20145,7 +20145,7 @@
             "data.entities"
           ],
           "maxFiles": 10,
-          "maxBytes": 263546
+          "maxBytes": 268770
         }
       ],
       "sourceReferenceIds": [
@@ -20229,7 +20229,7 @@
     "timeoutMs": 600000,
     "maxContextFiles": 16,
     "maxInitialContextBytes": 98304,
-    "maxTotalContextBytes": 327680,
+    "maxTotalContextBytes": 332904,
     "relatedCases": [
       "OMH-214",
       "OMH-224"
@@ -20418,7 +20418,7 @@
             "runtime.bulk-operation-progress"
           ],
           "maxFiles": 10,
-          "maxBytes": 236283
+          "maxBytes": 241507
         }
       ]
     },
@@ -20459,7 +20459,7 @@
     ],
     "maxContextFiles": 12,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 265573,
+    "maxTotalContextBytes": 270797,
     "relatedCases": [
       "OMH-187",
       "OMH-220"
@@ -20532,7 +20532,7 @@
             "ai.agent-extension"
           ],
           "maxFiles": 6,
-          "maxBytes": 215613
+          "maxBytes": 220837
         }
       ]
     },
@@ -20572,7 +20572,7 @@
     ],
     "maxContextFiles": 10,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 238137,
+    "maxTotalContextBytes": 243361,
     "relatedCases": [
       "OMH-050",
       "OMH-219"
@@ -21652,7 +21652,7 @@
             "umes.customers.calendar-event-types"
           ],
           "maxFiles": 14,
-          "maxBytes": 262144
+          "maxBytes": 267368
         }
       ],
       "sourceReferenceIds": [
@@ -21684,7 +21684,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 262144,
+    "maxTotalContextBytes": 267368,
     "relatedCases": [
       "OMH-026",
       "OMH-071"
@@ -22099,7 +22099,7 @@
             "umes.component-replacement"
           ],
           "maxFiles": 9,
-          "maxBytes": 222623
+          "maxBytes": 227847
         }
       ],
       "sourceReferenceIds": [
@@ -22131,7 +22131,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 74752,
-    "maxTotalContextBytes": 333824,
+    "maxTotalContextBytes": 339048,
     "relatedCases": [
       "OMH-030",
       "OMH-088",
@@ -22202,7 +22202,7 @@
             "example.crud-form-extensions.c1"
           ],
           "maxFiles": 4,
-          "maxBytes": 151808
+          "maxBytes": 157032
         }
       ]
     },
@@ -22236,7 +22236,7 @@
     ],
     "maxContextFiles": 7,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 196608,
+    "maxTotalContextBytes": 201832,
     "relatedCases": [
       "OMH-221",
       "OMH-245"
@@ -22311,7 +22311,7 @@
             "example.crud-form-extensions.c2"
           ],
           "maxFiles": 4,
-          "maxBytes": 151808
+          "maxBytes": 157032
         }
       ]
     },
@@ -22345,7 +22345,7 @@
     ],
     "maxContextFiles": 7,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 196608,
+    "maxTotalContextBytes": 201832,
     "relatedCases": [
       "OMH-221",
       "OMH-244"
@@ -22425,7 +22425,7 @@
             "example.crud-form-extensions.c3"
           ],
           "maxFiles": 4,
-          "maxBytes": 151808
+          "maxBytes": 157032
         }
       ]
     },
@@ -22459,7 +22459,7 @@
     ],
     "maxContextFiles": 8,
     "maxInitialContextBytes": 61440,
-    "maxTotalContextBytes": 208896,
+    "maxTotalContextBytes": 214120,
     "relatedCases": [
       "OMH-030",
       "OMH-247"
@@ -22541,7 +22541,7 @@
             "example.crud-form-extensions.c4"
           ],
           "maxFiles": 5,
-          "maxBytes": 153472
+          "maxBytes": 158696
         }
       ]
     },
@@ -22575,7 +22575,7 @@
     ],
     "maxContextFiles": 9,
     "maxInitialContextBytes": 61440,
-    "maxTotalContextBytes": 221184,
+    "maxTotalContextBytes": 226408,
     "relatedCases": [
       "OMH-220",
       "OMH-246"
@@ -22656,7 +22656,7 @@
             "example.crud-form-extensions.c5"
           ],
           "maxFiles": 4,
-          "maxBytes": 152970
+          "maxBytes": 158194
         }
       ]
     },
@@ -22690,7 +22690,7 @@
     ],
     "maxContextFiles": 9,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 221184,
+    "maxTotalContextBytes": 226408,
     "relatedCases": [
       "OMH-243",
       "OMH-249"
@@ -22775,7 +22775,7 @@
             "example.crud-form-extensions.c6"
           ],
           "maxFiles": 4,
-          "maxBytes": 152970
+          "maxBytes": 158194
         }
       ]
     },
@@ -22809,7 +22809,7 @@
     ],
     "maxContextFiles": 11,
     "maxInitialContextBytes": 77824,
-    "maxTotalContextBytes": 229376,
+    "maxTotalContextBytes": 234600,
     "relatedCases": [
       "OMH-221",
       "OMH-248"
@@ -22895,7 +22895,7 @@
             "example.crud-form-extensions.c7"
           ],
           "maxFiles": 5,
-          "maxBytes": 164096
+          "maxBytes": 169320
         }
       ]
     },
@@ -22929,7 +22929,7 @@
     ],
     "maxContextFiles": 12,
     "maxInitialContextBytes": 86016,
-    "maxTotalContextBytes": 241664,
+    "maxTotalContextBytes": 246888,
     "relatedCases": [
       "OMH-221",
       "OMH-251"
@@ -23010,7 +23010,7 @@
             "example.crud-form-extensions.c8"
           ],
           "maxFiles": 4,
-          "maxBytes": 155904
+          "maxBytes": 161128
         }
       ]
     },
@@ -23044,7 +23044,7 @@
     ],
     "maxContextFiles": 9,
     "maxInitialContextBytes": 65536,
-    "maxTotalContextBytes": 221184,
+    "maxTotalContextBytes": 226408,
     "relatedCases": [
       "OMH-220",
       "OMH-250"
@@ -23130,7 +23130,7 @@
             "example.crud-form-extensions.c9"
           ],
           "maxFiles": 5,
-          "maxBytes": 156563
+          "maxBytes": 161787
         }
       ]
     },
@@ -23166,7 +23166,7 @@
     ],
     "maxContextFiles": 12,
     "maxInitialContextBytes": 81920,
-    "maxTotalContextBytes": 237568,
+    "maxTotalContextBytes": 242792,
     "relatedCases": [
       "OMH-220",
       "OMH-253"
@@ -23242,7 +23242,7 @@
             "example.crud-form-extensions.c10"
           ],
           "maxFiles": 4,
-          "maxBytes": 160000
+          "maxBytes": 165224
         }
       ]
     },
@@ -23276,7 +23276,7 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 204800,
+    "maxTotalContextBytes": 210024,
     "relatedCases": [
       "OMH-030",
       "OMH-252"
@@ -23355,7 +23355,7 @@
             "example.crud-form-extensions.c11"
           ],
           "maxFiles": 5,
-          "maxBytes": 168192
+          "maxBytes": 173416
         }
       ]
     },
@@ -23389,7 +23389,7 @@
     ],
     "maxContextFiles": 9,
     "maxInitialContextBytes": 73728,
-    "maxTotalContextBytes": 241664,
+    "maxTotalContextBytes": 246888,
     "relatedCases": [
       "OMH-030",
       "OMH-255"
@@ -23472,7 +23472,7 @@
             "example.crud-form-extensions.c12"
           ],
           "maxFiles": 6,
-          "maxBytes": 160053
+          "maxBytes": 165277
         }
       ]
     },
@@ -23506,7 +23506,7 @@
     ],
     "maxContextFiles": 11,
     "maxInitialContextBytes": 73728,
-    "maxTotalContextBytes": 225280,
+    "maxTotalContextBytes": 230504,
     "relatedCases": [
       "OMH-221",
       "OMH-254"
