@@ -97,14 +97,21 @@ describe('host file access with an unavailable owning-module resolver', () => {
     expect(mockRead).not.toHaveBeenCalled()
   })
 
-  it('keeps unrelated owners accessible in the same shared private partition', async () => {
+  it('keeps unrelated authorized owners accessible in the same shared private partition', async () => {
     mockPartition.accessResolverRequirements = [
       { resolverId: 'documents.document-attachments', targetEntity: 'documents:document' },
     ]
-    mockAttachment.entityId = 'sync_excel:upload'
+    mockAttachment.entityId = 'attachments:library'
     const response = await requestFile()
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('private document text')
+  })
+
+  it('denies another module owner in the same shared private partition when caller lacks its feature', async () => {
+    mockAttachment.entityId = 'sync_excel:upload'
+    const response = await requestFile()
+    expect(response.status).toBe(403)
+    expect(mockRead).not.toHaveBeenCalled()
   })
 
   it('evaluates the Messages owner when its resolver is available without a stored requirement', async () => {

@@ -9,6 +9,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/core'
+import { schedulerExecutionBacklogSchema } from '../../../../trigger-provider/health.js'
 import { readSchedulerTriggerStatus } from '../../../../trigger-provider/runtime.js'
 import { readPostgresDeploymentHealthFromEm } from '../../lib/postgresTriggerStore.js'
 
@@ -27,6 +28,7 @@ const triggerStatusResponseSchema = z.object({
   state: z.enum(['healthy', 'degraded', 'unknown']),
   observedAt: z.string().datetime().nullable(),
   reasonCode: z.string().optional(),
+  executionBacklog: schedulerExecutionBacklogSchema.optional(),
 })
 
 const triggerStatusQuerySchema = z.object({
@@ -81,6 +83,7 @@ export async function GET(req: NextRequest) {
       state: status.state,
       observedAt: status.observedAt,
       ...(status.reasonCode ? { reasonCode: status.reasonCode } : {}),
+      ...(status.executionBacklog ? { executionBacklog: status.executionBacklog } : {}),
     })
 
     return NextResponse.json(sanitized, {

@@ -47,7 +47,7 @@ The design was re-verified against `main` `639c65c49a`. These rows supersede the
 | Matching consumers | `lib/findPeopleByAddresses.ts` (`findPeopleByAddresses`, `createInboundEmailContactLookup`) and `api/people/check-phone/route.ts` match the primary fields through `primary_email_hash` and `primary_phone_digits_hash`. | Unchanged by this capability (Q8). |
 | Data Exit | `data_exit/__tests__/secrets-and-scope-guard.test.ts` requires every hash-like column in `DENIED_COLUMNS` (`data_exit/lib/secretsDenylist.ts`). | The new table has no hash-like column, so the denylist is unchanged. |
 | Locales | `customers/i18n` ships `en`, `de`, `es`, `pl`, `ko`. | Every new key goes into all five files. |
-| RLS inventory | `packages/enterprise/src/lib/rls/runtime/tableInventory.generated.ts` is produced by `packages/enterprise/scripts/generate-rls-table-inventory.mjs`. `customer_entities` is `enforced` (the reviewed CRUD canary); every customers child table, including `customer_addresses`, is `deferred`. | Regenerate after building. The new child table is `deferred` like `customer_addresses` and follows the RLS program's per-module enrollment. Never hand-edit. |
+| RLS inventory | `packages/shared/src/lib/db/tableInventory.generated.ts` is produced by `scripts/generate-rls-table-inventory.mjs`. `customer_entities` is `enforced` (the reviewed CRUD canary); every customers child table, including `customer_addresses`, is `deferred`. | Regenerate after building. The new child table is `deferred` like `customer_addresses` and follows the RLS program's per-module enrollment. Never hand-edit. |
 | Lock coverage registries | `core/src/__tests__/optimistic-lock-editable-entities.test.ts` lists user-editable customers entities (`CustomerAddress` at :49, route map at :172). `core/src/__tests__/record-locks-coverage.test.ts` records an `enabled`/`exempt` decision per entity (`customers:CustomerAddress` at :71). | Register `CustomerContactPoint` in both: editable via the hand-written contact-point route, and `enabled` with resource kind `customers.contact_point`, because the route runs every registered mutation guard for the target row and the dialog sends the child version. `core/src/__tests__/optimistic-lock-command-coverage.test.ts` fails on any direct `enforceCommandOptimisticLock(` call outside its allowlist; no new file calls it, because commands compare bound versions instead of client headers. |
 
 ## Decisions required from maintainers
@@ -142,7 +142,7 @@ All domain code stays in `packages/core/src/modules/customers/` unless noted:
 | Optimistic-lock reader | `di.ts` registers the `customers.contact_point` reader |
 | Dictionaries | `api/dictionaries/context.ts`, `api/dictionaries/[kind]/route.ts` (ancestor resolution for the two kinds), `data/validators.ts`, `lib/dictionaries.ts`, `lib/dictionaryDefaults.ts`, `commands/shared.ts`, `commands/dictionaries.ts` (lock and default materialization for contact-type kinds), `components/DictionarySettings.tsx`, `components/detail/EntityTagsDialog.tsx`, `components/detail/ManageTagsDialog.tsx` |
 | UI | `components/detail/ContactPointsSection.tsx`, `components/detail/ContactPointDialog.tsx`, `components/detail/PersonDetailTabs.tsx`, `components/detail/CompanyDetailTabs.tsx`, `backend/customers/people-v2/[id]/page.tsx`, `backend/customers/companies-v2/[id]/page.tsx` |
-| Cross-package | regenerated `packages/enterprise/src/lib/rls/runtime/tableInventory.generated.ts`; `packages/core/src/__tests__/{optimistic-lock-editable-entities,record-locks-coverage}.test.ts` |
+| Cross-package | regenerated `packages/shared/src/lib/db/tableInventory.generated.ts`; `packages/core/src/__tests__/{optimistic-lock-editable-entities,record-locks-coverage}.test.ts` |
 
 **Planning.** One pure function, `planContactPointMutation(state, input)`, runs inside the command on the locked state and the final input. Its result decides the affected rows, the projection delta, the log and the events; the route does not plan. It returns a `ContactPointPlan`:
 
@@ -862,6 +862,7 @@ The cross-spec permission/sender regression remains owned by the permission capa
   - **Edit dialog Type:** in edit mode Type is the first field, so `CrudForm` autofocuses it, and the shared `ComboboxInput` deliberately does not open its list on autofocus; a click on the already-focused field fired no focus event, so the list never opened. `ComboboxInput` now opens on a click when its list is closed, sharing the focus path (`packages/ui`), which fixes every autofocused combobox.
   - **Duplicate value:** a duplicate is reported as a field error on Value, so it shows inline under the field instead of also as a toast. The "review and submit again" notice stays form-level and keeps the standard `CrudForm` surface for a rejected submit (inline plus toast), since it concerns no single field.
   - **Value column:** the Value column is up to 320px wide before it truncates (tooltip unchanged).
+- 2026-12-15: Updated the inventory and generator paths after #12650 moved table discovery to Shared. Contact points retain deferred RLS enrollment.
 
 ## 📋 Implementation Plan
 
