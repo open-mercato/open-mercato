@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as disposeProposal } from '../api/proposals/[id]/dispose/route'
+import { POST as createOverride, DELETE as retireOverride } from '../api/pricing/overrides/route'
 
 const getAuthFromRequest = jest.fn()
 const createRequestContainer = jest.fn()
@@ -117,5 +118,29 @@ describe('POST /api/agent_orchestrator/proposals/:id/dispose — selected organi
     const res = await disposeRequest()
     expect(res.status).toBe(400)
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('pricing override interceptor refusals', () => {
+  const auth = { sub: USER_ID, tenantId: TENANT, orgId: HOME_ORG }
+  const url = 'http://localhost/api/agent_orchestrator/pricing/overrides'
+  const price = {
+    provider: 'example',
+    model: 'test-model',
+    rules: [{ meter: 'input', usdPerMillion: '1' }, { meter: 'output', usdPerMillion: '2' }],
+  }
+
+  it.each([
+    ['POST', () => createOverride(new Request(url, { method: 'POST', body: JSON.stringify(price) }), { auth })],
+    ['DELETE', () => retireOverride(new Request(`${url}?id=77777777-7777-4777-8777-777777777777`, { method: 'DELETE' }), { auth })],
+  ] as const)('returns the policy status and body for %s', async (_method, send) => {
+    selectOrganization(SELECTED_ORG)
+    const body = { error: 'Override refused', code: 'example_policy' }
+    execute.mockRejectedValueOnce(new CommandInterceptorError('Override refused', { status: 422, body }))
+
+    const response = await send()
+
+    expect(response?.status).toBe(422)
+    await expect(response?.json()).resolves.toEqual(body)
   })
 })
