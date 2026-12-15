@@ -19,11 +19,13 @@ export const integrationMeta = {
 }
 
 const STOCKED_LOCATIONS = 101
-const BATCH_SIZE = 25
+const BATCH_SIZE = 10
 
 async function inBatches<T>(items: T[], run: (item: T) => Promise<unknown>): Promise<void> {
   for (let start = 0; start < items.length; start += BATCH_SIZE) {
-    await Promise.all(items.slice(start, start + BATCH_SIZE).map(run))
+    const results = await Promise.allSettled(items.slice(start, start + BATCH_SIZE).map(run))
+    const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failure) throw failure.reason
   }
 }
 
@@ -99,10 +101,10 @@ test.describe('TC-WMS-DETAIL-EXPORT-001: WMS detail-page CSV export includes eve
       const lines = (await readFile(filePath, 'utf8')).split('\n')
 
       expect(lines).toHaveLength(STOCKED_LOCATIONS + 1)
-      const exportedCodes = new Set(
-        lines.slice(1).map((line) => line.match(new RegExp(`TCWDE-${suffix}-\\d{3}`))?.[0]),
-      )
-      expect(exportedCodes.size).toBe(STOCKED_LOCATIONS)
+      const codePattern = new RegExp(`TCWDE-${suffix}-\\d{3}`)
+      const exportedCodes = lines.slice(1).map((line) => line.match(codePattern)?.[0])
+      expect(exportedCodes).not.toContain(undefined)
+      expect(new Set(exportedCodes).size).toBe(STOCKED_LOCATIONS)
     } finally {
       await inBatches(stockedLocationIds, (locationId) => adjustStock(locationId, -1).catch(() => undefined))
       await inBatches(locationIds, (locationId) => deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId))

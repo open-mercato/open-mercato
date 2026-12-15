@@ -62,8 +62,11 @@ describe('loadAllInventoryBalances', () => {
     const unregister = registerTelemetryErrorReporter(reporter)
     const networkError = new Error('network down')
     apiCallMock.mockRejectedValueOnce(networkError)
-    await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
-    unregister()
+    try {
+      await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
+    } finally {
+      unregister()
+    }
     expect(reporter).toHaveBeenCalledWith(networkError, expect.objectContaining({ module: 'wms' }))
   })
 
