@@ -118,8 +118,6 @@ export interface DefineAgentInput {
    * Omitted keeps the permissive default.
    */
   allowRuntimeOverride?: boolean
-  /** @deprecated Use `allowRuntimeOverride`. Forwarded as-is; the canonical flag wins when both are set. */
-  allowRuntimeModelOverride?: boolean
   /**
    * Runtime the agent executes on. `defineAgent` only ever produces agents for
    * the native in-process runner (registered as `'native'`), so this is
@@ -420,9 +418,6 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     ...(modelSettings ? { modelSettings } : {}),
     loop: input.loop,
     ...(input.allowRuntimeOverride !== undefined ? { allowRuntimeOverride: input.allowRuntimeOverride } : {}),
-    ...(input.allowRuntimeModelOverride !== undefined
-      ? { allowRuntimeModelOverride: input.allowRuntimeModelOverride }
-      : {}),
     output: { schemaName: input.id.replace(/\W+/g, '_'), schema: input.result.schema },
     ...(requiredFeatures ? { requiredFeatures } : {}),
   })

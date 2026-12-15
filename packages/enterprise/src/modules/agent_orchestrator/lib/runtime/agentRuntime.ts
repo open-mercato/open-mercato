@@ -16,18 +16,6 @@ import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
 import type { AgentRunCtx } from './persistence'
 
 export type { AgentRunCtx } from './persistence'
-// Error classes moved to `./errors` (native-runtime Phase 1 extraction);
-// re-exported so every existing `from './agentRuntime'` import keeps working.
-export {
-  AgentNotFoundError,
-  AgentInvokeDeniedError,
-  AgentPrincipalMissingError,
-  AgentRunTimeoutError,
-  AgentOutputInvalidError,
-  AgentGuardrailBlockedError,
-  AgentCallSettingsUnsupportedError,
-} from './errors'
-export { DEFAULT_CONTEXT_TOKEN_BUDGET } from './nativeAgentRunner'
 
 export type AgentRuntimeDeps = {
   container: AwilixContainer

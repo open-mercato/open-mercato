@@ -62,7 +62,8 @@ jest.mock('../lib/runtime/admission', () => {
 })
 
 import { z } from 'zod'
-import { AgentRuntimeService, AgentInvokeDeniedError } from '../lib/runtime/agentRuntime'
+import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
+import { AgentInvokeDeniedError } from '../lib/runtime/errors'
 import { registerFileAgent, getAgentEntry, DELEGATE_TOOL_ID, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { resetAgentAdmissionForTests } from '../lib/runtime/admission'
 import { getCurrentRunInvoker, withRunContext } from '../lib/runtime/runContext'
