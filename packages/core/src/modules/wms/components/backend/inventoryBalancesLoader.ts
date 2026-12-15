@@ -1,12 +1,11 @@
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export const INVENTORY_BALANCES_PAGE_SIZE = 100
 export const INVENTORY_BALANCES_MAX_PAGES = 1000
 
 type PagedResponse<T> = {
   items: T[]
-  total: number
-  totalPages: number
 }
 
 type BalanceRowKey = {
@@ -41,7 +40,10 @@ export async function loadAllInventoryBalances<T extends BalanceRowKey>(
       sortField: 'createdAt',
       sortDir: 'asc',
     })
-    const call = await apiCall<PagedResponse<T>>(`/api/wms/inventory/balances?${params.toString()}`).catch(() => null)
+    const call = await apiCall<PagedResponse<T>>(`/api/wms/inventory/balances?${params.toString()}`).catch((err: unknown) => {
+      reportTelemetryError(err, { module: 'wms', code: 'wms.inventory_balances_export_load_failed' })
+      return null
+    })
     if (!call?.ok) return { ok: false }
     const batch = call.result?.items ?? []
     for (const row of batch) byId.set(row.id, row)

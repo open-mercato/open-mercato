@@ -735,9 +735,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
   const handleExportItemsCsv = React.useCallback(async () => {
     if (!scopedLocationId) return
     setExportingItems(true)
-    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>({ locationId: scopedLocationId }).finally(() =>
-      setExportingItems(false),
-    )
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>({ locationId: scopedLocationId }).finally(() => setExportingItems(false))
     if (!loaded.ok) {
       flash(t('wms.backend.location.errors.balances', 'Failed to load items in location.'), 'error')
       return

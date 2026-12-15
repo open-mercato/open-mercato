@@ -689,9 +689,7 @@ export default function WmsSkuDetailPage({ variantId }: WmsSkuDetailPageProps) {
     const filters: Record<string, string> = { catalogVariantId }
     if (warehouseId !== 'all') filters.warehouseId = warehouseId
     setExportingDistribution(true)
-    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters).finally(() =>
-      setExportingDistribution(false),
-    )
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters).finally(() => setExportingDistribution(false))
     if (!loaded.ok) {
       flash(t('wms.backend.sku.errors.balances', 'Failed to load stock distribution.'), 'error')
       return

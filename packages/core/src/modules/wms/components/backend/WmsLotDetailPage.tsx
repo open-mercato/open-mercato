@@ -803,9 +803,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     const filters: Record<string, string> = { lotId: scopedLotId }
     if (warehouseId !== 'all') filters.warehouseId = warehouseId
     setExportingDistribution(true)
-    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters).finally(() =>
-      setExportingDistribution(false),
-    )
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters).finally(() => setExportingDistribution(false))
     if (!loaded.ok) {
       flash(t('wms.backend.lot.errors.balances', 'Failed to load lot locations.'), 'error')
       return

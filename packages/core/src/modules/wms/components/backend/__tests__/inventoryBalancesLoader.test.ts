@@ -3,6 +3,7 @@ import {
   INVENTORY_BALANCES_PAGE_SIZE,
   loadAllInventoryBalances,
 } from '../inventoryBalancesLoader'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type BalanceRow = { id: string; updated_at: string }
 type ApiCallResult = { ok: boolean; status: number; response: Response; result: unknown }
@@ -57,8 +58,13 @@ describe('loadAllInventoryBalances', () => {
       .mockResolvedValueOnce({ ok: false, status: 500, response: new Response(null, { status: 500 }), result: null })
 
     await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
-    apiCallMock.mockRejectedValueOnce(new Error('network down'))
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
+    const networkError = new Error('network down')
+    apiCallMock.mockRejectedValueOnce(networkError)
     await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
+    unregister()
+    expect(reporter).toHaveBeenCalledWith(networkError, expect.objectContaining({ module: 'wms' }))
   })
 
   it('fails instead of truncating when the page cap is reached', async () => {

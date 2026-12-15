@@ -28,27 +28,34 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageHeader: ({ actions }: { actions?: React.ReactNode }) => <div>{actions}</div>,
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data }: { data: unknown[] }) => <div data-testid="data-table">{data.length}</div>,
-}))
-
-jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: (url: string) => apiCallMock(url),
-}))
-
-jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
-  flash: (message: string, kind: string) => flashMock(message, kind),
-}))
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: (url: string) => apiCallMock(url) }))
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (message: string, kind: string) => flashMock(message, kind) }))
 
 jest.mock('../../../lib/inventoryCsvExport', () => ({
   downloadInventoryCsv: (filename: string, rows: Array<Array<string | number>>) =>
     downloadInventoryCsvMock(filename, rows),
 }))
 
-jest.mock('../useWmsInventoryMutationAccess', () => ({
-  useWmsInventoryMutationAccess: () => ({}),
-}))
+jest.mock('@open-mercato/ui/primitives/select', () => {
+  const ReactModule = jest.requireActual<typeof React>('react')
+  const SelectContext = ReactModule.createContext<(value: string) => void>(() => undefined)
+  const SelectItem = ({ value, children }: { value: string; children: React.ReactNode }) => {
+    const select = ReactModule.useContext(SelectContext)
+    return <button type="button" onClick={() => select(value)}>{children}</button>
+  }
+  return {
+    Select: ({ onValueChange, children }: { onValueChange: (value: string) => void; children: React.ReactNode }) => (
+      <SelectContext.Provider value={onValueChange}>{children}</SelectContext.Provider>
+    ),
+    SelectTrigger: () => null,
+    SelectValue: () => null,
+    SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    SelectItem,
+  }
+})
 
+jest.mock('../useWmsInventoryMutationAccess', () => ({ useWmsInventoryMutationAccess: () => ({}) }))
 jest.mock('../AdjustInventoryDialog', () => ({ AdjustInventoryDialog: () => null }))
 jest.mock('../CycleCountWizardDialog', () => ({ CycleCountWizardDialog: () => null }))
 jest.mock('../LocationEditDialog', () => ({ LocationEditDialog: () => null }))
@@ -69,9 +76,11 @@ function buildBalances(count: number) {
     id: `balance-${index}`,
     warehouse_id: WAREHOUSE_ID,
     location_id: `location-${index}`,
+    location_type: index % 2 === 0 ? 'bin' : 'dock',
     catalog_variant_id: VARIANT_ID,
     quantity_on_hand: 1,
     quantity_available: 1,
+    quantity_reserved: index % 2 === 0 ? 1 : 0,
   }))
 }
 
@@ -93,6 +102,9 @@ function routeApi(balances: ReturnType<typeof buildBalances>, failBalancePage?: 
     if (parsed.pathname === '/api/wms/lots' && params.get('ids') === LOT_ID) {
       return paged([{ id: LOT_ID, lot_number: 'LOT-1', catalog_variant_id: VARIANT_ID, status: 'available' }])
     }
+    if (parsed.pathname === '/api/wms/warehouses') {
+      return paged([{ id: WAREHOUSE_ID, code: 'MAIN', name: 'Main warehouse' }])
+    }
     if (parsed.pathname === '/api/catalog/variants') {
       return paged([{ id: VARIANT_ID, sku: 'SKU-1', name: 'Widget' }])
     }
@@ -100,16 +112,24 @@ function routeApi(balances: ReturnType<typeof buildBalances>, failBalancePage?: 
   })
 }
 
-const pages: Array<{ name: string; scopeParam: string; scopeValue: string; render: () => React.ReactElement }> = [
-  { name: 'location', scopeParam: 'locationId', scopeValue: LOCATION_ID, render: () => <WmsLocationDetailPage locationId={LOCATION_ID} /> },
-  { name: 'SKU', scopeParam: 'catalogVariantId', scopeValue: VARIANT_ID, render: () => <WmsSkuDetailPage variantId={VARIANT_ID} /> },
-  { name: 'lot', scopeParam: 'lotId', scopeValue: LOT_ID, render: () => <WmsLotDetailPage lotId={LOT_ID} /> },
+type DetailPage = { name: string; scopeParam: string; scopeValue: string; warehouseFilter: boolean; render: () => React.ReactElement }
+
+const pages: DetailPage[] = [
+  { name: 'location', scopeParam: 'locationId', scopeValue: LOCATION_ID, warehouseFilter: false, render: () => <WmsLocationDetailPage locationId={LOCATION_ID} /> },
+  { name: 'SKU', scopeParam: 'catalogVariantId', scopeValue: VARIANT_ID, warehouseFilter: true, render: () => <WmsSkuDetailPage variantId={VARIANT_ID} /> },
+  { name: 'lot', scopeParam: 'lotId', scopeValue: LOT_ID, warehouseFilter: true, render: () => <WmsLotDetailPage lotId={LOT_ID} /> },
 ]
 
-async function clickExport(render: () => React.ReactElement) {
+async function renderPage(render: () => React.ReactElement) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   renderWithProviders(render(), { queryClient })
-  fireEvent.click(await screen.findByRole('button', { name: /Export CSV/ }))
+  return screen.findByRole('button', { name: /Export CSV/ })
+}
+
+function exportBalanceUrls() {
+  return apiCallMock.mock.calls
+    .map(([url]) => new URL(url, 'http://localhost'))
+    .filter((url) => url.pathname.endsWith('/balances') && url.searchParams.get('sortField') === 'createdAt')
 }
 
 describe('WMS detail page CSV export', () => {
@@ -122,19 +142,30 @@ describe('WMS detail page CSV export', () => {
   it.each(pages)('$name export contains every balance row, not only the first 100', async ({ render, scopeParam, scopeValue }) => {
     routeApi(buildBalances(250))
 
-    await clickExport(render)
+    fireEvent.click(await renderPage(render))
 
     await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
-    const [, rows] = downloadInventoryCsvMock.mock.calls[0]
-    expect(rows).toHaveLength(251)
-    const balanceUrls = apiCallMock.mock.calls.map(([url]) => new URL(url, 'http://localhost')).filter((url) => url.pathname.endsWith('/balances'))
-    expect(balanceUrls.every((url) => url.searchParams.get(scopeParam) === scopeValue)).toBe(true)
+    expect(downloadInventoryCsvMock.mock.calls[0][1]).toHaveLength(251)
+    expect(exportBalanceUrls().map((url) => url.searchParams.get(scopeParam))).toEqual([scopeValue, scopeValue, scopeValue])
+  })
+
+  it.each(pages)('$name export applies the selected filter pill and warehouse to every balance row', async ({ render, warehouseFilter }) => {
+    routeApi(buildBalances(250))
+
+    await renderPage(render)
+    if (warehouseFilter) fireEvent.click(await screen.findByRole('button', { name: 'Main warehouse' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Picking' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Export CSV/ }))
+
+    await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
+    expect(downloadInventoryCsvMock.mock.calls[0][1]).toHaveLength(126)
+    expect(exportBalanceUrls().map((url) => url.searchParams.get('warehouseId'))).toEqual(Array(3).fill(warehouseFilter ? WAREHOUSE_ID : null))
   })
 
   it.each(pages)('$name export flashes an error instead of downloading a partial file when a page fails', async ({ render }) => {
     routeApi(buildBalances(250), 2)
 
-    await clickExport(render)
+    fireEvent.click(await renderPage(render))
 
     await waitFor(() => expect(flashMock).toHaveBeenCalledWith(expect.any(String), 'error'))
     expect(downloadInventoryCsvMock).not.toHaveBeenCalled()
