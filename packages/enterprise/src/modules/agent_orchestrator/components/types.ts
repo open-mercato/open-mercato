@@ -344,19 +344,32 @@ export type AgentDetailView = AgentView & {
   integritySetVersion: string | null
 }
 
+export type IntegrityRuleQuoteSourceKind = 'input' | 'fromItem' | 'fromToolResult' | 'fromCitableSources'
+
 export type IntegrityRuleView = {
   id: string
   label: string | null
   description: string | null
   kind: string
-  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted tools. */
+  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted/source tools. */
   checker: string | null
   resolver: string | null
   tools: string[]
+  /** Quote source kind for `evidence_quote` rules (`input`/`fromItem`/`fromToolResult`/`fromCitableSources`); null otherwise. */
+  sourceKind?: IntegrityRuleQuoteSourceKind | null
   /** What a violation does (`drop`/`repair`/`flag`/`block`); null for `abstain_or_review`. */
   onViolation: string | null
   /** `abstain_or_review` needs-review route (`flag`/`review`); null otherwise. */
   reviewRoute: string | null
+}
+
+function asQuoteSourceKind(value: unknown): IntegrityRuleQuoteSourceKind | null {
+  return value === 'input' ||
+    value === 'fromItem' ||
+    value === 'fromToolResult' ||
+    value === 'fromCitableSources'
+    ? value
+    : null
 }
 
 function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
@@ -368,6 +381,7 @@ function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
       const id = asString(rule.id)
       const kind = asString(rule.kind)
       if (!id || !kind) return null
+      const sourceKind = asQuoteSourceKind(rule.sourceKind)
       return {
         id,
         label: asString(rule.label),
@@ -376,6 +390,7 @@ function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
         checker: asString(rule.checker),
         resolver: asString(rule.resolver),
         tools: Array.isArray(rule.tools) ? rule.tools.filter((tool): tool is string => typeof tool === 'string') : [],
+        ...(sourceKind !== null ? { sourceKind } : {}),
         onViolation: asString(rule.onViolation),
         reviewRoute: asString(rule.reviewRoute),
       }
