@@ -27,6 +27,7 @@ import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
@@ -144,6 +145,52 @@ export function resolveQueueAbandonHook(
     )
   }
   return declaring[0]?.onJobAbandoned
+}
+
+/**
+ * Resolves the requested concurrency for a queue at worker startup.
+ *
+ * An explicit `--concurrency=` flag always wins without importing worker modules.
+ * Otherwise, each worker with a lazy `resolveConcurrency` resolver evaluates its
+ * live `metadata.concurrency` (reading runtime env vars and coded defaults),
+ * falling back to its static registry `concurrency` if the resolver fails or
+ * returns a non-positive/non-finite value.
+ */
+export async function resolveQueueConcurrency(
+  queueName: string,
+  queueWorkers: Array<Pick<ModuleWorker, 'id' | 'concurrency' | 'resolveConcurrency'>>,
+  concurrencyOverride?: number,
+  warn: (message: string) => void = console.warn,
+): Promise<number> {
+  if (concurrencyOverride !== undefined) {
+    return concurrencyOverride
+  }
+  const resolvedValues = await Promise.all(
+    queueWorkers.map(async (worker) => {
+      if (typeof worker.resolveConcurrency === 'function') {
+        try {
+          const dynamicConcurrency = await worker.resolveConcurrency()
+          if (typeof dynamicConcurrency === 'number' && Number.isFinite(dynamicConcurrency)) {
+            const floored = Math.floor(dynamicConcurrency)
+            if (floored > 0) return floored
+          }
+        } catch (error) {
+          reportTelemetryError(error, {
+            module: 'cli',
+            code: 'cli.worker_concurrency_resolve_failed',
+            attributes: { queueName, workerId: worker.id },
+          })
+          const message = error instanceof Error ? error.message : String(error)
+          warn(
+            `[worker] Failed to resolve runtime concurrency for "${worker.id}" on queue "${queueName}" `
+            + `(${message}); falling back to ${worker.concurrency}.`,
+          )
+        }
+      }
+      return Number.isFinite(worker.concurrency) ? worker.concurrency : 1
+    }),
+  )
+  return Math.max(...resolvedValues, 1)
 }
 
 async function stopFailedWorkerGroup(): Promise<void> {
@@ -2162,13 +2209,18 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             // Fit Σconcurrency to the worker's DB connection budget before
             // starting any worker, so the per-job containers (one connection each)
             // can never over-subscribe the pool the request path shares.
-            const requestedByQueue = discoveredQueues.map((queue) => {
-              const queueWorkers = allWorkers.filter((w) => w.queue === queue)
-              return {
-                queue,
-                concurrency: concurrencyOverride ?? Math.max(...queueWorkers.map((w) => w.concurrency), 1),
-              }
-            })
+            const requestedByQueue = await Promise.all(
+              discoveredQueues.map(async (queue) => {
+                const queueWorkers = allWorkers.filter((w) => w.queue === queue)
+                return {
+                  queue,
+                  concurrency: await resolveQueueConcurrency(queue, queueWorkers, concurrencyOverride),
+                }
+              }),
+            )
+            const requestedByQueueMap = new Map(
+              requestedByQueue.map((entry) => [entry.queue, entry.concurrency]),
+            )
             const budgetPlan = await resolveWorkerBudgetPlan(requestedByQueue)
             const effectiveByQueue = new Map(
               budgetPlan.entries.map((entry) => [entry.queue, entry.effective]),
@@ -2184,6 +2236,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
                 effectiveByQueue.get(queue) ??
+                requestedByQueueMap.get(queue) ??
                 concurrencyOverride ??
                 Math.max(...queueWorkers.map((w) => w.concurrency), 1)
               const maxStalledCount = Math.max(...queueWorkers.map((w) => w.maxStalledCount ?? 1), 1)
@@ -2264,7 +2317,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             if (queueWorkers.length > 0) {
               // Use discovered workers
               const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-              const requested = concurrencyOverride ?? Math.max(...queueWorkers.map((w) => w.concurrency), 1)
+              const requested = await resolveQueueConcurrency(queueName!, queueWorkers, concurrencyOverride)
               // Bound a single-queue run to the connection budget too, so it can
               // never check out more pooled connections than the worker pool holds.
               const budgetPlan = await resolveWorkerBudgetPlan([{ queue: queueName!, concurrency: requested }])
