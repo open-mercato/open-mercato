@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { resolveInitSuperadminCredentials } from '../../init-secrets'
-import { checkVercelDatabaseIsolation } from './production-config'
+import { checkVercelDatabaseIsolation, checkVercelPreviewQueueIsolation } from './production-config'
+import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './queue-worker'
 import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
 import { fingerprintVercelSource } from './production-stage'
 import { verifyDeploymentHealth } from './health'
@@ -20,6 +21,7 @@ type Options = {
   project: string
   link?: ProjectLink
   expectedNeonEndpointId?: string
+  withWorker?: boolean
   checkProductionIsolation?: boolean
   allowProtectionBypass?: boolean
 }
@@ -91,11 +93,11 @@ export async function copyPreviewSource(cwd: string, scratch: string, app: strin
   }
 }
 
-export async function stageSource(cwd: string, scratch: string, app: string, expectedDigest?: string) {
+export async function stageSource(cwd: string, scratch: string, app: string, expectedDigest?: string, withWorker = false) {
   const upload = join(scratch, 'upload')
   await mkdir(upload)
   await copyPreviewSource(cwd, scratch, upload)
-  await prepareVercelBuildProfile(upload)
+  await prepareVercelBuildProfile(upload, withWorker)
   const digest = await fingerprintVercelSource(upload)
   if (expectedDigest !== undefined && digest !== expectedDigest) throw new Error('Local standalone source differs from the verified Preview. Restore the matching revision before promotion.')
   await cp(upload, app, { recursive: true })
@@ -263,7 +265,7 @@ export async function runVercelPreview(options: Options, dependencies = {
     console.log('Preparing and type-checking the standalone Preview source…')
     await mkdir(app)
     await mkdir(control)
-    const digest = await dependencies.stageSource(cwd, scratch, app)
+    const digest = await dependencies.stageSource(cwd, scratch, app, undefined, options.withWorker)
     console.log('Resolving the Vercel team, project and Neon Preview bindings…')
     const team = json(teamSchema, await vc(['api', `/v2/teams/${scope}`]), 'team')
     if (![team.id, team.slug].includes(scope) || (options.link && options.link.orgId !== team.id)) throw new Error('The selected team differs from the Vercel project link.')
@@ -377,6 +379,25 @@ export async function runVercelPreview(options: Options, dependencies = {
         }
       }
     }
+    if (options.withWorker) {
+      validateVercelWorkerBindings(runtimeEnv)
+      if (production.some(record => record.key === 'QUEUE_REDIS_URL')) {
+        if (!options.checkProductionIsolation) throw new Error('Pass --check-production-isolation to verify the dedicated Production queue binding.')
+        await checkVercelPreviewQueueIsolation({ cwd: control, ...selected }, dependencies.run, runtimeEnv.QUEUE_REDIS_URL!)
+      }
+      for (const key of requiredVercelWorkerBindings) {
+        const matches = records.filter(record => record.key === key)
+        if (matches.length !== 1 || matches[0].target?.length !== 1 || matches[0].target[0] !== 'preview' || matches[0].customEnvironmentIds?.length) {
+          throw new Error(`Configure one dedicated Preview binding for ${key} before deploying the Vercel worker.`)
+        }
+        if (key === 'QUEUE_REDIS_URL' && matches[0].type !== 'encrypted') {
+          throw new Error('Configure QUEUE_REDIS_URL as a readable, encrypted Preview secret for the Vercel worker.')
+        }
+      }
+      for (const key of ['NEXT_PUBLIC_QUEUE_STRATEGY', 'QUEUE_ROUTES']) {
+        if (keys.has(key) && !runtimeEnv[key]) throw new Error(`Configure a readable ${key} for the Vercel worker or remove the binding.`)
+      }
+    }
     const databaseUrl = runtimeEnv.DATABASE_URL
     const directDatabaseUrl = runtimeEnv.DATABASE_URL_UNPOOLED || runtimeEnv.POSTGRES_URL_NON_POOLING
     const dbEndpoint = endpoint(directDatabaseUrl)
@@ -403,7 +424,7 @@ export async function runVercelPreview(options: Options, dependencies = {
       if (process.env[key]) runtimeEnv[key] = process.env[key]
     }
     console.log('Initializing or migrating the confirmed Preview database under its release lock…')
-    await dependencies.release({ cwd: app, databaseUrl, directDatabaseUrl, runtimeEnv, expectedNeonEndpointId: expected })
+    await dependencies.release({ cwd: app, databaseUrl, directDatabaseUrl, runtimeEnv, expectedNeonEndpointId: expected, withWorker: options.withWorker })
     console.log('Building and deploying the verified source to Vercel Preview…')
     const response = await dependencies.run('vercel', ['deploy', '--scope', scope, '--environment', 'preview', '--project', project.id, '--yes', '--json', '--build-env', 'OM_TYPES_VERIFIED=1', '--meta', `omSourceDigest=${digest}`, '--meta', `omPreviewEndpoint=${expected}`], upload)
     const deployed = json(z.union([z.object({ deployment: deploymentSchema }).transform(value => value.deployment), deploymentSchema]), response, 'deployment')

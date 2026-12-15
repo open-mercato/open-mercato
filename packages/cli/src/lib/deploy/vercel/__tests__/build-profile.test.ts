@@ -37,6 +37,7 @@ describe('the staged Vercel build profile', () => {
     expect(JSON.parse(await readFile(join(appDir, 'package.json'), 'utf8'))).toEqual({ name: 'store', engines: { node: '24.x', yarn: '4.x' } })
     expect(config.regions).toEqual(['iad1'])
     expect(config.outputDirectory).toBe('.mercato/next')
+    expect(config.daemons).toBeUndefined()
     expect(config.buildCommand).toContain('OM_SKIP_NEXT_BUILD_TYPECHECK="$OM_TYPES_VERIFIED"')
     expect(config.buildCommand).toContain('--max-old-space-size=4096')
     if (process.platform !== 'win32') {
@@ -49,6 +50,35 @@ describe('the staged Vercel build profile', () => {
       }
     }
     expect(config.installCommand).toContain('--immutable')
+  })
+
+  it('stages an isolated worker image and one Production daemon only on opt-in', async () => {
+    await writeFile(join(appDir, '.dockerignore'), 'custom-fixtures/')
+    await prepareVercelBuildProfile(appDir, true)
+    const config = JSON.parse(await readFile(join(appDir, 'vercel.json'), 'utf8'))
+    expect(config.daemons).toEqual({ worker: { root: '.', entrypoint: 'Dockerfile.mercato-worker', instances: { iad1: 1 } } })
+    const recipe = await readFile(join(appDir, config.daemons.worker.entrypoint), 'utf8')
+    expect(recipe.indexOf('COPY . .')).toBeLessThan(recipe.indexOf('yarn install --immutable'))
+    expect(recipe).toContain('RUN yarn generate')
+    expect(recipe).toContain('USER node\nCMD ["node", "node_modules/@open-mercato/cli/bin/mercato", "queue", "worker", "--all"]')
+    const dockerIgnore = await readFile(join(appDir, 'Dockerfile.mercato-worker.dockerignore'), 'utf8')
+    expect(dockerIgnore.split('\n')).toEqual(expect.arrayContaining(['custom-fixtures/', '.vercel', '.mercato']))
+    expect(await readFile(join(appDir, '.vercelignore'), 'utf8')).toContain('!Dockerfile.mercato-worker\n')
+  })
+
+  it('preserves existing daemon definitions and refuses to overwrite them on opt-in', async () => {
+    await writeFile(join(appDir, 'vercel.json'), JSON.stringify({ daemons: { custom: {} } }))
+    await expect(prepareVercelBuildProfile(appDir, true)).rejects.toThrow('daemons')
+    expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(next)
+    await prepareVercelBuildProfile(appDir)
+    expect(JSON.parse(await readFile(join(appDir, 'vercel.json'), 'utf8')).daemons).toEqual({ custom: {} })
+  })
+
+  it.each(['Dockerfile.mercato-worker', 'Dockerfile.mercato-worker.dockerignore'])('preserves a conflicting %s', async name => {
+    await writeFile(join(appDir, name), 'custom')
+    await expect(prepareVercelBuildProfile(appDir, true)).rejects.toThrow('reserves')
+    expect(await readFile(join(appDir, name), 'utf8')).toBe('custom')
+    expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(next)
   })
 
   it('preserves the prior staged settings byte-for-byte for scaffolds without the CI cache gate', async () => {

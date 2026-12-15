@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral } from 'pg'
 import { z } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { hasIncompleteInitialization } from '../../init-existing-database'
 import { resolveNeonDatabasePair } from './release'
+import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './queue-worker'
 
 type Project = { cwd: string; orgId: string; projectId: string }
 type Run = (command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal) => Promise<string>
@@ -13,17 +15,17 @@ const variable = z.object({
 })
 type Variable = z.infer<typeof variable>
 
-function binding(inventory: Variable[], target: Target, key: string) {
+function binding(inventory: Variable[], target: Target, key: string, secret = true) {
   const matches = inventory.filter(item => item.key === key && item.target?.includes(target))
   const [record] = matches
   if (matches.length !== 1 || record.target?.length !== 1 || record.gitBranch || record.customEnvironmentIds?.length
-    || !record.id || !['sensitive', 'encrypted'].includes(record.type)) {
-    throw new Error(`Configure one dedicated, unambiguous ${target} secret for ${key}.`)
+    || !record.id || !(secret ? ['sensitive', 'encrypted'] : ['plain', 'encrypted', 'sensitive']).includes(record.type)) {
+    throw new Error(`Configure one dedicated, unambiguous ${target} ${secret ? 'secret' : 'binding'} for ${key}.`)
   }
   return record
 }
 
-async function checkProject(ctx: Project, run: Run, readiness: boolean) {
+async function projectBindings(ctx: Project, run: Run) {
   if (!/^prj_[\w-]+$/.test(ctx.projectId) || !/^team_[\w-]+$/.test(ctx.orgId)) throw new Error('Invalid Vercel project or team ID.')
   async function get(path: string): Promise<unknown> {
     try {
@@ -47,6 +49,31 @@ async function checkProject(ctx: Project, run: Run, readiness: boolean) {
     }
     return env.data.value
   }
+  return { inventory, readValue }
+}
+
+function requireIndependentQueueHosts(preview: string, production: string) {
+  const host = (raw: string) => {
+    if (!URL.canParse(raw)) return undefined
+    const url = new URL(raw)
+    if (!['redis:', 'rediss:'].includes(url.protocol)) return undefined
+    return url.hostname.toLowerCase().replace(/\.$/, '')
+  }
+  const previewHost = host(preview)
+  const productionHost = host(production)
+  if (!previewHost || !productionHost || previewHost === productionHost) {
+    throw new Error('Use independent Preview and Production Redis hosts for the Vercel worker.')
+  }
+}
+
+export async function checkVercelPreviewQueueIsolation(ctx: Project, run: Run, previewUrl: string) {
+  const { inventory, readValue } = await projectBindings(ctx, run)
+  const record = binding(inventory, 'production', 'QUEUE_REDIS_URL')
+  requireIndependentQueueHosts(previewUrl, await readValue(record, 'production'))
+}
+
+async function checkProject(ctx: Project, run: Run, readiness: boolean, withWorker = false) {
+  const { inventory, readValue } = await projectBindings(ctx, run)
   if (readiness) {
     for (const key of ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'LOOKUP_HASH_PEPPER', 'JWT_SECRET']) binding(inventory, 'production', key)
     const flags = inventory.filter(item => item.key === 'OM_TENANT_RLS' && item.target?.includes('production'))
@@ -55,6 +82,24 @@ async function checkProject(ctx: Project, run: Run, readiness: boolean) {
     }
   }
 
+  async function workerBindings(target: Target) {
+    const optional = ['QUEUE_ROUTES', 'NEXT_PUBLIC_QUEUE_STRATEGY'].filter(key =>
+      inventory.some(item => item.key === key && item.target?.includes(target)))
+    const keys = [...requiredVercelWorkerBindings, ...optional]
+    const values = await Promise.all(keys.map(async key => {
+      const record = binding(inventory, target, key, key === 'QUEUE_REDIS_URL')
+      return [key, await readValue(record, target)] as const
+    }))
+    const env = Object.fromEntries(values)
+    validateVercelWorkerBindings(env)
+    return env
+  }
+  let workerBindingFingerprint: string | undefined
+  if (withWorker) {
+    const [previewWorker, productionWorker] = await Promise.all([workerBindings('preview'), workerBindings('production')])
+    requireIndependentQueueHosts(previewWorker.QUEUE_REDIS_URL, productionWorker.QUEUE_REDIS_URL)
+    workerBindingFingerprint = createHash('sha256').update(JSON.stringify([previewWorker, productionWorker])).digest('hex')
+  }
   async function pair(target: Target) {
     const directKey = inventory.some(item => item.key === 'DATABASE_URL_UNPOOLED' && item.target?.includes(target))
       ? 'DATABASE_URL_UNPOOLED' : 'POSTGRES_URL_NON_POOLING'
@@ -72,7 +117,7 @@ async function checkProject(ctx: Project, run: Run, readiness: boolean) {
       throw new Error(`Production is missing Preview migration history for ${table}. Apply the release migrations before promotion.`)
     }
   }
-  return { previewEndpoint: preview.endpoint, productionEndpoint: production.endpoint }
+  return { previewEndpoint: preview.endpoint, productionEndpoint: production.endpoint, ...(workerBindingFingerprint && { workerBindingFingerprint }) }
 }
 
 async function inspect(pair: ReturnType<typeof resolveNeonDatabasePair>, readiness: boolean, target: Target) {
@@ -119,6 +164,6 @@ export function checkVercelDatabaseIsolation(ctx: Project, run: Run) {
   return checkProject(ctx, run, false)
 }
 
-export function checkVercelProductionReadiness(ctx: Project, run: Run) {
-  return checkProject(ctx, run, true)
+export function checkVercelProductionReadiness(ctx: Project, run: Run, withWorker = false) {
+  return checkProject(ctx, run, true, withWorker)
 }

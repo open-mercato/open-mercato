@@ -109,3 +109,30 @@ it.each([
     await rm(cwd, { force: true, recursive: true })
   }
 })
+
+const workerBindings = {
+  QUEUE_STRATEGY: 'async', NEXT_PUBLIC_QUEUE_STRATEGY: 'async',
+  QUEUE_REDIS_URL: 'rediss://worker:p%40ss@broker.test:6380/2?family=6', REDIS_KEY_PREFIX: '{shop-preview}',
+  AUTO_SPAWN_WORKERS: 'false', OM_AUTO_SPAWN_WORKERS: 'false',
+}
+
+it('uses the dedicated worker bindings in the isolated release only when requested', () => {
+  const input = options()
+  input.runtimeEnv = { ...input.runtimeEnv, ...workerBindings, REDIS_URL: 'rediss://:cache@other.test' }
+  expect(previewReleaseEnvironment({ ...input, withWorker: true })).toMatchObject(workerBindings)
+  expect(previewReleaseEnvironment(input).QUEUE_REDIS_URL).toBeUndefined()
+})
+
+it.each([
+  { QUEUE_STRATEGY: 'local' }, { QUEUE_ROUTES: '{}' }, { NEXT_PUBLIC_QUEUE_STRATEGY: 'local' },
+  { AUTO_SPAWN_WORKERS: 'true' }, { OM_AUTO_SPAWN_WORKERS: '' }, { REDIS_KEY_PREFIX: 'bull:reserved' },
+  { REDIS_KEY_PREFIX: '' }, { QUEUE_REDIS_URL: undefined }, { QUEUE_REDIS_URL: '[SENSITIVE]' },
+  { QUEUE_REDIS_URL: 'redis://:private@broker.test' }, { QUEUE_REDIS_URL: 'rediss://broker.test' },
+  { QUEUE_REDIS_URL: 'rediss://:%zz@broker.test' }, { QUEUE_REDIS_URL: 'rediss://:private@broker.test/wrong' },
+  { QUEUE_REDIS_URL: 'rediss://:private@broker.test/?tls=false' }, { QUEUE_REDIS_URL: 'rediss://:private@broker.test/?family=3' },
+])('refuses incompatible worker bindings with a redacted diagnostic %#', (overrides) => {
+  const input = options()
+  input.runtimeEnv = { ...input.runtimeEnv, ...workerBindings, REDIS_URL: workerBindings.QUEUE_REDIS_URL, ...overrides }
+  expect(() => previewReleaseEnvironment({ ...input, withWorker: true })).toThrow()
+  expect(() => previewReleaseEnvironment({ ...input, withWorker: true })).not.toThrow(/rediss?:|private|broker\.test|p%40ss/)
+})

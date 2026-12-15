@@ -2,11 +2,13 @@ import { fork } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { z } from 'zod'
+import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './queue-worker'
 import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
 export type VercelPreviewReleaseOptions = {
   cwd: string
+  withWorker?: boolean
   databaseUrl: string
   directDatabaseUrl: string
   expectedNeonEndpointId: string
@@ -57,6 +59,12 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
       env[name] = value
     }
   }
+  if (options.withWorker) {
+    validateVercelWorkerBindings(source)
+    for (const key of [...requiredVercelWorkerBindings, 'NEXT_PUBLIC_QUEUE_STRATEGY']) {
+      if (source[key] !== undefined) env[key] = source[key]
+    }
+  }
   if (env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID && (!env.REDIS_URL || !env.CACHE_PROVIDER_NAMESPACE?.trim())) {
     throw new Error('The Redis Preview release needs REDIS_URL and CACHE_PROVIDER_NAMESPACE in its environment.')
   }
@@ -69,10 +77,11 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
   }
 }
 
-export const releaseFailureSchema = z.enum(['cache', 'connection', 'lock', 'state', 'credentials', 'preflight', 'init', 'migration'])
+export const releaseFailureSchema = z.enum(['queue', 'cache', 'connection', 'lock', 'state', 'credentials', 'preflight', 'init', 'migration'])
 export type ReleaseStage = z.infer<typeof releaseFailureSchema>
 
 const stageMessage: Record<ReleaseStage, string> = {
+  queue: 'Checking the selected Preview BullMQ broker connection…',
   cache: 'Checking the selected Preview Redis cache provider…',
   connection: 'Connecting to the Preview database…',
   lock: 'Acquiring the Preview database release lock…',
@@ -84,6 +93,7 @@ const stageMessage: Record<ReleaseStage, string> = {
 }
 
 const failureMessage: Record<ReleaseStage, string> = {
+  queue: 'Could not verify the stock Preview BullMQ registration and TLS broker connection.',
   cache: 'Could not verify the Preview Redis cache. Check the standalone registration, namespace, TLS binding and connectivity.',
   connection: 'Could not connect to the confirmed direct Preview database.',
   lock: 'Could not acquire or retain the Preview database release lock. Retry after the active release finishes.',
@@ -105,7 +115,7 @@ export async function runVercelPreviewRelease(options: VercelPreviewReleaseOptio
     const child = fork(new URL('./release-worker.js', import.meta.url), [], {
       cwd: options.cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
-    let stage: ReleaseStage = 'connection'
+    let stage: ReleaseStage = env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID ? 'cache' : options.withWorker ? 'queue' : 'connection'
     console.log(stageMessage[stage])
     let heartbeat: NodeJS.Timeout | undefined
     const onMessage = (message: unknown) => {

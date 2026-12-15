@@ -363,3 +363,41 @@ it.each([false, true])('stages local edits, ignores local secrets and preserves 
   expect(await readFile(join(stage, 'src', 'storage', 'index.ts'), 'utf8')).toBe('local edit')
   expect((await readdir(stage)).sort()).toEqual(['.gitignore', '.vercelignore', 'src'])
 })
+
+const previewWorker = {
+  QUEUE_STRATEGY: 'async', QUEUE_REDIS_URL: 'rediss://:worker-fixture@broker.test/0',
+  REDIS_KEY_PREFIX: '{shop-preview}', AUTO_SPAWN_WORKERS: 'false', OM_AUTO_SPAWN_WORKERS: 'false',
+}
+
+it('checks an existing Production queue before releasing the Preview worker', async () => {
+  const { deps, opts, bindings, prod } = setup()
+  Object.assign(bindings, previewWorker)
+  prod.push('QUEUE_REDIS_URL')
+  await expect(runVercelPreview({ ...opts, withWorker: true }, deps)).rejects.toThrow('--check-production-isolation')
+  const config = await import('../production-config')
+  const check = jest.spyOn(config, 'checkVercelPreviewQueueIsolation').mockRejectedValue(new Error('shared Redis host'))
+  try {
+    await expect(runVercelPreview({ ...opts, withWorker: true, checkProductionIsolation: true }, deps)).rejects.toThrow('shared Redis host')
+    expect(deps.release).not.toHaveBeenCalled()
+  } finally { check.mockRestore() }
+})
+
+it('forwards the environment-scoped worker bindings before Preview deployment', async () => {
+  const { deps, opts, bindings } = setup()
+  Object.assign(bindings, previewWorker)
+  await runVercelPreview({ ...opts, withWorker: true }, deps)
+  expect(deps.release).toHaveBeenCalledWith(expect.objectContaining({ withWorker: true, runtimeEnv: expect.objectContaining(previewWorker) }))
+  expect(JSON.stringify(deps.run.mock.calls)).not.toContain(previewWorker.QUEUE_REDIS_URL)
+})
+
+it.each<[string, { type?: string; target?: string[]; customEnvironmentIds?: string[] }]>([
+  ['QUEUE_REDIS_URL', { type: 'plain' }], ['QUEUE_REDIS_URL', { type: 'sensitive' }],
+  ['REDIS_KEY_PREFIX', { target: ['preview', 'production'] }], ['QUEUE_STRATEGY', { customEnvironmentIds: ['env_other'] }],
+])('rejects an incompatible worker binding for %s before the database release', async (key, override) => {
+  const { deps, opts, bindings, previewRecords } = setup()
+  Object.assign(bindings, previewWorker)
+  previewRecords[key] = override
+  await expect(runVercelPreview({ ...opts, withWorker: true }, deps)).rejects.toThrow(/Preview binding|encrypted Preview secret/)
+  expect(deps.release).not.toHaveBeenCalled()
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('deploy'))).toBe(false)
+})

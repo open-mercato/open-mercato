@@ -69,6 +69,25 @@ describe('Vercel Production configuration and database gates', () => {
     expect(run).toHaveBeenCalledTimes(5)
     expect(statements.filter(sql => sql.endsWith('READ ONLY'))).toHaveLength(2)
   })
+  it('checks scoped worker settings and detects rotated credentials without exposing them', async () => {
+    const { run, inventory } = fixture()
+    for (const target of ['preview', 'production']) {
+      const env = { QUEUE_STRATEGY: 'async', QUEUE_REDIS_URL: `rediss://default:password@${target}.example.com`,
+        REDIS_KEY_PREFIX: target, AUTO_SPAWN_WORKERS: 'false', OM_AUTO_SPAWN_WORKERS: 'false' }
+      for (const [key, value] of Object.entries(env)) {
+        inventory.push({ key, value, id: target + key, target: [target], type: key === 'QUEUE_REDIS_URL' ? 'encrypted' : 'plain', decrypted: true })
+      }
+    }
+    const before = await checkVercelProductionReadiness(ctx, run, true)
+    expect(before.workerBindingFingerprint).toMatch(/^[a-f0-9]{64}$/)
+    const broker = inventory.find(env => env.id === 'productionQUEUE_REDIS_URL')!
+    broker.value = broker.value.replace('password', 'rotated')
+    expect((await checkVercelProductionReadiness(ctx, run, true)).workerBindingFingerprint).not.toEqual(before.workerBindingFingerprint)
+    broker.value = broker.value.replace('production.example', 'preview.example')
+    await expect(checkVercelProductionReadiness(ctx, run, true)).rejects.toThrow('independent Preview and Production Redis hosts')
+    broker.target.push('preview')
+    await expect(checkVercelProductionReadiness(ctx, run, true)).rejects.toThrow('QUEUE_REDIS_URL')
+  })
   it('isolation inspects both branch identities without needing a migrated database or reading signing keys', async () => {
     const { inventory, db, run, statements } = fixture()
     inventory.splice(4)

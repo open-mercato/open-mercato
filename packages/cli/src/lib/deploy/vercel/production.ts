@@ -10,6 +10,7 @@ import { stageProductionBuild } from './production-stage'
 export async function promoteVercelPreview(
   cwd: string, link: ProjectLink, source: string, allowProtectionBypass: boolean,
   dependencies = { inspectHealthyPreview, checkVercelProductionReadiness, readActiveProduction, stageSource, stageProductionBuild, verifyDeploymentHealth, promoteStagedProduction, run, fetch: globalThis.fetch },
+  withWorker = false,
 ) {
   const context = { cwd, ...link }
   const previous = await dependencies.readActiveProduction(context, dependencies.run)
@@ -21,10 +22,10 @@ export async function promoteVercelPreview(
   }
   const scratch = await mkdtemp(join(tmpdir(), 'mercato-production-'))
   try {
-    const sourceDigest = await dependencies.stageSource(cwd, scratch, join(scratch, 'app'), expectedDigest)
+    const sourceDigest = await dependencies.stageSource(cwd, scratch, join(scratch, 'app'), expectedDigest, withWorker)
     if (sourceDigest !== expectedDigest) throw new Error('Local standalone source differs from the verified Preview. Restore the matching revision before promotion.')
     console.log(`Checking Production database readiness for Preview ${preview.id}…`)
-    const bindings = await dependencies.checkVercelProductionReadiness(context, dependencies.run)
+    const bindings = await dependencies.checkVercelProductionReadiness(context, dependencies.run, withWorker)
     if (previewEndpoint !== bindings.previewEndpoint) throw new Error('The Preview database binding has changed since this release was built.')
     const upload = join(scratch, 'upload')
     await saveLink(upload, link)
@@ -32,9 +33,12 @@ export async function promoteVercelPreview(
     const staged = await dependencies.stageProductionBuild({ ...context, cwd: upload, previewId: preview.id, sourceDigest, expectedDigest }, dependencies.run)
     console.log(`Checking staged Production deployment ${staged.url} before switching traffic…`)
     await dependencies.verifyDeploymentHealth({ cwd: upload, scope: link.orgId, url: new URL(staged.url), allowProtectionBypass }, dependencies)
-    const currentBindings = await dependencies.checkVercelProductionReadiness(context, dependencies.run)
+    const currentBindings = await dependencies.checkVercelProductionReadiness(context, dependencies.run, withWorker)
     if (currentBindings.previewEndpoint !== bindings.previewEndpoint || currentBindings.productionEndpoint !== bindings.productionEndpoint) {
       throw new Error('Database bindings changed during the Production build. Check the staged release before retrying.')
+    }
+    if (withWorker && (!bindings.workerBindingFingerprint || bindings.workerBindingFingerprint !== currentBindings.workerBindingFingerprint)) {
+      throw new Error('Worker bindings changed during the Production build. Check the staged release before retrying.')
     }
     await dependencies.promoteStagedProduction(context, previous, staged, dependencies.run)
     return { previous, staged }

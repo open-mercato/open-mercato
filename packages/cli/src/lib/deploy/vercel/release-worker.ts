@@ -15,11 +15,18 @@ function stage(value: ReleaseStage): Promise<void> {
 async function main() {
   if (!process.send || !process.env.DATABASE_URL) throw new Error()
   process.once('disconnect', () => process.exit(1))
-  if (process.env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID) {
+  const checkCache = process.env.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID
+  const checkQueue = process.env.QUEUE_STRATEGY === 'async'
+  if (checkCache) {
     await stage('cache')
     await checkPreviewRedisCache(process.cwd())
-    await stage('connection')
   }
+  if (checkQueue) {
+    await stage('queue')
+    const { checkPreviewQueueBroker } = await import('./queue-broker')
+    await checkPreviewQueueBroker(process.cwd())
+  }
+  if (checkQueue || checkCache) await stage('connection')
   const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 10_000, keepAlive: true })
   client.on('error', () => process.exit(1))
   client.on('end', () => process.exit(1))

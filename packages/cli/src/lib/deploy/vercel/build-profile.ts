@@ -53,12 +53,36 @@ function supportsCiBuildProfile(nextConfig: string): boolean {
   ].every(line => lines.has(line))
 }
 
-function withVercelSettings(source: string | null, useCiProfile: boolean): string {
+const workerDockerfile = 'Dockerfile.mercato-worker'
+const workerRecipe = `FROM node:24-alpine AS build
+WORKDIR /app
+RUN apk add --no-cache ca-certificates openssl python3 make g++ && corepack enable
+COPY . .
+RUN yarn install --immutable
+ARG OM_ENABLE_ENTERPRISE_MODULES
+ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS
+RUN yarn generate
+
+FROM node:24-alpine
+RUN apk add --no-cache ca-certificates openssl
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build --chown=node:node /app /app
+USER node
+CMD ["node", "node_modules/@open-mercato/cli/bin/mercato", "queue", "worker", "--all"]
+`
+
+function withVercelSettings(source: string | null, useCiProfile: boolean, withWorker: boolean): string {
   const config: unknown = source === null ? {} : JSON.parse(source)
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected an object in vercel.json.')
   const record = config as Record<string, unknown>
   if ('builds' in record) throw new Error('Legacy builds in vercel.json override the Next.js build profile.')
   let updated = false
+  if (withWorker) {
+    if ('daemons' in record) throw new Error('The managed worker profile conflicts with existing daemons in vercel.json.')
+    record.daemons = { worker: { root: '.', entrypoint: workerDockerfile, instances: { iad1: 1 } } }
+    updated = true
+  }
   if (!('regions' in record)) {
     record.regions = ['iad1']
     updated = true
@@ -113,7 +137,7 @@ async function readOptionalFile(path: string): Promise<string | null> {
 }
 
 /** Configure the upload source before generation and exact-source verification. */
-export async function prepareVercelBuildProfile(appDir: string): Promise<void> {
+export async function prepareVercelBuildProfile(appDir: string, withWorker = false): Promise<void> {
   for (const name of ['vercel.ts', 'vercel.toml', 'next.config.js', 'next.config.mjs', 'next.config.mts', 'next.config.cjs']) {
     if (await readOptionalFile(join(appDir, name)) !== null) {
       throw new Error(`The standalone Vercel profile cannot combine ${name} with next.config.ts and vercel.json.`)
@@ -123,9 +147,21 @@ export async function prepareVercelBuildProfile(appDir: string): Promise<void> {
   const [next, vercel, ignore, manifest] = await Promise.all(names.map(name => readOptionalFile(join(appDir, name))))
   if (next === null) throw new Error('The standalone Vercel profile requires next.config.ts.')
   if (manifest === null) throw new Error('The standalone Vercel profile requires package.json.')
-  const original = [next, vercel, ignore, manifest]
+  const original: (string | null)[] = [next, vercel, ignore, manifest]
   const useCiProfile = supportsCiBuildProfile(next)
-  const updated = [withNextProfile(next, useCiProfile), withVercelSettings(vercel, useCiProfile), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
+  const updated = [withNextProfile(next, useCiProfile), withVercelSettings(vercel, useCiProfile, withWorker), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
+  if (withWorker) {
+    const managed = [workerDockerfile, workerDockerfile + '.dockerignore']
+    for (const name of managed) {
+      if (await readOptionalFile(join(appDir, name)) !== null) throw new Error(`The standalone Vercel worker profile reserves ${name}. Rename the existing file before deploying.`)
+    }
+    const dockerIgnore = await readOptionalFile(join(appDir, '.dockerignore'))
+    const privateBuildFiles = ['.vercel', '.git', 'node_modules', '.mercato', '**/.env', '**/.env.*']
+    names.push(...managed)
+    original.push(null, null)
+    updated.push(workerRecipe, [dockerIgnore ?? '', ...privateBuildFiles, ''].join('\n'))
+    updated[2] += managed.map(name => '!' + name + '\n').join('')
+  }
   for (const [index, name] of names.entries()) {
     if (original[index] !== updated[index]) await writeFile(join(appDir, name), updated[index], { flag: original[index] === null ? 'wx' : 'w' })
   }

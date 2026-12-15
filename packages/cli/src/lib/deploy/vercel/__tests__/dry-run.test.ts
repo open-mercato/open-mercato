@@ -70,7 +70,7 @@ describe('mercato deploy vercel', () => {
     }
   })
 
-  it.each(['--dry-run', '--scope=commerce', '--project=shop', '--existing-neon-endpoint=ep-shop-test'])(
+  it.each(['--with-worker', '--dry-run', '--scope=commerce', '--project=shop', '--existing-neon-endpoint=ep-shop-test'])(
     'rejects --verify combined with %s before reading the app', async argument => {
       await expect(runVercelDeploy(['--verify=https://shop-123.vercel.app', argument], cwd)).rejects.toThrow('--verify uses the local project link')
     },
@@ -90,6 +90,17 @@ describe('mercato deploy vercel', () => {
     expect(plan).toContain('direct connection')
     expect(plan).toContain('pooled connection')
     expect(await readdir(cwd)).toEqual(['package.json'])
+  })
+
+  it('shows when the paid worker starts and keeps both worker plans offline', async () => {
+    await createScaffold()
+    await runVercelDeploy(['--dry-run', '--with-worker'], cwd)
+    expect(output).toHaveBeenLastCalledWith(expect.stringContaining('Vercel runs daemons only in Production'))
+    await mkdir(join(cwd, '.vercel'))
+    await writeFile(join(cwd, '.vercel/project.json'), JSON.stringify({ projectId: 'prj_123', orgId: 'team_456' }))
+    await runVercelDeploy(['--promote', 'https://shop-123.vercel.app', '--dry-run', '--with-worker'], cwd)
+    expect(output).toHaveBeenLastCalledWith(expect.stringContaining('one billable BullMQ worker daemon in iad1'))
+    expect((await readdir(cwd)).sort()).toEqual(['.vercel', 'package.json'])
   })
 
   it('allows an explicit team and project in preview', async () => {

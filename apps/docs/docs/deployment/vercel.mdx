@@ -5,7 +5,7 @@ description: Deploy a standalone Open Mercato app to Vercel Functions with a ded
 
 # Deploy a preview to Vercel
 
-From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. For shared cache, connect a dedicated Redis endpoint as described below. Background workers, durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
+From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. For shared cache, connect a dedicated Redis endpoint as described below. For BullMQ background jobs, enable the worker profile below. Durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
 
 ## Before the first deployment
 
@@ -120,6 +120,30 @@ The CLI captures the current Production deployment as the rollback target, verif
 If promotion times out, check the project’s active deployment before retrying. Vercel may still finish a submitted promotion. For recovery, confirm the candidate is still current, then use the exact previous deployment ID and team printed by the CLI with `vercel rollback`. An application rollback preserves applied database migrations. [Vercel rollback](https://vercel.com/docs/cli/rollback)
 
 Once Production database bindings exist, subsequent Preview releases require `--check-production-isolation` and a confirmed Preview endpoint. This opt-in lets the CLI inspect both database bindings and verify the Neon branches are distinct before running the Preview release.
+
+## Deploy a background worker
+
+Use `--with-worker` for a standalone app using the stock BullMQ async queue. The release stages a dedicated worker Dockerfile and declares one Vercel Daemon in `iad1`. The web function enqueues jobs and returns. A separate process runs the standalone queue worker and loads the application's registered workers.
+
+Configure these variables separately for Preview and Production. Give each environment its own Redis host and key prefix. Use a persistent Redis service that supports BullMQ's TCP connections, blocking operations and scripts. Configure the broker with a no-eviction policy so memory pressure cannot discard pending jobs.
+
+| Variable | Value |
+| --- | --- |
+| `QUEUE_STRATEGY` | `async` |
+| `QUEUE_REDIS_URL` | Dedicated encrypted `rediss://` URL with authentication |
+| `REDIS_KEY_PREFIX` | A namespace unique to this app and environment |
+| `AUTO_SPAWN_WORKERS`, `OM_AUTO_SPAWN_WORKERS` | Set both to `false` so web processes leave consumption to the worker |
+
+Leave `QUEUE_ROUTES` unset. If the project sets `NEXT_PUBLIC_QUEUE_STRATEGY`, use `async`. Keep the stock async provider pointed at the queue broker. Keep cache credentials and cache eviction policy independent.
+
+```bash
+yarn mercato deploy vercel --with-worker --dry-run
+yarn mercato deploy vercel --with-worker
+```
+
+Include the usual project, endpoint and protection flags for your release. Preview builds the image. To exercise a Preview job, run a separate consumer from the same standalone revision with the Preview database, queue bindings and application keys. Start it with `yarn mercato queue worker --all`. Submit a job with the consumer stopped, confirm the web request returns, then start the consumer and verify the application's durable result. For jobs with external side effects, also verify that retrying preserves that result.
+
+To activate the native worker, promote the matching Preview with `yarn mercato deploy vercel --promote <immutable-preview-url> --with-worker`. Production promotion starts a billed, continuously provisioned replica. Inspect Daemon logs and verify a known job completes after cutover. A successful web health check alone cannot confirm queue delivery. [Vercel Daemons](https://vercel.com/docs/daemons) · [Daemon limits](https://vercel.com/docs/daemons/limits)
 
 ## Rehearse a Preview rollback
 

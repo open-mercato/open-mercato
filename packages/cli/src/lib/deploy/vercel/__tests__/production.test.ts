@@ -10,13 +10,13 @@ const staged = { id: 'dpl_staged', url: 'https://staged.vercel.app' }
 const preview = { ...old, id: 'dpl_preview', url: 'https://preview.vercel.app', ownerId: link.orgId, projectId: link.projectId,
   readyState: 'READY' as const, target: null, meta: { omSourceDigest: digest, omPreviewEndpoint: 'ep-preview' } }
 
-function setup() {
+function setup(withWorker = false) {
   const events: string[] = []
   const deps = {
     run: jest.fn(), fetch: jest.fn(),
     readActiveProduction: jest.fn(async () => { events.push('baseline'); return old }),
     inspectHealthyPreview: jest.fn(async () => { events.push('preview'); return preview }),
-    checkVercelProductionReadiness: jest.fn(async () => { events.push('database'); return { previewEndpoint: 'ep-preview', productionEndpoint: 'ep-production' } }),
+    checkVercelProductionReadiness: jest.fn(async () => { events.push('database'); return { previewEndpoint: 'ep-preview', productionEndpoint: 'ep-production', ...(withWorker && {workerBindingFingerprint: 'verified'}) } }),
     stageSource: jest.fn(async () => { events.push('source'); return digest }),
     stageProductionBuild: jest.fn(async ({ cwd: upload }: { cwd: string }) => {
       events.push('build')
@@ -26,7 +26,7 @@ function setup() {
     verifyDeploymentHealth: jest.fn(async () => { events.push('health') }),
     promoteStagedProduction: jest.fn(async () => { events.push('route') }),
   }
-  return { deps, events, execute: () => promoteVercelPreview(cwd, link, preview.url, true, deps) }
+  return { deps, events, execute: () => promoteVercelPreview(cwd, link, preview.url, true, deps, withWorker) }
 }
 
 it('routes only the staged and health-checked release and retains the rollback ID', async () => {
@@ -61,5 +61,14 @@ it('stops cutover when the Production database is rebound during the build', asy
   const { deps, execute } = setup()
   deps.checkVercelProductionReadiness.mockResolvedValueOnce({ previewEndpoint: 'ep-preview', productionEndpoint: 'ep-before' })
   await expect(execute()).rejects.toThrow('changed during the Production build')
+  expect(deps.promoteStagedProduction).not.toHaveBeenCalled()
+})
+
+it('stops cutover when worker bindings change after the staged build', async () => {
+  const { deps, execute } = setup(true)
+  deps.checkVercelProductionReadiness.mockResolvedValueOnce({
+    previewEndpoint: 'ep-preview', productionEndpoint: 'ep-production', workerBindingFingerprint: 'previous',
+  })
+  await expect(execute()).rejects.toThrow('Worker bindings changed')
   expect(deps.promoteStagedProduction).not.toHaveBeenCalled()
 })
