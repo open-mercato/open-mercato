@@ -47,6 +47,8 @@ import { parseProcessTriggers, scheduleTriggers, eventTriggers, manualTrigger } 
 import { parseProcessMilestones } from '../../../lib/tasks/milestones'
 import { TriggerEditor, invalidScheduleIndexes } from './TriggerEditor'
 import { MilestoneEditor } from './MilestoneEditor'
+import { KpiSummaryStrip } from '../../../components/processKpis/KpiSummaryStrip'
+import type { ProcessKpiSummary } from '../../../lib/processes/kpis/snapshotService'
 import {
   parseGrantedFeaturesText,
   resolveFeaturePrefill,
@@ -101,6 +103,7 @@ type ProcessDefinitionRow = {
   milestones: ProcessMilestone[]
   enabled: boolean
   lastExecution: ProcessLastExecution | null
+  kpiSummary: ProcessKpiSummary | null
   updatedAt: string | null
 }
 
@@ -170,7 +173,21 @@ function mapRow(item: Record<string, unknown>): ProcessDefinitionRow | null {
     milestones: parseProcessMilestones(item.milestones),
     enabled: (item.enabled ?? true) !== false,
     lastExecution: mapLastExecution(item.last_execution ?? item.lastExecution),
+    kpiSummary: mapKpiSummary(item.kpi_summary ?? item.kpiSummary),
     updatedAt: readString(item, 'updated_at', 'updatedAt') || null,
+  }
+}
+
+function mapKpiSummary(raw: unknown): ProcessKpiSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = raw as Partial<ProcessKpiSummary>
+  if (!Array.isArray(value.kpis)) return null
+  return {
+    window: value.window ?? '30d',
+    goal: typeof value.goal === 'string' ? value.goal : null,
+    kpis: value.kpis,
+    truncated: value.truncated === true,
+    caseCap: typeof value.caseCap === 'number' ? value.caseCap : 0,
   }
 }
 
@@ -328,14 +345,14 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
     return <span className="text-xs text-muted-foreground">{t('agent_orchestrator.processDefinitions.triggers.none')}</span>
   }
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {schedules.map((trigger, index) => (
         <span
           key={`schedule-${index}`}
-          className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground"
+          className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground"
         >
           <CalendarClock className="size-3.5 shrink-0 text-muted-foreground" />
-          {trigger.cron}
+          <span className="truncate">{trigger.cron}</span>
           {!trigger.enabled ? (
             <span className="font-sans text-muted-foreground">
               ({t('agent_orchestrator.processDefinitions.list.schedulePaused')})
@@ -346,10 +363,10 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
       {events.map((trigger, index) => (
         <span
           key={`event-${index}`}
-          className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground"
+          className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-foreground"
         >
           <Radio className="size-3.5 shrink-0 text-muted-foreground" />
-          {trigger.eventPattern}
+          <span className="truncate" title={trigger.eventPattern}>{trigger.eventPattern}</span>
         </span>
       ))}
       {manual ? (
@@ -655,8 +672,16 @@ export default function ProcessDefinitionsPage() {
         ),
       },
       {
+        accessorKey: 'kpiSummary',
+        header: t('agent_orchestrator.kpi.list.col', 'Goal & KPIs'),
+        enableSorting: false,
+        meta: { maxWidth: '260px' },
+        cell: ({ row }) => <KpiSummaryStrip summary={row.original.kpiSummary} />,
+      },
+      {
         accessorKey: 'workflowMode',
         header: t('agent_orchestrator.processDefinitions.list.col.runs'),
+        meta: { maxWidth: '260px' },
         cell: ({ row }) => {
           // Both modes run a workflow; what differs is who wrote it. Naming the
           // agent for a generated one is what the reader actually wants to know.
@@ -666,9 +691,9 @@ export default function ProcessDefinitionsPage() {
             ? row.original.singleAgent?.agentId ?? row.original.workflowId
             : row.original.workflowId
           return (
-            <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground">
+            <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground">
               <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate font-mono">{label ?? '—'}</span>
+              <span className="truncate font-mono" title={label ?? undefined}>{label ?? '—'}</span>
             </span>
           )
         },
@@ -677,6 +702,7 @@ export default function ProcessDefinitionsPage() {
         accessorKey: 'triggers',
         header: t('agent_orchestrator.processDefinitions.list.col.triggers'),
         enableSorting: false,
+        meta: { maxWidth: '280px' },
         cell: ({ row }) => <TriggerSummary triggers={row.original.triggers} t={t} />,
       },
       {

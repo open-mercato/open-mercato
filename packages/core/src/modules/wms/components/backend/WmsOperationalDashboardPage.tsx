@@ -38,6 +38,7 @@ import type {
   OperationalDashboardExpiryLotRow,
   OperationalDashboardKpi,
   OperationalDashboardPayload,
+  OperationalDashboardTrendPoint,
 } from '../../lib/loadOperationalDashboard'
 import {
   formatInventoryMovementActivitySubtitle,
@@ -155,6 +156,16 @@ function formatActivitySubtitle(
 
 function createDateTimeFormatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat(locale, options)
+}
+
+export function formatTrendMonthLabel(
+  point: Pick<OperationalDashboardTrendPoint, 'month' | 'monthStart'>,
+  formatter: Intl.DateTimeFormat,
+): string {
+  if (!point.monthStart) return point.month
+  const parsed = new Date(point.monthStart)
+  if (Number.isNaN(parsed.getTime())) return point.month
+  return formatter.format(parsed)
 }
 
 export function resolveDashboardFirstRunMode(input: {
@@ -378,6 +389,15 @@ function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
     [locale],
   )
 
+  const trendMonthFormatter = React.useMemo(
+    () =>
+      createDateTimeFormatter(locale, {
+        month: 'short',
+        timeZone: 'UTC',
+      }),
+    [locale],
+  )
+
   const quantityFormatter = React.useMemo(
     () => new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }),
     [locale],
@@ -552,11 +572,11 @@ function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
   const monthlyTrendData = React.useMemo(
     () =>
       (dashboardQuery.data?.monthlyTrends ?? []).map((point) => ({
-        month: point.month,
+        month: formatTrendMonthLabel(point, trendMonthFormatter),
         receive: point.receive,
         allocate: point.allocate,
       })),
-    [dashboardQuery.data?.monthlyTrends],
+    [dashboardQuery.data?.monthlyTrends, trendMonthFormatter],
   )
 
   const expiryLotsByCategory = React.useMemo(() => {

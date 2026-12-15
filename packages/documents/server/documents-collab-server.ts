@@ -3458,7 +3458,7 @@ export async function main(): Promise<void> {
       return
     }
     runningServer.hocuspocus.closeConnections(documentId)
-  })
+  }, { lane: 'private' })
 
   // Hocuspocus debounces onStoreDocument, so an unhandled SIGTERM/SIGINT
   // (docker stop, redeploy) would drop the last seconds of edits. destroy()

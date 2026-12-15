@@ -6,10 +6,10 @@
  * generic type safety for step ID references in transitions.
  *
  * The engine's zod schemas (`@open-mercato/core/modules/workflows/data/validators`)
- * are the source of truth. This package cannot import them, so the step-type union
- * and `userTaskConfig` are mirrored by hand and guarded against drift by
- * `code-definition-types.typecheck.tsx` and `code-definition-types-parity.test.ts`
- * in the core workflows module.
+ * and built-in activity registry (`lib/activity-types.ts`) are the source of truth.
+ * This package cannot import them, so the unions and definition shapes are mirrored
+ * by hand and guarded against drift by `code-definition-types.typecheck.tsx` and
+ * `code-definition-types-parity.test.ts` in the core workflows module.
  */
 
 // ============================================================================
@@ -32,6 +32,8 @@ export type WorkflowStepType =
 
 export type TransitionTrigger = 'auto' | 'manual' | 'signal' | 'timer'
 
+export type TransitionKind = 'normal' | 'error' | 'slaBreach' | 'outcome'
+
 export type ActivityType =
   | 'SEND_EMAIL'
   | 'CALL_API'
@@ -40,6 +42,8 @@ export type ActivityType =
   | 'CALL_WEBHOOK'
   | 'EXECUTE_FUNCTION'
   | 'WAIT'
+  | 'SET_VARIABLE'
+  | 'INVOKE_AGENT'
 
 // ============================================================================
 // Activity Definition
@@ -57,6 +61,7 @@ export interface CodeActivityDefinition {
     backoffCoefficient: number
     maxIntervalMs: number
   }
+  timeoutMs?: number
   timeout?: string
   compensation?: {
     activityId: string
@@ -67,6 +72,13 @@ export interface CodeActivityDefinition {
 // ============================================================================
 // Step Definition (generic over step IDs)
 // ============================================================================
+
+export type CodeStepErrorDirectiveMode = 'fail' | 'continueWithFallback' | 'failureQueue'
+
+export interface CodeStepErrorDirective {
+  mode: CodeStepErrorDirectiveMode
+  fallbackValue?: unknown
+}
 
 export interface CodeStepDefinition<TStepId extends string = string> {
   stepId: TStepId
@@ -141,11 +153,47 @@ export interface CodeStepDefinition<TStepId extends string = string> {
     required?: boolean
     validationMessage?: Record<string, string>
   }>
+  errorDirective?: CodeStepErrorDirective
+  milestone?: string
 }
 
 // ============================================================================
 // Transition Definition (generic over step IDs)
 // ============================================================================
+
+export type CodeComparisonOperator =
+  | '='
+  | '=='
+  | '!='
+  | '>'
+  | '>='
+  | '<'
+  | '<='
+  | 'IN'
+  | 'NOT_IN'
+  | 'CONTAINS'
+  | 'NOT_CONTAINS'
+  | 'STARTS_WITH'
+  | 'ENDS_WITH'
+  | 'MATCHES'
+  | 'IS_EMPTY'
+  | 'IS_NOT_EMPTY'
+
+export type CodeLogicalOperator = 'AND' | 'OR' | 'NOT'
+
+export interface CodeSimpleCondition {
+  field: string
+  operator: CodeComparisonOperator
+  value: unknown
+  valueField?: string
+}
+
+export interface CodeGroupCondition {
+  operator: CodeLogicalOperator
+  rules: CodeConditionExpression[]
+}
+
+export type CodeConditionExpression = CodeSimpleCondition | CodeGroupCondition
 
 export interface CodeTransitionDefinition<TStepId extends string = string> {
   transitionId: string
@@ -161,8 +209,11 @@ export interface CodeTransitionDefinition<TStepId extends string = string> {
     ruleId: string
     required?: boolean
   }>
+  condition?: CodeConditionExpression | null
   activities?: CodeActivityDefinition[]
   continueOnActivityFailure?: boolean
+  kind?: TransitionKind
+  outcomeKind?: string
   priority?: number
 }
 
@@ -198,10 +249,51 @@ export interface CodeTriggerDefinition {
 // Workflow Definition Data (matches JSONB shape)
 // ============================================================================
 
+export type CodeWorkflowFieldType = 'text' | 'number' | 'boolean' | 'select' | 'date'
+
+export interface CodeWorkflowContextSchemaField {
+  name: string
+  type: CodeWorkflowFieldType
+  label?: string
+  required?: boolean
+  options?: string[]
+}
+
+export interface CodeWorkflowContextSchema {
+  input?: {
+    fields: CodeWorkflowContextSchemaField[]
+  }
+}
+
+export interface CodeWorkflowPortField {
+  name: string
+  type: CodeWorkflowFieldType
+  label: string
+  required?: boolean
+  options?: string[]
+}
+
+export interface CodeWorkflowIoContract {
+  inputs?: CodeWorkflowPortField[]
+  outputs?: CodeWorkflowPortField[]
+}
+
+export type WorkflowInterpolationMode = 'strict' | 'lenient'
+
+export interface CodeWorkflowErrorHandler<TStepId extends string = string> {
+  workflowId?: string
+  version?: number
+  stepId?: TStepId
+}
+
 export interface CodeWorkflowDefinitionData {
   steps: CodeStepDefinition[]
   transitions: CodeTransitionDefinition[]
   triggers?: CodeTriggerDefinition[]
+  contextSchema?: CodeWorkflowContextSchema
+  io?: CodeWorkflowIoContract
+  interpolation?: WorkflowInterpolationMode
+  errorHandler?: CodeWorkflowErrorHandler
   queries?: unknown[]
   signals?: unknown[]
   timers?: unknown[]

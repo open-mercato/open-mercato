@@ -2,7 +2,7 @@
 import { NextResponse } from 'next/server'
 import { POST, metadata } from '../api/agent-api/agents/[id]/run/route'
 import { AgentCallSettingsUnsupportedError, AgentInvokeDeniedError, AGENT_INVOKE_DENIED_CODE } from '../lib/runtime/errors'
-import { AgentNotFoundError } from '../lib/runtime/agentRuntime'
+import { AgentNotFoundError } from '../lib/runtime/errors'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),

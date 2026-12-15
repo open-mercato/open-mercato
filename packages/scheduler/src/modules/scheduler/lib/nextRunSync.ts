@@ -1,7 +1,13 @@
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getActiveSchedulerTriggerProvider,
+  isExplicitSchedulerTriggerProviderSelected,
+  resolveSchedulerTriggerSelection,
+} from '../../../trigger-provider/runtime.js'
 import { readBullmqNextRun, type BullmqNextRun } from './bullmqNextRun.js'
 import { parseInterval, resolveScheduleIntervalMs } from './intervalParser.js'
 
@@ -141,6 +147,26 @@ export async function syncScheduleNextRunAt(
   timing: ScheduleTimingSnapshot,
 ): Promise<void> {
   if (resolveQueueStrategySetting() !== 'async') return
+  try {
+    if (isExternalQueueSelected('scheduler-execution')) return
+  } catch {
+    return
+  }
+  const activeProvider = getActiveSchedulerTriggerProvider()
+  if (activeProvider && activeProvider.capabilities.activeClock) return
+  if (isExplicitSchedulerTriggerProviderSelected()) {
+    try {
+      const selection = resolveSchedulerTriggerSelection()
+      if (
+        selection.providerId !== 'open-mercato/bullmq'
+        && selection.providerId !== '@open-mercato/scheduler-trigger-bullmq'
+      ) {
+        return
+      }
+    } catch {
+      return
+    }
+  }
 
   try {
     const next = await readBullmqNextRun(timing.scheduleId)

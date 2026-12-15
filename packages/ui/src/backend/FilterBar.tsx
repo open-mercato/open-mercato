@@ -79,6 +79,7 @@ export function FilterBar({
   const activeCount = React.useMemo(() => {
     const isActive = (v: any) => {
       if (v == null) return false
+      if (typeof v === 'boolean') return true
       if (typeof v === 'string') return v.trim() !== ''
       if (Array.isArray(v)) return v.length > 0
       if (typeof v === 'object') return Object.values(v).some((x) => x != null && x !== '')
@@ -106,7 +107,7 @@ export function FilterBar({
   const controls = (
     <div className={`flex min-w-0 max-w-full flex-wrap items-center gap-2 ${searchAlign === 'left' && searchBlock ? 'sm:ml-auto' : ''}`}>
       {filters.length > 0 && (
-        <Button variant="outline" onClick={() => setOpen(true)}>
+        <Button type="button" variant="outline" onClick={() => setOpen(true)}>
           <ListFilter aria-hidden="true" className="size-4 opacity-80" />
           {activeCount
             ? t('ui.filterBar.filtersWithCount', 'Filters {count}', { count: activeCount })
@@ -159,7 +160,7 @@ export function FilterBar({
             }
             if (Array.isArray(v)) {
               return v.map((item) => (
-                <Button key={`${f.id}:${item}`} size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue(item)}>
+                <Button key={`${f.id}:${item}`} type="button" size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue(item)}>
                   {f.label}: {toLabel(item)} ×
                 </Button>
               ))
@@ -167,7 +168,7 @@ export function FilterBar({
             const label = toLabel(v)
             if (!label) return null
             return (
-              <Button key={f.id} size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue()}>
+              <Button key={f.id} type="button" size="sm" variant="outline" className="max-w-[calc(100vw-4rem)] truncate" onClick={() => removeValue()}>
                 {f.label}: {label} ×
               </Button>
             )

@@ -10,6 +10,7 @@ import * as requestGate from '../../../shared/src/lib/runtime/request-gate'
 import { openMercatoServerExternalPackages } from '../../../shared/src/lib/nextjs/server-external-packages'
 import { stripeContentSecurityPolicy } from '../../../gateway-stripe/src/contentSecurityPolicy'
 import { resolveDocumentsCollaborationCspOrigins } from '../../../documents/src/contentSecurityPolicy'
+import * as guidedTourFrameAncestors from '../../../shared/src/lib/guided-tours/frame-ancestors'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -40,6 +41,7 @@ const sharedDependencies = {
   '@open-mercato/shared/lib/nextjs/server-external-packages': { openMercatoServerExternalPackages },
   '@open-mercato/gateway-stripe/contentSecurityPolicy': { stripeContentSecurityPolicy },
   '@open-mercato/documents/contentSecurityPolicy': { resolveDocumentsCollaborationCspOrigins },
+  '@open-mercato/shared/lib/guided-tours/frame-ancestors': guidedTourFrameAncestors,
 }
 
 test('both configs preserve the explicitly configured documents collaboration origin', async () => {

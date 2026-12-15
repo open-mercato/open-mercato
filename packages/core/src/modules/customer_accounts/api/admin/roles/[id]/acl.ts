@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveAdminRoleScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { CustomerRole, CustomerRoleAcl } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { updateRoleAclSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
@@ -24,14 +24,10 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
-  const tenantId = auth.tenantId
-
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
+  const { tenantId } = target.scope
 
   let body: unknown
   try {
@@ -47,8 +43,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const role = await em.findOne(CustomerRole, {
     id: params.id,
-    tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
     deletedAt: null,
   })
   if (!role) {
@@ -75,7 +70,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const guardResult = await runRouteMutationGuards({
     container,
     req,
-    auth: { tenantId, organizationId: auth.orgId, userId: auth.sub },
+    auth: { ...target.scope, userId: auth.sub },
     input: {
       resourceKind: ROLE_RESOURCE_KIND,
       resourceId: role.id,
@@ -98,7 +93,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   })
 
   if (acl) {
-    await em.nativeUpdate(CustomerRoleAcl, { id: acl.id }, {
+    await em.nativeUpdate(CustomerRoleAcl, { id: acl.id, tenantId }, {
       featuresJson: parsed.data.features,
       isPortalAdmin: parsed.data.isPortalAdmin ?? acl.isPortalAdmin,
     })
@@ -118,7 +113,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // pre-edit `updatedAt`) cannot save old permission arrays afterwards. `nativeUpdate`
   // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
   const nextUpdatedAt = new Date()
-  await em.nativeUpdate(CustomerRole, { id: role.id }, { updatedAt: nextUpdatedAt })
+  await em.nativeUpdate(CustomerRole, { id: role.id, ...target.scope }, { updatedAt: nextUpdatedAt })
 
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
   await customerRbacService.invalidateRoleCache(role.id)

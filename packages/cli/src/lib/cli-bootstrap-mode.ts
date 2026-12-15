@@ -12,6 +12,7 @@ const BOOTSTRAP_FREE_COMMANDS = new Set([
   'telemetry',
   'theme',
   'eject',
+  'ui',
   'test',
   'test:integration',
   'test:integration:coverage',

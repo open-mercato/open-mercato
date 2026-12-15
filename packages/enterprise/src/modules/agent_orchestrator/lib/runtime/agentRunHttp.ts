@@ -11,7 +11,7 @@ import {
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-} from './agentRuntime'
+} from './errors'
 import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,

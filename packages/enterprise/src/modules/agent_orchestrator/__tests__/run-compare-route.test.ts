@@ -338,8 +338,7 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     expect(res.status).toBe(200)
     expect(responseSchema.safeParse(body).success).toBe(true)
     expect(body.content).toBe('forbidden')
-    expect(body.left.contentStatus).toBe('forbidden')
-    expect(body.right.contentStatus).toBe('forbidden')
+    expect(body.left).not.toHaveProperty('contentStatus')
     expect(body.left.content).toEqual({ request: 'forbidden', response: 'forbidden' })
     expect(body.right.content).toEqual({ request: 'forbidden', response: 'forbidden' })
     expect(body.left.outputSource).toBe('inline')
@@ -369,9 +368,6 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     ])
     expect(body.diff.request).toBeUndefined()
     expect(body.diff.response).toBeUndefined()
-    expect(body.diff.systemPrompt).toBeUndefined()
-    expect(body.diff.messages).toBeUndefined()
-    expect(body.diff.tools).toBeUndefined()
     expect(readArtifactMock).not.toHaveBeenCalled()
     expect(accessLog.log).not.toHaveBeenCalled()
   })
@@ -396,14 +392,12 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     expect(body.content).toBe('included')
     expect(body.left).toMatchObject({
       runId: LEFT_RUN_ID,
-      contentStatus: 'ok',
       content: { request: 'ok', response: 'ok' },
       llmStepCount: 2,
       spanId: `${LEFT_RUN_ID}-llm-1`,
     })
     expect(body.right).toMatchObject({
       runId: RIGHT_RUN_ID,
-      contentStatus: 'ok',
       content: { request: 'ok', response: 'ok' },
       llmStepCount: 1,
     })
@@ -412,10 +406,7 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
       { op: 'added', text: 'Be thorough.' },
     ])
     expect(body.diff.request.messages.changed).toBe(false)
-    // Deprecated bridge fields mirror diff.request.* (earliest-removal=0.12.0)
-    expect(body.diff.systemPrompt).toEqual(body.diff.request.systemPrompt)
-    expect(body.diff.messages).toEqual(body.diff.request.messages)
-    expect(body.diff.tools).toEqual(body.diff.request.tools)
+    expect(Object.keys(body.diff).sort()).toEqual(['manifest', 'output', 'params', 'request', 'response'])
     expect(body.diff.response.text.lines).toEqual([
       { op: 'removed', text: 'Refund approved.' },
       { op: 'added', text: 'Refund denied.' },
@@ -492,15 +483,10 @@ describe('GET /api/agent_orchestrator/runs/:id/compare', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body.left.contentStatus).toBe('expired')
-    expect(body.right.contentStatus).toBe('unavailable')
     expect(body.left.content).toEqual({ request: 'expired', response: 'ok' })
     expect(body.right.content).toEqual({ request: 'unavailable', response: 'expired' })
     expect(body.diff.request).toBeUndefined()
     expect(body.diff.response).toBeUndefined()
-    expect(body.diff.systemPrompt).toBeUndefined()
-    expect(body.diff.messages).toBeUndefined()
-    expect(body.diff.tools).toBeUndefined()
     expect(body.diff.params).toHaveLength(1)
     expect(accessLog.log).toHaveBeenCalledTimes(1)
   })
