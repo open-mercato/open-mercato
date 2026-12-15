@@ -506,12 +506,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   },
   enrichers: { entityId: 'customers.deal' },
   list: {
-<<<<<<< HEAD
-    schema: dealListQuerySchema,
-=======
     schema: ownerListQuerySchema,
-    cacheScope: () => 'deal-type-v1',
->>>>>>> 6a916cf5bd (fix(documents): verify linked records in the document organization (#7780) (#10127))
     entityId: E.customers.customer_deal,
     fields: [
       'id',

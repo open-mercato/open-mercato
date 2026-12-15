@@ -173,23 +173,10 @@ export async function GET(request: Request): Promise<Response> {
       ) {
         throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
       }
-<<<<<<< HEAD
       const verifiedTarget = await verifyEntityRegistryTargetAccess(request, {
         entityType: query.entityType,
         entityId: query.entityId,
-      })
-=======
-      let entityId = query.entityId
-      if (query.entityType === 'document') {
-        await assertTier(ctx.em, entityId, ctx.auth, 'viewer')
-      } else {
-        const verifiedTarget = await verifyEntityRegistryTargetAccess(request, {
-          entityType: query.entityType,
-          entityId,
-        }, { scope: ctx })
-        entityId = verifiedTarget.id
-      }
->>>>>>> 6a916cf5bd (fix(documents): verify linked records in the document organization (#7780) (#10127))
+      }, { scope: ctx })
       relationFilter = {
         entityType: query.entityType,
         entityId: verifiedTarget.id,
