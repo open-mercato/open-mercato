@@ -211,7 +211,12 @@ export interface DefineAgentInput {
    * Validated at registration; stored parsed on `AgentRegistryEntry.evalRubrics`.
    * Additive/BC-safe: omitted means only the built-in rubrics resolve.
    */
-  evalRubrics?: Record<string, JudgeRubricInput>
+  /**
+   * Whether the native runtime may perform at most one tool-free repair turn
+   * when structured-output generation or schema validation fails. Defaults to
+   * `true` when omitted; set `false` to opt out for this agent.
+   */
+  outputRepair?: boolean
 }
 
 /**
@@ -317,6 +322,12 @@ export interface AgentRegistryEntry {
    */
   sourceFiles?: FileAgentFile[]
   /**
+   * Whether the native runtime may perform at most one tool-free repair turn
+   * when structured-output generation or schema validation fails. Defaults to
+   * `true` when omitted; `false` disables repair for this agent.
+   */
+  outputRepair?: boolean
+  /**
    * ai-assistant definition hash of the underlying `defineAiAgent` definition.
    * Native (`defineAgent`) agents only; one input of their AO definition hash.
    */
@@ -397,6 +408,7 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     integrity,
     untrustedInputs,
     ...(evalRubrics ? { evalRubrics } : {}),
+    ...(input.outputRepair !== undefined ? { outputRepair: input.outputRepair } : {}),
   })
   registerAgentRubrics(input.id, evalRubrics)
   const skillSections = resolvedSkills.map(
