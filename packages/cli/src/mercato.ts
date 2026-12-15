@@ -8,7 +8,6 @@ import {
   describeQueueRouting,
   getExternalQueueStatus,
   isExternalQueueSelected,
-  redriveExternalQueue,
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
@@ -50,6 +49,7 @@ import {
   resolveLazyRestart,
 } from './lib/auto-spawn-workers'
 import { startLazyWorkerSupervisor } from './lib/queue-worker-supervisor'
+import { runQueueRedrive } from './lib/queue-redrive'
 import { applyEventsSingleDeliveryGuard } from './lib/events-single-delivery'
 import { createPerJobWorkerHandler } from './lib/worker-job-handler'
 import {
@@ -2435,19 +2435,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       },
       {
         command: 'redrive',
-        run: async (args: string[]) => {
-          const [queueName, limitText = '10'] = args
-          const limit = Number(limitText)
-          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
-            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
-          }
-          try {
-            const moved = await redriveExternalQueue(queueName, limit)
-            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
-          } finally {
-            await closeQueueProviders()
-          }
-        },
+        run: runQueueRedrive,
       },
     ],
   } as any)
