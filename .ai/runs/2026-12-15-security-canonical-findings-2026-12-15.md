@@ -52,9 +52,9 @@ Fix all failing/cancelled CI checks (`test`, `core-timezone`, `documents-multi-i
 
 ### Phase 3: Address remaining code review blockers and minor findings
 
-- [ ] 3.1 Make SubjectPrivacyRegistry.subjectKinds optional with a shared derivation helper across data_exit consumers and add legacy-shape tests
-- [ ] 3.2 Add sanitized telemetry error reporting to RBAC/DI fallback catches in catalog prices route and agent_orchestrator userDisplayNames with failure assertions
-- [ ] 3.3 Add KMS apiEndpoint and org-scoped pricing upgrade-notes fragments, cloud-kms spec compatibility section, and dated security-exception record
+- [x] 3.1 Make SubjectPrivacyRegistry.subjectKinds optional with a shared derivation helper across data_exit consumers and add legacy-shape tests — f9ddbc5aff
+- [x] 3.2 Add sanitized telemetry error reporting to RBAC/DI fallback catches in catalog prices route and agent_orchestrator userDisplayNames with failure assertions — 457eb7376a
+- [x] 3.3 Add KMS apiEndpoint and org-scoped pricing upgrade-notes fragments, cloud-kms spec compatibility section, and dated security-exception record — 73741c102d
 
 ### Phase 4: Full validation gate and authoritative review pass
 
