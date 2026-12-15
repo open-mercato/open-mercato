@@ -1,12 +1,17 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { AgentEvalAssertion, AgentEvalCase, AgentEvalCaseRun, AgentEvalResult, AgentEvalSuiteRun } from '../data/entities'
+import {
+  AgentEvalAssertion,
+  AgentEvalCase,
+  AgentEvalCaseRun,
+  AgentEvalResult,
+  AgentEvalSetSnapshot,
+  AgentEvalSuiteRun,
+} from '../data/entities'
 import { cancelEvalRunCommand, completeEvalRunCommand, startEvalRunCommand } from '../commands/evalRuns'
 import {
   EVAL_SET_FORMAT,
   EVAL_SET_FORMAT_VERSION,
-  EVAL_SET_SUMMARY_KEY,
   hashManifest,
-  readEvalSetPointer,
   type EvalSetManifest,
 } from '../lib/eval/manifest'
 
@@ -551,44 +556,50 @@ describe('evalRuns.start — frozen eval-set manifest', () => {
     return row
   }
 
-  it('makes the first run the carrier of the manifest body', async () => {
+  it('stores the frozen manifest in a snapshot row and references it from the suite run', async () => {
     const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A), evalCase(CASE_B)] })
-    const result = await startEvalRunCommand.execute({ ...startInput, evalSetVersion: 'release-1' }, ctxFor(em))
+    const result = await startEvalRunCommand.execute(
+      { ...startInput, evalSetVersion: 'release-1', callSettings: { temperature: 0, seed: 7 } },
+      ctxFor(em),
+    )
 
-    const pointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId).summary)
-    expect(pointer).toMatchObject({
+    const [snapshot] = storeFor(AgentEvalSetSnapshot)
+    expect(snapshot).toMatchObject({
+      ...SCOPE,
+      agentDefinitionId: 'deals.health_check',
       label: 'release-1',
       source: 'db',
       caseCount: 2,
       assertionCount: 0,
-      carrierSuiteRunId: result.suiteRunId,
+      manifest: expect.objectContaining({ agentId: 'deals.health_check', cases: expect.any(Array) }),
     })
-    expect(pointer?.version).toMatch(/^sha256:[0-9a-f]+$/)
-    expect(pointer?.body).toMatchObject({ agentId: 'deals.health_check', cases: expect.any(Array) })
-    expect(suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId).evalSetVersion).toBe('release-1')
+    expect(snapshot.version).toMatch(/^sha256:[0-9a-f]+$/)
+    const suiteRun = suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId)
+    expect(suiteRun).toMatchObject({
+      evalSetVersion: 'release-1',
+      evalSetSnapshotId: snapshot.id,
+      manifestHash: snapshot.version,
+      callSettings: { temperature: 0, seed: 7 },
+    })
+    expect(suiteRun.summary).toBeUndefined()
   })
 
-  it('writes no body on a second run of the same dataset and points at the first carrier', async () => {
+  it('reuses the snapshot row on a second run of the same dataset', async () => {
     const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A), evalCase(CASE_B)] })
     const first = await startEvalRunCommand.execute(startInput, ctxFor(em))
     const second = await startEvalRunCommand.execute(startInput, ctxFor(em))
 
-    const firstPointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId).summary)
-    const secondPointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), second.suiteRunId).summary)
-    expect(secondPointer?.version).toBe(firstPointer?.version)
-    expect(secondPointer?.carrierSuiteRunId).toBe(first.suiteRunId)
-    expect(secondPointer).not.toHaveProperty('body')
+    expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(1)
+    const firstRun = suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId)
+    const secondRun = suiteRunById(storeFor(AgentEvalSuiteRun), second.suiteRunId)
+    expect(secondRun.evalSetSnapshotId).toBe(firstRun.evalSetSnapshotId)
+    expect(secondRun.manifestHash).toBe(firstRun.manifestHash)
   })
 
-  it('reuses a cancelled run as the carrier while it still holds the body', async () => {
+  it('stores no call settings when the run sets none', async () => {
     const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A), evalCase(CASE_B)] })
-    const first = await startEvalRunCommand.execute(startInput, ctxFor(em))
-    suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId).status = 'cancelled'
-    const second = await startEvalRunCommand.execute(startInput, ctxFor(em))
-
-    const secondPointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), second.suiteRunId).summary)
-    expect(secondPointer?.carrierSuiteRunId).toBe(first.suiteRunId)
-    expect(secondPointer).not.toHaveProperty('body')
+    const result = await startEvalRunCommand.execute({ ...startInput, callSettings: {} }, ctxFor(em))
+    expect(suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId).callSettings).toBeNull()
   })
 
   it('fails the start with a validation error when the manifest exceeds the size cap', async () => {
@@ -602,6 +613,7 @@ describe('evalRuns.start — frozen eval-set manifest', () => {
       })
       expect(storeFor(AgentEvalSuiteRun)).toHaveLength(0)
       expect(storeFor(AgentEvalCaseRun)).toHaveLength(0)
+      expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(0)
     } finally {
       if (previous === undefined) delete process.env.OM_AGENT_EVAL_SET_MAX_BYTES
       else process.env.OM_AGENT_EVAL_SET_MAX_BYTES = previous
@@ -627,10 +639,10 @@ describe('evalRuns.start — snapshot pinning', () => {
 
     expect(result.caseRunCount).toBe(2)
     const suiteRun = suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId)
-    const pointer = readEvalSetPointer(suiteRun.summary)
-    expect(pointer?.body).toBeDefined()
-    expect(suiteRun.evalSetVersion).toBe(hashManifest(pointer?.body as EvalSetManifest))
-    expect(suiteRun.evalSetVersion).toBe(pointer?.version)
+    const [snapshot] = storeFor(AgentEvalSetSnapshot)
+    expect(suiteRun.evalSetVersion).toBe(hashManifest(snapshot.manifest as EvalSetManifest))
+    expect(suiteRun.manifestHash).toBe(suiteRun.evalSetVersion)
+    expect(suiteRun.evalSetSnapshotId).toBe(snapshot.id)
     expect(new Set(storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId))).toEqual(new Set([CASE_A, CASE_B]))
   })
 
@@ -652,8 +664,9 @@ describe('evalRuns.start — snapshot pinning', () => {
     expect(pinned.caseRunCount).toBe(4)
     const suiteRun = suiteRunById(storeFor(AgentEvalSuiteRun), pinned.suiteRunId)
     expect(suiteRun.evalSetVersion).toBe(hash)
-    expect(readEvalSetPointer(suiteRun.summary)).toMatchObject({ version: hash, carrierSuiteRunId: first.suiteRunId })
-    expect(readEvalSetPointer(suiteRun.summary)).not.toHaveProperty('body')
+    const firstRun = suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId)
+    expect(suiteRun).toMatchObject({ manifestHash: hash, evalSetSnapshotId: firstRun.evalSetSnapshotId })
+    expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(1)
     const pinnedCaseIds = storeFor(AgentEvalCaseRun)
       .filter((row) => row.suiteRunId === pinned.suiteRunId)
       .map((row) => row.evalCaseId)
@@ -701,9 +714,8 @@ describe('evalRuns.start — snapshot pinning', () => {
   })
 })
 
-describe('evalRuns.complete — summary merge', () => {
-  it('keeps the frozen eval-set pointer and other reserved keys next to the fresh aggregate', async () => {
-    const evalSet = { version: 'sha256:abc', label: null, source: 'db', caseCount: 1, assertionCount: 1, carrierSuiteRunId: CASE_A, body: { cases: [] } }
+describe('evalRuns.complete — summary', () => {
+  it('stores only assertion metrics and judge deltas, never run metadata', async () => {
     const { em, storeFor } = createFakeEm({
       suiteRuns: [{
         id: CASE_A,
@@ -711,7 +723,10 @@ describe('evalRuns.complete — summary merge', () => {
         agentDefinitionId: 'deals.health_check',
         status: 'running',
         evalSetVersion: null,
-        summary: { [EVAL_SET_SUMMARY_KEY]: evalSet, __custom: { kept: true } },
+        evalSetSnapshotId: CASE_B,
+        manifestHash: 'sha256:abc',
+        callSettings: { seed: 1 },
+        toolSummary: { mode: 'replay' },
       }],
       caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 }],
       results: [
@@ -722,10 +737,13 @@ describe('evalRuns.complete — summary merge', () => {
 
     await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
 
-    const summary = storeFor(AgentEvalSuiteRun)[0].summary as Record<string, unknown>
-    expect(summary[EVAL_SET_SUMMARY_KEY]).toEqual(evalSet)
-    expect(summary.__custom).toEqual({ kept: true })
-    expect(summary).toHaveProperty('__judgeDeltas')
-    expect(summary).toHaveProperty('no_pii')
+    const suiteRun = storeFor(AgentEvalSuiteRun)[0]
+    expect(Object.keys(suiteRun.summary as Record<string, unknown>).sort()).toEqual(['__judgeDeltas', 'no_pii'])
+    expect(suiteRun).toMatchObject({
+      evalSetSnapshotId: CASE_B,
+      manifestHash: 'sha256:abc',
+      callSettings: { seed: 1 },
+      toolSummary: { mode: 'replay' },
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -374,6 +374,7 @@ export async function upsertEvalSetSnapshot(
   if (existing) return existing
   const writer = em.fork()
   const row = writer.create(AgentEvalSetSnapshot, {
+    id: randomUUID(),
     ...key,
     label: frozen.manifest.label,
     source: frozen.manifest.source,
