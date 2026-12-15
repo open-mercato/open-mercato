@@ -1,4 +1,4 @@
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 
 export type DemoAccountRole = 'superadmin' | 'admin' | 'employee'
 
@@ -83,6 +83,13 @@ function isLoopbackUrlValue(rawUrl: string): boolean {
   } catch {
     return false
   }
+}
+
+export function isDemoInstance(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return readEnvValue(env, 'NODE_ENV').toLowerCase() !== 'development'
+    && parseBooleanWithDefault(env.DEMO_MODE, true)
 }
 
 /**

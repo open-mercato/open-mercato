@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/core'
 import { createQueue, type Queue } from '@open-mercato/queue'
 import { createRoutedQueueProducer, getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
@@ -20,6 +21,7 @@ const logger = createLogger('scheduler').child({ component: 'postgres-trigger-st
 const STALE_CLAIM_BATCH_SIZE = 100
 const attentionErrorCodes = {
   publish_attempts_exhausted: 'scheduler.occurrence_publish_attempts_exhausted',
+  publish_confirmation_unknown: 'scheduler.occurrence_publish_confirmation_unknown',
   worker_claim_stale: 'scheduler.occurrence_worker_claim_stale',
 } as const
 
@@ -103,6 +105,8 @@ type HeartbeatRow = {
   oldest_pending_at: Date | string | null
   pending_count: number | string
   attention_required_count: number | string
+  unclaimed_count: number | string | null
+  oldest_unclaimed_at: Date | string | null
   last_error_code: string | null
 }
 
@@ -483,6 +487,39 @@ async function emitAttentionRequiredNotification(params: {
   }
 }
 
+async function markPublicationExhausted(
+  conn: ReturnType<typeof getSqlExecutor>,
+  occurrence: ClaimedOccurrenceRow,
+  leaseOwner: string,
+  reason: 'publish_attempts_exhausted' | 'publish_confirmation_unknown',
+): Promise<void> {
+  const marked = await conn.execute<Array<{ id: string }>>(
+    `update scheduled_job_occurrences
+     set delivery_state = 'failed',
+         execution_state = 'attention_required',
+         attention_reason = ?,
+         queue_job_id = coalesce(queue_job_id, ?),
+         lease_owner = null,
+         lease_expires_at = null,
+         updated_at = statement_timestamp()
+     where id = ?
+       and lease_owner = ?
+       and delivery_state = 'pending'
+       and execution_state = 'pending'
+     returning id`,
+    [reason, buildOccurrenceQueueJobId(occurrence.id), occurrence.id, leaseOwner],
+  )
+  if (marked.length > 0) {
+    await emitAttentionRequiredNotification({
+      scheduleId: occurrence.scheduled_job_id,
+      occurrenceId: occurrence.id,
+      tenantId: occurrence.tenant_id ?? null,
+      organizationId: occurrence.organization_id ?? null,
+      reason,
+    })
+  }
+}
+
 export async function publishPendingOccurrencesInEm(
   em: EntityManager,
   publisher: PostgresOccurrencePublisher,
@@ -499,6 +536,8 @@ export async function publishPendingOccurrencesInEm(
   oldestPendingAt: Date | null
   pendingCount: number
   attentionRequiredCount: number
+  unclaimedCount?: number
+  oldestUnclaimedAt?: Date | null
   lastErrorCode?: string | null
 }> {
   if (options.signal?.aborted) {
@@ -512,7 +551,7 @@ export async function publishPendingOccurrencesInEm(
     }
   }
 
-  // Step 1: Claim a bounded batch inside a short transaction with zero network I/O.
+  const leaseOwner = `${options.leaseOwner}:${randomUUID()}`
   const claimed = await em.transactional(async (txEm) => {
     const conn = getSqlExecutor(txEm)
     const nowRows = await conn.execute<Array<{ db_now: Date | string }>>('select now() as db_now')
@@ -539,10 +578,9 @@ export async function publishPendingOccurrencesInEm(
       `update scheduled_job_occurrences
        set lease_owner = ?,
            lease_expires_at = ?,
-           attempt_count = attempt_count + 1,
            updated_at = ?
        where id in (${placeholders})`,
-      [options.leaseOwner, leaseUntil, dbNow, ...ids],
+      [leaseOwner, leaseUntil, dbNow, ...ids],
     )
 
     return conn.execute<ClaimedOccurrenceRow[]>(
@@ -605,8 +643,10 @@ export async function publishPendingOccurrencesInEm(
              updated_at = now()
          where id = ?
            and lease_owner = ?
+           and lease_expires_at > statement_timestamp()
+           and delivery_state = 'pending'
            and execution_state = 'pending'`,
-        [occ.id, options.leaseOwner],
+        [occ.id, leaseOwner],
       )
       continue
     }
@@ -625,66 +665,67 @@ export async function publishPendingOccurrencesInEm(
       scheduledAt: scheduledAt.toISOString(),
     }
 
+    if (toInt(occ.attempt_count) >= options.maxAttempts) {
+      await markPublicationExhausted(conn, occ, leaseOwner, 'publish_confirmation_unknown')
+      continue
+    }
+
+    const [attempt] = await conn.execute<Array<{ attempt_count: number | string }>>(
+      `update scheduled_job_occurrences
+       set attempt_count = attempt_count + 1,
+           lease_expires_at = statement_timestamp() + (? * interval '1 millisecond'),
+           updated_at = statement_timestamp()
+       where id = ?
+         and lease_owner = ?
+         and lease_expires_at > statement_timestamp()
+         and delivery_state = 'pending'
+         and execution_state = 'pending'
+       returning attempt_count`,
+      [options.leaseMs, occ.id, leaseOwner],
+    )
+    if (!attempt) continue
+
+    let queueJobId: string
     try {
-      const queueJobId = await publisher(envelope, { jobId: buildOccurrenceQueueJobId(occ.id) })
-      const accepted = await conn.execute<Array<{ id: string }>>(
-        `update scheduled_job_occurrences
-         set delivery_state = 'accepted',
-             queue_job_id = ?,
-             lease_owner = null,
-             lease_expires_at = null,
-             updated_at = case when execution_state = 'pending' then now() else updated_at end
-         where id = ?
-           and lease_owner = ?
-           and delivery_state = 'pending'
-         returning id`,
-        [queueJobId, occ.id, options.leaseOwner],
-      )
-      publishedCount += accepted.length
+      queueJobId = await publisher(envelope, { jobId: buildOccurrenceQueueJobId(occ.id) })
     } catch {
       failedCount += 1
       lastErrorCode = 'publish_failed'
-      const attempts = toInt(occ.attempt_count)
+      const attempts = toInt(attempt.attempt_count)
       if (attempts >= options.maxAttempts) {
-        const marked = await conn.execute<Array<{ id: string }>>(
-          `update scheduled_job_occurrences
-           set delivery_state = 'failed',
-               execution_state = 'attention_required',
-               attention_reason = 'publish_attempts_exhausted',
-               lease_owner = null,
-               lease_expires_at = null,
-               updated_at = now()
-           where id = ?
-             and lease_owner = ?
-             and execution_state = 'pending'
-           returning id`,
-          [occ.id, options.leaseOwner],
-        )
-        if (marked.length > 0) {
-          await emitAttentionRequiredNotification({
-            scheduleId: occ.scheduled_job_id,
-            occurrenceId: occ.id,
-            tenantId: occ.tenant_id ?? null,
-            organizationId: occ.organization_id ?? null,
-            reason: 'publish_attempts_exhausted',
-          })
-        }
+        await markPublicationExhausted(conn, occ, leaseOwner, 'publish_attempts_exhausted')
       } else {
         const backoffMs = Math.min(60_000, 1_000 * (2 ** Math.max(0, attempts - 1)))
-        const nextRetryAt = new Date(Date.now() + backoffMs)
         await conn.execute(
           `update scheduled_job_occurrences
-           set next_retry_at = ?,
+           set next_retry_at = statement_timestamp() + (? * interval '1 millisecond'),
                lease_owner = null,
                lease_expires_at = null,
-               updated_at = now()
+               updated_at = statement_timestamp()
            where id = ?
              and lease_owner = ?
+             and delivery_state = 'pending'
              and execution_state = 'pending'`,
-          [nextRetryAt, occ.id, options.leaseOwner],
+          [backoffMs, occ.id, leaseOwner],
         )
       }
+      continue
     }
+
+    const accepted = await conn.execute<Array<{ id: string }>>(
+      `update scheduled_job_occurrences
+       set delivery_state = 'accepted',
+           queue_job_id = ?,
+           lease_owner = null,
+           lease_expires_at = null,
+           updated_at = case when execution_state = 'pending' then now() else updated_at end
+       where id = ?
+         and lease_owner = ?
+         and delivery_state in ('pending', 'accepted')
+       returning id`,
+      [queueJobId, occ.id, leaseOwner],
+    )
+    publishedCount += accepted.length
   }
 
   // Step 3: Aggregate sanitized pending/attention metrics for the heartbeat projection.
@@ -692,11 +733,15 @@ export async function publishPendingOccurrencesInEm(
     oldest_pending_at: Date | string | null
     pending_count: number | string
     attention_required_count: number | string
+    unclaimed_count: number | string
+    oldest_unclaimed_at: Date | string | null
   }>>(
     `select
        min(case when delivery_state = 'pending' and execution_state = 'pending' then scheduled_at else null end) as oldest_pending_at,
        count(*) filter (where delivery_state = 'pending' and execution_state = 'pending') as pending_count,
-       count(*) filter (where execution_state = 'attention_required') as attention_required_count
+       count(*) filter (where execution_state = 'attention_required' and resolved_at is null) as attention_required_count,
+       count(*) filter (where delivery_state = 'accepted' and execution_state = 'pending') as unclaimed_count,
+       min(updated_at) filter (where delivery_state = 'accepted' and execution_state = 'pending') as oldest_unclaimed_at
      from scheduled_job_occurrences`,
   )
   const agg = aggRows?.[0]
@@ -707,6 +752,8 @@ export async function publishPendingOccurrencesInEm(
     oldestPendingAt: toDateOrNull(agg?.oldest_pending_at),
     pendingCount: toInt(agg?.pending_count),
     attentionRequiredCount: toInt(agg?.attention_required_count),
+    unclaimedCount: toInt(agg?.unclaimed_count),
+    oldestUnclaimedAt: toDateOrNull(agg?.oldest_unclaimed_at),
     lastErrorCode,
   }
 }
@@ -760,6 +807,8 @@ export async function recordHeartbeatInEm(
     oldestPendingAt: Date | null
     pendingCount: number
     attentionRequiredCount: number
+    unclaimedCount?: number
+    oldestUnclaimedAt?: Date | null
     lastErrorCode?: string | null
   },
 ): Promise<void> {
@@ -773,15 +822,19 @@ export async function recordHeartbeatInEm(
        oldest_pending_at,
        pending_count,
        attention_required_count,
+       unclaimed_count,
+       oldest_unclaimed_at,
        last_error_code,
        updated_at
-     ) values (?, ?, ?, now(), ?, ?, ?, ?, now())
+     ) values (?, ?, ?, now(), ?, ?, ?, ?, ?, ?, now())
      on conflict (deployment_id, provider_id, process_instance_id)
      do update set
        last_seen_at = now(),
        oldest_pending_at = excluded.oldest_pending_at,
        pending_count = excluded.pending_count,
        attention_required_count = excluded.attention_required_count,
+       unclaimed_count = excluded.unclaimed_count,
+       oldest_unclaimed_at = excluded.oldest_unclaimed_at,
        last_error_code = excluded.last_error_code,
        updated_at = now()`,
     [
@@ -791,6 +844,8 @@ export async function recordHeartbeatInEm(
       options.oldestPendingAt,
       options.pendingCount,
       options.attentionRequiredCount,
+      options.unclaimedCount ?? null,
+      options.oldestUnclaimedAt ?? null,
       options.lastErrorCode ?? null,
     ],
   )
@@ -807,10 +862,9 @@ export async function pruneOperationalStateInEm(
      where id in (
        select id
        from scheduled_job_occurrences
-       where execution_state in ('completed', 'failed', 'skipped')
-         and settled_at is not null
-         and settled_at <= now() - (? * interval '1 millisecond')
-       order by settled_at asc
+       where (execution_state in ('completed', 'failed', 'skipped') or resolved_at is not null)
+         and greatest(settled_at, resolved_at) <= now() - (? * interval '1 millisecond')
+       order by greatest(settled_at, resolved_at) asc, id asc
        limit ?
      )
      returning id`,
@@ -853,7 +907,8 @@ export async function readPostgresDeploymentHealthFromEm(
 ): Promise<SchedulerTriggerHealthSnapshot> {
   const conn = getSqlExecutor(em)
   const rows = await conn.execute<HeartbeatRow[]>(
-    `select now() as db_now, last_seen_at, oldest_pending_at, pending_count, attention_required_count, last_error_code
+    `select now() as db_now, last_seen_at, oldest_pending_at, pending_count, attention_required_count,
+       unclaimed_count, oldest_unclaimed_at, last_error_code
      from scheduler_trigger_heartbeats
      where deployment_id = ?
        and provider_id = ?
@@ -879,6 +934,7 @@ export async function readPostgresDeploymentHealthFromEm(
   let maxAttention = 0
   let oldestPending: Date | null = null
   let firstErrorCode: string | null = null
+  let executionBacklog: SchedulerTriggerHealthSnapshot['executionBacklog']
 
   for (const row of rows) {
     const seen = toDateOrNull(row.last_seen_at)
@@ -897,6 +953,15 @@ export async function readPostgresDeploymentHealthFromEm(
       if (!firstErrorCode && typeof row.last_error_code === 'string' && row.last_error_code.trim()) {
         firstErrorCode = row.last_error_code.trim()
       }
+      if (!executionBacklog && row.unclaimed_count != null) {
+        const oldestAt = toDateOrNull(row.oldest_unclaimed_at)
+        const oldestAgeMs = oldestAt ? Math.max(0, now.getTime() - oldestAt.getTime()) : null
+        executionBacklog = {
+          count: toInt(row.unclaimed_count),
+          oldestAgeMs,
+          stalled: oldestAgeMs !== null && oldestAgeMs > options.maxPendingAgeMs,
+        }
+      }
     }
   }
 
@@ -909,37 +974,14 @@ export async function readPostgresDeploymentHealthFromEm(
     }
   }
 
-  if (maxAttention > 0) {
-    return {
-      state: 'degraded',
-      observedAt: latestSeen.toISOString(),
-      reasonCode: 'attention_required',
-      attentionRequiredCount: maxAttention,
-    }
-  }
-
-  if (oldestPending && now.getTime() - oldestPending.getTime() > options.maxPendingAgeMs) {
-    return {
-      state: 'degraded',
-      observedAt: latestSeen.toISOString(),
-      reasonCode: 'delivery_delayed',
-      attentionRequiredCount: 0,
-    }
-  }
-
-  if (firstErrorCode) {
-    return {
-      state: 'degraded',
-      observedAt: latestSeen.toISOString(),
-      reasonCode: firstErrorCode,
-      attentionRequiredCount: 0,
-    }
-  }
-
+  const deliveryDelayed = oldestPending && now.getTime() - oldestPending.getTime() > options.maxPendingAgeMs
+  const reasonCode = maxAttention > 0 ? 'attention_required' : deliveryDelayed ? 'delivery_delayed' : firstErrorCode
   return {
-    state: 'healthy',
+    state: reasonCode ? 'degraded' : 'healthy',
     observedAt: latestSeen.toISOString(),
-    attentionRequiredCount: 0,
+    attentionRequiredCount: maxAttention,
+    ...(reasonCode ? { reasonCode } : {}),
+    ...(executionBacklog ? { executionBacklog } : {}),
   }
 }
 

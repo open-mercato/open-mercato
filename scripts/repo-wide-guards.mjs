@@ -49,6 +49,10 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/__tests__/api-server-error-responses.test.ts',
+        scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
+      },
+      {
         path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
@@ -306,6 +310,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/search/__tests__/global-search-acl.test.ts',
         scans: 'every packages/core and packages/checkout module search.ts — searchable entities declare the view feature the global-search route filters on (#5163)',
+      },
+      {
+        path: 'src/vector/provider/__tests__/standalone-and-bundle-boundary.test.ts',
+        scans: 'the root Dockerfile — builder and dev-build stages copy both vector-store provider package manifests before `yarn install --immutable`',
       },
     ],
   },

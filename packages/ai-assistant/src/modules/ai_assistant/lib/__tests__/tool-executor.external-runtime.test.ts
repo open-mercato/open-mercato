@@ -127,6 +127,22 @@ describe('executeTool external-runtime channel gate', () => {
   })
 
   describe('subject pin', () => {
+    it('checks a declared entity type before passing the subject to the handler', async () => {
+      registerTool({
+        name: READ_TOOL,
+        external: { expose: true, subjectArg: 'personId', subjectEntityType: 'customers:person' },
+      })
+
+      const result = await executeTool(READ_TOOL, {}, buildContext(), externalOptions({
+        externalScope: { ...SCOPE, subject: { entityType: 'customers:company', id: SUBJECT_ID } },
+      }))
+
+      expect(result).toMatchObject({ success: false, errorCode: 'SUBJECT_MISMATCH' })
+      expect(handler).not.toHaveBeenCalled()
+      await expect(executeTool(READ_TOOL, {}, buildContext(), externalOptions())).resolves.toMatchObject({ success: true })
+      expect(handler.mock.calls[0][0]).toEqual({ personId: SUBJECT_ID })
+    })
+
     it('fills an absent subject argument from the scope', async () => {
       const result = await executeTool(READ_TOOL, {}, buildContext(), externalOptions())
       expect(result.success).toBe(true)
