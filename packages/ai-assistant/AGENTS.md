@@ -1191,21 +1191,7 @@ When modifying token storage, follow these column constraints:
 
 ### Inject Tokens Into Messages
 
-When a new chat session starts, the backend injects a system instruction. Follow this pattern:
-
-```typescript
-// packages/ai-assistant/src/modules/ai_assistant/api/chat/route.ts
-let messageToSend = ''
-if (!sessionId) {
-  messageToSend = `${CHAT_SYSTEM_INSTRUCTIONS}\n\n`
-}
-if (sessionToken) {
-  messageToSend += `[Session Authorization: ${sessionToken}. Include "_sessionToken": "${sessionToken}" in EVERY tool call.]\n\n`
-}
-messageToSend += lastUserMessage
-```
-
-MUST NOT remove or modify the system instruction format — the AI agent depends on this exact phrasing.
+When a new chat session starts, the backend injects the token instruction once, alongside the system prompt. MUST NOT remove the `_sessionToken` tool-call instruction. MUST keep it paired with its non-disclosure/anti-exfiltration directive — the token is a replayable bearer credential in model-visible text, so prompt injection could otherwise steer the model into echoing it (#3807; defense-in-depth only).
 
 ### Inject Tokens Into Tool Schemas
 
@@ -1382,36 +1368,17 @@ MUST use `.passthrough()` — without it, `_sessionToken` gets stripped by Zod v
 
 ### Apply Per-Tool ACL Checks
 
-Each tool call MUST validate permissions using the session's ACL:
-
-```typescript
-// http-server.ts
-if (tool.requiredFeatures?.length) {
-  const hasAccess = hasRequiredFeatures(
-    tool.requiredFeatures,
-    effectiveContext.userFeatures,
-    effectiveContext.isSuperAdmin
-  )
-  if (!hasAccess) {
-    return {
-      content: [{ type: 'text', text: JSON.stringify({
-        error: `Insufficient permissions for tool "${tool.name}". Required: ${tool.requiredFeatures.join(', ')}`,
-        code: 'UNAUTHORIZED'
-      })}],
-      isError: true
-    }
-  }
-}
-```
+Each tool call MUST check `hasRequiredFeatures(tool.requiredFeatures, effectiveContext.userFeatures, effectiveContext.isSuperAdmin)` and return `isError: true` with `code: 'UNAUTHORIZED'` on denial.
 
 ### Exposure, List Filtering, Audit and Approval Mode
 
 Full reference: [`mcp.mdx`](../../apps/docs/docs/framework/ai-assistant/mcp.mdx) → "Exposure, audit and mutation modes".
 
-- MUST resolve exposure through `resolveMcpExposureConfig` (CLI flag > `OM_MCP_*` env > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers — never re-implement allow/deny or feature filtering inline.
-- `mcp:serve-http` registers per request only tools passing exposure + the list principal's ACL (session user from `x-om-session-token`, else the API key's ACL), so `tools/list` == callable set; per-call ACL still runs.
-- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, `access_logs` kind `ai_assistant.mcp_tool_call`): best-effort, bounded, argument names only (never values), correlation id from `x-correlation-id` echoed as `_meta.correlationId`.
-- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues an `ai_pending_actions` row (`channel` `mcp`/`tools-api`) and never runs the handler. Raw-tool rows are re-checked at confirm (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and executed as the approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
+- MUST resolve exposure via `resolveMcpExposureConfig` (CLI > `OM_MCP_*` > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers.
+- `mcp:serve-http` registers per request only tools passing exposure + list-principal ACL (`x-om-session-token`, else API key ACL), so `tools/list` == callable set; per-call ACL still runs.
+- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, kind `ai_assistant.mcp_tool_call`): best-effort, bounded, arg names only, `x-correlation-id` echoed as `_meta.correlationId`.
+- MUST record MCP HTTP transport auth rejections (`lib/mcp-audit.ts`): bad `x-om-session-token` on a valid API key writes a bounded tenant-scoped `access_logs` row via `recordMcpTransportAuthFailure` (kind `ai_assistant.mcp_transport_auth`, never logging the token); missing/bad/throttled API keys emit a rate-limited `warn` + metric via `logTransportAuthRejection` (`keyPrefix` only when matching `^omk_[0-9a-f]{8}$`, no pre-auth DB writes).
+- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues `ai_pending_actions` (`channel` `mcp`/`tools-api`) without running the handler; confirm re-checks exposure, approver and requester (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and runs as approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
 
 ### Agent Tools
 

@@ -86,7 +86,13 @@ test.describe('TC-UI-8792: two real distinct users and the record-lock conflict 
       await superadminPage.goto(`/backend/customers/companies-v2/${companyId}`)
       const superadminNameInput = await revealDisplayNameInput(superadminPage)
       await fillControlledInput(superadminNameInput, `QA 8792 superadmin-save ${stamp}`)
-      await superadminPage.getByRole('button', { name: /^save$/i }).first().click()
+      const [saved] = await Promise.all([
+        superadminPage.waitForResponse((response) =>
+          response.request().method() === 'PUT' && new URL(response.url()).pathname === COMPANIES_API_BASE,
+        ),
+        superadminPage.getByRole('button', { name: /^save$/i }).first().click(),
+      ])
+      expect(saved.ok()).toBe(true)
       await expectNoConflictBanner(superadminPage)
 
       // First user's tab still holds the pre-superadmin-save token. Editing and

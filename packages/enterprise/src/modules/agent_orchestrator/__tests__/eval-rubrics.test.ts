@@ -65,10 +65,25 @@ afterEach(() => {
 })
 
 describe('rubric library', () => {
-  it('ships the three built-ins as choice rubrics with temperature 0 and three samples', () => {
-    expect(BUILTIN_RUBRICS.map((entry) => entry.key)).toEqual(['rationale_quality', 'groundedness', 'appropriate_abstention'])
+  it('ships the built-ins as 3-choice rubrics with temperature 0 and three samples', () => {
+    expect(BUILTIN_RUBRICS.map((entry) => entry.key)).toEqual([
+      'rationale_quality',
+      'groundedness',
+      'appropriate_abstention',
+      'citation_accuracy',
+      'policy_compliance',
+      'conciseness_and_clarity',
+      'safe_refusal',
+    ])
     for (const entry of BUILTIN_RUBRICS) {
       expect(entry.rubric.scoring.kind).toBe('choice')
+      if (entry.rubric.scoring.kind === 'choice') {
+        expect(entry.rubric.scoring.choices.map((choice) => [choice.key, choice.score])).toEqual([
+          ['A', 1],
+          ['B', 0.5],
+          ['C', 0],
+        ])
+      }
       expect(entry.rubric.temperature).toBe(0)
       expect(entry.rubric.samples).toBe(3)
       expect(entry.rubric.evaluationSteps?.length).toBeGreaterThan(0)
@@ -92,6 +107,10 @@ describe('rubric library', () => {
       'agent:rationale_quality',
       'builtin:groundedness',
       'builtin:appropriate_abstention',
+      'builtin:citation_accuracy',
+      'builtin:policy_compliance',
+      'builtin:conciseness_and_clarity',
+      'builtin:safe_refusal',
     ])
     expect(listRubrics(null).every((entry) => entry.source === 'builtin')).toBe(true)
   })

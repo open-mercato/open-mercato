@@ -1,4 +1,5 @@
-import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -6,7 +7,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
+import { listPostgresScheduleExecutionsInEm } from '../../../../lib/postgresTriggerStore.js'
 import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
+import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
+import { resolveSchedulerTriggerSelection } from '../../../../../../trigger-provider/runtime.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -61,9 +65,21 @@ export async function GET(
       return NextResponse.json({ error: translate('scheduler.error.access_denied', 'Access denied') }, { status: 403 })
     }
 
-    // Check if using async strategy
+    const externalExecution = isExternalQueueSelected('scheduler-execution')
     const queueStrategy = resolveQueueStrategySetting()
-    if (queueStrategy !== 'async') {
+    let usesPostgresOccurrences = externalExecution
+    if (!externalExecution && queueStrategy !== 'async') {
+      try {
+        const { providerId } = resolveSchedulerTriggerSelection()
+        usesPostgresOccurrences = providerId === 'open-mercato/postgres'
+          || providerId === '@open-mercato/scheduler-provider-postgres'
+          || providerId === '@open-mercato/scheduler-trigger-postgres'
+      } catch {
+        usesPostgresOccurrences = false
+      }
+    }
+
+    if (!usesPostgresOccurrences && queueStrategy !== 'async') {
       return NextResponse.json({
         error: translate('scheduler.error.async_strategy_required', 'Execution history requires QUEUE_STRATEGY=async'),
         message: translate('scheduler.error.async_strategy_hint', 'Please set QUEUE_STRATEGY=async to view execution history'),
@@ -71,75 +87,22 @@ export async function GET(
       }, { status: 400 })
     }
 
-    // Fetch jobs from BullMQ scheduler-execution queue
-    const { Queue } = await import('bullmq')
-    const queue = new Queue('scheduler-execution', {
-      connection: resolveQueueRedisConnection(),
+    // Validate query params with Zod schema
+    const queryResult = executionsQuerySchema.safeParse({
+      pageSize: req.nextUrl.searchParams.get('pageSize') ?? undefined,
     })
+    const limit = queryResult.success ? queryResult.data.pageSize : 20
 
-    try {
-      // Validate query params with Zod schema
-      const queryResult = executionsQuerySchema.safeParse({
-        pageSize: req.nextUrl.searchParams.get('pageSize') ?? undefined,
-      })
-      const limit = queryResult.success ? queryResult.data.pageSize : 20
+    const jobsWithState = usesPostgresOccurrences
+      ? await listPostgresScheduleExecutionsInEm(em, { scheduleId, limit })
+      : await listScheduleExecutions({ scheduleId, limit })
 
-      const [completed, failed, active, waiting, delayed] = await Promise.all([
-        queue.getCompleted(0, limit - 1),
-        queue.getFailed(0, limit - 1),
-        queue.getActive(0, limit - 1),
-        queue.getWaiting(0, limit - 1),
-        queue.getDelayed(0, limit - 1),
-      ])
-
-      // Combine all jobs and filter by scheduleId
-      const allJobs = [...completed, ...failed, ...active, ...waiting, ...delayed]
-      type BullJobData = { payload?: { scheduleId?: string; triggerType?: string; triggeredByUserId?: string }; scheduleId?: string; triggerType?: string; triggeredByUserId?: string }
-
-      const filteredJobs = allJobs
-        .filter(job => {
-          const data = job.data as BullJobData | undefined
-          return data?.payload?.scheduleId === scheduleId || data?.scheduleId === scheduleId
-        })
-        .slice(0, limit)
-
-      // Get state for each job (parallel)
-      const jobsWithState = await Promise.all(
-        filteredJobs.map(async (job) => {
-          const state = await job.getState()
-          const data = job.data as BullJobData | undefined
-          
-          return {
-            id: job.id,
-            scheduleId: data?.payload?.scheduleId || data?.scheduleId,
-            startedAt: job.processedOn ? new Date(job.processedOn).toISOString() : new Date(job.timestamp).toISOString(),
-            finishedAt: job.finishedOn ? new Date(job.finishedOn).toISOString() : null,
-            status: state === 'completed' ? 'completed' : state === 'failed' ? 'failed' : state === 'active' ? 'running' : 'waiting',
-            triggerType: data?.payload?.triggerType || data?.triggerType || 'scheduled',
-            triggeredByUserId: data?.payload?.triggeredByUserId || data?.triggeredByUserId || null,
-            errorMessage: job.failedReason || null,
-            errorStack: job.stacktrace ? job.stacktrace.join('\n') : null,
-            durationMs: (job.finishedOn && job.processedOn) ? (job.finishedOn - job.processedOn) : null,
-            queueJobId: job.id,
-            queueName: 'scheduler-execution',
-            attemptsMade: job.attemptsMade,
-            result: job.returnvalue,
-          }
-        })
-      )
-
-      // Sort by startedAt descending (most recent first)
-      jobsWithState.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())
-
-      return NextResponse.json({
-        items: jobsWithState,
-        total: jobsWithState.length,
-        page: 1,
-        pageSize: limit,
-      })
-    } finally {
-      await queue.close()
-    }
+    return NextResponse.json({
+      items: jobsWithState,
+      total: jobsWithState.length,
+      page: 1,
+      pageSize: limit,
+    })
 
   } catch (error: unknown) {
     logger.error('Error fetching execution history', { err: error })

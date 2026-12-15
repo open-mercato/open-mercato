@@ -33,6 +33,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `tenantId` and `organizationId` supplied to decryption helpers
 - [ ] No hand-rolled AES/KMS — use `TenantDataEncryptionService`
 - [ ] GDPR-relevant fields update encryption defaults in `src/modules/entities/lib/encryptionDefaults.ts`
+- [ ] Every new database table is registered in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason), and `privacy-coverage-baseline.json` did not grow
 - [ ] No sensitive fields (passwords, tokens, SSNs, bank accounts) exposed in search indexes
 - [ ] `fieldPolicy.excluded` defined for sensitive fields in search config
 - [ ] `fieldPolicy.hashOnly` used for PII needing exact-match but not fuzzy search
@@ -40,8 +41,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 ## 3. Data Integrity & ORM
 
-- [ ] No hand-written migrations — entities updated, `yarn db:generate` used
-- [ ] When entities changed, corresponding generated migration file is included in the diff
+- [ ] `yarn db:generate` is the default for entity schema changes; targeted scoped SQL migrations (e.g., data migrations or avoiding unrelated generator churn) are permitted; schema changes must come with an updated `migrations/.snapshot-open-mercato.json` (per `packages/core/AGENTS.md`)
+- [ ] When entities changed, the corresponding migration file and updated `.snapshot-open-mercato.json` are included in the diff
 - [ ] UUID primary keys with `defaultRaw: 'gen_random_uuid()'`
 - [ ] Standard columns present: `id`, `created_at`, `updated_at`, `organization_id`, `tenant_id`
 - [ ] Soft delete via `deleted_at` (not hard delete for historical records)
@@ -255,6 +256,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS.md`). A violation is **Critical** unless the deprecation protocol is fully followed.
 
+Modules listed under "Pre-GA Modules Exemption" in `BACKWARD_COMPATIBILITY.md` are exempt from this section for their own surfaces, except the `upgrade-notes/unreleased/` fragment, which is still required; shared/core contracts they touch are not exempt.
+
 ### Convention Files & Auto-Discovery
 - [ ] No convention file renamed or removed (`index.ts`, `acl.ts`, `setup.ts`, `ce.ts`, `search.ts`, `events.ts`, `translations.ts`, `notifications.ts`, `di.ts`, `cli.ts`, etc.)
 - [ ] No convention file export name renamed (e.g., `features`, `setup`, `searchConfig`, `eventsConfig`, `translatableFields`)
@@ -327,7 +330,7 @@ Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS
 ### Deprecation Protocol (when changing any of the above)
 - [ ] `@deprecated` JSDoc added with migration guidance and `earliest-removal=X.Y.Z`
 - [ ] Bridge provided (re-export, alias, or dual-emit) for at least one minor version
-- [ ] Documented in UPGRADE_NOTES.md
+- [ ] Documented in `upgrade-notes/unreleased/` (plus `upgrade-notes/compatibility-records/` for contract-surface records or `upgrade-notes/security-exceptions/` for Emergency Security Exceptions; never edit `UPGRADE_NOTES.md` directly or append dated entries / manual index links to `BACKWARD_COMPATIBILITY.md` in feature/fix PRs)
 - [ ] Spec in `.ai/specs/` with "Migration & Backward Compatibility" section
 
 ## 23. Observability & Error Reporting
@@ -363,7 +366,7 @@ Flag any of these patterns as violations:
 | Custom table instead of `DataTable` | Medium | Refactor to use `DataTable` |
 | `any` type | Medium | Use zod + `z.infer` |
 | Hardcoded user-facing string | Medium | Use i18n translation key |
-| Hand-written migration | Medium | Delete and run `yarn db:generate` |
+| Unsynced or unscoped hand-written migration (schema change without a `.snapshot-open-mercato.json` update) | Medium | Run `yarn db:generate` or update the module's `.snapshot-open-mercato.json` to match the scoped SQL migration |
 | Behavior change without unit/integration test coverage | High | Add focused unit/integration tests for changed paths |
 | `alert()` or custom toast | Medium | Use `flash()` |
 | One-letter variable name | Low | Use descriptive name |

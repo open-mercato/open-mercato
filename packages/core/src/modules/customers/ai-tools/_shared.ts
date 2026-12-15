@@ -18,6 +18,9 @@ import type { AiToolExecutionContext } from '@open-mercato/shared/lib/ai/api-ope
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDeal } from '../data/entities'
+import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+export { canReadCustomerParents, filterRowsByCustomerParents } from '../lib/recordAccess'
+import { E } from '#generated/entities.ids.generated'
 import type { CustomersToolContext } from './types'
 
 export function toIso(value: unknown): string | null {
@@ -31,7 +34,12 @@ export function resolveEm(ctx: CustomersToolContext | AiToolExecutionContext): E
   return ctx.container.resolve<EntityManager>('em')
 }
 
-export async function loadDealForScope(em: EntityManager, scope: AiToolScope, dealId: string) {
+export async function loadDealForScope(
+  em: EntityManager,
+  scope: AiToolScope,
+  dealId: string,
+  access?: RecordReadGuard,
+) {
   if (scope.denyAll) return null
   const deal = await findOneWithDecryption(
     em,
@@ -40,7 +48,72 @@ export async function loadDealForScope(em: EntityManager, scope: AiToolScope, de
     undefined,
     scope,
   )
-  return deal && isInAiToolScope(deal, scope) ? deal : null
+  if (!deal || !isInAiToolScope(deal, scope)) return null
+  if (access && !(await access.canRead(E.customers.customer_deal, deal.id))) return null
+  return deal
+}
+
+export type DealStageSnapshot = {
+  status: string | null
+  pipelineStage: string | null
+  pipelineStageId: string | null
+  closureOutcome: string | null
+  lossReasonId: string | null
+  lossNotes: string | null
+}
+
+export async function projectDealStageSnapshot(access: RecordReadGuard, deal: CustomerDeal): Promise<DealStageSnapshot> {
+  const projected: Record<string, unknown> = await access.projectRecord(E.customers.customer_deal, {
+    id: deal.id,
+    status: deal.status ?? null,
+    pipelineStage: deal.pipelineStage ?? null,
+    pipelineStageId: deal.pipelineStageId ?? null,
+    closureOutcome: deal.closureOutcome ?? null,
+    lossReasonId: deal.lossReasonId ?? null,
+    lossNotes: deal.lossNotes ?? null,
+  })
+  return {
+    status: readProjectedString(projected.status),
+    pipelineStage: readProjectedString(projected.pipelineStage),
+    pipelineStageId: readProjectedString(projected.pipelineStageId),
+    closureOutcome: readProjectedString(projected.closureOutcome),
+    lossReasonId: readProjectedString(projected.lossReasonId),
+    lossNotes: readProjectedString(projected.lossNotes),
+  }
+}
+
+export async function projectRowsByEntity<T extends Record<string, unknown>>(
+  access: RecordReadGuard,
+  rows: T[],
+  entityIdOf: (row: T, index: number) => string,
+): Promise<T[]> {
+  if (!access.isActive || rows.length === 0) return rows
+  const groups = new Map<string, number[]>()
+  rows.forEach((row, index) => {
+    const entityId = entityIdOf(row, index)
+    const indices = groups.get(entityId)
+    if (indices) indices.push(index)
+    else groups.set(entityId, [index])
+  })
+  const projected = [...rows]
+  for (const [entityId, indices] of groups) {
+    const groupRows = await access.projectRows(entityId, indices.map((index) => rows[index]))
+    indices.forEach((rowIndex, position) => {
+      projected[rowIndex] = groupRows[position]
+    })
+  }
+  return projected
+}
+
+export function readProjectedString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+export function readProjectedNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'string' || value.trim().length === 0) return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
 }
 
 /* -------------------------------------------------------------------------- */

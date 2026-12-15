@@ -2,10 +2,10 @@
   "version": 1,
   "generatedNote": "Derived asset — the app-facing projection of the repository source-link inventory, regenerated with `yarn workspace create-mercato-app harness:generate-source-link-inventory`. Never hand-edit. Harness cases resolve `context.sourceReferenceIds` against `referenceId` here; a record with `readStatus: \"qa-only\"` is validation evidence only and is refused as a case reference.",
   "derived": {
-    "ownerCount": 34,
-    "recordCount": 170,
-    "sourceRequiredCount": 144,
-    "readableCount": 170,
+    "ownerCount": 35,
+    "recordCount": 173,
+    "sourceRequiredCount": 147,
+    "readableCount": 173,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -32,7 +32,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -58,7 +59,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -83,12 +85,62 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
         "core",
         "migration"
+      ],
+      "galleryItemIds": [
+        "display/data-table"
+      ],
+      "visualReferences": [
+        {
+          "galleryItemId": "display/data-table",
+          "familyId": "display",
+          "entryId": "data-table",
+          "importPath": "@open-mercato/ui/backend/DataTable",
+          "route": "/backend/design-system?family=display&entry=data-table",
+          "availabilityByPreset": {
+            "classic": "source-only",
+            "crm": "source-only",
+            "empty": "source-only",
+            "wms": "source-only",
+            "wms-inventory": "source-only"
+          },
+          "featureId": "design_system.view",
+          "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+          "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+          "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be",
+          "designFoundation": {
+            "prUrl": "https://github.com/open-mercato/open-mercato/pull/4277",
+            "landedPrUrl": "https://github.com/open-mercato/open-mercato/pull/4891",
+            "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
+            "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
+            "packageName": "@open-mercato/ui",
+            "packageVersion": "0.11.0",
+            "packageContentHash": null,
+            "tokenApplicability": "not-applicable",
+            "snapshotAvailability": "unavailable",
+            "snapshotSourceReferenceId": null,
+            "codeConnectStatus": "unmapped",
+            "codeConnectArtifactAvailability": "not-emitted",
+            "codeConnectExportStatus": "not-exported",
+            "codeConnectSourceReferenceId": null,
+            "mappingCoverage": "none",
+            "galleryNodeStatus": "absent",
+            "galleryNodeId": null,
+            "codeConnectNodeStatus": "absent",
+            "codeConnectNodeId": null,
+            "nodeComparison": "not-comparable",
+            "publicationStatus": "not-evidenced",
+            "designSkillAvailability": "unavailable",
+            "designSkillSourceReferenceId": null,
+            "designSkillUnavailableReason": "the standalone skill manifest declares no \"design\" tier, om-figma-design-with-ds is not selected, no portable copy is emitted"
+          }
+        }
       ]
     },
     {
@@ -106,7 +158,32 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "referenceId": "guides/contracts:.ai/guides/privacy.md",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/contracts.md",
+      "heading": "Module and Data Contracts",
+      "href": "privacy.md",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": ".ai/guides/privacy.md",
+      "moduleId": null,
+      "capabilityIds": [],
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -132,7 +209,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -157,7 +235,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -184,7 +263,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -209,7 +289,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -234,7 +315,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -259,7 +341,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -284,7 +367,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -309,7 +393,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -335,7 +420,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -360,7 +446,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -385,7 +472,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -408,7 +496,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -433,7 +522,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -458,7 +548,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -483,7 +574,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -508,7 +600,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -533,7 +626,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -558,7 +652,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -583,7 +678,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -608,7 +704,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -631,7 +728,32 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "referenceId": "guides/infrastructure-providers:src/providers/event-transport.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "href": "../../src/providers/event-transport.ts",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/event-transport.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -654,7 +776,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -677,7 +800,32 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "referenceId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "href": "../../src/providers/scheduler.ts",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/scheduler.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -700,7 +848,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -725,7 +874,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -750,7 +900,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -775,7 +926,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -798,7 +950,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -822,7 +975,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -846,7 +1000,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -871,7 +1026,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -895,7 +1051,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -918,7 +1075,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -941,7 +1099,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -964,7 +1123,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -988,7 +1148,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1013,7 +1174,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1056,7 +1218,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1099,7 +1262,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1142,7 +1306,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1185,7 +1350,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1228,7 +1394,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1271,7 +1438,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1324,7 +1492,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1343,7 +1512,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1396,7 +1566,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1415,7 +1586,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1466,7 +1638,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1494,7 +1667,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1537,7 +1711,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1580,7 +1755,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1623,7 +1799,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1666,7 +1843,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1709,7 +1887,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1752,7 +1931,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1795,7 +1975,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1838,7 +2019,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1881,7 +2063,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1933,7 +2116,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1956,7 +2140,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1979,7 +2164,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2002,7 +2188,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2025,7 +2212,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2046,7 +2234,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2070,7 +2259,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2094,7 +2284,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2120,7 +2311,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2143,7 +2335,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2166,7 +2359,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2189,7 +2383,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2212,7 +2407,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2237,7 +2433,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2260,7 +2457,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2285,7 +2483,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2308,7 +2507,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2331,7 +2531,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2354,7 +2555,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2375,7 +2577,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2398,7 +2601,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2423,7 +2627,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2446,7 +2651,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2469,7 +2675,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2493,7 +2700,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2516,7 +2724,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2537,7 +2746,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2562,7 +2772,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2585,7 +2796,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2608,7 +2820,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2631,7 +2844,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2652,7 +2866,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2673,7 +2888,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2696,7 +2912,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2719,7 +2936,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2742,7 +2960,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2765,7 +2984,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2788,7 +3008,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2813,7 +3034,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2839,7 +3061,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2862,7 +3085,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2887,7 +3111,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2910,7 +3135,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2933,7 +3159,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2956,7 +3183,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2979,7 +3207,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3002,7 +3231,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3025,7 +3255,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3050,7 +3281,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3074,7 +3306,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3097,7 +3330,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3120,7 +3354,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3143,7 +3378,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3166,7 +3402,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3189,7 +3426,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3212,7 +3450,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3233,7 +3472,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3257,7 +3497,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3280,7 +3521,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3301,7 +3543,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3322,7 +3565,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3345,7 +3589,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3369,7 +3614,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3392,7 +3638,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3415,7 +3662,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3438,7 +3686,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3472,7 +3721,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3495,7 +3745,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3518,7 +3769,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3541,7 +3793,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3564,7 +3817,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3587,7 +3841,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3611,7 +3866,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3634,7 +3890,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3657,7 +3914,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3680,7 +3938,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3703,7 +3962,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3726,7 +3986,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3750,7 +4011,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3773,7 +4035,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3796,7 +4059,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3819,7 +4083,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3842,7 +4107,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3865,7 +4131,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3888,7 +4155,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3911,7 +4179,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3934,7 +4203,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3957,7 +4227,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3978,7 +4249,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4001,7 +4273,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4025,7 +4298,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4048,7 +4322,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4074,7 +4349,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4098,7 +4374,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4121,7 +4398,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4144,7 +4422,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4167,7 +4446,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4191,7 +4471,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4212,7 +4493,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4233,7 +4515,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -4256,7 +4539,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",

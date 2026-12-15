@@ -246,7 +246,7 @@ export async function GET(req: Request) {
     orgFilterIds,
   )
 
-  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, overdueRows, openStuckIds } =
+  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, attentionCount } =
     await loadDealsSummaryQueryRows({
       em,
       tenantId: effectiveTenantId,
@@ -258,10 +258,6 @@ export async function GET(req: Request) {
 
   const inflowRows = allInflowRows.filter(hasWindowActivity)
   const wonRows = allWonRows.filter(hasWindowActivity)
-
-  const attentionIds = new Set<string>()
-  for (const row of overdueRows) attentionIds.add(row.id)
-  for (const id of openStuckIds) attentionIds.add(id)
 
   // Reduce open rows: per-stage sums, distinct owners, owner counts, and a flat
   // per-currency list for the converted pipeline total.
@@ -474,7 +470,7 @@ export async function GET(req: Request) {
       delta: activeDelta,
       series: activeSeries,
       ownersCount,
-      needAttention: attentionIds.size,
+      needAttention: toNumber(attentionCount),
       owners,
       ownersOverflow,
     },

@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaVerificationState } from '../../data/entities'
+import { MfaRecoveryCode, MfaVerificationState, UserMfaMethod } from '../../data/entities'
 import { emitSecurityEvent } from '../../events'
 import { MfaAdminService, MfaAdminServiceError } from '../MfaAdminService'
 
@@ -17,6 +17,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 type MockMethod = {
   id: string
+  principalType?: string
+  tenantId?: string
   userId: string
   type: string
   label?: string | null
@@ -28,6 +30,8 @@ type MockMethod = {
 }
 
 type MockRecoveryCode = {
+  principalType?: string
+  tenantId?: string
   userId: string
   isUsed: boolean
   usedAt?: Date | null
@@ -39,6 +43,15 @@ type MockUser = {
   organizationId: string | null
   email: string
   deletedAt: Date | null
+}
+
+function matchesPrincipalQuery(
+  item: { principalType?: string; tenantId?: string },
+  query: Record<string, unknown>,
+): boolean {
+  if (query.principalType !== undefined && (item.principalType ?? 'user') !== query.principalType) return false
+  if (typeof query.tenantId === 'string' && item.tenantId !== query.tenantId) return false
+  return true
 }
 
 function createContext({ hasVerificationState = true } = {}) {
@@ -71,12 +84,13 @@ function createContext({ hasVerificationState = true } = {}) {
         return methods.filter(
           (item) =>
             userIds.includes(item.userId) &&
+            matchesPrincipalQuery(item, query) &&
             item.isActive === query.isActive &&
             item.deletedAt === (query.deletedAt as Date | null),
         )
       }
       return recoveryCodes.filter(
-        (item) => item.userId === query.userId && item.isUsed === query.isUsed,
+        (item) => item.userId === query.userId && matchesPrincipalQuery(item, query) && item.isUsed === query.isUsed,
       )
     }),
     findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
@@ -109,6 +123,7 @@ function createContext({ hasVerificationState = true } = {}) {
     }),
     remove: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
+    nativeUpdate: jest.fn(async () => 2),
     execute: jest.fn().mockResolvedValue([]),
   }
   const transactional = jest.fn(async <Result>(work: (transaction: typeof em) => Promise<Result>) => work(em))
@@ -256,7 +271,7 @@ describe('MfaAdminService', () => {
     expect(methods.every((method) => method.isActive === false)).toBe(true)
     expect(methods.every((method) => method.deletedAt instanceof Date)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === true)).toBe(true)
-    expect(em.findOne).toHaveBeenCalledWith(MfaVerificationState, { userId: 'user-1', tenantId: 'tenant-1' })
+    expect(em.findOne).toHaveBeenCalledWith(MfaVerificationState, { userId: 'user-1', principalType: 'user', tenantId: 'tenant-1' })
     expect(em.remove).toHaveBeenCalledWith(verificationState)
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.reset',
@@ -395,6 +410,8 @@ describe('MfaAdminService', () => {
         enrolled: true,
         methodCount: 1,
         compliant: true,
+        enforced: true,
+        deadline: null,
         lastLoginAt: new Date('2026-03-08T09:15:00.000Z'),
       },
       {
@@ -403,6 +420,8 @@ describe('MfaAdminService', () => {
         enrolled: false,
         methodCount: 0,
         compliant: false,
+        enforced: true,
+        deadline: null,
       },
     ])
   })
@@ -587,4 +606,121 @@ describe('MfaAdminService', () => {
     } satisfies Partial<MfaAdminServiceError>)
   })
 
+
+  describe('resetPrincipalMfa', () => {
+    const customerPrincipal = { type: 'customer_user' as const, id: 'shared-id' }
+
+    function seedSharedIdFactors(methods: MockMethod[], recoveryCodes: MockRecoveryCode[]) {
+      const base = { type: 'totp', isActive: true, updatedAt: new Date(), deletedAt: null, createdAt: new Date() }
+      methods.push(
+        { ...base, id: 'customer-method', principalType: 'customer_user', tenantId: 'tenant-1', userId: 'shared-id' },
+        { ...base, id: 'user-method', principalType: 'user', tenantId: 'tenant-1', userId: 'shared-id' },
+      )
+      recoveryCodes.push(
+        { principalType: 'customer_user', tenantId: 'tenant-1', userId: 'shared-id', isUsed: false },
+        { principalType: 'user', tenantId: 'tenant-1', userId: 'shared-id', isUsed: false },
+      )
+    }
+
+    test('deactivates only the customer principal factors and invalidates its open challenges', async () => {
+      const { service, em, methods, recoveryCodes } = createContext()
+      seedSharedIdFactors(methods, recoveryCodes)
+      const readFactors = (_manager: EntityManager, entity: unknown, where: object) =>
+        em.find(entity, { ...where })
+      mockedFindWithDecryption.mockImplementationOnce(readFactors).mockImplementationOnce(readFactors)
+
+      const result = await service.resetPrincipalMfa(customerPrincipal, {
+        reason: ' lost device ',
+        actorId: 'admin-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+
+      expect(result).toEqual({ methodCount: 1, recoveryCodesInvalidated: 1, challengesInvalidated: 2 })
+      const principalFilter = { userId: 'shared-id', principalType: 'customer_user', tenantId: 'tenant-1' }
+      const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+      expect(mockedFindWithDecryption).toHaveBeenCalledTimes(2)
+      expect(mockedFindWithDecryption).toHaveBeenCalledWith(
+        em, UserMfaMethod, { ...principalFilter, isActive: true, deletedAt: null }, undefined, scope,
+      )
+      expect(mockedFindWithDecryption).toHaveBeenCalledWith(
+        em, MfaRecoveryCode, { ...principalFilter, isUsed: false }, undefined, scope,
+      )
+      expect(methods.find((method) => method.id === 'customer-method')?.isActive).toBe(false)
+      expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(true)
+      expect(recoveryCodes.find((code) => code.principalType === 'user')?.isUsed).toBe(false)
+      expect(recoveryCodes.find((code) => code.principalType === 'customer_user')?.isUsed).toBe(true)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          userId: 'shared-id',
+          principalType: 'customer_user',
+          tenantId: 'tenant-1',
+          verifiedAt: null,
+        }),
+        { expiresAt: expect.any(Date) },
+      )
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          userId: 'shared-id',
+          principalType: 'customer_user',
+          tenantId: 'tenant-1',
+        },
+        expect.objectContaining({
+          attempts: 0,
+          lockedUntil: null,
+          resetAt: expect.any(Date),
+          updatedAt: expect.any(Date),
+        }),
+      )
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
+        adminId: 'admin-1',
+        targetUserId: 'shared-id',
+        principalType: 'customer_user',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        reason: 'lost device',
+      }))
+    })
+
+    test('rejects a blank reason without touching factors', async () => {
+      const { service, em, methods, recoveryCodes } = createContext()
+      seedSharedIdFactors(methods, recoveryCodes)
+
+      await expect(service.resetPrincipalMfa(customerPrincipal, {
+        reason: '  ',
+        actorId: 'admin-1',
+        tenantId: 'tenant-1',
+      })).rejects.toMatchObject({ statusCode: 400 })
+      expect(methods.every((method) => method.isActive)).toBe(true)
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    test('resetUserMfa leaves a customer principal sharing the id untouched and clears staff verification lockout', async () => {
+      const { service, em, methods, recoveryCodes, verificationState } = createContext()
+      seedSharedIdFactors(methods, recoveryCodes)
+      for (const method of methods) method.userId = 'user-1'
+      for (const code of recoveryCodes) code.userId = 'user-1'
+
+      await service.resetUserMfa('admin-1', 'user-1', 'lost device', { tenantId: null, isSuperAdmin: true })
+
+      expect(methods.find((method) => method.id === 'customer-method')?.isActive).toBe(true)
+      expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(false)
+      expect(em.execute).toHaveBeenCalledWith(
+        'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+        ['security:mfa:tenant-1:user-1'],
+      )
+      expect(em.findOne).toHaveBeenCalledWith(MfaVerificationState, {
+        userId: 'user-1',
+        principalType: 'user',
+        tenantId: 'tenant-1',
+      })
+      expect(em.remove).toHaveBeenCalledWith(verificationState)
+      expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
+        principalType: 'user',
+        methodCount: 1,
+      }))
+    })
+  })
 })

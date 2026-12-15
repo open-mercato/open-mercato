@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
@@ -10,6 +10,7 @@ import {
   createShipmentFixture,
   deleteSalesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/salesFixtures'
+import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 import { skipIfUndoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 
 /**
@@ -32,26 +33,10 @@ export const integrationMeta = { dependsOnModules: ['sales', 'audit_logs'] }
 type JsonMap = Record<string, unknown>
 
 const STALE_ORDER_MESSAGE = 'This change can no longer be undone because the order was changed afterwards.'
-const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
 
 type Fixture = { actorId: string | null; orderId: string | null; shipmentId: string | null }
 
 type Actor = { email: string; password: string; token: string }
-
-async function signInBrowser(page: Page, actor: Actor): Promise<void> {
-  const form = new URLSearchParams({ email: actor.email, password: actor.password })
-  const response = await page.request.post('/api/auth/login', {
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    data: form.toString(),
-  })
-  expect(response.ok(), `browser login should succeed, got ${response.status()}`).toBeTruthy()
-  const { tenantId, organizationId } = getTokenContext(actor.token)
-  await acknowledgeGlobalNotices(page)
-  await page.context().addCookies([
-    { name: 'om_selected_tenant', value: tenantId, url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_selected_org', value: organizationId, url: BASE_URL, sameSite: 'Lax' },
-  ])
-}
 
 async function setTrackingNumbers(
   request: APIRequestContext,
@@ -81,18 +66,21 @@ async function createFixture(
     password,
     organizationId,
     roles: ['employee'],
-    name: `QA TC-SALES-055 ${stamp}`,
+    name: `QA TC-SALES-055 ${stamp}`
   })
-  const token = await getAuthToken(request, email, password)
-  test.skip(!(await canManageSalesOrders(request, token)), 'the employee role lacks sales.orders.manage on this tenant')
   fixture.orderId = await createSalesOrderFixture(request, adminToken, 'USD')
+
+  const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
   const orderLineId = await createOrderLineFixture(request, adminToken, fixture.orderId, {
     quantity: 2,
-    name: lineName,
+    name: lineName
   })
-  fixture.shipmentId = await createShipmentFixture(request, adminToken, fixture.orderId, [
-    { orderLineId, quantity: 1 },
+  const employeeCanManage = await canManageSalesOrders(request, token)
+  const shipmentId = await createShipmentFixture(request, adminToken, fixture.orderId, [
+    { orderLineId, quantity: 1 }
   ])
+  fixture.shipmentId = shipmentId
+  test.skip(!employeeCanManage, 'the employee role lacks sales.orders.manage on this tenant')
   await setTrackingNumbers(request, adminToken, fixture, ['TRACK-1', 'TRACK-2'])
   return { email, password, token }
 }
@@ -120,31 +108,56 @@ async function readTrackingNumbers(request: APIRequestContext, token: string, fi
 }
 
 async function cleanupFixture(request: APIRequestContext, token: string, fixture: Fixture): Promise<void> {
-  await deleteSalesEntityIfExists(request, token, '/api/sales/orders', fixture.orderId)
-  await deleteUserIfExists(request, token, fixture.actorId)
+  await Promise.all([
+    deleteSalesEntityIfExists(request, token, '/api/sales/orders', fixture.orderId).catch(() => {}),
+    deleteUserIfExists(request, token, fixture.actorId).catch(() => {}),
+  ])
 }
 
 async function editOrderComment(page: Page, orderId: string, lineName: string, comment: string): Promise<void> {
-  await page.goto(`/backend/sales/orders/${encodeURIComponent(orderId)}`, { waitUntil: 'commit' })
-  await expect(page.getByText(lineName, { exact: true }).first()).toBeVisible()
-  await page.getByRole('button', { name: 'Comment Not set', exact: true }).click()
+  await page.goto(`/backend/sales/orders/${encodeURIComponent(orderId)}`, { waitUntil: 'domcontentloaded' })
+  await expect(page.getByText(lineName, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
+  const commentButton = page.getByRole('button', { name: 'Comment Not set', exact: true })
   const editor = page.getByPlaceholder('Add comment', { exact: true })
-  await expect(editor).toBeVisible()
-  await editor.fill(comment)
+  const openDeadline = Date.now() + 8_000
+  while (Date.now() < openDeadline) {
+    if (await editor.isVisible().catch(() => false)) break
+    await commentButton.click({ timeout: 2_000 }).catch(() => {})
+    if (await expect(editor).toBeVisible({ timeout: 1_500 }).then(() => true).catch(() => false)) break
+  }
+  await expect(editor).toBeVisible({ timeout: 5_000 })
+  await fillControlledInput(editor, comment)
+  const updateResponse = page.waitForResponse(
+    (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/sales/orders',
+    { timeout: 10_000 },
+  )
   await editor.press('ControlOrMeta+Enter')
-  await expect(page.getByText('Document updated.').first()).toBeVisible()
+  expect((await updateResponse).ok(), 'PUT /api/sales/orders should succeed').toBeTruthy()
+  await expect(page.getByText('Document updated.').first()).toBeVisible({ timeout: 5_000 })
 }
 
 async function undoOwnOrderChange(page: Page, expectedStatus: number): Promise<Locator> {
-  await page.getByRole('button', { name: 'Version History' }).first().click()
+  const trigger = page.getByRole('button', { name: 'Version History', exact: true }).first()
   const panel = page.getByRole('dialog', { name: 'Version History' })
+  const actionsLoaded = page.waitForResponse(
+    (response) => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/audit_logs/audit-logs/actions',
+    { timeout: 10_000 },
+  )
+  const permsLoaded = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/auth/feature-check',
+    { timeout: 10_000 },
+  ).catch(() => null)
+  await trigger.click()
+  await expect(panel).toBeVisible({ timeout: 5_000 })
+  await Promise.all([actionsLoaded, permsLoaded])
   const undoButton = panel.getByRole('button', { name: 'Undo last action' })
-  await expect(undoButton).toHaveCount(1)
-  await expect(panel.getByText('Update sales order')).toHaveCount(1)
+  await expect(undoButton).toHaveCount(1, { timeout: 5_000 })
+  await expect(panel.getByText('Update sales order')).toHaveCount(1, { timeout: 5_000 })
   const undoResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/api/audit_logs/audit-logs/actions/undo' &&
       response.request().method() === 'POST',
+    { timeout: 10_000 },
   )
   await undoButton.click()
   expect((await undoResponse).status(), 'undo response status').toBe(expectedStatus)
@@ -152,50 +165,65 @@ async function undoOwnOrderChange(page: Page, expectedStatus: number): Promise<L
 }
 
 test.describe('TC-SALES-055: Version History undo keeps a later tracking-number reorder', () => {
-  test('refuses actor A undo after actor B only reordered the tracking numbers', async ({ page, request }) => {
+  let adminToken = ''
+  let adminCanManage = false
+
+  test.beforeAll(async ({ request }) => {
     skipIfUndoTestsDisabled()
-    const adminToken = await getAuthToken(request, 'admin')
-    test.skip(!(await canManageSalesOrders(request, adminToken)), 'sales.orders.manage not granted on this tenant')
+    adminToken = await getAuthToken(request, 'admin')
+    adminCanManage = await canManageSalesOrders(request, adminToken)
+  })
+
+  test('refuses actor A undo after actor B only reordered the tracking numbers', async ({ page, request, baseURL }) => {
+    skipIfUndoTestsDisabled()
+    test.skip(!adminCanManage, 'sales.orders.manage not granted on this tenant')
     const stamp = Date.now()
     const lineName = `TC-SALES-055 line ${stamp}`
     const comment = `TC-SALES-055 actor A ${stamp}`
     const fixture: Fixture = { actorId: null, orderId: null, shipmentId: null }
     try {
       const actor = await createFixture(request, adminToken, fixture, stamp, lineName)
-      await signInBrowser(page, actor)
+      await setAuthSessionCookies(page, actor.token, { baseUrl: baseURL, locale: 'en' })
       await editOrderComment(page, fixture.orderId as string, lineName, comment)
 
       await setTrackingNumbers(request, adminToken, fixture, ['TRACK-2', 'TRACK-1'])
 
       const panel = await undoOwnOrderChange(page, 409)
-      await expect(panel.getByText(STALE_ORDER_MESSAGE)).toBeVisible()
+      await expect(panel.getByText(STALE_ORDER_MESSAGE)).toBeVisible({ timeout: 5_000 })
 
-      expect(await readOrderComment(request, adminToken, fixture.orderId as string)).toBe(comment)
-      expect(await readTrackingNumbers(request, adminToken, fixture)).toEqual(['TRACK-2', 'TRACK-1'])
+      const [savedComment, savedTracking] = await Promise.all([
+        readOrderComment(request, adminToken, fixture.orderId as string),
+        readTrackingNumbers(request, adminToken, fixture),
+      ])
+      expect(savedComment).toBe(comment)
+      expect(savedTracking).toEqual(['TRACK-2', 'TRACK-1'])
     } finally {
       await cleanupFixture(request, adminToken, fixture)
     }
   })
 
-  test('undoes actor A change when actor B saved the tracking numbers unchanged', async ({ page, request }) => {
+  test('undoes actor A change when actor B saved the tracking numbers unchanged', async ({ page, request, baseURL }) => {
     skipIfUndoTestsDisabled()
-    const adminToken = await getAuthToken(request, 'admin')
-    test.skip(!(await canManageSalesOrders(request, adminToken)), 'sales.orders.manage not granted on this tenant')
+    test.skip(!adminCanManage, 'sales.orders.manage not granted on this tenant')
     const stamp = Date.now()
     const lineName = `TC-SALES-055 ok line ${stamp}`
     const fixture: Fixture = { actorId: null, orderId: null, shipmentId: null }
     try {
       const actor = await createFixture(request, adminToken, fixture, stamp, lineName)
-      await signInBrowser(page, actor)
+      await setAuthSessionCookies(page, actor.token, { baseUrl: baseURL, locale: 'en' })
       await editOrderComment(page, fixture.orderId as string, lineName, `TC-SALES-055 actor A ${stamp}`)
 
       await setTrackingNumbers(request, adminToken, fixture, ['TRACK-1', 'TRACK-2'])
 
       await undoOwnOrderChange(page, 200)
-      await expect(page.getByRole('button', { name: 'Comment Not set', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Comment Not set', exact: true })).toBeVisible({ timeout: 10_000 })
 
-      expect(await readOrderComment(request, adminToken, fixture.orderId as string)).toBeNull()
-      expect(await readTrackingNumbers(request, adminToken, fixture)).toEqual(['TRACK-1', 'TRACK-2'])
+      const [savedComment, savedTracking] = await Promise.all([
+        readOrderComment(request, adminToken, fixture.orderId as string),
+        readTrackingNumbers(request, adminToken, fixture),
+      ])
+      expect(savedComment).toBeNull()
+      expect(savedTracking).toEqual(['TRACK-1', 'TRACK-2'])
     } finally {
       await cleanupFixture(request, adminToken, fixture)
     }

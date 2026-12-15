@@ -2,7 +2,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { raw } from '@mikro-orm/core'
 import type { EntityData, FilterQuery } from '@mikro-orm/core'
 import { ProgressJob, type ProgressJobStatus } from '../data/entities'
-import type { ProgressService, ProgressServiceContext } from './progressService'
+import type { FailJobInput } from '../data/validators'
+import type { ProgressService, ProgressServiceContext, ProgressTransactionGuard } from './progressService'
 import {
   calculateEta,
   calculateProgressPercent,
@@ -15,7 +16,7 @@ import {
 } from './progressService'
 import { PROGRESS_EVENTS } from './events'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { buildProgressOrganizationFilter } from './organizationScope'
+import { buildProgressListVisibilityFilter, buildProgressOrganizationFilter } from './organizationScope'
 
 const DEFAULT_BROADCAST_MIN_INTERVAL_MS = 250
 
@@ -62,8 +63,21 @@ type JobUpdateThrottleEntry = {
   absoluteCountsPending: boolean
 }
 
+// The DOM Event Bridge streams an event with neither organization nor recipient scope to
+// every staff connection in the tenant, while the progress API lists organization-less jobs
+// only to callers with unrestricted organization access. Address such a job's events to its
+// starter; a job nobody started gets a recipient no user matches, so only the top bar's
+// scoped polling surfaces it.
+const UNMATCHABLE_RECIPIENT_USER_ID = '00000000-0000-0000-0000-000000000000'
+
+function buildBroadcastAudience(job: ProgressJob): Record<string, unknown> {
+  if (typeof job.organizationId === 'string' && job.organizationId.length > 0) return {}
+  return { recipientUserId: job.startedByUserId ?? UNMATCHABLE_RECIPIENT_USER_ID }
+}
+
 function buildJobPayload(job: ProgressJob): Record<string, unknown> {
   return {
+    ...buildBroadcastAudience(job),
     jobId: job.id,
     jobType: job.jobType,
     name: job.name,
@@ -274,6 +288,89 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       entry.lastBroadcastAt = now
       entry.lastBroadcastPercent = persistedJob.progressPercent
     }
+
+    return persistedJob
+  }
+
+  async function failJobWith(
+    jobId: string,
+    input: FailJobInput,
+    ctx: ProgressServiceContext,
+    transactionGuard?: ProgressTransactionGuard,
+  ): Promise<ProgressJob> {
+    const job = await loadFreshJob(jobId, ctx)
+    if (!job) throw new Error(`Job ${jobId} not found`)
+    if (TERMINAL_STATUSES.includes(job.status) || (input.onlyFromPending && job.status !== 'pending')) {
+      forgetJobThrottle(jobId)
+      return job
+    }
+
+    const cachedEntry = jobUpdateThrottle.get(jobId)
+    const entry = cachedEntry && isJobWithinScope(cachedEntry.job, ctx) ? cachedEntry : undefined
+    const snapshot = entry?.job ?? job
+    const now = new Date()
+    const hasMetaUpdate = input.meta !== undefined || input.nonRestartable === true
+    const mergedMeta = hasMetaUpdate
+      ? {
+          ...(snapshot.meta ?? {}),
+          ...(input.meta ?? {}),
+          ...(input.nonRestartable ? { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true } : {}),
+        }
+      : undefined
+    const data: EntityData<ProgressJob> = {
+      status: 'failed',
+      finishedAt: now,
+      errorMessage: input.errorMessage,
+      errorStack: input.errorStack,
+      ...(input.resultSummary ? { resultSummary: input.resultSummary } : {}),
+      updatedAt: now,
+      ...(entry
+        ? {
+            totalCount: snapshot.totalCount ?? null,
+            meta: mergedMeta ?? snapshot.meta ?? null,
+            ...buildBufferedCountData(entry),
+          }
+        : mergedMeta !== undefined
+          ? { meta: mergedMeta }
+          : {}),
+    }
+
+    const failFilter = {
+      ...jobScopeFilter(jobId, ctx),
+      status: input.onlyFromPending ? 'pending' : { $in: FAIL_FROM_STATUSES as ProgressJobStatus[] },
+    } as FilterQuery<ProgressJob>
+    const affected = transactionGuard
+      ? await em.fork({ clear: true }).transactional(async (transaction) => {
+          await transactionGuard(transaction as EntityManager)
+          return transaction.nativeUpdate(ProgressJob, failFilter, data)
+        })
+      : await em.nativeUpdate(ProgressJob, failFilter, data)
+    forgetJobThrottle(jobId)
+
+    if (affected === 0) {
+      const fresh = await loadFreshJob(jobId, ctx)
+      return fresh ?? job
+    }
+
+    snapshot.status = 'failed'
+    snapshot.finishedAt = now
+    snapshot.errorMessage = input.errorMessage
+    snapshot.errorStack = input.errorStack
+    if (input.resultSummary) {
+      snapshot.resultSummary = input.resultSummary
+    }
+    if (mergedMeta !== undefined) {
+      snapshot.meta = mergedMeta
+    }
+
+    const persistedJob = (await loadFreshJob(jobId, ctx)) ?? snapshot
+
+    await eventBus.emit(PROGRESS_EVENTS.JOB_FAILED, {
+      ...buildJobPayload(persistedJob),
+      errorMessage: persistedJob.errorMessage,
+      tenantId: ctx.tenantId,
+      organizationId: persistedJob.organizationId ?? null,
+    })
 
     return persistedJob
   }
@@ -514,75 +611,11 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     },
 
     async failJob(jobId, input, ctx) {
-      const job = await loadFreshJob(jobId, ctx)
-      if (!job) throw new Error(`Job ${jobId} not found`)
-      if (TERMINAL_STATUSES.includes(job.status) || (input.onlyFromPending && job.status !== 'pending')) {
-        forgetJobThrottle(jobId)
-        return job
-      }
+      return failJobWith(jobId, input, ctx)
+    },
 
-      const cachedEntry = jobUpdateThrottle.get(jobId)
-      const entry = cachedEntry && isJobWithinScope(cachedEntry.job, ctx) ? cachedEntry : undefined
-      const snapshot = entry?.job ?? job
-      const now = new Date()
-      const hasMetaUpdate = input.meta !== undefined || input.nonRestartable === true
-      const mergedMeta = hasMetaUpdate
-        ? {
-            ...(snapshot.meta ?? {}),
-            ...(input.meta ?? {}),
-            ...(input.nonRestartable ? { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true } : {}),
-          }
-        : undefined
-      const data: EntityData<ProgressJob> = {
-        status: 'failed',
-        finishedAt: now,
-        errorMessage: input.errorMessage,
-        errorStack: input.errorStack,
-        ...(input.resultSummary ? { resultSummary: input.resultSummary } : {}),
-        updatedAt: now,
-        ...(entry
-          ? {
-              totalCount: snapshot.totalCount ?? null,
-              meta: mergedMeta ?? snapshot.meta ?? null,
-              ...buildBufferedCountData(entry),
-            }
-          : mergedMeta !== undefined
-            ? { meta: mergedMeta }
-            : {}),
-      }
-
-      const affected = await em.nativeUpdate(ProgressJob, {
-        ...jobScopeFilter(jobId, ctx),
-        status: input.onlyFromPending ? 'pending' : { $in: FAIL_FROM_STATUSES as ProgressJobStatus[] },
-      } as FilterQuery<ProgressJob>, data)
-      forgetJobThrottle(jobId)
-
-      if (affected === 0) {
-        const fresh = await loadFreshJob(jobId, ctx)
-        return fresh ?? job
-      }
-
-      snapshot.status = 'failed'
-      snapshot.finishedAt = now
-      snapshot.errorMessage = input.errorMessage
-      snapshot.errorStack = input.errorStack
-      if (input.resultSummary) {
-        snapshot.resultSummary = input.resultSummary
-      }
-      if (mergedMeta !== undefined) {
-        snapshot.meta = mergedMeta
-      }
-
-      const persistedJob = (await loadFreshJob(jobId, ctx)) ?? snapshot
-
-      await eventBus.emit(PROGRESS_EVENTS.JOB_FAILED, {
-        ...buildJobPayload(persistedJob),
-        errorMessage: persistedJob.errorMessage,
-        tenantId: ctx.tenantId,
-        organizationId: persistedJob.organizationId ?? null,
-      })
-
-      return persistedJob
+    async failJobGuarded(jobId, input, ctx, transactionGuard) {
+      return failJobWith(jobId, input, ctx, transactionGuard)
     },
 
     async cancelJob(jobId, ctx) {
@@ -734,6 +767,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return em.find(ProgressJob, {
         tenantId: ctx.tenantId,
         ...buildProgressOrganizationFilter(ctx),
+        ...buildProgressListVisibilityFilter(ctx.listViewer),
         status: { $in: ['pending', 'running'] },
         parentJobId: null,
       }, {
@@ -747,6 +781,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return em.find(ProgressJob, {
         tenantId: ctx.tenantId,
         ...buildProgressOrganizationFilter(ctx),
+        ...buildProgressListVisibilityFilter(ctx.listViewer),
         status: { $in: ['completed', 'failed'] },
         finishedAt: { $gte: cutoff },
         parentJobId: null,

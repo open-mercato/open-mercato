@@ -29,6 +29,7 @@ import {
 } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
 import { resolveEm } from './_shared'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { emitCatalogCitations, toProductCitation, withCitationsTag } from './_citations'
 
 const listProductsInput = z
@@ -196,6 +197,10 @@ const getProductTool: CatalogAiToolDefinition = {
     if (!product || !isInAiToolScope(product, scope)) {
       return { found: false as const, productId: input.productId }
     }
+    const recordAccess = resolveAiToolRecordReadGuard(ctx, getProductTool.requiredFeatures)
+    if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
+      return { found: false as const, productId: input.productId }
+    }
 
     let related: Record<string, unknown> | null = null
     let customFields: Record<string, unknown> = {}
@@ -336,41 +341,42 @@ const getProductTool: CatalogAiToolDefinition = {
     }
 
     emitCatalogCitations(ctx, [toProductCitation({ id: product.id, title: product.title, sku: product.sku, handle: product.handle })])
+    const productRecord = await recordAccess.projectRecord(E.catalog.catalog_product, {
+      id: product.id,
+      title: product.title,
+      subtitle: product.subtitle ?? null,
+      description: product.description ?? null,
+      sku: product.sku ?? null,
+      handle: product.handle ?? null,
+      productType: product.productType,
+      statusEntryId: product.statusEntryId ?? null,
+      primaryCurrencyCode: product.primaryCurrencyCode ?? null,
+      taxRate: product.taxRate ?? null,
+      taxRateId: product.taxRateId ?? null,
+      defaultUnit: product.defaultUnit ?? null,
+      defaultSalesUnit: product.defaultSalesUnit ?? null,
+      defaultSalesUnitQuantity: product.defaultSalesUnitQuantity ?? null,
+      unitPriceEnabled: !!product.unitPriceEnabled,
+      unitPriceReferenceUnit: product.unitPriceReferenceUnit ?? null,
+      unitPriceBaseQuantity: product.unitPriceBaseQuantity ?? null,
+      defaultMediaId: product.defaultMediaId ?? null,
+      defaultMediaUrl: product.defaultMediaUrl ?? null,
+      imageUrl: product.defaultMediaUrl ?? null,
+      weightValue: product.weightValue ?? null,
+      weightUnit: product.weightUnit ?? null,
+      dimensions: product.dimensions ?? null,
+      metadata: product.metadata ?? null,
+      customFieldsetCode: product.customFieldsetCode ?? null,
+      isConfigurable: !!product.isConfigurable,
+      isActive: !!product.isActive,
+      organizationId: product.organizationId ?? null,
+      tenantId: product.tenantId ?? null,
+      createdAt: product.createdAt ? new Date(product.createdAt).toISOString() : null,
+      updatedAt: product.updatedAt ? new Date(product.updatedAt).toISOString() : null,
+    })
     return {
       found: true as const,
-      product: {
-        id: product.id,
-        title: product.title,
-        subtitle: product.subtitle ?? null,
-        description: product.description ?? null,
-        sku: product.sku ?? null,
-        handle: product.handle ?? null,
-        productType: product.productType,
-        statusEntryId: product.statusEntryId ?? null,
-        primaryCurrencyCode: product.primaryCurrencyCode ?? null,
-        taxRate: product.taxRate ?? null,
-        taxRateId: product.taxRateId ?? null,
-        defaultUnit: product.defaultUnit ?? null,
-        defaultSalesUnit: product.defaultSalesUnit ?? null,
-        defaultSalesUnitQuantity: product.defaultSalesUnitQuantity ?? null,
-        unitPriceEnabled: !!product.unitPriceEnabled,
-        unitPriceReferenceUnit: product.unitPriceReferenceUnit ?? null,
-        unitPriceBaseQuantity: product.unitPriceBaseQuantity ?? null,
-        defaultMediaId: product.defaultMediaId ?? null,
-        defaultMediaUrl: product.defaultMediaUrl ?? null,
-        imageUrl: product.defaultMediaUrl ?? null,
-        weightValue: product.weightValue ?? null,
-        weightUnit: product.weightUnit ?? null,
-        dimensions: product.dimensions ?? null,
-        metadata: product.metadata ?? null,
-        customFieldsetCode: product.customFieldsetCode ?? null,
-        isConfigurable: !!product.isConfigurable,
-        isActive: !!product.isActive,
-        organizationId: product.organizationId ?? null,
-        tenantId: product.tenantId ?? null,
-        createdAt: product.createdAt ? new Date(product.createdAt).toISOString() : null,
-        updatedAt: product.updatedAt ? new Date(product.updatedAt).toISOString() : null,
-      },
+      product: productRecord,
       customFields,
       related,
     }
