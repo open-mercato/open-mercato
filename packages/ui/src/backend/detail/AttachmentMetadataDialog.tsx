@@ -547,7 +547,9 @@ export function AttachmentMetadataDialog({
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return
       if (dialogTab !== 'details') return
-      const form = dialogContentRef.current?.querySelector('form')
+      const dialogRoot = dialogContentRef.current
+      if (!dialogRoot || !(event.target instanceof Node) || !dialogRoot.contains(event.target)) return
+      const form = dialogRoot.querySelector('form')
       if (!form) return
       event.preventDefault()
       event.stopPropagation()

@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { AttachmentMetadataDialog, type AttachmentItem } from '../detail/AttachmentMetadataDialog'
@@ -34,6 +35,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
       >
         <input aria-label="title-field" defaultValue="" />
         <TagsInput value={tags} onChange={setTags} placeholder="Add tags" />
+        {createPortal(<input aria-label="portaled-field" defaultValue="" />, document.body)}
       </form>
     )
   },
@@ -113,6 +115,12 @@ describe('AttachmentMetadataDialog Cmd/Ctrl+Enter submit shortcut', () => {
     fireEvent.keyDown(tagsInput, { key: 'Enter' })
     expect(submitSpy).not.toHaveBeenCalled()
     expect(screen.getByText('plain-tag')).toBeInTheDocument()
+  })
+
+  it('ignores Ctrl+Enter raised inside a portaled descendant such as a nested dialog', async () => {
+    await renderDialog()
+    fireEvent.keyDown(screen.getByLabelText('portaled-field'), { key: 'Enter', ctrlKey: true })
+    expect(submitSpy).not.toHaveBeenCalled()
   })
 
   it('does not submit on Ctrl+Enter while an IME composition is active', async () => {
