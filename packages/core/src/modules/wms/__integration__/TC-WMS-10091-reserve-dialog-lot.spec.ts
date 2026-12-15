@@ -149,7 +149,7 @@ test.describe('TC-WMS-10091: Reserve dialog lot selection', () => {
         suggestionsApiPath: '/api/catalog/variants',
       })
 
-      const lotInput = dialog.getByPlaceholder('Select lot…', { exact: true })
+      const lotInput = dialog.getByPlaceholder('Any lot (system selects)…', { exact: true })
       await lotInput.click()
       await page.getByRole('option', { name: lotLabel, exact: true }).click()
       await lotInput.press('Tab')

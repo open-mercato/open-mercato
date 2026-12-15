@@ -4,7 +4,6 @@
 import * as React from 'react'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { ReserveInventoryDialog } from '../ReserveInventoryDialog'
-import { loadInventoryProfileForVariant } from '../inventoryMutationLoaders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { loadInventoryProfileForVariant } from '../inventoryMutationLoaders'
 
@@ -296,8 +295,8 @@ describe('ReserveInventoryDialog', () => {
       />,
     )
 
-    const lotField = await screen.findByPlaceholderText('Select lot…')
-    const { loadSuggestions, resolveLabel } = mockComboboxCaptures['Select lot…']
+    const lotField = await screen.findByPlaceholderText('Any lot (system selects)…')
+    const { loadSuggestions, resolveLabel } = mockComboboxCaptures['Any lot (system selects)…']
     const [lotOption] = (await loadSuggestions?.()) as Array<{ value: string; label: string }>
     expect(lotOption.label).toBe('LOT-A · exp 2026-12-31')
     expect(await resolveLabel?.(lotOption.value)).toBe('LOT-A · exp 2026-12-31')
