@@ -38,7 +38,9 @@ const EVAL_RUNS_PATH = '/api/agent_orchestrator/eval-runs'
 type EvalRunDetailBody = {
   run?: {
     eval_set_version?: string | null
-    summary?: { __evalSet?: { version?: string } } | null
+    eval_set_snapshot_id?: string | null
+    manifest_hash?: string | null
+    eval_set?: { id?: string; version?: string } | null
   }
   caseRuns?: Array<{ eval_case_id?: string; agent_run_id?: string | null; error_message?: string | null }>
 }
@@ -136,7 +138,10 @@ test.describe('TC-AGENT-EVAL-SET-002: pinned eval-set replay', () => {
       agentRunIds.push(...collectAgentRunIds(firstDetail))
       const firstHash = firstDetail.run?.eval_set_version ?? ''
       expect(firstHash.startsWith('sha256:'), 'a latest snapshot pins the run to its manifest hash').toBe(true)
-      expect(firstDetail.run?.summary?.__evalSet?.version).toBe(firstHash)
+      expect(firstDetail.run?.manifest_hash).toBe(firstHash)
+      expect(firstDetail.run?.eval_set?.version).toBe(firstHash)
+      const firstSnapshotId = firstDetail.run?.eval_set_snapshot_id ?? ''
+      expect(firstSnapshotId, 'a pinned run references its stored eval-set snapshot').toBeTruthy()
 
       const firstReport = await readReport(request, token, firstRunId)
       expect(firstReport.evalSet?.pinKind).toBe('hash')
@@ -164,7 +169,8 @@ test.describe('TC-AGENT-EVAL-SET-002: pinned eval-set replay', () => {
       const secondAgentRunIds = collectAgentRunIds(secondDetail)
       agentRunIds.push(...secondAgentRunIds)
       expect(secondDetail.run?.eval_set_version, 'the replay keeps the pinned hash').toBe(firstHash)
-      expect(secondDetail.run?.summary?.__evalSet?.version).toBe(firstHash)
+      expect(secondDetail.run?.manifest_hash).toBe(firstHash)
+      expect(secondDetail.run?.eval_set_snapshot_id, 'replaying the same hash reuses the stored snapshot').toBe(firstSnapshotId)
       for (const caseRun of secondDetail.caseRuns ?? []) {
         expect(caseRun.eval_case_id).toBe(evalCaseId)
         expect(caseRun.error_message ?? '', 'the frozen case must resolve from the manifest').not.toContain('eval_set_')

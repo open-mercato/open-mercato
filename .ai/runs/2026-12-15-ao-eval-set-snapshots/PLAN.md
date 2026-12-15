@@ -22,8 +22,8 @@
 | 2 | 2.4 | Stamp agent_version on completion and retire the read-time join | inline | done | aaa93ce5854 |
 | 3 | 3.1 | Read eval-run list and detail APIs from columns | inline | done | 77365f19cb9 |
 | 3 | 3.2 | Trend and compare read manifest hash and agent version from columns | inline | done | 50189078ff8 |
-| 3 | 3.3 | Report, CLI and gate read run settings from columns | inline | done | (this commit) |
-| 4 | 4.1 | Update integration specs and docs for the new columns | inline | todo | — |
+| 3 | 3.3 | Report, CLI and gate read run settings from columns | inline | done | 54ffe772062 |
+| 4 | 4.1 | Update integration specs and docs for the new columns | inline | done | (this commit) |
 
 ## Goal
 

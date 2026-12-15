@@ -213,3 +213,6 @@ Errors: 400 invalid ids or `base === head`; 404 either run not in scope (cross-t
 
 ### 2026-11-17
 - Initial specification and Phase 1 implementation (A-5).
+
+### 2026-12-15
+- A suite run's agent version is stamped on `agent_eval_suite_runs.agent_version` when the suite completes (the newest versioned agent run among its case runs). Trend and compare read the column; the `suiteAgentVersions.ts` DISTINCT join is retired. Response shapes keep `agentVersions: string[]`. A suite whose case runs span several versions reports only the newest.
