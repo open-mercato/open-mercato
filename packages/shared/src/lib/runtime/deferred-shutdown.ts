@@ -3,6 +3,14 @@ import { reportTelemetryError } from '../telemetry/runtime'
 
 export type DeferredShutdownHook = () => Promise<void> | void
 
+export type DeferredShutdownHookOptions = {
+  /**
+   * Maximum time in milliseconds to wait for this hook before abandoning it
+   * during shutdown. When omitted, the hook is awaited without a timeout.
+   */
+  deadlineMs?: number
+}
+
 const DEFERRED_SHUTDOWN_KEY = '__openMercatoDeferredShutdown__'
 
 type SignalHandlers = {
@@ -10,9 +18,14 @@ type SignalHandlers = {
   sigint: () => void
 }
 
+type DeferredShutdownEntry = {
+  hook: DeferredShutdownHook
+  deadlineMs?: number
+}
+
 type DeferredShutdownState = {
   deferred: boolean
-  hooks: Map<string, DeferredShutdownHook>
+  hooks: Map<string, DeferredShutdownEntry>
   signalHandlers: SignalHandlers | null
 }
 
@@ -41,20 +54,22 @@ function detachImmediateSignalHandlers(state: DeferredShutdownState): void {
   state.signalHandlers = null
 }
 
+function isThenable(value: unknown): value is PromiseLike<void> {
+  return (
+    value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as PromiseLike<void>).then === 'function'
+  )
+}
+
 async function drainHooks(state: DeferredShutdownState): Promise<void> {
   if (state.hooks.size === 0) return
   const entries = [...state.hooks.entries()]
   state.hooks.clear()
-  const tasks = entries.map(([id, hook]) => {
+  const tasks = entries.map(([id, entry]) => {
+    let result: Promise<void> | void
     try {
-      return Promise.resolve(hook()).catch((error: unknown) => {
-        logger.error('Deferred shutdown hook failed', { hookId: id, err: error })
-        reportTelemetryError(error, {
-          module: 'runtime',
-          code: 'runtime.deferred_shutdown_failed',
-          attributes: { hookId: id },
-        })
-      })
+      result = entry.hook()
     } catch (error: unknown) {
       logger.error('Deferred shutdown hook threw', { hookId: id, err: error })
       reportTelemetryError(error, {
@@ -64,6 +79,63 @@ async function drainHooks(state: DeferredShutdownState): Promise<void> {
       })
       return Promise.resolve()
     }
+
+    if (!isThenable(result)) {
+      return Promise.resolve()
+    }
+
+    if (entry.deadlineMs === undefined) {
+      return Promise.resolve(result).catch((error: unknown) => {
+        logger.error('Deferred shutdown hook failed', { hookId: id, err: error })
+        reportTelemetryError(error, {
+          module: 'runtime',
+          code: 'runtime.deferred_shutdown_failed',
+          attributes: { hookId: id },
+        })
+      })
+    }
+
+    const deadlineMs = entry.deadlineMs
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
+
+    const hookTask = Promise.resolve(result).catch((error: unknown) => {
+      if (timedOut) {
+        logger.warn('Abandoned deferred shutdown hook rejected after timeout', {
+          hookId: id,
+          deadlineMs,
+          err: error,
+        })
+        return
+      }
+      logger.error('Deferred shutdown hook failed', { hookId: id, err: error })
+      reportTelemetryError(error, {
+        module: 'runtime',
+        code: 'runtime.deferred_shutdown_failed',
+        attributes: { hookId: id },
+      })
+    })
+
+    const timeoutTask = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        logger.warn('Deferred shutdown hook timed out', { hookId: id, deadlineMs })
+        reportTelemetryError(
+          new Error(`Deferred shutdown hook "${id}" timed out after ${deadlineMs}ms`),
+          {
+            module: 'runtime',
+            code: 'runtime.deferred_shutdown_timeout',
+            attributes: { hookId: id, deadlineMs },
+          },
+        )
+        resolve()
+      }, deadlineMs)
+      timer.unref?.()
+    })
+
+    return Promise.race([hookTask, timeoutTask]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer)
+    })
   })
   await Promise.allSettled(tasks)
 }
@@ -93,14 +165,20 @@ function ensureImmediateSignalHandlers(state: DeferredShutdownState): void {
 export function registerDeferredShutdownHook(
   id: string,
   hook: DeferredShutdownHook,
+  options?: DeferredShutdownHookOptions,
 ): () => void {
   const state = getState()
-  state.hooks.set(id, hook)
+  const deadlineMs =
+    typeof options?.deadlineMs === 'number' && Number.isFinite(options.deadlineMs)
+      ? Math.max(0, options.deadlineMs)
+      : undefined
+  const entry: DeferredShutdownEntry = { hook, deadlineMs }
+  state.hooks.set(id, entry)
   if (!state.deferred) {
     ensureImmediateSignalHandlers(state)
   }
   return () => {
-    if (state.hooks.get(id) === hook) {
+    if (state.hooks.get(id) === entry) {
       state.hooks.delete(id)
       if (state.hooks.size === 0) {
         detachImmediateSignalHandlers(state)
