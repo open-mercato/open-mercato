@@ -1,0 +1,68 @@
+# Execution Plan: Supersede PR #7690 — Deal Detail Mobile QA Fixes & Regression Coverage
+
+- **Date:** 2026-12-15
+- **Branch:** `fix/pr-7690-deal-mobile-overflow`
+- **Base:** `main`
+- **Supersedes:** #7690 (original author: `@pgaluszk`)
+- **Related Issue:** #7206 (follow-up #9426)
+
+## Goal
+
+Supersede PR #7690 while preserving credit for original author `@pgaluszk`, verify and fix any remaining QA issues on the deal detail page at 390px (English and Polish) and 1440px desktop, land updated Playwright integration test coverage (`TC-CRM-7206-deal-mobile-overflow.spec.ts`), document visual verification with `om-auto-qa-pr`, and complete `om-auto-review-pr`.
+
+## Scope
+
+- **In scope:**
+  - Live browser verification of `/backend/customers/deals/[id]` (Activities tab, Related documents tab, planned/completed/canceled activities, English and Polish locales, 390×844 and 1440×900 viewports) plus another Related documents host (person detail).
+  - Minimal layout fixes in `packages/core/src/modules/customers/components/detail/` or `packages/documents/src/modules/documents/widgets/injection/related-documents/` if any overflow/overlap defect remains on `main`.
+  - Carrying forward and updating `packages/core/src/modules/customers/__integration__/TC-CRM-7206-deal-mobile-overflow.spec.ts` (preserving `@pgaluszk` attribution) to match current `main` UI, address PR #7690's review nit (verify buttons exist before measuring, use reliable card boundaries), and cover the Polish 390px activity-type row.
+  - Running `om-auto-review-pr` and `om-auto-qa-pr` (with inline screenshot evidence).
+  - Closing/superseding PR #7690 with proper `Supersedes #7690` and `Credit: original implementation by @pgaluszk.` attribution.
+- **Non-goals:**
+  - Redesigning the deal detail page or unrelated customer detail surfaces.
+  - Modifying design-system governance files or shared `SectionHeader` contracts.
+
+## Implementation Plan
+
+### Phase 1: Inspect live deal detail page and fix remaining QA issues
+
+- **1.1** Boot an isolated ephemeral environment via `om-prepare-test-env` and reproduce the PR #7690 QA scenarios on `main` (390×844 EN/PL, 1440×900 desktop, Activities and Related documents tabs).
+- **1.2** Fix any remaining mobile overflow, overlap, or layout QA defects found on the deal detail page (with unit tests if component code changes).
+
+### Phase 2: Carry forward and strengthen `TC-CRM-7206` integration coverage
+
+- **2.1** Port `@pgaluszk`'s `TC-CRM-7206-deal-mobile-overflow.spec.ts` onto `main`, align selectors with the current UI (`Add activity` heading, updated composer actions), address PR #7690's review nit (assert every expected button is visible before measuring card containment), and add Polish 390px activity-type button non-overlap assertions.
+- **2.2** Execute `TC-CRM-7206` (and related unit tests) in the ephemeral environment until green.
+
+### Phase 3: Validation, review, UI QA evidence, and supersede PR #7690
+
+- **3.1** Run configured validation checks (`build:packages`, `generate`, `i18n` checks, `typecheck`, `test`, `lint`, `build:app` / affected checks as required).
+- **3.2** Run `om-auto-review-pr` on the PR and apply any actionable findings.
+- **3.3** Run `om-auto-qa-pr` against the final head and attach inline screenshot evidence.
+- **3.4** Finalize labels, summary comment, flip PR to ready, and supersede PR #7690 preserving `@pgaluszk` credit.
+
+## Risks
+
+- `main` has evolved since PR #7690 was first opened (e.g., #8536 and #8848 updated `InlineActivityComposer`, `ActivityTypeSelector`, `ActivityTimeline`, and `RelatedDocumentsWidget`), so existing `TC-CRM-7206` selectors (`Log activity`, `Schedule`) need careful alignment and live verification.
+- Ephemeral test environment boot requires building packages and running `generate` first in a fresh worktree.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Inspect live deal detail page and fix remaining QA issues
+
+- [ ] 1.1 Boot isolated ephemeral env and reproduce PR #7690 QA scenarios on main
+- [ ] 1.2 Fix any remaining mobile QA issues on deal detail page
+
+### Phase 2: Carry forward and strengthen TC-CRM-7206 integration coverage
+
+- [ ] 2.1 Port and strengthen TC-CRM-7206-deal-mobile-overflow.spec.ts with Polish and card-containment checks
+- [ ] 2.2 Verify TC-CRM-7206 and related tests pass against the ephemeral env
+
+### Phase 3: Validation, review, UI QA evidence, and supersede PR #7690
+
+- [ ] 3.1 Run validation gate checks
+- [ ] 3.2 Run om-auto-review-pr pass and apply any findings
+- [ ] 3.3 Run om-auto-qa-pr and attach inline screenshot evidence
+- [ ] 3.4 Finalize PR, mark ready, and supersede PR #7690 with original author credit
