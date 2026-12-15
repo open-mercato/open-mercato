@@ -24,4 +24,4 @@ applicable if its user later moves into that row’s organization. Review and
 remove verified obsolete rows through the usual deployment change procedure.
 Correctly scoped rows need no migration.
 
-[Widget visibility spec](.ai/specs/implemented/SPEC-010-2026-01-27-dashboard-widget-visibility.md).
+[Widget visibility spec](../../.ai/specs/implemented/SPEC-010-2026-01-27-dashboard-widget-visibility.md).
