@@ -99,3 +99,5 @@ The CI traces showed both forwarding fixtures uploading to a reply as its recipi
 - [x] 6.8 Run order undo cleanup in Playwright fixture teardown with the existing assertion timeout — f536c27b11
 
 - [x] 6.9 Align the onboarding notice ledger regression with the secrets denylist from main, preserving exclusion from strategy reads — e5e801e089
+
+- [x] 6.10 Forward the existing CI app-build Node heap to the fullapp Docker build, with a regression test for the argument — 1504188219
