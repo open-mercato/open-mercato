@@ -347,6 +347,7 @@
   "documents.relatedRecords.actions.insertData": "Daten einfügen",
   "documents.relatedRecords.actions.link": "Datensatz verknüpfen",
   "documents.relatedRecords.actions.unlink": "Verknüpfung lösen",
+  "documents.relatedRecords.confirmUnlink": "Verknüpfung mit „{record}“ lösen?",
   "documents.relatedRecords.empty": "Noch keine verknüpften Datensätze.",
   "documents.relatedRecords.error.link": "Datensatz konnte nicht verknüpft werden.",
   "documents.relatedRecords.error.load": "Verknüpfte Datensätze konnten nicht geladen werden.",

@@ -11,7 +11,7 @@ import {
   emailConversationShareSetCommandSchema,
   type EmailConversationShareSetCommandInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { ensureOrganizationBelongsToTenant, ensureOrganizationScope, ensureTenantScope } from './shared'
 import { emitCustomersEvent } from '../events'
 import { canShareConversation } from '../lib/conversationShares'
 
@@ -112,6 +112,7 @@ const setEmailConversationShareCommand: CommandHandler<
     }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
 
     // The Person must exist in this tenant/org. Loading it here (rather than

@@ -61,6 +61,14 @@ Goal: make querying base entities together with custom fields fast and simple by
   - Sorting: base fields and `cf:*` using casted expressions when possible.
   - Paging and multi-tenant scoping (`organization_id`, `tenant_id`) and soft-delete exclusion by default.
 
+## Exclude entity types from the query index
+
+Set `OM_QUERY_INDEX_ENTITY_BLOCKLIST` to a comma-separated list of exact entity IDs, for example `communication_channels:message_channel_link`. Use the same setting in the app, workers, and CLI. Leaving it empty keeps the existing behavior.
+
+Blocked types are skipped by the query-index rebuild and reindex commands. When an ordinary indexing event revisits a blocked record, the query index removes the projection and PostgreSQL search tokens for that record in its resolved scope. List queries for a blocked type that need custom fields use the basic query engine instead of the projection, and the query index does not schedule automatic reindexing for it. Token search for a blocked type may return fewer matches.
+
+Configuration alone does not clear historical rows. Use the existing `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` command for stored projections. For an organization-scoped entity, run it once for each organization: without `--org` it only removes rows that have no organization. Existing tokens are removed for each record revisited by index maintenance. The setting affects query-index projections and PostgreSQL search tokens. External full-text and vector strategies use their own policies.
+
 ## Backfill
 - CLI: `mercato query_index rebuild --entity <module:entity>` reindexes existing rows with a live progress bar.
   - All orgs/tenants: `mercato query_index rebuild --entity example:todo --global`
@@ -97,6 +105,7 @@ Goal: make querying base entities together with custom fields fast and simple by
 
 ## Limitations and notes
 - The index row appears after create/update events or backfill. Queries still work via fallback when the index is missing.
+- The deprecated `entity_indexes.doc.search_text` aggregate stays in the stored document for compatibility through `0.12.x`. It can contain ciphertext from encrypted source fields. When token search is inactive, such as when the token index is disabled or unavailable, a `like` or `ilike` fallback against this aggregate compares the stored text directly. An empty result in that case can mean the value is encrypted. With token search active, a term that produces no usable tokens does not fall back to a direct aggregate comparison; the regular `search_text` filter can be skipped. Use a token search on the encrypted field with a term long enough to tokenize. Keep decrypted values out of the stored aggregate to preserve encryption at rest.
 - Cross-module relations remain by foreign key id only; no cross-module joins.
 - When the hybrid engine falls back because of partial index coverage it emits a warning and, by default, schedules an asynchronous reindex for the affected entity/tenant scope. Toggle this with `SCHEDULE_AUTO_REINDEX` (defaults to `true`) if you prefer to manage reindex jobs manually. For smaller datasets (≤10k customers) keep this flag enabled together with `OPTIMIZE_INDEX_COVERAGE_STATS=false` so coverage updates remain instant.
 - Repeated auto-reindex requests for the same entity, tenant, and organization are collapsed into one scheduling attempt per `OM_QUERY_INDEX_AUTO_REINDEX_DEBOUNCE_MS` window (30 seconds by default). This debounce is process-global within each application process; the reindexer's existing active-job guard remains the cross-process safety net.

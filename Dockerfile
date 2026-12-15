@@ -83,6 +83,7 @@ RUN corepack enable
 # Copy workspace manifests first so dependency installs stay cached across source-only changes.
 COPY package.json yarn.lock .yarnrc.yml turbo.json ./
 COPY tsconfig.base.json tsconfig.json ./
+COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
@@ -109,6 +110,8 @@ COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
 COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
+COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
+COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -139,6 +142,7 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-event-transport-kafka/package.json ./packages/enterprise-event-transport-kafka/
 COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
@@ -148,12 +152,20 @@ COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-que
 COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
+COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
@@ -171,6 +183,8 @@ COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
 COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
+COPY packages/rate-limit-provider-memory/package.json ./packages/rate-limit-provider-memory/
+COPY packages/rate-limit-provider-redis/package.json ./packages/rate-limit-provider-redis/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
@@ -278,6 +292,7 @@ RUN corepack enable
 # Copy workspace manifests first so dependency installs stay cached across source-only changes.
 COPY package.json yarn.lock .yarnrc.yml turbo.json ./
 COPY tsconfig.base.json tsconfig.json ./
+COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
@@ -304,6 +319,8 @@ COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
 COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
+COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
+COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -334,6 +351,7 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-event-transport-kafka/package.json ./packages/enterprise-event-transport-kafka/
 COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
@@ -343,12 +361,20 @@ COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-que
 COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
+COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
@@ -366,6 +392,8 @@ COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
 COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
+COPY packages/rate-limit-provider-memory/package.json ./packages/rate-limit-provider-memory/
+COPY packages/rate-limit-provider-redis/package.json ./packages/rate-limit-provider-redis/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
@@ -478,11 +506,14 @@ COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/cust
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
+COPY --from=dev-build /app/packages/event-transport-provider-postgres/dist /opt/prebuilt/dist/event-transport-provider-postgres
 COPY --from=dev-build /app/packages/onboarding/dist /opt/prebuilt/dist/onboarding
 COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
 COPY --from=dev-build /app/packages/queue-provider-bullmq/dist /opt/prebuilt/dist/queue-provider-bullmq
 COPY --from=dev-build /app/packages/queue-provider-kit/dist /opt/prebuilt/dist/queue-provider-kit
 COPY --from=dev-build /app/packages/queue-provider-local/dist /opt/prebuilt/dist/queue-provider-local
+COPY --from=dev-build /app/packages/rate-limit-provider-memory/dist /opt/prebuilt/dist/rate-limit-provider-memory
+COPY --from=dev-build /app/packages/rate-limit-provider-redis/dist /opt/prebuilt/dist/rate-limit-provider-redis
 COPY --from=dev-build /app/packages/search/dist /opt/prebuilt/dist/search
 COPY --from=dev-build /app/packages/scheduler/dist /opt/prebuilt/dist/scheduler
 COPY --from=dev-build /app/packages/ai-assistant/dist /opt/prebuilt/dist/ai-assistant

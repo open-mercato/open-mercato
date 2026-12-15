@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -11,6 +12,7 @@ import {
   type DecimalInput,
 } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Promotion, PromotionUsage } from '../data/entities'
 import { emitPromotionsEvent } from '../events'
 import { runOrDefer, type PostCommitEffects } from './post-commit-effects'
@@ -68,18 +70,40 @@ async function emitRegisteredEvent(promotionId: string, orderId: string, scope: 
     )
   } catch (err) {
     usageLogger.warn('[internal] promotions.usage.registered emit failed', { promotionId, orderId, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'promotions',
+      code: 'promotions.usage_registered_emit_failed',
+      attributes: { promotionId, orderId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    })
   }
 }
 
-async function emitBudgetExhaustedEvent(promotionId: string, orderId: string, scope: PromotionsUsageScope): Promise<void> {
+/**
+ * `origin` tells consumers which path refused the budget: `register` (the first `registerUsage`
+ * call, whose caller compensates synchronously) or `reinstate` (a revived order whose usage could
+ * not be counted again). A consumer treats a missing `origin` as `register` (SPEC-055).
+ */
+export type BudgetExhaustedOrigin = 'register' | 'reinstate'
+
+async function emitBudgetExhaustedEvent(
+  promotionId: string,
+  orderId: string,
+  scope: PromotionsUsageScope,
+  origin: BudgetExhaustedOrigin,
+): Promise<void> {
   try {
     await emitPromotionsEvent(
       'promotions.promotion.budget_exhausted',
-      { promotionId, orderId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { promotionId, orderId, tenantId: scope.tenantId, organizationId: scope.organizationId, origin },
       { persistent: true },
     )
   } catch (err) {
     usageLogger.warn('[internal] promotions.promotion.budget_exhausted emit failed', { promotionId, orderId, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'promotions',
+      code: 'promotions.budget_exhausted_emit_failed',
+      attributes: { promotionId, orderId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    })
   }
 }
 
@@ -221,7 +245,7 @@ export class PromotionUsageService {
     }
 
     if (blocked) {
-      await emitBudgetExhaustedEvent(applied.promotionId, input.orderId, scope)
+      await emitBudgetExhaustedEvent(applied.promotionId, input.orderId, scope, 'register')
       return true
     }
 
@@ -280,5 +304,92 @@ export class PromotionUsageService {
     }
 
     return { ok: true, revertedCount: lockedRows.length }
+  }
+
+  /**
+   * The inverse of `revertUsage` for a revived order (SPEC-055 §Promotion Usage Lifecycle):
+   * clears `revertedAt` on this order's reverted rows. It locks the rows' `Promotion`s first, then
+   * re-reads the rows under `PESSIMISTIC_WRITE` with `revertedAt` still set, each in one query
+   * ordered by id; a row another caller reinstated meanwhile is skipped, not refused. Under those
+   * locks the consumed budget is re-read in `budget_currency`: a row that would push it past
+   * `max_budget` stays reverted, counts in `blockedCount` and emits `budget_exhausted` with
+   * `origin: 'reinstate'`. A row with no parent promotion, no budget or another currency is
+   * reinstated without a budget check, as in `registerUsage`. Neither the per-customer limit nor
+   * an admin deactivation is re-checked.
+   */
+  async reinstateUsage(
+    em: EntityManager,
+    input: RevertUsageInput,
+    scope: PromotionsUsageScope,
+    options: { postCommit?: PostCommitEffects } = {},
+  ): Promise<{ ok: true; reinstatedCount: number; blockedCount: number }> {
+    const candidates = await findWithDecryption(em, PromotionUsage, {
+      orderId: input.orderId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      revertedAt: { $ne: null },
+    }, undefined, scope)
+    if (candidates.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
+
+    const promotionIds = Array.from(new Set(candidates.map((row) => row.promotionId)))
+    const accepted: PromotionUsage[] = []
+    const refusedPromotionIds: string[] = []
+
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const promotions = await findWithDecryption(
+            em,
+            Promotion,
+            { id: { $in: promotionIds }, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+            scope,
+          )
+          const promotionsById = new Map(promotions.map((promotion) => [promotion.id, promotion]))
+          const rows = await findWithDecryption(
+            em,
+            PromotionUsage,
+            {
+              id: { $in: candidates.map((row) => row.id) },
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              revertedAt: { $ne: null },
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+            scope,
+          )
+          for (const row of rows) {
+            const promotion = promotionsById.get(row.promotionId)
+            if (promotion && promotion.maxBudget != null && promotion.budgetCurrency && row.currency === promotion.budgetCurrency) {
+              const consumed = await this.getBudgetConsumed(em, row.promotionId, scope.organizationId, scope.tenantId, promotion.budgetCurrency)
+              if (exceedsLimit(addDecimalStrings(consumed, row.totalDiscountAmount), promotion.maxBudget)) {
+                refusedPromotionIds.push(row.promotionId)
+                continue
+              }
+            }
+            accepted.push(row)
+          }
+        },
+        () => {
+          for (const row of accepted) row.revertedAt = null
+        },
+      ],
+      { transaction: true, label: 'promotions.usage.reinstate' },
+    )
+
+    for (const promotionId of refusedPromotionIds) {
+      usageLogger.warn('[internal] promotions usage reinstatement refused: the promotion budget is exhausted', {
+        orderId: input.orderId,
+        promotionId,
+      })
+      await runOrDefer(options.postCommit, () => emitBudgetExhaustedEvent(promotionId, input.orderId, scope, 'reinstate'))
+    }
+    const reinstatedPromotionIds = Array.from(new Set(accepted.map((row) => row.promotionId)))
+    for (const promotionId of reinstatedPromotionIds) {
+      await runOrDefer(options.postCommit, () => emitRegisteredEvent(promotionId, input.orderId, scope))
+    }
+
+    return { ok: true, reinstatedCount: accepted.length, blockedCount: refusedPromotionIds.length }
   }
 }

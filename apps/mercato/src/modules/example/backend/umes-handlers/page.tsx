@@ -414,17 +414,17 @@ export default function UmesHandlersPage() {
           </div>
           <div className="grid gap-2">
             {phaseRows.map((row) => (
-              <div key={row.id} className="grid gap-2 rounded border border-border p-3 md:grid-cols-[120px_120px_1fr]">
-                <div className="text-sm font-medium">
+              <div key={row.id} className="grid min-w-0 gap-2 rounded border border-border p-3 md:grid-cols-[120px_120px_1fr]">
+                <div className="min-w-0 text-sm font-medium">
                   {row.id}: {row.label}
                 </div>
                 <div
                   data-testid={`phase-ad-status-${row.id.toLowerCase()}`}
-                  className={row.ok ? 'text-sm text-green-700' : 'text-sm text-amber-700'}
+                  className={row.ok ? 'min-w-0 text-sm text-status-success-text' : 'min-w-0 text-sm text-status-warning-text'}
                 >
                   {row.ok ? t('example.umes.handlers.phaseAD.status.ok') : t('example.umes.handlers.phaseAD.status.missing')}
                 </div>
-                <div className="text-xs text-muted-foreground">
+                <div className="min-w-0 break-all text-xs text-muted-foreground">
                   signal={print(row.signal)}
                 </div>
               </div>
@@ -464,8 +464,8 @@ export default function UmesHandlersPage() {
         </div>
 
         <div className="grid gap-1 rounded border border-border p-4 text-xs">
-          <div data-testid="phase-c-submit-result">submitResult={print(submittedData)}</div>
-          <div data-testid="phase-c-app-event-result">appEventResult={print(appEventResult)}</div>
+          <div data-testid="phase-c-submit-result" className="min-w-0 break-all">submitResult={print(submittedData)}</div>
+          <div data-testid="phase-c-app-event-result" className="min-w-0 break-all">appEventResult={print(appEventResult)}</div>
         </div>
 
         <div className="space-y-3 rounded border border-border p-4">
@@ -474,15 +474,15 @@ export default function UmesHandlersPage() {
             <p className="text-sm text-muted-foreground">{t('example.umes.handlers.phaseAB.description')}</p>
           </div>
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <div className="text-sm font-medium">{t('example.umes.handlers.phaseAB.sidebar')}</div>
-              <div data-testid="phase-ab-sidebar-items" className="text-xs text-muted-foreground">
+              <div data-testid="phase-ab-sidebar-items" className="min-w-0 break-all text-xs text-muted-foreground">
                 {sidebarMenuLoading && sidebarProbeLoading ? t('example.umes.handlers.phaseAB.loading') : print(phaseASidebarProbeItems)}
               </div>
             </div>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <div className="text-sm font-medium">{t('example.umes.handlers.phaseAB.profile')}</div>
-              <div data-testid="phase-ab-profile-items" className="text-xs text-muted-foreground">
+              <div data-testid="phase-ab-profile-items" className="min-w-0 break-all text-xs text-muted-foreground">
                 {profileMenuLoading && profileProbeLoading ? t('example.umes.handlers.phaseAB.loading') : print(phaseBProfileProbeItems)}
               </div>
             </div>
@@ -562,7 +562,7 @@ export default function UmesHandlersPage() {
               {enricherProbeError}
             </div>
           ) : null}
-          <div data-testid="phase-d-result" className="text-xs text-muted-foreground">
+          <div data-testid="phase-d-result" className="min-w-0 break-all text-xs text-muted-foreground">
             enricherProbeResult={print(enricherProbeResult)}
           </div>
         </div>

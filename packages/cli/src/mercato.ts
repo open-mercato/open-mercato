@@ -27,6 +27,7 @@ import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
@@ -144,6 +145,52 @@ export function resolveQueueAbandonHook(
     )
   }
   return declaring[0]?.onJobAbandoned
+}
+
+/**
+ * Resolves the requested concurrency for a queue at worker startup.
+ *
+ * An explicit `--concurrency=` flag always wins without importing worker modules.
+ * Otherwise, each worker with a lazy `resolveConcurrency` resolver evaluates its
+ * live `metadata.concurrency` (reading runtime env vars and coded defaults),
+ * falling back to its static registry `concurrency` if the resolver fails or
+ * returns a non-positive/non-finite value.
+ */
+export async function resolveQueueConcurrency(
+  queueName: string,
+  queueWorkers: Array<Pick<ModuleWorker, 'id' | 'concurrency' | 'resolveConcurrency'>>,
+  concurrencyOverride?: number,
+  warn: (message: string) => void = console.warn,
+): Promise<number> {
+  if (concurrencyOverride !== undefined) {
+    return concurrencyOverride
+  }
+  const resolvedValues = await Promise.all(
+    queueWorkers.map(async (worker) => {
+      if (typeof worker.resolveConcurrency === 'function') {
+        try {
+          const dynamicConcurrency = await worker.resolveConcurrency()
+          if (typeof dynamicConcurrency === 'number' && Number.isFinite(dynamicConcurrency)) {
+            const floored = Math.floor(dynamicConcurrency)
+            if (floored > 0) return floored
+          }
+        } catch (error) {
+          reportTelemetryError(error, {
+            module: 'cli',
+            code: 'cli.worker_concurrency_resolve_failed',
+            attributes: { queueName, workerId: worker.id },
+          })
+          const message = error instanceof Error ? error.message : String(error)
+          warn(
+            `[worker] Failed to resolve runtime concurrency for "${worker.id}" on queue "${queueName}" `
+            + `(${message}); falling back to ${worker.concurrency}.`,
+          )
+        }
+      }
+      return Number.isFinite(worker.concurrency) ? worker.concurrency : 1
+    }),
+  )
+  return Math.max(...resolvedValues, 1)
 }
 
 async function stopFailedWorkerGroup(): Promise<void> {
@@ -996,6 +1043,9 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
+    { getRateLimitAdmissionProviderManifestPaths },
+    { getRateLimitProviderManifestPaths },
+    { getEventTransportProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1010,6 +1060,9 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
     import('./lib/generators/scheduler-providers'),
+    import('./lib/generators/rate-limit-admission-providers'),
+    import('./lib/generators/rate-limit-providers'),
+    import('./lib/generators/event-transport-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1061,6 +1114,9 @@ async function createGenerateWatchRuntime(quiet = false) {
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
+      rateLimitAdmissionProviderInputs: getRateLimitAdmissionProviderManifestPaths(resolver.getAppDir()),
+      rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
+      eventTransportProviderInputs: getEventTransportProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1153,6 +1209,7 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   const first = parts[0]
   const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
+  const uiBlocksCommand = first === 'ui'
   const jsonOutput = parts.includes('--json')
   const ephemeralStop =
     first === 'test:ephemeral:stop' ||
@@ -1165,8 +1222,8 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
   const helpRequested = isHelpRequest(parts)
   return {
-    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !ephemeralStop,
-    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || detachedEphemeral || quietGeneration,
+    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !uiBlocksCommand && !ephemeralStop,
+    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || uiBlocksCommand || jsonOutput || detachedEphemeral || quietGeneration,
   }
 }
 
@@ -1434,7 +1491,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1449,6 +1506,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
+      await generateRateLimitAdmissionProviders({ resolver, quiet: true })
+      await generateRateLimitProviders({ resolver, quiet: true })
+      await generateEventTransportProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1765,6 +1825,25 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log('  instrumentation.ts, next.config.ts, and the API dispatcher).')
     console.log('  Idempotent and safe to re-run. Use --dry-run to preview changes.')
     return second && second !== 'help' && second !== '--help' && second !== '-h' ? 1 : 0
+  }
+
+  if (first === 'ui') {
+    try {
+      const { createResolver } = await import('./lib/resolver')
+      const { resolveInstalledPackageRoot } = await import('./lib/module-package')
+      const { runUiCommand } = await import('./lib/ui-blocks-command')
+      const { UI_PACKAGE_NAME } = await import('./lib/ui-blocks-source')
+      const resolver = createResolver()
+      return runUiCommand(
+        parts.slice(1),
+        { appDir: resolver.getAppDir(), uiPackageRoot: resolveInstalledPackageRoot(resolver, UI_PACKAGE_NAME) },
+        { log: (message) => console.log(message), error: (message) => console.error(message) },
+      )
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`UI command failed: ${message}`)
+      return 1
+    }
   }
 
   if (first === 'module') {
@@ -2130,13 +2209,18 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             // Fit Σconcurrency to the worker's DB connection budget before
             // starting any worker, so the per-job containers (one connection each)
             // can never over-subscribe the pool the request path shares.
-            const requestedByQueue = discoveredQueues.map((queue) => {
-              const queueWorkers = allWorkers.filter((w) => w.queue === queue)
-              return {
-                queue,
-                concurrency: concurrencyOverride ?? Math.max(...queueWorkers.map((w) => w.concurrency), 1),
-              }
-            })
+            const requestedByQueue = await Promise.all(
+              discoveredQueues.map(async (queue) => {
+                const queueWorkers = allWorkers.filter((w) => w.queue === queue)
+                return {
+                  queue,
+                  concurrency: await resolveQueueConcurrency(queue, queueWorkers, concurrencyOverride),
+                }
+              }),
+            )
+            const requestedByQueueMap = new Map(
+              requestedByQueue.map((entry) => [entry.queue, entry.concurrency]),
+            )
             const budgetPlan = await resolveWorkerBudgetPlan(requestedByQueue)
             const effectiveByQueue = new Map(
               budgetPlan.entries.map((entry) => [entry.queue, entry.effective]),
@@ -2152,6 +2236,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
                 effectiveByQueue.get(queue) ??
+                requestedByQueueMap.get(queue) ??
                 concurrencyOverride ??
                 Math.max(...queueWorkers.map((w) => w.concurrency), 1)
               const maxStalledCount = Math.max(...queueWorkers.map((w) => w.maxStalledCount ?? 1), 1)
@@ -2232,7 +2317,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             if (queueWorkers.length > 0) {
               // Use discovered workers
               const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-              const requested = concurrencyOverride ?? Math.max(...queueWorkers.map((w) => w.concurrency), 1)
+              const requested = await resolveQueueConcurrency(queueName!, queueWorkers, concurrencyOverride)
               // Bound a single-queue run to the connection budget too, so it can
               // never check out more pooled connections than the worker pool holds.
               const budgetPlan = await resolveWorkerBudgetPlan([{ queue: queueName!, concurrency: requested }])

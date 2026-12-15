@@ -1,12 +1,14 @@
 import type { EntityManager } from '@mikro-orm/core'
 import { createQueue, type Queue } from '@open-mercato/queue'
-import { getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
+import { createRoutedQueueProducer, getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   SchedulerActiveClockCallbacks,
+  SchedulerExecutionRecord,
   SchedulerTriggerHealthSnapshot,
 } from '../../../trigger-provider/types.js'
 import { ScheduledJob } from '../data/entities.js'
@@ -26,8 +28,8 @@ export type PostgresExecutionEnvelope = {
   tenantId: string | null
   organizationId: string | null
   scopeType: 'system' | 'organization' | 'tenant'
-  triggerType: 'scheduled'
-  triggeredByUserId: null
+  triggerType: 'scheduled' | 'manual'
+  triggeredByUserId: string | null
   occurrenceId: string
   triggerRevision: number
   scheduledAt: string
@@ -69,12 +71,30 @@ type ClaimedOccurrenceRow = {
   trigger_revision: number | string
   scheduled_at: Date | string
   attempt_count: number | string
+  trigger_source?: 'scheduled' | 'manual' | null
+  triggered_by_user_id?: string | null
   live_is_enabled: boolean | null
   live_deleted_at: Date | string | null
   live_trigger_revision: number | string | null
   live_scope_type: string | null
   live_tenant_id: string | null
   live_organization_id: string | null
+}
+
+type OccurrenceHistoryRow = {
+  id: string
+  scheduled_job_id: string
+  scheduled_at: Date | string
+  claimed_at: Date | string | null
+  settled_at: Date | string | null
+  delivery_state: string
+  execution_state: string
+  trigger_source?: string | null
+  triggered_by_user_id?: string | null
+  attention_reason: string | null
+  queue_job_id: string | null
+  attempt_count: number | string
+  created_at: Date | string
 }
 
 type HeartbeatRow = {
@@ -239,24 +259,155 @@ export async function reserveDueOccurrencesInEm(
   return { reservedCount, skippedCount }
 }
 
+export async function reserveManualOccurrenceInEm(
+  em: EntityManager,
+  options: {
+    schedule: Pick<ScheduledJob, 'id' | 'scopeType' | 'tenantId' | 'organizationId' | 'triggerRevision'>
+    triggeredByUserId: string | null
+  },
+): Promise<{ occurrenceId: string; queueJobId: string; scheduledAt: Date }> {
+  const conn = getSqlExecutor(em)
+  const triggerRevision = Math.max(1, toInt(options.schedule.triggerRevision ?? 1))
+  const tenantId = options.schedule.tenantId ?? null
+  const organizationId = options.schedule.organizationId ?? null
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const inserted = await conn.execute<Array<{ id: string; scheduled_at: Date | string }>>(
+      `insert into scheduled_job_occurrences (
+         scheduled_job_id,
+         tenant_id,
+         organization_id,
+         scope_type,
+         trigger_revision,
+         scheduled_at,
+         delivery_state,
+         execution_state,
+         attempt_count,
+         trigger_source,
+         triggered_by_user_id,
+         created_at,
+         updated_at
+       ) values (
+         ?, ?, ?, ?, ?,
+         date_trunc('milliseconds', clock_timestamp()) + (? * interval '1 millisecond'),
+         'pending', 'pending', 0, 'manual', ?,
+         clock_timestamp(), clock_timestamp()
+       )
+       on conflict (scheduled_job_id, trigger_revision, scheduled_at) do nothing
+       returning id, scheduled_at`,
+      [
+        options.schedule.id,
+        tenantId,
+        organizationId,
+        options.schedule.scopeType,
+        triggerRevision,
+        attempt,
+        options.triggeredByUserId ?? null,
+      ],
+    )
+    const row = inserted?.[0]
+    if (row?.id) {
+      const scheduledAt = toDateOrNull(row.scheduled_at) ?? new Date()
+      return {
+        occurrenceId: row.id,
+        queueJobId: buildOccurrenceQueueJobId(row.id),
+        scheduledAt,
+      }
+    }
+  }
+
+  throw new Error('[internal] Could not reserve a unique manual scheduler occurrence')
+}
+
+export async function listPostgresScheduleExecutionsInEm(
+  em: EntityManager,
+  options: { scheduleId: string; limit: number },
+): Promise<SchedulerExecutionRecord[]> {
+  const limit = Math.max(1, Math.min(100, Math.floor(options.limit)))
+  const conn = getSqlExecutor(em)
+  const rows = await conn.execute<OccurrenceHistoryRow[]>(
+    `select
+       id,
+       scheduled_job_id,
+       scheduled_at,
+       claimed_at,
+       settled_at,
+       delivery_state,
+       execution_state,
+       trigger_source,
+       triggered_by_user_id,
+       attention_reason,
+       queue_job_id,
+       attempt_count,
+       created_at
+     from scheduled_job_occurrences
+     where scheduled_job_id = ?
+     order by scheduled_at desc, created_at desc
+     limit ?`,
+    [options.scheduleId, limit],
+  )
+
+  return (rows ?? []).map((row): SchedulerExecutionRecord => {
+    const claimedAt = toDateOrNull(row.claimed_at)
+    const scheduledAt = toDateOrNull(row.scheduled_at) ?? toDateOrNull(row.created_at) ?? new Date()
+    const settledAt = toDateOrNull(row.settled_at)
+    const startedAt = claimedAt ?? scheduledAt
+
+    let status: SchedulerExecutionRecord['status']
+    if (row.execution_state === 'completed' || row.execution_state === 'skipped') {
+      status = 'completed'
+    } else if (
+      row.execution_state === 'failed'
+      || row.execution_state === 'attention_required'
+      || row.delivery_state === 'failed'
+    ) {
+      status = 'failed'
+    } else if (row.execution_state === 'claimed') {
+      status = 'running'
+    } else {
+      status = 'waiting'
+    }
+
+    return {
+      id: row.id,
+      scheduleId: row.scheduled_job_id,
+      startedAt: startedAt.toISOString(),
+      finishedAt: settledAt ? settledAt.toISOString() : null,
+      status,
+      triggerType: row.trigger_source === 'manual' ? 'manual' : 'scheduled',
+      triggeredByUserId: row.triggered_by_user_id ?? null,
+      errorMessage: row.attention_reason ?? null,
+      errorStack: null,
+      durationMs: settledAt && claimedAt ? Math.max(0, settledAt.getTime() - claimedAt.getTime()) : null,
+      queueJobId: row.queue_job_id ?? buildOccurrenceQueueJobId(row.id),
+      queueName: 'scheduler-execution',
+      attemptsMade: toInt(row.attempt_count),
+      result: null,
+    }
+  })
+}
+
 function createDefaultPublisher(emProvider?: () => EntityManager): {
   publish: PostgresOccurrencePublisher
   close: () => Promise<void>
 } {
-  let queue: Queue<PostgresExecutionEnvelope> | null = null
+  let baselineQueue: Queue<PostgresExecutionEnvelope> | null = null
 
-  const getQueue = () => {
-    if (!queue) {
-      queue = createQueue<PostgresExecutionEnvelope>('scheduler-execution', 'async', {
+  const getProducer = (): Pick<Queue<PostgresExecutionEnvelope>, 'name' | 'enqueue'> => {
+    if (isExternalQueueSelected('scheduler-execution')) {
+      return createRoutedQueueProducer<PostgresExecutionEnvelope>('scheduler-execution')
+    }
+    if (!baselineQueue) {
+      baselineQueue = createQueue<PostgresExecutionEnvelope>('scheduler-execution', 'async', {
         connection: getQueueRedisConnectionOptions(),
       })
     }
-    return queue
+    return baselineQueue
   }
 
   return {
     async publish(envelope, { jobId }) {
-      const targetQueue = getQueue()
+      const targetQueue = getProducer()
       if (isDatabaseRuntimeEnabled()) {
         const databaseContext = await runMaintenanceEm(
           emProvider,
@@ -282,9 +433,9 @@ function createDefaultPublisher(emProvider?: () => EntityManager): {
       return targetQueue.enqueue(envelope, { jobId })
     },
     async close() {
-      if (queue) {
-        const current = queue
-        queue = null
+      if (baselineQueue) {
+        const current = baselineQueue
+        baselineQueue = null
         await current.close()
       }
     },
@@ -404,6 +555,8 @@ export async function publishPendingOccurrencesInEm(
          o.trigger_revision,
          o.scheduled_at,
          o.attempt_count,
+         o.trigger_source,
+         o.triggered_by_user_id,
          j.is_enabled as live_is_enabled,
          j.deleted_at as live_deleted_at,
          j.trigger_revision as live_trigger_revision,
@@ -459,13 +612,14 @@ export async function publishPendingOccurrencesInEm(
     }
 
     const scheduledAt = toDateOrNull(occ.scheduled_at) ?? new Date()
+    const triggerType: 'scheduled' | 'manual' = occ.trigger_source === 'manual' ? 'manual' : 'scheduled'
     const envelope: PostgresExecutionEnvelope = {
       scheduleId: occ.scheduled_job_id,
       tenantId: occ.tenant_id ?? null,
       organizationId: occ.organization_id ?? null,
       scopeType: occ.scope_type,
-      triggerType: 'scheduled',
-      triggeredByUserId: null,
+      triggerType,
+      triggeredByUserId: triggerType === 'manual' ? (occ.triggered_by_user_id ?? null) : null,
       occurrenceId: occ.id,
       triggerRevision: occRevision,
       scheduledAt: scheduledAt.toISOString(),
