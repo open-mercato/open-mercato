@@ -20,8 +20,8 @@
 | 2 | 2.4 | Discriminate guardrail sets by the kind column | inline | done | b5ec7946397 |
 | 3 | 3.1 | Stamp invoker, principal, entry point and capture columns at run creation | inline | done | 74c6dcbf1ce |
 | 3 | 3.2 | Stamp integrity outcome and raw output key at run completion | inline | done | 95c0aa6b155 |
-| 3 | 3.3 | Replace the artifact.capture span with run columns | inline | done | pending |
-| 3 | 3.4 | Stamp promoted run columns from trace ingest | inline | todo | — |
+| 3 | 3.3 | Replace the artifact.capture span with run columns | inline | done | 98ddd47afab |
+| 3 | 3.4 | Stamp promoted run columns from trace ingest | inline | done | pending |
 | 4 | 4.1 | Slim the run manifest and read run columns in the run detail API and manifest card | inline | todo | — |
 | 4 | 4.2 | Read promoted run columns in OTel export | dispatch | todo | — |
 | 4 | 4.3 | Read promoted run columns in run compare | dispatch | todo | — |

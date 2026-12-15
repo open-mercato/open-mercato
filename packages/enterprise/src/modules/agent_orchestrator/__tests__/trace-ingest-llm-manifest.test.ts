@@ -1,6 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { AgentSpan } from '../data/entities'
+import { AgentRun, AgentSpan } from '../data/entities'
 import {
   TRACE_INGEST_LLM_BODY_MAX_BYTES,
   TRACE_INGEST_MANIFEST_KNOWLEDGE_MAX,
@@ -438,6 +438,39 @@ describe('trace ingest — manifest', () => {
     expect(attributes['om.agent.source']).toBe('file')
     expect(attributes['om.agent.definition_hash']).toBeUndefined()
     expect(attributes['om.capture']).toBeUndefined()
+  })
+
+  it('stamps the integration invoker, capture level, definition hash and correlation id on the run columns', async () => {
+    const { em, storeFor } = createFakeEm()
+    const bareHash = 'cd'.repeat(32)
+    await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { correlationId: 'corr-ext-1' } }), {
+      capture: METADATA_CAPTURE,
+    })
+    await ingestTrace(
+      em,
+      SCOPE,
+      payloadWith({}, { manifest: { definitionHash: bareHash, correlationId: 'corr-ext-2' } }),
+      { capture: FULL_CAPTURE },
+    )
+
+    const runs = storeFor(AgentRun)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      invokerKind: 'integration',
+      captureLevel: 'metadata',
+      definitionHash: `sha256:${bareHash}`,
+      correlationId: 'corr-ext-1',
+    })
+  })
+
+  it('leaves the run columns empty when the adapter reports no manifest facts', async () => {
+    const { em, storeFor } = createFakeEm()
+    await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { correlationId: 'x'.repeat(129) } }))
+
+    const [run] = storeFor(AgentRun)
+    expect(run).toMatchObject({ invokerKind: 'integration', captureLevel: null })
+    expect(run.correlationId ?? null).toBeNull()
+    expect(run.definitionHash ?? null).toBeNull()
   })
 
   it('marks a manifest-only payload as needing the capture policy', () => {

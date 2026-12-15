@@ -249,10 +249,13 @@ export async function ingestTrace(
       // trace ingested from an external runtime may omit it, so fall back to an
       // empty object rather than inserting null and tripping a not-null violation.
       input: payload.input ?? {},
+      invokerKind: 'integration',
+      captureLevel: options.capture?.level ?? null,
     })
     em.persist(run)
   }
   applyRunFields(run, payload)
+  applyManifestRunFields(run, payload.manifest)
   // Estimated cost, null-only (data-honesty spec §3.2): when the envelope (or a
   // prior ingest) supplied tokens + a model but no cost — the OpenCode/external
   // path — compute the estimate from the static pricing table. Never overwrite
@@ -381,6 +384,25 @@ export async function ingestTrace(
   await em.flush()
 
   return { runId: run.id, created, spansAppended: freshSpans.length, toolCallsAppended }
+}
+
+const MAX_CORRELATION_ID_LENGTH = 128
+
+/**
+ * Run-level facts the adapter reported in its manifest, written onto the run
+ * columns. Fill-only: a value already stamped (by the runtime or an earlier
+ * ingest batch) is never overwritten.
+ */
+function applyManifestRunFields(run: AgentRun, manifest: TraceIngest['manifest']): void {
+  if (!manifest) return
+  if (!run.definitionHash && manifest.definitionHash) {
+    run.definitionHash = manifest.definitionHash.startsWith('sha256:')
+      ? manifest.definitionHash
+      : `sha256:${manifest.definitionHash}`
+  }
+  if (!run.correlationId && manifest.correlationId && manifest.correlationId.length <= MAX_CORRELATION_ID_LENGTH) {
+    run.correlationId = manifest.correlationId
+  }
 }
 
 function applyRunFields(run: AgentRun, payload: TraceIngest): void {
