@@ -1,0 +1,127 @@
+/** @jest-environment jsdom */
+
+import * as React from 'react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import type { CrudFormProps } from '@open-mercato/ui/backend/CrudForm'
+import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import en from '../../../i18n/en.json'
+import CompanyIdentifiersSection from '../CompanyIdentifiersSection'
+import type { Identifier } from '../identifierRows'
+
+type TableProps = {
+  data: Identifier[]
+  columns: Array<{ accessorKey: string; cell: (input: { row: { original: Identifier } }) => React.ReactNode }>
+  rowActions?: (row: Identifier) => React.ReactNode
+}
+
+let form: CrudFormProps<Record<string, unknown>>
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ readApiResultOrThrow: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ updateCrud: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
+  CrudForm: (props: CrudFormProps<Record<string, unknown>>) => {
+    form = props
+    return null
+  },
+}))
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: ({ data, columns, rowActions }: TableProps) => (
+    <div>{data.map((original) => (
+      <div key={original.id}>
+        {columns.map(({ accessorKey, cell }) => <div key={accessorKey}>{cell({ row: { original } })}</div>)}
+        {rowActions?.(original)}
+      </div>
+    ))}</div>
+  ),
+}))
+jest.mock('@open-mercato/ui/backend/RowActions', () => ({
+  RowActions: ({ items }: { items: Array<{ id: string; label: string; onSelect: () => void }> }) => (
+    <div>{items.map((item) => <button key={item.id} type="button" onClick={item.onSelect}>{item.label}</button>)}</div>
+  ),
+}))
+
+const companyId = 'c66596d2-1356-42f3-95fd-e00f81bc7e4f'
+const identifier = {
+  id: '9610a642-a34c-487c-9059-fec205a3da0a', companyEntityId: companyId,
+  category: 'tax', type: 'eu_vat', country: 'PL', value: 'PL00123', rawValue: 'PL 001-23',
+  isPrimary: true, verifiedAt: null, verificationSource: null, updatedAt: '2026-12-01T04:05:06.000Z',
+}
+
+function renderRow(changes: Record<string, unknown> = {}) {
+  jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({ total: 1, items: [{ ...identifier, ...changes }] })
+  return renderWithProviders(<CompanyIdentifiersSection
+    companyId={companyId} canManage companyBusy={false} refreshKey={0} onChange={jest.fn()} runGuardedMutation={jest.fn()}
+  />, { dict: en })
+}
+
+describe('Company identifier projections', () => {
+  it.each([
+    { verifiedAt: undefined },
+    { verificationSource: undefined },
+    { verifiedAt: identifier.updatedAt, verificationSource: undefined },
+    { verifiedAt: identifier.updatedAt, verificationSource: '••••' },
+    { verifiedAt: '••••', verificationSource: 'registry' },
+    { verifiedAt: 'invalid', verificationSource: 'registry' },
+    { verifiedAt: identifier.updatedAt, verificationSource: 'registry', _access: { fields: { verified_at: 'masked' } } },
+    { _access: { fields: { verificationSource: 'hidden' } } },
+  ])('shows a neutral value for incomplete verification %# without losing the row', async (changes) => {
+    const { container } = renderRow(changes)
+    expect(await screen.findByText(identifier.rawValue)).toBeVisible()
+    expect(screen.getByText(en['customers.widgets.common.unknown'])).toBeVisible()
+    expect(screen.queryByText(en['customers.identifiers.unverified'])).not.toBeInTheDocument()
+    expect(screen.queryByText('registry')).not.toBeInTheDocument()
+    expect(container.querySelector('time')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Edit identifier' })).toBeVisible()
+  })
+
+  it('shows the visible verification source and a valid localized timestamp', async () => {
+    const { container } = renderRow({ verifiedAt: identifier.updatedAt, verificationSource: 'registry' })
+    expect(await screen.findByText('registry')).toBeVisible()
+    expect(container.querySelector('time')).toHaveAttribute('datetime', identifier.updatedAt)
+  })
+
+  it.each([
+    { country: undefined }, { category: '••••' }, { type: undefined }, { rawValue: undefined },
+    { isPrimary: '••••' }, { updatedAt: '••••' }, { _access: { fields: { raw_value: 'masked' } } },
+    { _access: { fields: { category: 'read_only' } } }, { _access: { canEdit: false } },
+  ])('keeps projected rows visible and withholds unsafe actions %#', async (changes) => {
+    renderRow(changes)
+    expect(await screen.findByText(en['customers.identifiers.unverified'])).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Edit identifier' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete identifier' })).not.toBeInTheDocument()
+  })
+
+  it('ignores callbacks from a dismissed editor when a save guard resolves later', async () => {
+    jest.mocked(updateCrud).mockClear()
+    renderRow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit identifier' }))
+    const previous = form
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Add identifier' }))
+    await act(async () => {
+      await previous.onSubmit?.(previous.initialValues!)
+      await previous.onSubmitSuccess?.(previous.initialValues!, undefined)
+    })
+    expect(updateCrud).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Add identifier' })).toBeVisible()
+  })
+
+  it('keeps the original child version and entered value in an editable form', async () => {
+    renderRow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit identifier' }))
+    await waitFor(() => expect(form.initialValues).toMatchObject({
+      id: identifier.id, updatedAt: identifier.updatedAt, identifier: { value: identifier.rawValue },
+    }))
+    const draft = { category: identifier.category, type: identifier.type, country: identifier.country, value: 'PL 001-24' }
+    await act(async () => { await form.onSubmit?.({ identifier: draft }) })
+    expect(updateCrud).toHaveBeenCalledWith('customers/company-identifiers', { id: identifier.id, ...draft }, expect.anything())
+  })
+
+  it.each([undefined, identifier.id])('rejects a missing or mismatched owner %s', async (companyEntityId) => {
+    renderRow({ companyEntityId })
+    expect(await screen.findByText(en['customers.identifiers.loadError'])).toBeVisible()
+    expect(screen.queryByText(identifier.rawValue)).not.toBeInTheDocument()
+  })
+})

@@ -2,14 +2,16 @@
 
 import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
+import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import { crudFormExtensionSpotId } from '@open-mercato/shared/modules/widgets/extension-points'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import {
@@ -22,31 +24,48 @@ import {
 import { useCustomerAddressCustomFields } from '../../../../components/detail/hooks/useCustomerAddressCustomFields'
 import { useCustomerAddressDraftSubmission } from '../../../../components/detail/hooks/useCustomerAddressDraftSubmission'
 import { CustomerAddressDraftRecovery } from '../../../../components/CustomerAddressDraftRecovery'
+import { createIdentifierDraftsField, readIdentifierDrafts } from '../../../../components/identifiers/CompanyIdentifierDrafts'
+import { useIdentifierPreviews } from '../../../../components/identifiers/CompanyIdentifierPreview'
+import { rethrowIdentifierError } from '../../../../components/identifiers/identifierInputs'
 import { resolveReturnTo } from '../../../../lib/returnTo'
 
 const LIST_HREF = '/backend/customers/companies'
 const companyFormOptions = { includeParentCompany: true, includeRelationshipTypes: true }
 const COMPANY_CREATE_LEGACY_INJECTION_SPOT_ID = crudFormExtensionSpotId('customers.customer_entity')
-const NON_ADDRESS_GROUPS = ['details', 'profile', 'notes', 'customFields']
+const NON_ADDRESS_GROUPS = ['details', 'profile', 'identifiers', 'notes', 'customFields']
 
 export default function CreateCompanyPage() {
   const t = useT()
   const locale = useLocale()
   const searchParams = useSearchParams()
   const scope = useOrganizationScopeDetail()
+  const { features } = useBackendChromePolicy()
+  const previews = useIdentifierPreviews(hasAllFeatures(features, ['customers.companies.view', 'customers.companies.manage']))
   const customFields = useCustomerAddressCustomFields(t)
   const { addressDrafts, recovery, confirmAddressOutcome, submit } = useCustomerAddressDraftSubmission(t, customFields, scope)
 
   const formSchema = React.useMemo(() => createCompanyFormSchema(companyFormOptions), [])
-  const fields = React.useMemo(() => createCompanyFormFields(t, { ...companyFormOptions, addressDrafts }), [addressDrafts, t])
-  const groups = React.useMemo(() => createCompanyFormGroups(t, companyFormOptions), [t])
+  const fields = React.useMemo(() => [
+    ...createCompanyFormFields(t, { ...companyFormOptions, addressDrafts }),
+    createIdentifierDraftsField(previews),
+  ], [addressDrafts, previews, t])
+  const groups = React.useMemo(() => {
+    const identifiers: CrudFormGroup = {
+      id: 'identifiers',
+      title: t('customers.identifiers.drafts.title'),
+      description: t('customers.identifiers.drafts.help'),
+      column: 1,
+      fields: ['identifiers'],
+    }
+    return createCompanyFormGroups(t, companyFormOptions).flatMap((group) => group.id === 'profile' ? [group, identifiers] : [group])
+  }, [t])
   const requestedReturnTo = searchParams.get('returnTo')
   const returnTo = requestedReturnTo === null ? null : resolveReturnTo(requestedReturnTo) ?? LIST_HREF
-  const initialValues = React.useMemo<Partial<CompanyFormValues>>(() => ({ addresses: [] }), [])
+  const initialValues = React.useMemo<Partial<CompanyFormValues>>(() => ({ addresses: [], identifiers: [] }), [])
 
   return (
     <Page>
-      <PageBody>
+      <PageBody onInputCapture={previews.cancelSubmission} onSubmitCapture={previews.onSubmitCapture}>
         <CrudForm<CompanyFormValues>
           title={t('customers.companies.create.title')}
           titleHeadingLevel={1}
@@ -90,8 +109,14 @@ export default function CreateCompanyPage() {
                 }
                 throw err
               }
-              const { result } = await createCrud<{ id?: string; entityId?: string }>('customers/companies', payload)
-              return result
+              const identifiers = readIdentifierDrafts(values.identifiers, t)
+              if (identifiers.length) payload.identifiers = identifiers
+              try {
+                const { result } = await createCrud<{ id?: string; entityId?: string }>('customers/companies', payload)
+                return result
+              } catch (error) {
+                rethrowIdentifierError(error, 'identifiers')
+              }
             })
             flash(t('customers.companies.form.success'), 'success')
             return newId ? { resourceId: newId } : undefined

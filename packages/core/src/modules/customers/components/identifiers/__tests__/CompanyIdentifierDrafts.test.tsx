@@ -1,0 +1,205 @@
+/** @jest-environment jsdom */
+
+import * as React from 'react'
+import { act, fireEvent, screen } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+import type { CrudFormProps } from '@open-mercato/ui/backend/CrudForm'
+import { apiCall, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
+import { createCrud } from '@open-mercato/ui/backend/utils/crud'
+import CreateCompanyPage from '../../../backend/customers/companies/create/page'
+import en from '../../../i18n/en.json'
+import type { CompanyFormValues } from '../../formConfig'
+import { readIdentifierDrafts } from '../CompanyIdentifierDrafts'
+
+let form: CrudFormProps<CompanyFormValues>
+let mockValues: CompanyFormValues | undefined
+
+jest.mock('next/navigation', () => ({ useSearchParams: () => ({ get: () => null }) }))
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({ useBackendChromePolicy: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
+  CrudForm: (props: CrudFormProps<CompanyFormValues>) => {
+    form = props
+    const values = mockValues
+    const field = props.fields.find(({ id }) => id === 'identifiers')
+    if (!values || field?.type !== 'custom') return null
+    return (
+      <form aria-label="Company" onSubmit={(event) => {
+        event.preventDefault()
+        void props.onSubmit?.(values)
+      }}>
+        {field.component({ id: field.id, value: values.identifiers, values, setValue: jest.fn() })}
+      </form>
+    )
+  },
+}))
+jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeDetail: () => ({ organizationId: 'company-org', tenantId: 'company-tenant' }),
+  useOrganizationScopeVersion: () => 0,
+}))
+jest.mock('../../detail/hooks/useCustomerAddressCustomFields', () => ({
+  useCustomerAddressCustomFields: () => ({
+    structure: { definitions: [], fields: [], status: 'ready' },
+  }),
+}))
+
+const draft = { category: 'tax', type: 'eu_vat', country: 'PL', value: 'PL 001-23' }
+const company = { displayName: 'Example', identifiers: [{ ...draft, draftId: 'local-only' }] }
+const created = { result: { id: 'created-company' }, ok: true, status: 201, cacheStatus: null, response: new Response() }
+
+describe('Company create duplicate checks', () => {
+  const match = { companyEntityId: '9610a642-a34c-487c-9059-fec205a3da0a', displayName: 'Related company' }
+  const duplicate = { ...created, status: 200, result: { matches: [match], truncated: false } }
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.mocked(apiCall).mockReset()
+    jest.mocked(createCrud).mockReset().mockResolvedValue(created)
+    mockValues = company
+  })
+  afterEach(() => {
+    mockValues = undefined
+    jest.useRealTimers()
+  })
+
+  it('lets manage-only users create identifiers without calling the view-protected preview', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.manage'] })
+    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    expect(screen.getByRole('textbox', { name: 'Value' })).toBeEnabled()
+    await act(() => jest.advanceTimersByTimeAsync(350))
+    await act(async () => { fireEvent.submit(screen.getByRole('form')) })
+    expect(apiCall).not.toHaveBeenCalled()
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [draft] }))
+  })
+
+  it('honors wildcards and drops prior warnings while the new scope has no grants', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
+    jest.mocked(apiCall).mockResolvedValueOnce(duplicate)
+    const view = renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await act(() => jest.advanceTimersByTimeAsync(350))
+    expect(screen.getByRole('alert')).toHaveTextContent(match.displayName)
+    view.rerender(<CreateCompanyPage />)
+    await act(() => jest.advanceTimersByTimeAsync(350))
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'pending' })
+    view.rerender(<CreateCompanyPage />)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Value' })).toHaveValue(draft.value)
+    await act(async () => { fireEvent.submit(screen.getByRole('form')) })
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    expect(createCrud).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a delayed submit if the company name changes without repeating the identifier check', async () => {
+    const pending = Promise.withResolvers<ApiCallResult<unknown>>()
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.*'] })
+    jest.mocked(apiCall).mockReturnValueOnce(pending.promise)
+    const view = renderWithProviders(<CreateCompanyPage />, { dict: en })
+    const createForm = screen.getByRole<HTMLFormElement>('form')
+    fireEvent.submit(createForm)
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    mockValues = { ...company, displayName: 'Renamed company' }
+    view.rerender(<CreateCompanyPage />)
+    await act(async () => pending.resolve({ ...duplicate, result: { matches: [], truncated: false } }))
+    expect(createCrud).not.toHaveBeenCalled()
+    await act(async () => createForm.requestSubmit())
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ displayName: 'Renamed company' }))
+    expect(apiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks all pending drafts on rapid save and allows one retry even if another check failed', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready', features: ['customers.companies.manage', 'customers.companies.view'],
+    })
+    const identifiers = [draft, { ...draft, value: 'PL 001-24' }]
+    mockValues = { ...company, identifiers }
+    jest.mocked(apiCall).mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(duplicate)
+    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    const createForm = screen.getByRole<HTMLFormElement>('form')
+    await act(async () => createForm.requestSubmit())
+    expect(apiCall).toHaveBeenCalledTimes(2)
+    expect(screen.getByText(match.displayName)).toBeInTheDocument()
+    expect(createCrud).not.toHaveBeenCalled()
+    await act(async () => createForm.requestSubmit())
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers }))
+    expect(apiCall).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([0, 350])('saves the company once when a preview fails and submit happens after %i ms', async (delay) => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.*'] })
+    jest.mocked(apiCall).mockRejectedValueOnce(new Error('Offline'))
+    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await act(() => jest.advanceTimersByTimeAsync(delay))
+    await act(async () => { fireEvent.submit(screen.getByRole('form')) })
+    await act(() => jest.advanceTimersByTimeAsync(350))
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    expect(createCrud).toHaveBeenCalledTimes(1)
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [draft] }))
+  })
+})
+
+describe('Company create identifier drafts', () => {
+  beforeEach(() => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready' })
+    jest.mocked(createCrud).mockReset()
+    renderWithProviders(<CreateCompanyPage />, { dict: en })
+  })
+
+  it('omits empty drafts so legacy create payloads remain unchanged', async () => {
+    jest.mocked(createCrud).mockResolvedValue(created)
+    await form.onSubmit?.({ displayName: company.displayName, identifiers: [] })
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', { displayName: company.displayName, organizationId: 'company-org' })
+  })
+
+  it('keeps entered values intact on duplicate or invalid input and submits corrected drafts once', async () => {
+    const duplicate = { ...draft, value: 'pl00123' }
+    const identifiers = [draft, duplicate]
+    await expect(form.onSubmit?.({ ...company, identifiers })).rejects.toMatchObject({
+      fieldErrors: { identifiers: expect.stringContaining(en['customers.identifiers.errors.duplicate']) },
+    })
+    expect(identifiers[0].value).toBe('PL 001-23')
+    await expect(form.onSubmit?.({ ...company, identifiers: [{ ...draft, country: '' }] })).rejects.toMatchObject({
+      fieldErrors: { identifiers: expect.stringContaining(en['customers.identifiers.errors.country']) },
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+    jest.mocked(createCrud).mockResolvedValue(created)
+    await form.onSubmit?.(company)
+    expect(createCrud).toHaveBeenCalledTimes(1)
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', {
+      displayName: company.displayName, organizationId: 'company-org', identifiers: [draft],
+    })
+  })
+
+  it('saves identifiers inside the parent request and never replays them during address recovery', async () => {
+    expect(form.groups?.find(({ id }) => id === 'identifiers')?.fields).toEqual(['identifiers'])
+    expect(form.fields.some(({ id }) => id === 'identifiers')).toBe(true)
+    jest.mocked(createCrud)
+      .mockResolvedValueOnce(created)
+      .mockRejectedValueOnce({ status: 422, message: 'Address rejected' })
+      .mockResolvedValueOnce({ ...created, result: { id: 'new-address' } })
+    const values = { ...company, taxId: 'Legacy', addresses: [{ id: 'local-address', addressLine1: 'Example Street' }] }
+    await act(async () => {
+      await expect(form.onSubmit?.(values)).rejects.toMatchObject({ fieldErrors: { addresses: 'Address rejected' } })
+    })
+    expect(form.hiddenGroupIds).toContain('identifiers')
+    await expect(form.onSubmit?.(values)).resolves.toEqual({ resourceId: 'created-company' })
+    expect(jest.mocked(createCrud).mock.calls.map(([path]) => path)).toEqual([
+      'customers/companies', 'customers/addresses', 'customers/addresses',
+    ])
+    expect(createCrud).toHaveBeenNthCalledWith(1, 'customers/companies', {
+      displayName: company.displayName, organizationId: 'company-org', taxId: 'Legacy', identifiers: [draft],
+    })
+    expect(jest.mocked(createCrud).mock.calls[2][1]).not.toHaveProperty('identifiers')
+  })
+
+  it('rejects malformed or oversized collections and preserves distinct case for unknown types', () => {
+    const t = (key: string) => key
+    expect(() => readIdentifierDrafts({}, t)).toThrow('customers.identifiers.drafts.invalid')
+    expect(() => readIdentifierDrafts(Array(33).fill(draft), t)).toThrow('customers.identifiers.drafts.invalid')
+    const first = { ...draft, type: 'custom:vat', value: 'Pl00123' }
+    const second = { ...first, value: 'PL00123' }
+    expect(readIdentifierDrafts([first, second], t)).toEqual([first, second])
+  })
+})
