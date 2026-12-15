@@ -1852,6 +1852,10 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 
 ## 21) Changelog
 
+### 2026-12-15 — SA2b review: a replay never re-validates the payment status
+
+- §7.2 "Payment operation key": a keyed `sales.payments.create` resolves its `statusEntryId` only after the ledger lookup, so a replay of a recorded key answers `duplicate: true` even when the status it was created with no longer resolves. A fresh keyed create and an unkeyed create still answer `400 statusInvalid` for an unresolvable status; the unkeyed validation order is unchanged.
+
 ### 2026-12-14 — SA2b review: restore ledger provenance
 
 - The payment-key ledger additionally retains an immutable, unique `original_payment_id` UUID. Retirement still clears `payment_id`; restoration reconnects only the row whose original payment ID matches, regardless of the payment’s current order. Reusing the same key on different orders remains supported.

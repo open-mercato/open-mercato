@@ -688,10 +688,14 @@ const createPaymentCommand: CommandHandler<
         'sales.payments.order_not_found'
       )
       ensureSameScope(order, input.organizationId, input.tenantId)
-      const status = await resolveDictionaryEntryValue(tx, input.statusEntryId ?? null, scope)
-      if (input.statusEntryId && !status) {
-        throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
+      const resolvePaymentStatus = async () => {
+        const resolved = await resolveDictionaryEntryValue(tx, input.statusEntryId ?? null, scope)
+        if (input.statusEntryId && !resolved) {
+          throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
+        }
+        return resolved
       }
+      const unkeyedStatus = operationKeyRequest ? null : await resolvePaymentStatus()
       const lockedOrders = await lockOrdersForPaymentProjection(
         tx,
         collectAffectedOrderIds(order.id, allocationInputs.map((allocation) => allocation.orderId)),
@@ -706,6 +710,7 @@ const createPaymentCommand: CommandHandler<
         const recorded = await findPaymentOperationKey(tx, { ...scope, orderId: order.id, operationKey: operationKeyRequest.operationKey })
         if (recorded) return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
       }
+      const status = operationKeyRequest ? await resolvePaymentStatus() : unkeyedStatus
       // Guard the parent order's aggregate version (Gap A): a payment mutation
       // recalculates the order totals, so a stale parent must 409 before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)

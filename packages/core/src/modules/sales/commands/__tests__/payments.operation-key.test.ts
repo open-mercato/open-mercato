@@ -328,6 +328,33 @@ describe('sales.payments.create with an operation key', () => {
     })
   })
 
+  it('answers a replay even when its payment status no longer resolves, but refuses that status on a fresh keyed or unkeyed create', async () => {
+    const staleStatusEntryId = '77777777-7777-4777-8777-777777777777'
+    const recorded = buildEm({ inTransaction: { paymentId: PAYMENT_ID, amount: { amount: '10', currencyCode: 'USD', currencyDecimalPlaces: 2 } } })
+    await expect(create(buildCtx(recorded.em).ctx, { operationKey: KEY, statusEntryId: staleStatusEntryId })).resolves.toEqual({
+      paymentId: PAYMENT_ID,
+      duplicate: true,
+    })
+    expect(recorded.tx.create).not.toHaveBeenCalled()
+    expectNoEffects()
+
+    const fresh = buildEm()
+    await expect(create(buildCtx(fresh.em).ctx, { operationKey: KEY, statusEntryId: staleStatusEntryId })).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'sales.documents.detail.statusInvalid' },
+    })
+    expect(ledgerReads(fresh.tx)).toHaveLength(1)
+    expect(fresh.tx.create).not.toHaveBeenCalled()
+
+    const unkeyed = buildEm()
+    await expect(create(buildCtx(unkeyed.em).ctx, { statusEntryId: staleStatusEntryId })).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'sales.documents.detail.statusInvalid' },
+    })
+    expect(ledgerReads(unkeyed.tx)).toHaveLength(0)
+    expect(unkeyed.tx.create).not.toHaveBeenCalled()
+  })
+
   it('reports a currency that does not match the order before an unresolvable one', async () => {
     const { em } = buildEm()
     await expect(create(buildCtx(em, { currencies: {} }).ctx, { operationKey: KEY, currencyCode: 'EUR' })).rejects.toMatchObject({
