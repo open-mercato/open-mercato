@@ -163,7 +163,7 @@ describe('GET /api/auth/roles', () => {
   test.each([
     ['non-superadmin', false],
     ['superadmin', true],
-  ])('pages roles by name with an id tiebreak for %s actor', async (_label, isSuperAdmin) => {
+  ])('pages roles oldest first with an id tiebreak for %s actor', async (_label, isSuperAdmin) => {
     mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin })
 
     await GET(makeRequest('/api/auth/roles?page=2&pageSize=20'))
@@ -171,7 +171,7 @@ describe('GET /api/auth/roles', () => {
     const options = mockEm.findAndCount.mock.calls[0][2] as { limit: number; offset: number; orderBy?: Record<string, string> }
     expect(options.limit).toBe(20)
     expect(options.offset).toBe(20)
-    expect(Object.entries(options.orderBy ?? {})).toEqual([['name', 'ASC'], ['id', 'ASC']])
+    expect(Object.entries(options.orderBy ?? {})).toEqual([['createdAt', 'ASC'], ['id', 'ASC']])
   })
 
   test('DELETE rejects non-super admin actors deleting a super admin role', async () => {

@@ -235,7 +235,7 @@ export async function GET(req: Request) {
   const [rows, count] = await em.findAndCount(Role, where, {
     limit: pageSize,
     offset: (page - 1) * pageSize,
-    orderBy: { name: 'ASC', id: 'ASC' },
+    orderBy: { createdAt: 'ASC', id: 'ASC' },
   })
   const roleIds = rows.map((r: any) => String(r.id))
   const counts: Record<string, number> = {}
