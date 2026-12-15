@@ -48,6 +48,8 @@ Supersede PR #7690 while preserving credit for original author `@pgaluszk`, veri
 
 ## Progress
 
+PR: #12651
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Inspect live deal detail page and fix remaining QA issues
@@ -57,12 +59,12 @@ Supersede PR #7690 while preserving credit for original author `@pgaluszk`, veri
 
 ### Phase 2: Carry forward and strengthen TC-CRM-7206 integration coverage
 
-- [ ] 2.1 Port and strengthen TC-CRM-7206-deal-mobile-overflow.spec.ts with Polish and card-containment checks
-- [ ] 2.2 Verify TC-CRM-7206 and related tests pass against the ephemeral env
+- [x] 2.1 Port and strengthen TC-CRM-7206-deal-mobile-overflow.spec.ts with Polish and card-containment checks — `3b055a7be8`, `760b34c085`
+- [x] 2.2 Verify TC-CRM-7206 and related tests pass against the ephemeral env — `yarn mercato test:integration TC-CRM-7206 --no-reuse-env` (1 passed) + 5 customers detail unit suites (52/52 passed)
 
 ### Phase 3: Validation, review, UI QA evidence, and supersede PR #7690
 
-- [ ] 3.1 Run validation gate checks
+- [x] 3.1 Run validation gate checks — `build:packages`, `generate`, `build:packages`, `build:app` (ephemeral build), `eslint`, `i18n:check-sync`, `i18n:check-values --baseline`, `i18n:check-usage`, `template:sync`, `@open-mercato/core typecheck`, and 5 related Jest suites all passed
 - [ ] 3.2 Run om-auto-review-pr pass and apply any findings
 - [ ] 3.3 Run om-auto-qa-pr and attach inline screenshot evidence
 - [ ] 3.4 Finalize PR, mark ready, and supersede PR #7690 with original author credit
