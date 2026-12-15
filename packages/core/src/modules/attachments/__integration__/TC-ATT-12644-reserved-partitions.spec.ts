@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
+import { MikroORM } from '@mikro-orm/postgresql'
+import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 test('TC-ATT-12644: reserved partition codes cannot be claimed, exposed or deleted', async ({ request }) => {
@@ -13,15 +16,15 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed, exposed or delet
   const title = `QA reserved partition ${id}`
   const organizationId = await createOrganizationFixture(request, token, { tenantId, name: title })
   const cleanupIds: string[] = [id]
+  const locked = process.env.SELF_SERVICE_ONBOARDING_ENABLED === 'true'
   try {
     for (const code of ['data_exit', 'formLogos']) {
       const response = await apiRequest(request, 'POST', path, { token, data: { code, title } })
-      test.skip(response.status() === 403, 'Partition writes are disabled by the environment')
       if (response.status() === 201) {
         const created = await readJsonSafe<{ item: { id: string } }>(response)
         if (created?.item.id) cleanupIds.push(created.item.id)
       }
-      expect(response.status()).toBe(409)
+      expect(response.status()).toBe(locked ? 403 : 409)
     }
     await withClient((client) => client.query(
       `insert into attachment_partitions
@@ -29,11 +32,38 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed, exposed or delet
        values ($1, 'data_exit', $2, 'local', false, false, $3, $4, now(), now())`,
       [id, title, tenantId, organizationId],
     ))
+    const { AttachmentPartition } = await importFromAppRuntime<typeof import('../data/entities')>('@open-mercato/core/modules/attachments/data/entities')
+    const { resolveAttachmentPartition } = await importFromAppRuntime<typeof import('../lib/partitionScope')>('@open-mercato/core/modules/attachments/lib/partitionScope')
+    const orm = await MikroORM.init({
+      clientUrl: resolveIntegrationDatabaseUrl(),
+      entities: [AttachmentPartition],
+      metadataProvider: ReflectMetadataProvider,
+    })
+    try {
+      const manager = orm.em.fork()
+      await manager.begin()
+      try {
+        if (!await resolveAttachmentPartition(manager, 'data_exit', undefined)) {
+          await manager.execute(
+            "insert into attachment_partitions (id, code, title, storage_driver, is_public, requires_ocr, created_at, updated_at) values (?, 'data_exit', ?, 'local', false, false, now(), now())",
+            [randomUUID(), title],
+          )
+        }
+        expect(await resolveAttachmentPartition(manager, 'data_exit', { tenantId, organizationId })).toMatchObject({ id })
+        expect(await resolveAttachmentPartition(manager, 'data_exit', undefined)).toMatchObject({
+          tenantId: null, organizationId: null, isPublic: false,
+        })
+      } finally {
+        await manager.rollback()
+      }
+    } finally {
+      await orm.close(true)
+    }
     const publish = await apiRequest(request, 'PUT', path, {
       token, data: { id, code: 'data_exit', title, isPublic: true },
     })
-    expect(publish.status()).toBe(400)
-    expect((await apiRequest(request, 'DELETE', `${path}?id=${id}`, { token })).status()).toBe(400)
+    expect(publish.status()).toBe(locked ? 403 : 400)
+    expect((await apiRequest(request, 'DELETE', `${path}?id=${id}`, { token })).status()).toBe(locked ? 403 : 400)
     const result = await withClient((client) => client.query(
       'select is_public from attachment_partitions where id = $1 and tenant_id = $2 and organization_id = $3',
       [id, tenantId, organizationId],

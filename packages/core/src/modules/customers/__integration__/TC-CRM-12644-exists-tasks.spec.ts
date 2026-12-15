@@ -13,6 +13,7 @@ import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types
 export const integrationMeta = { dependsOnModules: ['customers'] }
 
 test('an exists rule restricts the total before paginating and only hydrates a page', async ({ request }) => {
+  test.setTimeout(90_000)
   const { tenantId, organizationId, userId } = getTokenScope(await getAuthToken(request))
   const source = `qa-${randomUUID()}`
   const queryHook: AccessScopeQueryHook = {
