@@ -513,8 +513,7 @@ packages/ai-assistant/
 │   │   │   └── types.ts                # Module-specific types
 │   │   │
 │   │   ├── frontend/components/
-│   │   │   ├── AiAssistantSettingsPageClient.tsx  # Settings page
-│   │   │   └── McpServersSection.tsx              # MCP server management UI
+│   │   │   └── AiAssistantSettingsPageClient.tsx  # Settings page
 │   │   │
 │   │   └── backend/config/ai-assistant/
 │   │       └── page.tsx            # Settings page route
@@ -706,8 +705,7 @@ const result2 = await handleOpenCodeMessage({
 | `/api/chat` | POST | Use for all AI chat interactions. MUST stream SSE events. MUST include sessionId in done event. |
 | `/api/tools` | GET | Use to list all available tools. Returns tools filtered by user permissions. |
 | `/api/tools/execute` | POST | Use to execute a specific tool directly (bypassing chat). MUST validate permissions. |
-| `/api/settings` | GET/POST | Use to read/write AI provider configuration. MUST require `ai_assistant.settings.manage` feature. |
-| `/api/mcp-servers` | GET/POST | Use to manage external MCP server configs. MUST require `ai_assistant.mcp_servers.manage` for writes. |
+| `/api/settings` | GET/PUT/DELETE | Use to read/write AI provider configuration. GET requires `ai_assistant.view`; PUT/DELETE require `ai_assistant.settings.manage`. |
 
 ### Rules for the Chat API
 
@@ -863,15 +861,7 @@ yarn mcp:serve
 
 ## Permissions (ACL)
 
-| Feature ID | When to use / MUST rules |
-|------------|--------------------------|
-| `ai_assistant.view` | MUST require for any AI Assistant UI access |
-| `ai_assistant.settings.manage` | MUST require for reading or writing AI provider settings |
-| `ai_assistant.mcp.serve` | MUST require for starting the MCP server via CLI |
-| `ai_assistant.tools.list` | MUST require for listing available MCP tools |
-| `ai_assistant.mcp_servers.view` | MUST require for viewing external MCP server configs |
-| `ai_assistant.mcp_servers.manage` | MUST require for creating/editing/deleting MCP server configs |
-| `ai_assistant.pending_actions.approve` | Approve/reject MCP and `/tools/execute` pending actions of other users (Pending AI actions page); granted to `admin` |
+Features are declared in `src/modules/ai_assistant/acl.ts` (read it for the current set); `ai_assistant.pending_actions.approve` lets a user approve/reject other users' MCP and `/tools/execute` pending actions.
 
 ## Workers
 
@@ -1159,7 +1149,7 @@ Request → Check x-api-key header → Validate against the api_keys table (find
 | **Validation** | Prefix-indexed lookup + bcrypt verification (`findApiKeyBySecret`) |
 | **Result** | Grants transport access only; tool calls fail closed (`UNAUTHORIZED`) without `_sessionToken` — no fallback (#5173) |
 
-**Code reference**: `packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts:734-749`
+**Code reference**: `packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts`
 
 ### Tier 2: User-Level Authentication (Session Tokens)
 
@@ -1173,7 +1163,7 @@ Tool call → Extract _sessionToken → Lookup in DB → Load ACL → Check perm
 |--------|------------|
 | **Parameter** | MUST use `_sessionToken` in tool call args — injected automatically into schema |
 | **Format** | `sess_{32 hex chars}` (e.g., `sess_a1b2c3d4e5f6...`) |
-| **TTL** | 120 minutes (2 hours) — MUST NOT extend beyond this |
+| **TTL** | Chat issues 120-minute tokens (`ttlMinutes: 120` in `api/chat/route.ts`) — MUST NOT extend beyond this; `createSessionApiKey` defaults to 30 minutes when `ttlMinutes` is omitted |
 | **Storage** | `api_keys` table |
 | **Lookup** | MUST use `findApiKeyBySessionToken()` — never query directly |
 | **ACL** | MUST use `rbacService.loadAcl()` — never bypass |
@@ -1197,28 +1187,18 @@ When modifying token storage, follow these column constraints:
 | `rolesJson` | string[] | MUST contain user's role IDs (inherited from user) |
 | `tenantId` | string | MUST scope to tenant |
 | `organizationId` | string | MUST scope to organization |
-| `expiresAt` | Date | MUST default to 120 minutes from creation |
+| `expiresAt` | Date | Creation + `ttlMinutes` (chat: 120) |
 
 ### Inject Tokens Into Messages
 
-When a new chat session starts, the backend injects a system instruction. Follow this pattern:
-
-```typescript
-// packages/ai-assistant/src/modules/ai_assistant/api/chat/route.ts:161-164
-let messageToSend = lastUserMessage
-if (sessionToken) {
-  messageToSend = `[SYSTEM: Your session token is "${sessionToken}". You MUST include "_sessionToken": "${sessionToken}" in EVERY tool call argument object. Without this, tools will fail with authorization errors.]\n\n${lastUserMessage}`
-}
-```
-
-MUST NOT remove or modify the system instruction format — the AI agent depends on this exact phrasing.
+When a new chat session starts, the backend injects the token instruction once, alongside the system prompt. MUST NOT remove the `_sessionToken` tool-call instruction. MUST keep it paired with its non-disclosure/anti-exfiltration directive — the token is a replayable bearer credential in model-visible text, so prompt injection could otherwise steer the model into echoing it (#3807; defense-in-depth only).
 
 ### Inject Tokens Into Tool Schemas
 
 The MCP server transforms every tool schema to include `_sessionToken`:
 
 ```typescript
-// packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts:128-131
+// packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts
 properties._sessionToken = {
   type: 'string',
   description: 'Session authorization token (REQUIRED for all tool calls)',
@@ -1250,7 +1230,7 @@ When a tool call arrives with `_sessionToken`, follow these steps in order:
 ### Step 1: Extract the Token
 
 ```typescript
-// http-server.ts:169-170
+// http-server.ts
 const sessionToken = toolArgs._sessionToken as string | undefined
 delete toolArgs._sessionToken // Remove before passing to handler
 ```
@@ -1259,18 +1239,12 @@ MUST delete `_sessionToken` from args before passing to the tool handler.
 
 ### Step 2: Look Up the Session Key
 
-```typescript
-// http-server.ts:42 → apiKeyService.ts:143-158
-const sessionKey = await findApiKeyBySessionToken(em, sessionToken)
-// Returns null if: not found, deleted, or expired
-```
-
-MUST handle `null` return — return a `SESSION_EXPIRED` error.
+`resolveSessionContext` calls `lookupSessionApiKeyWithSecret`: `rejected` → `SESSION_EXPIRED`, `unavailable` → `ENCRYPTION_UNAVAILABLE`.
 
 ### Step 3: Load ACL
 
 ```typescript
-// http-server.ts:59-62
+// http-server.ts
 const acl = await rbacService.loadAcl(`api_key:${sessionKey.id}`, {
   tenantId: sessionKey.tenantId ?? null,
   organizationId: sessionKey.organizationId ?? null,
@@ -1280,7 +1254,7 @@ const acl = await rbacService.loadAcl(`api_key:${sessionKey.id}`, {
 ### Step 4: Build User Context
 
 ```typescript
-// http-server.ts:73-81
+// http-server.ts
 return {
   tenantId: sessionKey.tenantId ?? null,
   organizationId: sessionKey.organizationId ?? null,
@@ -1295,7 +1269,7 @@ return {
 ### Step 5: Check Tool Permissions
 
 ```typescript
-// http-server.ts:219-238 → auth.ts:127-148
+// http-server.ts → auth.ts
 if (tool.requiredFeatures?.length) {
   const hasAccess = hasRequiredFeatures(
     tool.requiredFeatures,
@@ -1317,7 +1291,7 @@ MUST check permissions AFTER loading ACL — never skip this step even for tools
 ### Use These Event Types
 
 ```typescript
-// packages/ai-assistant/src/modules/ai_assistant/lib/opencode-handlers.ts:218-227
+// packages/ai-assistant/src/modules/ai_assistant/lib/opencode-handlers.ts
 export type OpenCodeStreamEvent =
   | { type: 'thinking' }
   | { type: 'text'; content: string }
@@ -1334,7 +1308,7 @@ export type OpenCodeStreamEvent =
 
 | Event | Emitted By | When to use |
 |-------|------------|-------------|
-| `session-authorized` | `chat/route.ts:170-175` | Emit when a new session token is created for a new chat |
+| `session-authorized` | `chat/route.ts` | Emit when a new session token is created for a new chat |
 
 ### Debug Events (partType values)
 
@@ -1354,7 +1328,7 @@ export type OpenCodeStreamEvent =
 Each HTTP request MUST create a fresh MCP server instance:
 
 ```typescript
-// http-server.ts:95-278
+// http-server.ts
 function createMcpServerForRequest(config, toolContext): McpServer {
   const server = new McpServer(
     { name: config.name, version: config.version },
@@ -1378,7 +1352,7 @@ When registering tools, transform schemas to include `_sessionToken`:
 4. **Result**: AI agent sees token as available parameter
 
 ```typescript
-// http-server.ts:121-155
+// http-server.ts
 const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' })
 const properties = jsonSchema.properties ?? {}
 properties._sessionToken = {
@@ -1394,36 +1368,17 @@ MUST use `.passthrough()` — without it, `_sessionToken` gets stripped by Zod v
 
 ### Apply Per-Tool ACL Checks
 
-Each tool call MUST validate permissions using the session's ACL:
-
-```typescript
-// http-server.ts:219-239
-if (tool.requiredFeatures?.length) {
-  const hasAccess = hasRequiredFeatures(
-    tool.requiredFeatures,
-    effectiveContext.userFeatures,
-    effectiveContext.isSuperAdmin
-  )
-  if (!hasAccess) {
-    return {
-      content: [{ type: 'text', text: JSON.stringify({
-        error: `Insufficient permissions for tool "${tool.name}". Required: ${tool.requiredFeatures.join(', ')}`,
-        code: 'UNAUTHORIZED'
-      })}],
-      isError: true
-    }
-  }
-}
-```
+Each tool call MUST check `hasRequiredFeatures(tool.requiredFeatures, effectiveContext.userFeatures, effectiveContext.isSuperAdmin)` and return `isError: true` with `code: 'UNAUTHORIZED'` on denial.
 
 ### Exposure, List Filtering, Audit and Approval Mode
 
 Full reference: [`mcp.mdx`](../../apps/docs/docs/framework/ai-assistant/mcp.mdx) → "Exposure, audit and mutation modes".
 
-- MUST resolve exposure through `resolveMcpExposureConfig` (CLI flag > `OM_MCP_*` env > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers — never re-implement allow/deny or feature filtering inline.
-- `mcp:serve-http` registers per request only tools passing exposure + the list principal's ACL (session user from `x-om-session-token`, else the API key's ACL), so `tools/list` == callable set; per-call ACL still runs.
-- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, `access_logs` kind `ai_assistant.mcp_tool_call`): best-effort, bounded, argument names only (never values), correlation id from `x-correlation-id` echoed as `_meta.correlationId`.
-- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues an `ai_pending_actions` row (`channel` `mcp`/`tools-api`) and never runs the handler. Raw-tool rows are re-checked at confirm (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and executed as the approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
+- MUST resolve exposure via `resolveMcpExposureConfig` (CLI > `OM_MCP_*` > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers.
+- `mcp:serve-http` registers per request only tools passing exposure + list-principal ACL (`x-om-session-token`, else API key ACL), so `tools/list` == callable set; per-call ACL still runs.
+- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, kind `ai_assistant.mcp_tool_call`): best-effort, bounded, arg names only, `x-correlation-id` echoed as `_meta.correlationId`.
+- MUST record MCP HTTP transport auth rejections (`lib/mcp-audit.ts`): bad `x-om-session-token` on a valid API key writes a bounded tenant-scoped `access_logs` row via `recordMcpTransportAuthFailure` (kind `ai_assistant.mcp_transport_auth`, never logging the token); missing/bad/throttled API keys emit a rate-limited `warn` + metric via `logTransportAuthRejection` (`keyPrefix` only when matching `^omk_[0-9a-f]{8}$`, no pre-auth DB writes).
+- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues `ai_pending_actions` (`channel` `mcp`/`tools-api`) without running the handler; confirm re-checks exposure, approver and requester (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and runs as approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
 
 ### Agent Tools
 
@@ -1433,7 +1388,8 @@ Guide: `mcp.mdx` → "Agent tools". Publish agents only via `defineAgentTool` or
 
 | Code | Message | When returned |
 |------|---------|---------------|
-| `SESSION_EXPIRED` | "Your chat session has expired..." | When token TTL exceeds 2 hours |
+| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired or is refused |
+| `ENCRYPTION_UNAVAILABLE` | See `mcp.mdx` | Encryption cannot verify the session |
 | `UNAUTHORIZED` | "Session token required" | When `_sessionToken` is missing from args |
 | `UNAUTHORIZED` | "Insufficient permissions" | When user lacks required features for the tool |
 

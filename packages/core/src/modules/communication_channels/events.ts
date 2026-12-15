@@ -83,6 +83,12 @@ const events = [
     category: 'lifecycle',
     clientBroadcast: true,
   },
+  {
+    id: 'communication_channels.channel.inbound_sources_changed',
+    label: 'Channel Inbound Sources Changed',
+    entity: 'communication_channel',
+    category: 'lifecycle',
+  },
   // ── Reaction events ──────────────────────────────────────
   {
     id: 'communication_channels.reaction.added',

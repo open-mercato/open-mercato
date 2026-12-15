@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
@@ -11,7 +11,18 @@ const logger = createLogger('checkout').child({ component: 'transaction-expiry' 
 
 export const CHECKOUT_EXPIRY_QUEUE = 'checkout-transaction-expiry'
 
-const EXPIRY_TIMEOUT_MS = 2 * 60 * 60 * 1000 // 2 hours
+export const DEFAULT_UNPAID_RESERVATION_EXPIRY_MINUTES = 15
+export const DEFAULT_PROCESSING_EXPIRY_MINUTES = 120
+
+export function resolveExpiryTimeoutMs(envValue: string | undefined, defaultMinutes: number): number {
+  if (envValue !== undefined && envValue.trim().length > 0) {
+    const parsed = Number(envValue)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed * 60 * 1000
+    }
+  }
+  return defaultMinutes * 60 * 1000
+}
 
 export type CheckoutExpiryJob = {
   batchSize?: number
@@ -29,10 +40,11 @@ type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
 }
 
-function buildCommandContext(ctx: HandlerContext, organizationId: string): CommandRuntimeContext {
+function buildCommandContext(ctx: HandlerContext, organizationId: string, tenantId: string): CommandRuntimeContext {
   return {
     container: { resolve: ctx.resolve } as unknown as CommandRuntimeContext['container'],
     auth: null,
+    tenantId,
     organizationScope: null,
     selectedOrganizationId: organizationId,
     organizationIds: [organizationId],
@@ -53,44 +65,44 @@ async function completeCapturedCheckoutTransaction(
       organizationId: transaction.organizationId,
       tenantId: transaction.tenantId,
     },
-    ctx: buildCommandContext(ctx, transaction.organizationId),
+    ctx: buildCommandContext(ctx, transaction.organizationId, transaction.tenantId),
   })
 }
 
-export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: HandlerContext): Promise<void> {
-  const em = (ctx.resolve('em') as EntityManager).fork()
-  const commandBus = ctx.resolve('commandBus') as CommandBus
-  const batchSize = job.payload?.batchSize ?? 100
-  if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
-    throw new Error('[internal] batchSize must be a positive safe integer')
-  }
-  const cutoff = new Date(Date.now() - EXPIRY_TIMEOUT_MS)
+async function expireStaleBatch(params: {
+  em: EntityManager
+  commandBus: CommandBus
+  job: QueuedJob<CheckoutExpiryJob>
+  ctx: HandlerContext
+  tenantId: string
+  organizationId: string
+  batchSize: number
+  baseFilter: FilterQuery<CheckoutTransaction>
+}): Promise<void> {
+  const { em, commandBus, job, ctx, tenantId, organizationId, batchSize, baseFilter } = params
 
-  if (!job.payload?.tenantId || !job.payload?.organizationId) {
-    throw new Error('[internal] tenantId and organizationId are required in CheckoutExpiryJob')
-  }
-
-  const { tenantId, organizationId } = job.payload
-
-  // Keyset pages advance even when every row remains processing. An offset
+  // Keyset pages advance even when every row remains active. An offset
   // would skip rows as successful expiry removes them from the result set.
   let cursor: { createdAt: Date; id: string } | undefined
   while (true) {
+    const where: FilterQuery<CheckoutTransaction> = cursor
+      ? {
+          $and: [
+            baseFilter,
+            {
+              $or: [
+                { createdAt: { $gt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { $gt: cursor.id } },
+              ],
+            },
+          ],
+        }
+      : baseFilter
+
     const staleTransactions = await findWithDecryption(
       em,
       CheckoutTransaction,
-      {
-        status: 'processing',
-        createdAt: { $lt: cutoff },
-        ...(cursor ? {
-          $or: [
-            { createdAt: { $gt: cursor.createdAt } },
-            { createdAt: cursor.createdAt, id: { $gt: cursor.id } },
-          ],
-        } : {}),
-        tenantId,
-        organizationId,
-      },
+      where,
       { limit: batchSize, orderBy: { createdAt: 'ASC', id: 'ASC' } },
       { tenantId, organizationId },
     )
@@ -132,7 +144,7 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
                 organizationId: transaction.organizationId,
                 tenantId: transaction.tenantId,
               },
-              ctx: buildCommandContext(ctx, transaction.organizationId),
+              ctx: buildCommandContext(ctx, transaction.organizationId, transaction.tenantId),
             })
             const refund = await paymentGatewayService.refundPayment(
               transaction.gatewayTransactionId,
@@ -175,7 +187,7 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
             organizationId: transaction.organizationId,
             tenantId: transaction.tenantId,
           },
-          ctx: buildCommandContext(ctx, transaction.organizationId),
+          ctx: buildCommandContext(ctx, transaction.organizationId, transaction.tenantId),
         })
       } catch (error) {
         logger.error('Failed to expire transaction', { transactionId: transaction.id, err: error })
@@ -185,4 +197,72 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
     const last = staleTransactions[staleTransactions.length - 1]
     cursor = { createdAt: last.createdAt, id: last.id }
   }
+}
+
+export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: HandlerContext): Promise<void> {
+  const em = (ctx.resolve('em') as EntityManager).fork()
+  const commandBus = ctx.resolve('commandBus') as CommandBus
+  const batchSize = job.payload?.batchSize ?? 100
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
+    throw new Error('[internal] batchSize must be a positive safe integer')
+  }
+
+  if (!job.payload?.tenantId || !job.payload?.organizationId) {
+    throw new Error('[internal] tenantId and organizationId are required in CheckoutExpiryJob')
+  }
+
+  const { tenantId, organizationId } = job.payload
+  const now = Date.now()
+  const unpaidCutoff = new Date(
+    now - resolveExpiryTimeoutMs(process.env.CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES, DEFAULT_UNPAID_RESERVATION_EXPIRY_MINUTES),
+  )
+  const processingCutoff = new Date(
+    now - resolveExpiryTimeoutMs(process.env.CHECKOUT_PROCESSING_EXPIRY_MINUTES, DEFAULT_PROCESSING_EXPIRY_MINUTES),
+  )
+
+  // Pass 1: unpaid pending reservations (status='pending', or status='processing'
+  // without active gateway payment activity) expire in the shorter window (15m default)
+  // so anonymous submissions cannot lock links or exhaust maxCompletions for 2 hours.
+  await expireStaleBatch({
+    em,
+    commandBus,
+    job,
+    ctx,
+    tenantId,
+    organizationId,
+    batchSize,
+    baseFilter: {
+      tenantId,
+      organizationId,
+      createdAt: { $lt: unpaidCutoff },
+      $or: [
+        { status: 'pending' },
+        { status: 'processing', gatewayTransactionId: null },
+        { status: 'processing', paymentStatus: 'pending' },
+      ],
+    },
+  })
+
+  // Pass 2: active processing sessions with gateway payment activity retain
+  // the longer expiry window (2h default).
+  await expireStaleBatch({
+    em,
+    commandBus,
+    job,
+    ctx,
+    tenantId,
+    organizationId,
+    batchSize,
+    baseFilter: {
+      tenantId,
+      organizationId,
+      status: 'processing',
+      gatewayTransactionId: { $ne: null },
+      $or: [
+        { paymentStatus: null },
+        { paymentStatus: { $ne: 'pending' } },
+      ],
+      createdAt: { $lt: processingCutoff },
+    },
+  })
 }

@@ -4,7 +4,10 @@
 import * as React from 'react'
 import { render, screen, within } from '@testing-library/react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { ChangedFieldsTable } from '../display-helpers'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import authPl from '../../../auth/i18n/pl.json'
+import aiAssistantPl from '@open-mercato/ai-assistant/modules/ai_assistant/i18n/pl.json'
+import { ChangedFieldsTable, formatAccessContextValue, formatResource, formatResourceKind } from '../display-helpers'
 
 const dict: Record<string, string> = {
   'audit_logs.actions.details.changed_fields': 'Changed fields',
@@ -28,6 +31,23 @@ const changeRows = [
 ]
 
 describe('ChangedFieldsTable', () => {
+  const polish = createTranslator({ ...dict, ...authPl })
+
+  it.each([
+    ['auth.user', 'Użytkownik', 'name', 'Imię i nazwisko'],
+    ['auth.user', 'Użytkownik', 'is_confirmed', 'Potwierdzony'],
+    ['auth.user', 'Użytkownik', 'isConfirmed', 'Potwierdzony'],
+    ['auth.user', 'Użytkownik', 'user.isConfirmed', 'Potwierdzony'],
+    ['auth.role', 'Rola', 'name', 'Nazwa'],
+    ['auth.role', 'Rola', 'cf_name', 'Name'],
+    ['custom.record', 'custom.record', 'someField', 'Some Field'],
+  ])('resolves %s fields through the module dictionary (%s, %s)', (kind, resource, field, label) => {
+    expect(formatResourceKind(kind, polish)).toBe(resource)
+    expect(formatResource({ resourceKind: kind, resourceId: '123' }, '—', polish)).toBe(`${resource} · 123`)
+    render(<ChangedFieldsTable resourceKind={kind} changeRows={[{ field, from: 1, to: 2 }]} noneLabel="—" t={polish} />)
+    expect(screen.getByRole('cell', { name: label })).toBeInTheDocument()
+  })
+
   it('renders the table header from the shared i18n keys', () => {
     render(<ChangedFieldsTable changeRows={changeRows} noneLabel="None" t={t} />)
     const headers = screen.getAllByRole('columnheader').map((cell) => cell.textContent)
@@ -119,5 +139,27 @@ describe('ChangedFieldsTable', () => {
     render(<ChangedFieldsTable changeRows={[]} noneLabel="None" t={t} />)
     expect(screen.getByText('No tracked field changes')).toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+})
+
+describe('formatAccessContextValue', () => {
+  const polish = createTranslator(aiAssistantPl)
+  const kind = 'ai_assistant.mcp_tool_call'
+
+  it.each([
+    ['channel', 'external-runtime', 'Zewnętrzne środowisko agenta'],
+    ['channel', 'tools-api', 'API narzędzi'],
+    ['principal', 'external_runtime', 'Zewnętrzne środowisko agenta'],
+    ['principal', 'api_key', 'Klucz API'],
+  ])('localizes %s=%s through the owning module dictionary', (key, value, label) => {
+    expect(formatAccessContextValue(kind, key, value, polish)).toBe(label)
+  })
+
+  it('keeps raw values for unlabeled keys, unknown values and unsafe tokens', () => {
+    expect(formatAccessContextValue(kind, 'correlationId', 'mcp', polish)).toBe('mcp')
+    expect(formatAccessContextValue(kind, 'channel', 'future-channel', polish)).toBe('future-channel')
+    expect(formatAccessContextValue(kind, 'channel', 'Bad Value.x', polish)).toBe('Bad Value.x')
+    expect(formatAccessContextValue(null, 'channel', 'mcp', polish)).toBe('mcp')
+    expect(formatAccessContextValue(kind, 'channel', 'mcp')).toBe('mcp')
   })
 })

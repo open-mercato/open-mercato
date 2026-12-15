@@ -2,6 +2,7 @@ import { filenameFromDisposition } from '../components/downloadFile'
 import {
   evalSetImportFormatFromName,
   peekEvalSetAgentId,
+  peekEvalSetFileOnlyFields,
   readDowngradedAssertionKeys,
   readEvalSetImportResponse,
 } from '../components/evalSetImport'
@@ -36,6 +37,46 @@ describe('eval-set import/export UI helpers', () => {
     })
   })
 
+  describe('peekEvalSetFileOnlyFields', () => {
+    it('detects file-only fixtures and mocks in JSON and YAML text', () => {
+      const json = JSON.stringify({
+        agentId: 'sales.quoter',
+        cases: [
+          { key: 'case-f', input: {}, fixtures: { tools: 'fixtures/a.tools.json' } },
+          { key: 'case-m', input: {}, mocks: { tools: [{ tool: 'x', output: 1 }] } },
+          { key: 'case-clean', input: {} },
+        ],
+      })
+      expect(peekEvalSetFileOnlyFields(json, 'json')).toEqual({
+        fixtures: ['case-f'],
+        mocks: ['case-m'],
+      })
+
+      const yaml = [
+        'agentId: sales.quoter',
+        'cases:',
+        '  - key: yaml-both',
+        '    input: {}',
+        '    fixtures:',
+        '      model: fixtures/m.model.json',
+        '    mocks:',
+        '      tools:',
+        '        - tool: x',
+        '          output: 1',
+      ].join('\n')
+      expect(peekEvalSetFileOnlyFields(yaml, 'yaml')).toEqual({
+        fixtures: ['yaml-both'],
+        mocks: ['yaml-both'],
+      })
+    })
+
+    it('returns empty lists for invalid, empty, or alias-containing text', () => {
+      expect(peekEvalSetFileOnlyFields('', 'auto')).toEqual({ fixtures: [], mocks: [] })
+      expect(peekEvalSetFileOnlyFields('{bad', 'json')).toEqual({ fixtures: [], mocks: [] })
+      expect(peekEvalSetFileOnlyFields('base: &a x\ncases: *a\n', 'yaml')).toEqual({ fixtures: [], mocks: [] })
+    })
+  })
+
   describe('readEvalSetImportResponse', () => {
     it('reads the counts of a successful import', () => {
       expect(
@@ -51,6 +92,25 @@ describe('eval-set import/export UI helpers', () => {
         created: { cases: 2, assertions: 1 },
         updated: { cases: 1, assertions: 0 },
         unchanged: { cases: 0, assertions: 3 },
+      })
+
+      expect(
+        readEvalSetImportResponse(200, {
+          agentId: 'a.b',
+          created: { cases: 1, assertions: 0 },
+          updated: { cases: 0, assertions: 0 },
+          unchanged: { cases: 0, assertions: 0 },
+          omitted: { fixtures: ['case-1'], mocks: [] },
+          warnings: [{ code: 'fixtures_omitted', caseKeys: ['case-1'], message: 'fixtures omitted' }],
+        }),
+      ).toEqual({
+        kind: 'imported',
+        agentId: 'a.b',
+        created: { cases: 1, assertions: 0 },
+        updated: { cases: 0, assertions: 0 },
+        unchanged: { cases: 0, assertions: 0 },
+        omitted: { fixtures: ['case-1'], mocks: [] },
+        warnings: [{ code: 'fixtures_omitted', caseKeys: ['case-1'], message: 'fixtures omitted' }],
       })
     })
 

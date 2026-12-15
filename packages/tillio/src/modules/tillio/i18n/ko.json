@@ -1,4 +1,12 @@
 {
+  "tillio.credentials.apiKey.helpText": "Tillio 환경의 전역 애플리케이션 키(X-Api-Key)입니다.",
+  "tillio.credentials.apiKey.label": "Tillio API 키",
+  "tillio.credentials.apiUrl.helpText": "Tillio 환경의 기본 URL입니다.",
+  "tillio.credentials.apiUrl.label": "Tillio API 주소",
+  "tillio.credentials.apiUrl.placeholder": "https://your-tillio-instance.example.com",
+  "tillio.credentials.timeZone.helpText": "인스턴스가 통화 시각을 기록하는 IANA 시간대입니다. 비워 두면 Europe/Warsaw가 적용됩니다.",
+  "tillio.credentials.timeZone.label": "Tillio 시간대",
+  "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
   "tillio.description": "phone_calls 허브를 위한 Tillio VoIP 공급자(Ringostat 오퍼레이터).",
   "tillio.errors.appUrlMissing": "APP_URL이 설정되지 않아 오퍼레이터 웹훅 도메인을 만들 수 없습니다.",
   "tillio.errors.attachFailed": "오퍼레이터를 연결하지 못했습니다.",

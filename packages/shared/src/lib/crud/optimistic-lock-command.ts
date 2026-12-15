@@ -29,14 +29,18 @@
  */
 import type { AwilixContainer } from 'awilix'
 import { CrudHttpError, isCrudHttpError } from './errors'
+import { recordCrudConflict } from './conflict-metrics'
 import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
   OPTIMISTIC_LOCK_CONFLICT_ERROR,
   OPTIMISTIC_LOCK_ENV_VAR,
   OPTIMISTIC_LOCK_HEADER_NAME,
+  isNotYetSavedVersion,
   type OptimisticLockConflictBody,
 } from './optimistic-lock-headers'
+import { getUniqueViolationConstraint, isUniqueViolation } from '../db/pg-errors'
 import {
+  isResourceLockEnabled,
   normalizeIsoToken,
   parseOptimisticLockEnv,
   type OptimisticLockConfig,
@@ -57,12 +61,6 @@ function toIsoOrNull(value: string | Date | null | undefined): string | null {
 
 function resolveConfig(envValue: string | null | undefined): OptimisticLockConfig {
   return parseOptimisticLockEnv(envValue !== undefined ? envValue : process.env[OPTIMISTIC_LOCK_ENV_VAR])
-}
-
-function isResourceLockEnabled(config: OptimisticLockConfig, resourceKind: string): boolean {
-  if (config.mode === 'off') return false
-  if (config.mode === 'all') return true
-  return config.entities.has(resourceKind.toLowerCase())
 }
 
 /**
@@ -130,6 +128,7 @@ export function assertOptimisticLock(input: AssertOptimisticLockInput): void {
 
   if (currentIso === expectedIso) return
 
+  recordCrudConflict('optimistic_lock', input.resourceKind, 'command')
   throw new CrudHttpError(409, buildOptimisticLockConflictBody(currentIso, expectedIso))
 }
 
@@ -198,6 +197,9 @@ export type EnforceRecordGoneIsConflictInput = {
  * Strictly additive and fail-open: a no-op (returns silently) when the env
  * disables the guard for `resourceKind`, or when no expected token is present
  * (plain API consumers that never sent the header keep their existing 404).
+ * Also a no-op for the reserved not-yet-saved version
+ * (`OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`): the client expected the record to
+ * be absent, so the caller continues with its create (or its own 404).
  * The caller MUST still throw its own 404 afterwards for that no-token path:
  *
  * ```ts
@@ -219,7 +221,64 @@ export function enforceRecordGoneIsConflict(input: EnforceRecordGoneIsConflictIn
     : readOptimisticLockExpected(input.request ?? null)
   const expectedIso = toIsoOrNull(clientSupplied)
   if (expectedIso == null) return
+  if (isNotYetSavedVersion(expectedIso)) return
+  recordCrudConflict('optimistic_lock', input.resourceKind, 'command')
   throw new CrudHttpError(409, buildOptimisticLockConflictBody(expectedIso, expectedIso))
+}
+
+export type OptimisticLockConflictFromUniqueViolationInput = {
+  /** The version the client sent (normally the reserved not-yet-saved version). */
+  expected: string | Date | null | undefined
+  /**
+   * The winner's `updatedAt`, re-read after the failed insert on a fresh
+   * `EntityManager` outside the aborted transaction. Falls back to `expected`.
+   */
+  current?: string | Date | null
+  /** Only a violation of this constraint maps to the conflict. */
+  constraintName?: string
+  /** Optional resource kind for `om.crud.conflict` metric attribution. */
+  resourceKind?: string
+}
+
+/**
+ * Turn a unique-key violation raised by a create-on-first-save insert into the
+ * standard optimistic-lock 409: another admin created the same natural key
+ * first. Returns `null` (the caller rethrows) when the error is not a unique
+ * violation, when it violates a different constraint than `constraintName`, or
+ * when no expected version was sent.
+ *
+ * **Side-effect contract:** Returning a non-null `CrudHttpError` immediately
+ * emits one `om.crud.conflict` counter increment (`kind: 'optimistic_lock'`,
+ * `path: 'command'`). Callers MUST throw or return the conflict error rather
+ * than calling this helper speculatively or discarding a non-null result.
+ *
+ * ```ts
+ * try {
+ *   await em.flush()
+ * } catch (error) {
+ *   const conflict = optimisticLockConflictFromUniqueViolation(error, {
+ *     expected,
+ *     current: await readWinnerUpdatedAt(),
+ *     constraintName: 'my_settings_scope_unique',
+ *   })
+ *   if (conflict) throw conflict
+ *   throw error
+ * }
+ * ```
+ *
+ * Spec: .ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md (condition f)
+ */
+export function optimisticLockConflictFromUniqueViolation(
+  error: unknown,
+  input: OptimisticLockConflictFromUniqueViolationInput,
+): CrudHttpError | null {
+  if (!isUniqueViolation(error)) return null
+  if (input.constraintName && getUniqueViolationConstraint(error) !== input.constraintName) return null
+  const expectedIso = toIsoOrNull(input.expected)
+  if (expectedIso == null) return null
+  const currentIso = toIsoOrNull(input.current) ?? expectedIso
+  recordCrudConflict('optimistic_lock', input.resourceKind, 'command')
+  return new CrudHttpError(409, buildOptimisticLockConflictBody(currentIso, expectedIso))
 }
 
 /**

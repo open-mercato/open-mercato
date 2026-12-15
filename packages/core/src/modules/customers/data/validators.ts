@@ -3,9 +3,18 @@ import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
+import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
-import { calendarDayStartInstant, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
+import { calendarDayStartInstant, calendarInstantToWallTime, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
 import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
+import {
+  COMPANY_RELATIONSHIP_TYPE_KIND,
+  COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT,
+  COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH,
+  COMPANY_RELATIONSHIP_TYPE_MAX_RAW,
+  normalizeCompanyRelationshipToken,
+} from '../lib/companyRelationshipTypeConstants'
+import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 
 const uuid = () => z.string().uuid()
 
@@ -18,6 +27,7 @@ export const ACTIVITY_DATE_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.d
 export const ACTIVITY_TIME_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.timeRequired'
 export const ACTIVITY_PHONE_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.phoneRequired'
 export const ACTIVITY_PHONE_INVALID_MESSAGE_KEY = 'customers.activities.errors.phoneInvalid'
+export const INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY = 'customers.errors.interaction_email_parent_required'
 export const INTERACTION_PARTICIPANT_IDENTITY_REQUIRED_MESSAGE_KEY = 'customers.activities.errors.participantIdentityRequired'
 export const INTERACTION_PARTICIPANT_EMAIL_INVALID_MESSAGE_KEY = 'customers.activities.errors.participantEmailInvalid'
 
@@ -134,8 +144,43 @@ const personLastNameSchema = z.string().trim().min(1).max(120)
 export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
+const companyRelationshipTypeErrorFallbacks = {
+  invalid: 'Enter valid company types.',
+  tooMany: 'Select at most 32 company types.',
+  tooLong: 'A company type can have at most 150 characters.',
+}
+
+function companyRelationshipTypeIssue(reason: keyof typeof companyRelationshipTypeErrorFallbacks) {
+  const i18nKey = `customers.companies.relationshipTypes.errors.${reason}`
+  const i18nFallback = companyRelationshipTypeErrorFallbacks[reason]
+  return { code: 'custom' as const, message: i18nFallback, params: { i18nKey, i18nFallback } }
+}
+
+export const companyRelationshipTypeListSchema = z.unknown().superRefine((input, ctx) => {
+  if (!Array.isArray(input)) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  } else if (input.length > COMPANY_RELATIONSHIP_TYPE_MAX_RAW) {
+    ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+  } else if (input.some((value: unknown) => typeof value !== 'string')) {
+    ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+  }
+}).pipe(
+  z.array(z.string())
+    .overwrite((tokens) => [...new Set(tokens.map(normalizeCompanyRelationshipToken))])
+    .superRefine((tokens, ctx) => {
+      if (tokens.some((token) => token === '' || token.includes('\u0000'))) ctx.addIssue(companyRelationshipTypeIssue('invalid'))
+      if (tokens.some((token) => token.length > COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH)) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooLong'))
+      }
+      if (tokens.length > COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT) {
+        ctx.addIssue(companyRelationshipTypeIssue('tooMany'))
+      }
+    }),
+)
+
 const companyDetailsSchema = {
   parentCompanyId: companyParentIdSchema.nullable().optional(),
+  relationshipType: companyRelationshipTypeListSchema.optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
@@ -180,25 +225,44 @@ export const companyUpdateSchema = z
   })
   .merge(companyCreateSchema.partial())
 
+const dealTypeErrorKey = 'customers.deals.form.dealType.invalid'
+const dealTypeSchema = z.preprocess(
+  emptyStringToNull,
+  z.string(dealTypeErrorKey)
+    .max(DEAL_TYPE_MAX_LENGTH, dealTypeErrorKey)
+    .refine((value) => !value.includes('\u0000'), dealTypeErrorKey)
+    .nullable()
+    .optional(),
+)
+
+// Every field below whose `CustomerDeal` column is `nullable: true` accepts
+// `null`, meaning "clear it". `customers.deals.update` was already written for
+// that (`if (parsed.x !== undefined) record.x = parsed.x ?? null`); only the
+// schema stood in the way, and for the two coercing fields it did something
+// worse than reject. `z.coerce.number()` turns `null` into `0` and
+// `z.coerce.date()` turns it into the epoch, so a client that read a deal with
+// no value set and wrote the record straight back zeroed `value_amount` and
+// backdated `expected_close_at` to 1970, silently, under a 200. `ownerUserId`
+// already carried `.nullable()` because the bulk owner-update worker hit the
+// reject half of this (TC-CRM-069); the other nullable columns needed the same.
 export const dealCreateSchema = scopedSchema.extend({
   title: z.string().min(1).max(200),
-  description: z.string().max(DEAL_DESCRIPTION_MAX_LENGTH).optional(),
+  description: z.string().max(DEAL_DESCRIPTION_MAX_LENGTH).optional().nullable(),
+  // NOT nullable: `status` is `default 'open'` and non-null on the entity.
   status: z.string().max(50).optional(),
-  pipelineStage: z.string().max(100).optional(),
-  pipelineId: uuid().optional(),
-  pipelineStageId: uuid().optional(),
-  valueAmount: moneyInputSchema(z.coerce.number().min(0)).optional(),
-  valueCurrency: z.string().min(3).max(3).optional(),
-  probability: z.number().min(0).max(100).optional(),
-  expectedCloseAt: z.coerce.date().optional(),
-  // Nullable: the bulk owner-update worker passes `null` to clear ownership.
-  // Without `.nullable()`, dealUpdateSchema.parse({ ownerUserId: null }) throws
-  // ZodError "expected string, received null" inside the queue worker (TC-CRM-069).
+  pipelineStage: z.string().max(100).optional().nullable(),
+  pipelineId: uuid().optional().nullable(),
+  pipelineStageId: uuid().optional().nullable(),
+  valueAmount: moneyInputSchema(z.coerce.number().min(0)).optional().nullable(),
+  valueCurrency: z.string().min(3).max(3).optional().nullable(),
+  probability: z.number().min(0).max(100).optional().nullable(),
+  expectedCloseAt: z.coerce.date().optional().nullable(),
   ownerUserId: uuid().optional().nullable(),
-  source: z.string().max(150).optional(),
-  closureOutcome: z.enum(['won', 'lost']).optional(),
-  lossReasonId: uuid().optional(),
-  lossNotes: z.string().max(4000).optional(),
+  source: z.string().max(150).optional().nullable(),
+  dealType: dealTypeSchema,
+  closureOutcome: z.enum(['won', 'lost']).optional().nullable(),
+  lossReasonId: uuid().optional().nullable(),
+  lossNotes: z.string().max(4000).optional().nullable(),
   companyIds: z.array(uuid()).optional(),
   personIds: z.array(uuid()).optional(),
   primaryPersonEntityId: uuid().nullable().optional(),
@@ -243,7 +307,7 @@ export const activityCreateSchema = scopedSchema.extend({
   date: z.string().trim().min(1, ACTIVITY_DATE_REQUIRED_MESSAGE_KEY).optional().nullable(),
   time: z.string().trim().min(1, ACTIVITY_TIME_REQUIRED_MESSAGE_KEY).optional().nullable(),
   phoneNumber: interactionPhoneNumberSchema,
-  occurredAt: z.coerce.date().optional(),
+  occurredAt: z.coerce.date().nullable().optional(),
   dealId: uuid().optional(),
   authorUserId: uuid().optional(),
   appearanceIcon: z.string().trim().max(100).optional().nullable(),
@@ -285,6 +349,11 @@ export const commentUpdateSchema = z
 export const addressCreateSchema = scopedSchema.extend({
   entityId: uuid(),
   name: z.string().max(150).optional(),
+  // Phase 3 of .ai/specs/2026-08-10-address-contact-and-tax-fields.md: who to call about a
+  // delivery to this address. No taxId/taxIdType here — the customer entity stays master of
+  // the tax identifier; only the sales document snapshot (schemaless) carries those.
+  recipientName: z.string().max(200).nullable().optional(),
+  phone: z.string().max(50).nullable().optional(),
   purpose: z.string().max(150).optional(),
   companyName: z.string().max(200).optional(),
   addressLine1: z.string().min(1).max(300),
@@ -308,6 +377,7 @@ export const addressCreateSchema = scopedSchema.extend({
     .nullable()
     .optional(),
   isPrimary: z.boolean().optional(),
+  customValues: addressCustomValuesSchema.optional(),
 })
 
 export const addressUpdateSchema = z
@@ -346,6 +416,7 @@ const KNOWN_DICTIONARY_KINDS = [
   'temperature',
   'renewal_quarter',
   'person_company_role',
+  COMPANY_RELATIONSHIP_TYPE_KIND,
 ] as const
 const CUSTOM_DICTIONARY_KIND_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 const dictionaryKindEnum = z.string().trim().refine(
@@ -523,7 +594,10 @@ export const calendarTimezoneSchema = z.string().trim().min(1).max(120).refine(i
 export const interactionBodyFormatSchema = z.enum(['text', 'markdown'])
 export type InteractionBodyFormat = z.infer<typeof interactionBodyFormatSchema>
 
+export const interactionInjectedFieldsSchema = z.record(z.string(), z.unknown()).optional()
+
 const interactionExtendedFields = {
+  injectedFields: interactionInjectedFieldsSchema,
   timezone: calendarTimezoneSchema.optional().nullable(),
   durationMinutes: z.number().int().min(0).optional().nullable(),
   location: z.string().trim().max(500).optional().nullable(),
@@ -539,7 +613,7 @@ const interactionExtendedFields = {
 
 const interactionCreateBaseSchema = scopedSchema.extend({
   id: z.string().uuid().optional(),
-  entityId: z.string().uuid(),
+  entityId: z.string().uuid().nullable().optional(),
   interactionType: z.string().trim().min(1).max(100),
   enforceSelectableType: z.boolean().optional(),
   title: z.string().trim().max(500).optional().nullable(),
@@ -581,6 +655,13 @@ function deriveScheduledAtFromDateTime(date?: string | null, time?: string | nul
 
 export const interactionCreateSchema = interactionCreateBaseSchema
   .superRefine((value, ctx) => {
+    if (value.interactionType === 'email' && !value.entityId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['entityId'],
+        message: INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY,
+      })
+    }
     if (value.interactionType === 'call' && value.phoneNumber !== undefined && value.phoneNumber !== null) {
       const phone = typeof value.phoneNumber === 'string' ? value.phoneNumber.trim() : ''
       if (!phone) {
@@ -621,11 +702,7 @@ const interactionUpdateBaseSchema = z
   .merge(
     scopedSchema
       .extend({
-        // Re-link an existing interaction to a different person/company, the same way
-        // `dealId` below already re-links it to a different deal (#5938). Not nullable:
-        // `CustomerInteraction.entity` is a required relation, so there is no "detach"
-        // state to express — that depends on #5935 making the column nullable first.
-        entityId: z.string().uuid().optional(),
+        entityId: z.string().uuid().nullable().optional(),
         interactionType: z.string().trim().min(1).max(100).optional(),
         enforceSelectableType: z.boolean().optional(),
         confirmDiscardInapplicableValues: z.boolean().optional(),
@@ -898,6 +975,26 @@ export const personCompanyLinkUpdateSchema = scopedSchema.extend({
   linkId: uuid(),
   isPrimary: z.boolean(),
 })
+
+const employmentEndFields = {
+  endedOn: z.iso.date().refine((date) => date >= '0001-01-01'),
+  timezone: calendarTimezoneSchema.optional(),
+}
+
+function isPastOrCurrentEmploymentDate({ endedOn, timezone = 'UTC' }: { endedOn: string; timezone?: string }): boolean {
+  return !isCalendarTimezone(timezone) || endedOn <= calendarInstantToWallTime(new Date(), timezone).date
+}
+
+export const personCompanyEmploymentEndSchema = z.object(employmentEndFields)
+  .refine(isPastOrCurrentEmploymentDate, { path: ['endedOn'] })
+
+export const personCompanyEmploymentEndCommandSchema = scopedSchema.extend({
+  ...employmentEndFields,
+  personEntityId: uuid(),
+  companyEntityId: uuid(),
+}).refine(isPastOrCurrentEmploymentDate, { path: ['endedOn'] })
+
+export type PersonCompanyEmploymentEndInput = z.infer<typeof personCompanyEmploymentEndCommandSchema>
 
 // Two shapes are accepted, because a person can belong to a company in two ways:
 // through a `customer_person_company_links` row (`linkId`), or through a legacy

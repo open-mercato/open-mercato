@@ -3,9 +3,11 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ParsedExtensionHeaders } from '../umes/extension-headers'
 import type { AuthContext } from '../auth/server'
+import type { RowAccessTerm } from '../access/types'
 
 export type ApiInterceptorMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 export type ApiInterceptorScope = 'route' | 'request'
+export type InterceptorResponseKind = 'json' | 'stream' | 'other'
 
 export type InterceptorRequest = {
   method: ApiInterceptorMethod
@@ -31,6 +33,20 @@ export type InterceptorContext = {
    * a decryption scope. `?? null` does not catch it.
    */
   organizationId: string
+  /** Organizations in the request read scope. Null means tenant-wide, undefined means not supplied. */
+  organizationIds?: readonly string[] | null
+  /**
+   * Organization the dispatcher resolved for the route's feature check (the explicit
+   * effective organization when an `rbacService.resolveEffectiveOrganization` override is
+   * registered). Null when the route declares no `requireFeatures`; undefined when not supplied.
+   * Does not change the meaning of `organizationId`.
+   */
+  effectiveOrganizationId?: string | null
+  /**
+   * Request-scope interceptors only: the `requireFeatures` the matched route declares for the
+   * request method (empty when it declares none). Undefined when not supplied.
+   */
+  requireFeatures?: readonly string[]
   /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   em: EntityManager
@@ -40,6 +56,11 @@ export type InterceptorContext = {
   extensionHeaders?: ParsedExtensionHeaders
   auth?: AuthContext
   routePattern?: string
+  /**
+   * Set for request-scope `after` hooks only. `json` responses can be rewritten; `stream` and
+   * `other` responses pass through untouched and the hook result is ignored.
+   */
+  responseKind?: InterceptorResponseKind
 }
 
 export type InterceptorBeforeResult = {
@@ -49,12 +70,38 @@ export type InterceptorBeforeResult = {
   headers?: Record<string, string>
   message?: string
   statusCode?: number
+  /**
+   * Stable machine-readable code for a rejection (`ok: false`), for example
+   * `ACCESS_SCOPE_WRITE_DENIED`. Returned as `code` in the JSON error body next to `error`.
+   * Ignored when `ok` is true.
+   */
+  code?: string
+  /**
+   * Route-scope `before` hooks on a `makeCrudRoute` GET only: row-access terms ANDed with the
+   * `accessScopeQueryHook` decision for the list entity (list pages, exports and `?id=` reads
+   * through the list handler). They can only narrow; with no hook registered they still apply;
+   * an empty array changes nothing. Terms from several interceptors are concatenated.
+   * Request-scope hooks must not return them.
+   */
+  accessTerms?: RowAccessTerm[]
   metadata?: Record<string, unknown>
 }
 
 export type InterceptorAfterResult = {
   merge?: Record<string, unknown>
   replace?: Record<string, unknown>
+  /**
+   * Request-scope `after` hooks only: replaces the response status (200-599), for example 404
+   * together with `replace: { error: 'Not found' }`. A non-2xx status ends the chain.
+   * Route-scope runners ignore it.
+   */
+  statusCode?: number
+}
+
+export type ApiInterceptorMatchInput = {
+  path: string
+  method: ApiInterceptorMethod
+  scope: ApiInterceptorScope
 }
 
 export type ApiInterceptor = {
@@ -62,6 +109,13 @@ export type ApiInterceptor = {
 
   crudFormSectionCapabilities?: readonly CrudFormSectionCapabilityProviderFact[]
   targetRoute: string
+  /**
+   * Optional dynamic matcher evaluated after `targetRoute`, `methods` and `scope` match. When it
+   * returns false the interceptor is skipped for that request: neither `before` nor `after`
+   * runs, and a request-scope `after` does not make the dispatcher read the response body.
+   * Must be synchronous and cheap; a thrown error fails the request.
+   */
+  matches?: (input: ApiInterceptorMatchInput) => boolean
   scope?: ApiInterceptorScope
   methods: ApiInterceptorMethod[]
   priority?: number

@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { StorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import type { StorageDriverFactory } from '../drivers'
 import type { AttachmentQuotaService } from '../quota-service'
 import {
@@ -177,6 +178,32 @@ describe('ScopedAttachmentUploadService', () => {
       status: 413,
     }))
     expect(driver.store).not.toHaveBeenCalled()
+  })
+
+  it('stamps attachment.storageDriver from uploadDriver.key', async () => {
+    const { service, driver, attachment } = makeHarness()
+    driver.key = 'cloudflare-r2'
+
+    await service.upload(input)
+
+    expect(attachment.storageDriver).toBe('cloudflare-r2')
+  })
+
+  it.each([
+    ['StorageDriverError object_already_exists', new StorageDriverError('object_already_exists', 'exists')],
+    ['EEXIST', Object.assign(new Error('file exists'), { code: 'EEXIST' })],
+    ['PreconditionFailed', Object.assign(new Error('precondition failed'), { name: 'PreconditionFailed' })],
+    ['BlobAlreadyExists', Object.assign(new Error('blob exists'), { details: { errorCode: 'BlobAlreadyExists' } })],
+  ])('maps %s from store() to quota_target_exists (409) without deleting existing object', async (_label, storeErr) => {
+    const { service, driver, quota } = makeHarness()
+    driver.store.mockRejectedValueOnce(storeErr)
+
+    await expect(service.upload(input)).rejects.toEqual(expect.objectContaining<Partial<ScopedAttachmentUploadError>>({
+      code: 'quota_target_exists',
+      status: 409,
+    }))
+    expect(driver.deleteStrict).not.toHaveBeenCalled()
+    expect(quota.release).toHaveBeenCalledWith('reservation-1', 'lease-1')
   })
 })
 

@@ -1,6 +1,6 @@
 import type { Message, SQSClient } from '@aws-sdk/client-sqs'
 import {
-  operationSignal, requireEnterpriseQueue, resourceIdentity, startPollingConsumer, withRenewingLease,
+  createPollingLease, operationSignal, requireEnterpriseQueue, resourceIdentity, startPollingConsumer, withRenewingLease,
 } from '@open-mercato/enterprise-queue-kit'
 import { QueueDriverError, defineQueueDriver } from '@open-mercato/queue/driver'
 import { z } from 'zod'
@@ -9,6 +9,7 @@ import metadata from '../package.json' with { type: 'json' }
 const metrics = ['waiting', 'active', 'delayed'] as const
 const maxPayloadBytes = 256 * 1024
 const maxDelaySeconds = 900
+const delayGranularityMs = 1000
 const minDeadLetterRetentionSeconds = 86_400
 const routeSchema = z.object({
   region: z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/),
@@ -20,6 +21,7 @@ const routeSchema = z.object({
 }).strict()
 type Settings = z.output<typeof routeSchema>
 type SqsSdk = typeof import('@aws-sdk/client-sqs')
+type Receipt = { message: Message; requestedAt: number }
 
 function queueAddress(raw: string, region: string) {
   const url = new URL(raw)
@@ -51,7 +53,8 @@ function prepareRoute(input: { settings: unknown }) {
     exclusiveIdentities: [quarantine.resource],
     capabilities: {
       maxPayloadBytes,
-      maxDelayMs: maxDelaySeconds * 1000,
+      maxDelayMs: maxDelaySeconds * delayGranularityMs,
+      delayGranularityMs,
       leaseRenewal: true,
       abandonment: false,
       deadLetter: 'guaranteed' as const,
@@ -75,7 +78,7 @@ function sqsOperations(sdk: SqsSdk, client: SQSClient, settings: Settings, timeo
   const send = async (queueUrl: string, encoded: string, delayMs: number, signal: AbortSignal) => {
     try {
       const result = await client.send(new sdk.SendMessageCommand({
-        QueueUrl: queueUrl, MessageBody: encoded, DelaySeconds: Math.ceil(delayMs / 1000),
+        QueueUrl: queueUrl, MessageBody: encoded, DelaySeconds: Math.ceil(delayMs / delayGranularityMs),
       }), { abortSignal: operationSignal(signal, timeoutMs) })
       if (!result.MessageId) throw new QueueDriverError('publish_uncertain')
     } catch {
@@ -85,19 +88,23 @@ function sqsOperations(sdk: SqsSdk, client: SQSClient, settings: Settings, timeo
   const attributes = async (queueUrl: string, signal: AbortSignal) => (
     await client.send(new sdk.GetQueueAttributesCommand({
       QueueUrl: queueUrl,
-      AttributeNames: ['QueueArn', 'RedrivePolicy', 'FifoQueue', 'MessageRetentionPeriod',
+      AttributeNames: ['QueueArn', 'RedrivePolicy', 'MessageRetentionPeriod',
         'ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible', 'ApproximateNumberOfMessagesDelayed'],
     }), { abortSignal: operationSignal(signal, timeoutMs) })
   ).Attributes ?? {}
-  const receive = async (queueUrl: string, waitSeconds: number, signal: AbortSignal) => (
-    await client.send(new sdk.ReceiveMessageCommand({
+  const receive = async (queueUrl: string, waitSeconds: number, signal: AbortSignal): Promise<Receipt | undefined> => {
+    // The visibility window can start any time after the request begins.
+    const pollSeconds = Math.min(waitSeconds, Math.floor(settings.visibilitySeconds / 3))
+    const requestedAt = performance.now()
+    const message = (await client.send(new sdk.ReceiveMessageCommand({
       QueueUrl: queueUrl,
       MaxNumberOfMessages: 1,
-      WaitTimeSeconds: waitSeconds,
+      WaitTimeSeconds: pollSeconds,
       VisibilityTimeout: settings.visibilitySeconds,
       MessageSystemAttributeNames: ['ApproximateReceiveCount'],
-    }), { abortSignal: operationSignal(signal, timeoutMs + waitSeconds * 1_000) })
-  ).Messages?.[0]
+    }), { abortSignal: operationSignal(signal, timeoutMs + pollSeconds * 1_000) })).Messages?.[0]
+    return message && { message, requestedAt }
+  }
   return { remove, renew, send, attributes, receive }
 }
 
@@ -110,7 +117,7 @@ export const queueDriver = defineQueueDriver<Settings>({
     requireEnterpriseQueue()
     const sdk = await import('@aws-sdk/client-sqs')
     const clients = new Map<string, SQSClient>()
-    const consumers = new Set<ReturnType<typeof startPollingConsumer<Message>>>()
+    const consumers = new Set<ReturnType<typeof startPollingConsumer<Receipt>>>()
 
     function operations(settings: Settings) {
       const { endpoint } = queueAddress(settings.source, settings.region)
@@ -137,7 +144,6 @@ export const queueDriver = defineQueueDriver<Settings>({
         }).parse(JSON.parse(source.RedrivePolicy ?? 'null'))
         const unique = new Set([source.QueueArn, deadLetter.QueueArn, quarantine.QueueArn])
         if (unique.has(undefined) || unique.size !== 3
-          || [source, deadLetter, quarantine].some((attributes) => attributes.FifoQueue === 'true')
           || policy.deadLetterTargetArn !== deadLetter.QueueArn
           || !(Number(source.MessageRetentionPeriod) > maxDelaySeconds)
           || !(Number(deadLetter.MessageRetentionPeriod) >= Number(source.MessageRetentionPeriod) + minDeadLetterRetentionSeconds)) {
@@ -158,21 +164,25 @@ export const queueDriver = defineQueueDriver<Settings>({
         const consumer = startPollingConsumer(options, {
           receive: (signal) => broker.receive(settings.source, settings.waitSeconds, signal),
           idleDelayMs: 0,
-          async process(message, signal) {
+          async process({ message, requestedAt }, signal) {
             if (!message.ReceiptHandle) return
             const receipt = message.ReceiptHandle
             const body = message.Body ?? ''
             const attempt = Number(message.Attributes?.ApproximateReceiveCount ?? 1)
-            const lease = await withRenewingLease(signal, Math.floor(settings.visibilitySeconds * 1000 / 3),
+            const visibilityMs = settings.visibilitySeconds * 1000
+            const lease = createPollingLease(signal, requestedAt, visibilityMs)
+            const delivery = await withRenewingLease(signal, Math.floor(visibilityMs / 3),
               async (signal) => { await broker.renew(receipt, signal) },
               async (isLeaseValid) => {
+                if (!isLeaseValid()) return false
                 const disposition = await options.deliver(body, attempt)
                 if (disposition === 'retry' || !isLeaseValid()) return false
-                if (disposition === 'quarantine') await broker.send(settings.quarantine, body || 'null', 0, signal)
+                if (disposition === 'quarantine') await broker.send(settings.quarantine, body || 'null', 0, lease.operation())
                 return true
               },
+              lease,
             )
-            if (lease.valid && lease.result) await broker.remove(settings.source, receipt, signal)
+            if (delivery.valid && delivery.result) await broker.remove(settings.source, receipt, lease.operation())
           },
         })
         consumers.add(consumer)
@@ -186,16 +196,25 @@ export const queueDriver = defineQueueDriver<Settings>({
         return { waiting: waiting === undefined ? null : Number(waiting),
           active: active === undefined ? null : Number(active), delayed: delayed === undefined ? null : Number(delayed) }
       },
-      async redrive({ settings }, { limit, signal, isRecoverable }) {
+      async redrive({ settings }, { limit, signal, isRecoverable, observeDelivery }) {
         const broker = operations(settings)
         let moved = 0
         for (let count = 0; count < limit; count++) {
+          signal.throwIfAborted()
           const delivery = await broker.receive(settings.deadLetter, 1, signal)
-          if (!delivery?.ReceiptHandle) break
-          const body = delivery.Body ?? ''
+          if (!delivery?.message.ReceiptHandle) break
+          const body = delivery.message.Body ?? ''
+          const progress = observeDelivery?.(body)
           const recoverable = isRecoverable(body)
-          await broker.send(recoverable ? settings.source : settings.quarantine, body || 'null', 0, signal)
-          await broker.remove(settings.deadLetter, delivery.ReceiptHandle, signal)
+          const lease = createPollingLease(signal, delivery.requestedAt, settings.visibilitySeconds * 1000)
+          const publishSignal = lease.operation()
+          progress?.publishing(recoverable ? 'source' : 'quarantine')
+          await broker.send(recoverable ? settings.source : settings.quarantine, body || 'null', 0, publishSignal)
+          progress?.accepted()
+          const removalSignal = lease.operation()
+          progress?.requestRemoval()
+          await broker.remove(settings.deadLetter, delivery.message.ReceiptHandle, removalSignal)
+          progress?.removalRequestCompleted()
           if (recoverable) moved++
         }
         return moved
