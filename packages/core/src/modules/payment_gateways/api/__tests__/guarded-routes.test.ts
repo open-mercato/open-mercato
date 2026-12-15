@@ -225,13 +225,15 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
-    it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502: %s', async (message) => {
+    it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502 without leaking details: %s', async (message) => {
       service.capturePayment.mockRejectedValue(new Error(message))
 
       const response = await capturePayment(buildRequest(body))
+      const requestId = response.headers.get('x-request-id')
 
       expect(response.status).toBe(502)
-      expect(await response.json()).toEqual({ error: message })
+      expect(requestId).toBeTruthy()
+      expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
@@ -290,13 +292,15 @@ describe('payment gateway write routes wire the mutation guard lifecycle', () =>
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
-    it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502: %s', async (message) => {
+    it.each(['provider timeout', 'Transaction not found'])('keeps provider errors as 502 without leaking details: %s', async (message) => {
       service.refundPayment.mockRejectedValue(new Error(message))
 
       const response = await refundPayment(buildRequest(body))
+      const requestId = response.headers.get('x-request-id')
 
       expect(response.status).toBe(502)
-      expect(await response.json()).toEqual({ error: message })
+      expect(requestId).toBeTruthy()
+      expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
       expect(runPaymentGatewayMutationGuardAfterSuccess).not.toHaveBeenCalled()
     })
 
