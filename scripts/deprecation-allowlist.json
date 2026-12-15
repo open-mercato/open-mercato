@@ -304,9 +304,6 @@
   "packages/enterprise/src/modules/agent_orchestrator/lib/sdk/defineAgent.ts": [
     "@deprecated Use `allowRuntimeOverride`. Forwarded as-is; the canonical flag wins when both are set."
   ],
-  "packages/enterprise/src/modules/agent_orchestrator/lib/trace/contentRetention.ts": [
-    "@deprecated The sweep no longer scans a fixed window before the cutoff; it resumes from a persisted cursor. Kept for import compatibility only."
-  ],
   "packages/enterprise/src/modules/agent_orchestrator/lib/workInbox/agentDispositionSource.ts": [
     "@deprecated Prefix listing; the Work Inbox reads through `bounded` (#8165)."
   ],
