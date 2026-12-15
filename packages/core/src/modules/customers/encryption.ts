@@ -85,6 +85,10 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'tax_id' },
     ],
   },
+  {
+    entityId: 'customers:customer_company_identifier',
+    fields: [{ field: 'value' }, { field: 'raw_value' }],
+  },
 ]
 
 export default defaultEncryptionMaps
