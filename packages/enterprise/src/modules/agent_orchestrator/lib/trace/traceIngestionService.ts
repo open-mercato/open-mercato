@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   AgentRun,
   AgentSpan,
@@ -241,12 +242,19 @@ export async function ingestTrace(
   // 1. Upsert the run, then flush so its id is available and run-level scalar
   //    changes are committed before any subsequent find (avoids the MikroORM
   //    mutate→find→flush footgun).
-  let run = await em.findOne(AgentRun, {
-    tenantId,
-    organizationId,
-    runtime: payload.runtime,
-    externalRunId: payload.externalRunId,
-  })
+  let run = await findOneWithDecryption(
+    em,
+    AgentRun,
+    {
+      tenantId,
+      organizationId,
+      runtime: payload.runtime,
+      externalRunId: payload.externalRunId,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
   await options.assertRunScope?.(run)
   const created = !run
   if (!run) {

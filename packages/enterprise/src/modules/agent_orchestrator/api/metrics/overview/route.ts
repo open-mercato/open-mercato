@@ -56,9 +56,9 @@ type FreshRollupSums = {
 async function sumFreshRollups(
   em: EntityManager,
   scope: MetricScope,
-  windowSpanMs: number,
+  windowKey: OverviewWindow,
 ): Promise<FreshRollupSums | null> {
-  const latestPerAgent = await readFreshRollupsByAgent(em, scope, windowSpanMs)
+  const latestPerAgent = await readFreshRollupsByAgent(em, scope, windowKey)
   if (latestPerAgent.size === 0) return null
 
   const sums: FreshRollupSums = { runsTotal: 0, errorRuns: 0, evaluatedRuns: 0, evalPassedRuns: 0 }
@@ -129,7 +129,7 @@ export async function GET(req: Request) {
   ])
   const autoApproveRate = disposedInWindow > 0 ? autoApprovedInWindow / disposedInWindow : null
 
-  const rollupSums = await sumFreshRollups(em, scope, windowSpanMs)
+  const rollupSums = await sumFreshRollups(em, scope, window)
   const windowedRunScope = productionRunWindow(scope, since)
   const runsTotal = rollupSums?.runsTotal ?? (await em.count(AgentRun, windowedRunScope))
 

@@ -489,7 +489,7 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function sumOptionalNumbers(values: ReadonlyArray<number | null | undefined>): number | null {
+export function sumOptionalNumbers(values: ReadonlyArray<number | null | undefined>): number | null {
   let sum = 0
   let count = 0
   for (const value of values) {
