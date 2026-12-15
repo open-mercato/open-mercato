@@ -3,6 +3,7 @@ import { MigrationRunner } from '@mikro-orm/migrations'
 import { MikroORM } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -10,6 +11,8 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import * as customers from '../../data/entities'
+import * as customerCommands from '../../commands/shared'
+import '../../commands/companies'
 import { restoreCompanyTaxId, writeCompanyTaxId } from '../../commands/companyIdentifierMirror'
 import {
   assertIdentifierAvailable,
@@ -183,6 +186,67 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     expect(await em.execute(
       'select id from customer_company_identifiers where company_entity_id = ?', [otherTenantCompanyId],
     )).toEqual([])
+  })
+
+  function companyCreation(scope: Scope) {
+    jest.spyOn(customerCommands, 'ensureOrganizationBelongsToTenant').mockResolvedValue()
+    const changed = jest.fn()
+    const emitted = jest.fn().mockResolvedValue(undefined)
+    const container = createContainer().register({
+      em: asValue(orm.em.fork()),
+      tenantEncryptionService: asValue(encryptionService),
+      dataEngine: asValue({ markOrmEntityChange: changed, emitOrmEntityEvent: emitted }),
+      eventBus: asValue({ emitEvent: emitted }),
+    })
+    const ctx = { ...system, container, selectedOrganizationId: scope.organizationId }
+    const input = {
+      ...scope, displayName: 'Storage test',
+      identifiers: [{ category: 'registration', type: 'de_hrb', country: 'DE', value: 'HRB 407' }],
+    }
+    const command = commandRegistry.get('customers.companies.create')!
+    return { command, input, ctx, changed, emitted }
+  }
+
+  it('rolls back both parent rows when PostgreSQL rejects the identifier insert', async () => {
+    await migrate('up')
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const { command, input, ctx, changed, emitted } = companyCreation(scope)
+    const em = orm.em.fork()
+    await em.execute("alter table customer_company_identifiers add constraint reject_identifier_fixture check (type <> 'de_hrb') not valid")
+    try {
+      await expect(command.execute(input, ctx)).rejects.toThrow('reject_identifier_fixture')
+      expect(await em.count(customers.CustomerEntity, scope)).toBe(0)
+      expect(await em.count(customers.CustomerCompanyProfile, scope)).toBe(0)
+      expect(await em.count(customers.CustomerCompanyIdentifier, scope)).toBe(0)
+      expect(changed).not.toHaveBeenCalled()
+      expect(emitted).not.toHaveBeenCalled()
+    } finally {
+      await em.execute('alter table customer_company_identifiers drop constraint reject_identifier_fixture')
+    }
+  })
+
+  it.each(['commit', 'rollback'] as const)('publishes company and identifier effects only after outer transaction %s', async (outcome) => {
+    await migrate('up')
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const { command, input, ctx, changed, emitted } = companyCreation(scope)
+    const em = orm.em.fork()
+    await em.begin()
+    try {
+      await command.execute(input, { ...ctx, transactionalEm: em })
+      expect(await em.count(customers.CustomerCompanyIdentifier, scope)).toBe(1)
+      expect(changed).not.toHaveBeenCalled()
+      expect(emitted).not.toHaveBeenCalled()
+      await em[outcome]()
+    } finally {
+      if (em.isInTransaction()) await em.rollback()
+    }
+    const reader = orm.em.fork()
+    const count = outcome === 'commit' ? 1 : 0
+    expect(await reader.count(customers.CustomerEntity, scope)).toBe(count)
+    expect(await reader.count(customers.CustomerCompanyProfile, scope)).toBe(count)
+    expect(await reader.count(customers.CustomerCompanyIdentifier, scope)).toBe(count)
+    expect(changed).toHaveBeenCalledTimes(count)
+    expect(emitted.mock.calls.length > 0).toBe(outcome === 'commit')
   })
 
   it.each([false, true])('preserves verified and deleted rows across VAT writes and replay (keyed=%s)', async (keyed) => {

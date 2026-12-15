@@ -86,7 +86,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { getTransactionLifetime, onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -729,13 +729,8 @@ function companyTransaction<Result>(
 
 async function afterCompanyCommit(ctx: CommandRuntimeContext, notify: () => Promise<void>) {
   const em = ctx.transactionalEm
-  if (em && getTransactionLifetime(em)) {
-    onTransactionLifetimeComplete(em, async (outcome) => {
-      if (outcome === 'committed') await notify()
-    })
-    return
-  }
-  await notify()
+  if (em?.isInTransaction()) await deferAfterTransactionCommit(em, notify)
+  else await notify()
 }
 
 async function stageCompanyRestore(ctx: CommandRuntimeContext, em: EntityManager, saved: CompanySnapshot, identifiers?: IdentifierSnapshot[]) {
