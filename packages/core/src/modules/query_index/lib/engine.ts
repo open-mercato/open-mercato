@@ -19,6 +19,7 @@ import { type Kysely, sql, type RawBuilder, type ExpressionBuilder } from 'kysel
 import type { EventBus } from '@open-mercato/events'
 import { beginCoverageRead, readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
 import { markCoverageReadHint } from './coverage-refresh-hint'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
@@ -106,6 +107,8 @@ import {
   resolveCustomFieldSearchMetaFromDefinitions,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
+import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from '@open-mercato/shared/lib/query/row-access'
+import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from '@open-mercato/shared/lib/query/field-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -566,6 +569,8 @@ export class HybridQueryEngine implements QueryEngine {
     private vectorServiceResolver?: () => VectorIndexService | null | undefined,
     private encryptionResolver?: EncryptionResolver,
     private cacheResolver?: () => CacheStrategy | null | undefined,
+    private accessScopeQueryHookResolver?: AccessScopeQueryHookResolver,
+    private accessScopeFieldHookResolver?: AccessScopeFieldHookResolver,
   ) {
     const coverageTtl = Number.parseInt(process.env.QUERY_INDEX_COVERAGE_CACHE_MS ?? '', 10)
     this.coverageStatsTtlMs = Number.isFinite(coverageTtl) && coverageTtl >= 0 ? coverageTtl : 5 * 60 * 1000
@@ -643,6 +648,12 @@ export class HybridQueryEngine implements QueryEngine {
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
   private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
   private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
+    await validateQueryFieldAccess(
+      resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver),
+      String(entity),
+      opts,
+      (entityId) => resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver)?.governs(entityId) === true,
+    )
     const ext: QueryExtensionsConfig | undefined = opts.extensions
     let hybridExtCtx: QueryExtensionContext | null = null
     const noopDi = { resolve: <R = unknown>(_name: string): R => { throw new Error('No DI context') } }
@@ -880,6 +891,17 @@ export class HybridQueryEngine implements QueryEngine {
           this.debug('query:coverage:skip-no-custom-fields', { entity })
         }
       }
+
+      const rowAccess = await prepareQueryRowAccess(
+        resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
+        String(entity),
+        opts,
+      )
+      if (rowAccess?.rootDenied) {
+        finishProfile({ result: 'access_denied' })
+        return await applyAfterExtensions(emptyQueryResult<T>(opts))
+      }
+      const rootAccessPredicate = rowAccess?.rootPredicate('b') ?? null
 
       const qualify = (col: string) => `b.${col}`
       const hasOrganizationColumn = await this.columnExists(baseTable, 'organization_id')
@@ -1368,6 +1390,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (!opts.withDeleted && hasDeletedColumn) {
           next = next.where(qualify('deleted_at'), 'is', null)
         }
+        if (rootAccessPredicate) next = next.where(rootAccessPredicate)
         return next
       }
 
@@ -1541,6 +1564,10 @@ export class HybridQueryEngine implements QueryEngine {
         }
         if (!opts.withDeleted && await this.columnExists(tableName, 'deleted_at')) {
           next = next.where(`${aliasName}.deleted_at`, 'is', null)
+        }
+        if (rowAccess) {
+          const aliasPredicate = await rowAccess.predicateFor(joinMap.get(aliasName)?.entityId, aliasName)
+          if (aliasPredicate) next = next.where(aliasPredicate)
         }
         return next
       }
@@ -2964,6 +2991,13 @@ export class HybridQueryEngine implements QueryEngine {
 
     const authorizedCustomFields = opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined
     const normalizedFilters = normalizeFilters(opts.filters)
+    const rowAccess = await prepareQueryRowAccess(
+      resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
+      String(entity),
+      opts,
+    )
+    if (rowAccess?.rootDenied) return emptyQueryResult<T>(opts)
+    const rootAccessPredicate = rowAccess?.rootPredicate(alias) ?? null
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
     const documentEncryptionService = encryptionService && typeof encryptionService.isEnabled === 'function'
       && canResolveServiceReadDeks(encryptionService as TenantKeyService)
@@ -3089,6 +3123,7 @@ export class HybridQueryEngine implements QueryEngine {
         next = this.applyOrganizationScope(next, `${alias}.organization_id`, orgScope)
       }
       if (!opts.withDeleted) next = next.where(`${alias}.deleted_at`, 'is', null)
+      if (rootAccessPredicate) next = next.where(rootAccessPredicate)
       for (const filter of normalizedFilters.filter((entry) => !entry.orGroup)) {
         if (plaintextFilters && isProtected(filter.field)) continue
         if (filter.field.startsWith('cf:')) {
@@ -3617,6 +3652,7 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   private async indexAnyRows(entity: string): Promise<boolean> {
+    if (isQueryIndexEntityExcluded(entity)) return false
     const db = this.getDb() as any
     const coverage = await db
       .selectFrom('entity_index_coverage')
@@ -3697,6 +3733,7 @@ export class HybridQueryEngine implements QueryEngine {
     organizationIdOverride?: string | null
   ) {
     if (!this.isAutoReindexEnabled()) return
+    if (isQueryIndexEntityExcluded(entity)) return
     const bus = this.resolveEventBus()
     if (!bus) return
     const payload = {

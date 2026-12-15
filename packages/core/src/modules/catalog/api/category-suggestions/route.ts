@@ -11,7 +11,9 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { categorySuggestionListQuerySchema } from '../../data/validators'
-import { CatalogProductCategory, CatalogProductCategorySuggestion } from '../../data/entities'
+import { CatalogProduct, CatalogProductCategory, CatalogProductCategorySuggestion } from '../../data/entities'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { serializeCategorySuggestion } from '../../lib/aiCategorization/serializeSuggestion'
 
 const logger = createLogger('catalog')
@@ -54,8 +56,16 @@ export async function GET(req: Request) {
     where = mergeIdFilter(where, parsedIds, { idsParamProvided: typeof rawQuery.ids === 'string' })
 
     const em = (container.resolve('em') as EntityManager).fork()
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const productAccess = await recordAccess.ormScope(E.catalog.catalog_product, em, CatalogProduct)
+    if (productAccess.kind === 'deny') {
+      return NextResponse.json({ items: [], page, pageSize, total: 0 })
+    }
+    if (productAccess.kind === 'filter') {
+      where = { $and: [where, { product: productAccess.filter }] }
+    }
 
-    const [rows, total] = await Promise.all([
+    const [loadedRows, loadedTotal] = await Promise.all([
       em.find(CatalogProductCategorySuggestion, where, {
         populate: ['product'],
         orderBy: { createdAt: 'desc' },
@@ -64,6 +74,10 @@ export async function GET(req: Request) {
       }),
       em.count(CatalogProductCategorySuggestion, where),
     ])
+    const rows = productAccess.kind === 'rows'
+      ? await recordAccess.filterRows(E.catalog.catalog_product, loadedRows, (row) => row.product?.id)
+      : loadedRows
+    const total = rows.length === loadedRows.length ? loadedTotal : rows.length
 
     const categoryIds = Array.from(new Set(rows.map((row) => row.categoryId).filter((id): id is string => !!id)))
     const liveCategories = categoryIds.length

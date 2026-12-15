@@ -106,4 +106,27 @@ describe('checkPrivacyCoverage', () => {
     expect(report.ok).toBe(false)
     expect(report.violations.map((v) => v.code)).toContain('missing_identifier_kinds')
   })
+
+  it('passes for derived-store-only post_erase modules with no SQL tables', async () => {
+    writePrivacy(tmpDir, 'search', {
+      dataClasses: [
+        {
+          id: 'search.indexes',
+          subjectKinds: [],
+          tables: [],
+          handler: 'searchPrivacyHandler',
+          eraseMode: 'delete',
+          erasePhase: 'post_erase',
+          eraseOrder: 50,
+          capabilities: ['post_erase'],
+          derivedStores: ['meilisearch', 'vector_index', 'search_tokens'],
+        },
+      ],
+    })
+
+    const report = await checkPrivacyCoverage({ moduleRoots: [tmpDir] })
+    expect(report.ok).toBe(true)
+    expect(report.modulesChecked).toBe(1)
+    expect(report.tablesChecked).toBe(0)
+  })
 })

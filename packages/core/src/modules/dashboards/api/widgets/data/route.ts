@@ -9,6 +9,7 @@ import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featur
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
+  buildWidgetDataCachePartitionKey,
   createWidgetDataService,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
@@ -20,6 +21,7 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 import { widgetDataRequestSchema, widgetDataResponseSchema } from './schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data' })
@@ -103,12 +105,18 @@ export async function POST(req: Request) {
 
   try {
     const cache = container.resolve<CacheStrategy>('cache')
+    const cachePartitionKey = buildWidgetDataCachePartitionKey({
+      actorUserId: auth.sub,
+      userFeatures,
+      isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
+    })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds },
+      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),
+      resolveRouteRecordReadGuard(container, { request: req, auth }),
     )
     const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)

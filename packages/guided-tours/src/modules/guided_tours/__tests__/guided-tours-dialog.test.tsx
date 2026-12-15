@@ -1,0 +1,166 @@
+/**
+ * @jest-environment jsdom
+ */
+import * as React from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { GuidedTourListItem } from '../data/validators'
+
+const apiCallMock = jest.fn()
+const startGuidedTourMock = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: (...args: unknown[]) => apiCallMock(...args),
+}))
+
+jest.mock('../runtime/standalone/start-event', () => ({
+  startGuidedTour: (...args: unknown[]) => startGuidedTourMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => (key: string, fallback?: string, params?: Record<string, unknown>) => {
+    let text = typeof fallback === 'string' ? fallback : key
+    for (const [name, value] of Object.entries(params ?? {})) text = text.replace(`{${name}}`, String(value))
+    return text
+  },
+}))
+
+import GuidedToursDialog from '../components/GuidedToursDialog'
+import profileMenuWidget from '../widgets/injection/profile-menu/widget'
+import injectionTable from '../widgets/injection-table'
+import { GUIDED_TOURS_OPEN_DIALOG_EVENT } from '../lib/dialog-event'
+
+function step(key: string) {
+  return { key, anchor: `a.${key}`, titleKey: `t.${key}`, advanceOn: { type: 'next' as const } }
+}
+
+function tour(id: string, state: GuidedTourListItem['state']): GuidedTourListItem {
+  return {
+    id,
+    version: 1,
+    titleKey: `tour.${id}`,
+    autoStart: false,
+    stepCount: 4,
+    steps: [step('s1'), step('s2'), step('s3'), step('s4')],
+    state,
+  }
+}
+
+function savedState(status: 'in_progress' | 'completed' | 'dismissed', stepKey: string | null): GuidedTourListItem['state'] {
+  return {
+    tourId: 'tour',
+    status,
+    stepKey,
+    tourVersion: 1,
+    startedAt: '2026-12-10T10:00:00.000Z',
+    completedAt: null,
+    dismissedAt: null,
+    updatedAt: '2026-12-10T10:00:00.000Z',
+  }
+}
+
+function ok(items: GuidedTourListItem[]) {
+  return { ok: true, status: 200, result: { items } }
+}
+
+describe('guided tours profile menu item', () => {
+  it('registers a feature-gated item with the Map icon in the profile dropdown', () => {
+    const [item] = profileMenuWidget.menuItems
+    expect(item.labelKey).toBe('guided_tours.menu.label')
+    expect(item.icon).toBe('Map')
+    expect(item.features).toEqual(['guided_tours.view'])
+    expect(typeof item.onClick).toBe('function')
+    expect(injectionTable['menu:topbar:profile-dropdown']).toEqual([
+      expect.objectContaining({ widgetId: profileMenuWidget.metadata.id }),
+    ])
+  })
+
+  it('dispatches the open-dialog event on click', () => {
+    const listener = jest.fn()
+    window.addEventListener(GUIDED_TOURS_OPEN_DIALOG_EVENT, listener)
+    profileMenuWidget.menuItems[0].onClick?.()
+    window.removeEventListener(GUIDED_TOURS_OPEN_DIALOG_EVENT, listener)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GuidedToursDialog', () => {
+  beforeEach(() => {
+    apiCallMock.mockReset()
+    startGuidedTourMock.mockReset()
+  })
+
+  it('shows loading and then the tour list with status badges and actions', async () => {
+    let resolveCall: (value: unknown) => void = () => undefined
+    apiCallMock.mockReturnValue(new Promise((resolve) => { resolveCall = resolve }))
+    render(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(screen.getByText('Loading guided tours...')).toBeTruthy()
+    await act(async () => {
+      resolveCall(ok([
+        tour('wf', savedState('in_progress', 's2')),
+        tour('new', null),
+        tour('done', savedState('completed', null)),
+      ]))
+    })
+    expect(screen.getByText('In progress')).toBeTruthy()
+    expect(screen.getByText('Step 2 of 4')).toBeTruthy()
+    expect(screen.getByText('New')).toBeTruthy()
+    expect(screen.getByText('Completed')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Continue/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Start/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Restart/ })).toBeTruthy()
+  })
+
+  it('starts, continues and restarts tours and closes the dialog', async () => {
+    apiCallMock.mockResolvedValue(ok([
+      tour('wf', savedState('in_progress', 's2')),
+      tour('new', null),
+      tour('done', savedState('dismissed', 's1')),
+    ]))
+    const onOpenChange = jest.fn()
+    render(<GuidedToursDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('In progress')
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue/ }))
+    expect(startGuidedTourMock).toHaveBeenLastCalledWith('wf')
+    fireEvent.click(screen.getByRole('button', { name: /Start/ }))
+    expect(startGuidedTourMock).toHaveBeenLastCalledWith('new')
+    fireEvent.click(screen.getByRole('button', { name: /Restart/ }))
+    expect(startGuidedTourMock).toHaveBeenLastCalledWith('done', { restart: true })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onOpenChange).toHaveBeenCalledTimes(3)
+  })
+
+  it('shows the empty state on 404', async () => {
+    apiCallMock.mockResolvedValue({ ok: false, status: 404, result: null })
+    render(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(await screen.findByText('No tours for your role yet')).toBeTruthy()
+  })
+
+  it('shows an error message when loading fails', async () => {
+    apiCallMock.mockResolvedValue({ ok: false, status: 500, result: null })
+    render(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(await screen.findByText('Could not load guided tours.')).toBeTruthy()
+  })
+
+  it('closes on Escape', async () => {
+    apiCallMock.mockResolvedValue(ok([tour('new', null)]))
+    const onOpenChange = jest.fn()
+    render(<GuidedToursDialog open onOpenChange={onOpenChange} />)
+    await screen.findByText('New')
+    fireEvent.keyDown(screen.getByTestId('guided-tours-dialog'), { key: 'Escape' })
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
+  it.each([
+    ['ctrlKey', { ctrlKey: true }],
+    ['metaKey', { metaKey: true }],
+  ])('starts the first tour on %s+Enter', async (_name, modifier) => {
+    apiCallMock.mockResolvedValue(ok([tour('first', null), tour('second', null)]))
+    const onOpenChange = jest.fn()
+    render(<GuidedToursDialog open onOpenChange={onOpenChange} />)
+    await screen.findAllByText('New')
+    fireEvent.keyDown(screen.getByTestId('guided-tours-dialog'), { key: 'Enter', ...modifier })
+    expect(startGuidedTourMock).toHaveBeenCalledWith('first')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})

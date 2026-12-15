@@ -314,6 +314,7 @@ export const taxRateUpdateSchema = z
     id: uuid(),
   })
   .merge(taxRateCreateSchema.partial())
+  .extend({ customerGroupId: taxRateCreateSchema.shape.customerGroupId.nullable() })
 
 const statusDictionaryEntryCreateSchema = z.object({
   value: createDictionaryEntrySchema.shape.value,

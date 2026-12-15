@@ -1,5 +1,6 @@
 import {
   AGENT_ARTIFACT_FILE_NAMESPACE,
+  deleteArtifactBytes,
   getArtifactBytes,
   putArtifactBytes,
   putArtifactBytesResult,
@@ -36,9 +37,43 @@ function makeStorage() {
       if (!buffer) throw Object.assign(new Error('missing'), { name: 'NoSuchKey' })
       return { buffer }
     },
+    async delete({ key }: { key: string }) {
+      blobs.delete(key)
+    },
   }
   return { blobs, uploads, proxy: { _resolveService: async () => service } }
 }
+
+describe('artifactFileStore — deleteArtifactBytes', () => {
+  it('resolves scoped storage and deletes the original object idempotently', async () => {
+    const encryption = createTestArtifactEncryption()
+    const { proxy, blobs } = makeStorage()
+    const resolveService = jest.fn(proxy._resolveService)
+    const container = makeContainer({
+      storageService: { _resolveService: resolveService },
+      tenantEncryptionService: encryption.service,
+    })
+    const result = await putArtifactBytesResult(container, SCOPE, FILE)
+    expect(result).toEqual({ status: 'stored', key: 'f-1' })
+    expect(blobs.has('f-1')).toBe(true)
+
+    await deleteArtifactBytes(container, SCOPE, 'f-1')
+    await deleteArtifactBytes(container, SCOPE, 'f-1')
+
+    expect(resolveService).toHaveBeenLastCalledWith(SCOPE)
+    expect(blobs.has('f-1')).toBe(false)
+  })
+
+  it('propagates a scoped storage delete failure', async () => {
+    const failure = new Error('storage outage')
+    const remove = jest.fn(async () => { throw failure })
+    const container = makeContainer({
+      storageService: { _resolveService: async () => ({ delete: remove }) },
+    })
+    await expect(deleteArtifactBytes(container, SCOPE, 'f-1')).rejects.toBe(failure)
+    expect(remove).toHaveBeenCalledWith({ key: 'f-1', scope: SCOPE })
+  })
+})
 
 describe('artifactFileStore — putArtifactBytes', () => {
   it('stores the bytes sealed under the tenant DEK and round-trips them', async () => {

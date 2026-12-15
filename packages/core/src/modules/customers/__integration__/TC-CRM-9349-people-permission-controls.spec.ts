@@ -71,9 +71,10 @@ test('a People viewer can browse without unauthorized controls or related reques
     })
 
     await page.goto(`/backend/customers/people?search=${encodeURIComponent(marker)}`)
-    await expect(page.getByRole('row', { name: new RegExp(displayName) })).toBeVisible()
+    const personRow = page.getByRole('row', { name: new RegExp(displayName) })
+    await expect(personRow).toBeVisible()
     await expect(page.getByRole('link', { name: 'New Person' })).toHaveCount(0)
-    await expect(page.getByRole('checkbox', { name: 'Select row', exact: true })).toHaveCount(0)
+    await expect(personRow.getByRole('checkbox')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Set normal priority', exact: true })).toHaveCount(0)
 
     const emailsLoaded = page.waitForResponse((response) =>

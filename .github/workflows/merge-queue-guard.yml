@@ -36,6 +36,7 @@ jobs:
       contains(fromJSON('["merge-queue","qa-failed","changes-requested","blocked","do-not-merge"]'), github.event.label.name) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
+    environment: release-automation
 
     steps:
       - name: Mint the release app token
@@ -43,7 +44,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
           permission-issues: write
           permission-pull-requests: write
 

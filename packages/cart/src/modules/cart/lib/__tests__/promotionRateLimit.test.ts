@@ -74,6 +74,14 @@ it('refunds successful applications without clearing existing failures', async (
   expect(!blocked.ok && blocked.response.status).toBe(429)
 })
 
+it('refunds a successful reservation only once', async () => {
+  const reward = jest.spyOn(limiter, 'reward')
+  const attempt = await reserveCartPromotionAttempt(containerFor(limiter), requestFor('192.0.2.1'), scope)
+  if (!attempt.ok) throw new Error('[internal] expected successful attempt')
+  await Promise.all([attempt.succeeded(), attempt.succeeded()])
+  expect(reward).toHaveBeenCalledTimes(1)
+})
+
 it('does not let an old success refund failed guesses from a newer time window', async () => {
   jest.useFakeTimers().setSystemTime(new Date('2026-11-13T12:00:59.000Z'))
   const success = await reserveCartPromotionAttempt(containerFor(limiter), requestFor('198.51.100.1'), scope)

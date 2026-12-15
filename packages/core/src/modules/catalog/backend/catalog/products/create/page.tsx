@@ -182,6 +182,8 @@ const STEP_FIELD_MATCHERS: Record<
     matchField("orderQtyIncrement"),
     matchField("requiresShipping"),
     matchField("isQuoteOnly"),
+    matchField("omnibusExempt"),
+    matchField("firstListedAt"),
     matchField("seoTitle"),
     matchField("seoDescription"),
     matchField("canonicalUrl"),
@@ -620,7 +622,7 @@ export default function CreateCatalogProductPage() {
               unitPriceBaseQuantity: unitPriceEnabled
                 ? unitPriceBaseQuantity
                 : undefined,
-              ...buildComplianceProductPayload(formValues),
+              ...buildComplianceProductPayload(formValues, initialValuesRef.current?.firstListedAt),
             };
             if (optionSchemaDefinition) {
               productPayload.optionSchema = optionSchemaDefinition;

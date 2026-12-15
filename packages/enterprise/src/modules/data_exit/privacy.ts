@@ -4,10 +4,14 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'data_exit.requests',
-      subjectKinds: ['auth:user', 'customers:person'],
+      subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user'],
       tables: ['data_exit_runs'],
       handler: 'dataExitPrivacyHandler',
       eraseMode: 'anonymize',
+      erasePhase: 'dependant',
+      eraseOrder: 100,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase'],
       identifierKinds: ['user_id'],
     },
   ],

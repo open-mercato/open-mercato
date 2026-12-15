@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { ProgressJob } from '../../data/entities'
-import { createProgressJobMutationPolicy, resolveProgressCancellationScope } from '../jobPermissions'
+import { isProgressJobVisibleToViewer } from '../../lib/organizationScope'
+import { createProgressJobMutationPolicy, resolveProgressCancellationScope, resolveProgressListViewer } from '../jobPermissions'
 import {
   hasReadableProgressScope,
   hasWritableProgressScope,
@@ -28,19 +29,22 @@ export async function GET(req: Request) {
     return NextResponse.json({ active: [], recentlyCompleted: [] })
   }
 
+  const listViewer = await resolveProgressListViewer(container, auth, scope.tenantId, scope.filterIds)
   const ctx = {
     tenantId: scope.tenantId,
     organizationId: scope.selectedId,
     organizationIds: scope.filterIds,
+    listViewer,
   }
 
   await progressService.markStaleJobsFailed(scope.tenantId, undefined, scope.selectedId, scope.filterIds)
 
-  const [jobs, recentlyCompleted] = await Promise.all([
+  const [activeJobs, recentlyCompleted] = await Promise.all([
     progressService.getActiveJobs(ctx),
     progressService.getRecentlyCompletedJobs(ctx),
   ])
 
+  const jobs = activeJobs.filter((job) => isProgressJobVisibleToViewer(job, listViewer))
   const cancelScope = jobs.some((job) => job.cancellable) && hasWritableProgressScope(scope)
     ? await resolveProgressCancellationScope(container, auth, req)
     : null
@@ -56,7 +60,7 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     active,
-    recentlyCompleted: recentlyCompleted.map(formatJob),
+    recentlyCompleted: recentlyCompleted.filter((job) => isProgressJobVisibleToViewer(job, listViewer)).map(formatJob),
   }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
@@ -82,7 +86,7 @@ function formatJob(job: ProgressJob) {
 export const openApi = {
   GET: {
     summary: 'Get active progress jobs',
-    description: 'Returns active and recently completed jobs for the progress top bar. Each active job includes canCancel for the authenticated caller.',
+    description: 'Returns the caller’s active and recently completed jobs, plus jobs in scopes they can manage. Each active job includes canCancel for the authenticated caller.',
     tags: ['Progress'],
     responses: {
       200: { description: 'Active and recently completed jobs' },

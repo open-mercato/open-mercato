@@ -19,7 +19,9 @@ import { exampleCurrencyRateProvider } from './lib/mock-currency-rate-provider'
 import { registerCurrencyRateProvider } from '@open-mercato/core/modules/currencies/services/providers/registry'
 import { createVisitBookingSerializingCommandBus } from './lib/visitBookingSerialization'
 import { syncQaCapacityProbeRegistration } from './lib/qaCapacityProbe'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createExampleExternalErp, EXAMPLE_TODO_ERP } from './lib/exampleExternalErp'
+import { createExamplePrivacyHandler } from './lib/privacy'
 
 const defaultExampleExternalErp = createExampleExternalErp()
 
@@ -62,6 +64,9 @@ function registerServices(container: AppContainer) {
     [EXAMPLE_TODO_SUMMARY_SERVICE]: asFunction(createExampleTodoSummaryService).scoped(),
     [EXAMPLE_CURRENCY_RATE_PROVIDER]: asValue(exampleCurrencyRateProvider),
     [EXAMPLE_TODO_ERP]: asValue(defaultExampleExternalErp),
+    examplePrivacyHandler: asFunction(({ em }: { em: EntityManager }) =>
+      createExamplePrivacyHandler(em),
+    ).scoped().proxy(),
   })
 
 }

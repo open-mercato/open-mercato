@@ -26,7 +26,7 @@ function createFakeEm() {
     return stores.get(entity) as Array<Record<string, unknown>>
   }
   const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
-    Object.entries(where).every(([key, value]) => row[key] === value)
+    Object.entries(where).every(([key, value]) => (value === null ? (row[key] ?? null) === null : row[key] === value))
   const em = {
     create(entity: unknown, data: Record<string, unknown>) {
       return { ...data, __entity: entity }

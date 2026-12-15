@@ -136,6 +136,9 @@ export class CustomerEntity {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
 
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
+
   @OneToOne(() => CustomerPersonProfile, (profile) => profile.entity, { nullable: true, mappedBy: 'entity' })
   personProfile?: CustomerPersonProfile | null
 

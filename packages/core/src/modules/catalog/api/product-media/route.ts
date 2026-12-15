@@ -10,6 +10,7 @@ import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercat
 import { CatalogProduct } from '../../data/entities'
 import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 // record_locks decision: this route is read-only (GET only) and projects the
 // attachment side-table for a product. It is EXEMPT from the optimistic-lock /
@@ -54,6 +55,10 @@ export async function GET(request: Request) {
     { fields: ['id', 'organizationId', 'tenantId'] },
   )
   if (!product) {
+    throw new CrudHttpError(404, { error: 'Product not found' })
+  }
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
 

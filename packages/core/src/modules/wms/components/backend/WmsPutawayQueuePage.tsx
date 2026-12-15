@@ -15,6 +15,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -108,6 +109,7 @@ export default function WmsPutawayQueuePage() {
   const [assignTask, setAssignTask] = React.useState<PutawayAssignTarget | null>(null)
   const [manualPutawayOpen, setManualPutawayOpen] = React.useState(false)
   const [labelCache, setLabelCache] = React.useState<Record<string, string>>({})
+  const requestedLabelIdsRef = React.useRef<Set<string>>(new Set())
   const [nowMs, setNowMs] = React.useState(() => Date.now())
   /** Fresh If-Match tokens after 409; ref so guarded retry reads latest without re-seed. */
   const lockTokensRef = React.useRef<Record<string, string>>({})
@@ -156,26 +158,35 @@ export default function WmsPutawayQueuePage() {
     },
   })
 
+  /**
+   * Keeps requestedLabelIdsRef as the in-flight/resolved dedup set: a transient
+   * failure (ok:false, no label) is dropped so the next refetch retries it, while a
+   * 403 permission gap stays suppressed so it isn't retried and re-flashed every refetch.
+   */
   React.useEffect(() => {
-    const ids = new Set<string>()
+    const resolvers = new Map<string, (id: string) => Promise<string | null>>()
     for (const row of tasksQuery.data?.items ?? []) {
-      if (row.catalog_variant_id) ids.add(row.catalog_variant_id)
-      if (row.source_location_id) ids.add(row.source_location_id)
-      if (row.target_location_id) ids.add(row.target_location_id)
+      if (row.catalog_variant_id) resolvers.set(row.catalog_variant_id, resolveCatalogVariantLabel)
+      if (row.source_location_id) resolvers.set(row.source_location_id, resolveLocationLabel)
+      if (row.target_location_id) resolvers.set(row.target_location_id, resolveLocationLabel)
     }
-    const missing = [...ids].filter((id) => !labelCache[id])
+    const missing = [...resolvers].filter(([id]) => !requestedLabelIdsRef.current.has(id))
     if (missing.length === 0) return
-    let cancelled = false
-    void Promise.all(
-      missing.map(async (id) => {
-        const [variant, location] = await Promise.all([
-          resolveCatalogVariantLabel(id),
-          resolveLocationLabel(id),
-        ])
-        return [id, variant || location] as const
-      }),
-    ).then((entries) => {
-      if (cancelled) return
+    for (const [id] of missing) requestedLabelIdsRef.current.add(id)
+    void Promise.allSettled(
+      missing.map(async ([id, resolve]) => [id, await resolve(id)] as const),
+    ).then((results) => {
+      const entries: Array<readonly [string, string | null]> = []
+      results.forEach((result, index) => {
+        const [id] = missing[index]
+        if (result.status === 'fulfilled') {
+          entries.push(result.value)
+          if (!result.value[1]) requestedLabelIdsRef.current.delete(id)
+          return
+        }
+        if (!(result.reason instanceof ForbiddenError)) requestedLabelIdsRef.current.delete(id)
+      })
+      if (!entries.some(([, label]) => label)) return
       setLabelCache((prev) => {
         const next = { ...prev }
         for (const [id, label] of entries) {
@@ -184,10 +195,7 @@ export default function WmsPutawayQueuePage() {
         return next
       })
     })
-    return () => {
-      cancelled = true
-    }
-  }, [labelCache, tasksQuery.data?.items])
+  }, [tasksQuery.data?.items])
 
   const applyLockTokenFromConflict = React.useCallback(
     (taskId: string, status: number, body: unknown) => {

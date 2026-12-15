@@ -1547,3 +1547,193 @@ describe('ingestInboundMessageCommand — provider-native conversations are isol
     expect(mapping?.data.messageThreadId).toBe(HIJACKED_THREAD_ID)
   })
 })
+
+describe('ingestInboundMessageCommand — inbound sources version check (spec D7)', () => {
+  const VERSION = new Date('2026-11-01T00:00:00.000Z')
+
+  function makeCtx(stored: { version: Date | null; active?: boolean }, composeImpl?: (args: any) => Promise<unknown>) {
+    const statements: string[] = []
+    let pending = 0
+    const em: any = {
+      create: jest.fn((_entity: unknown, data: Record<string, any>) => ({ id: '550e8400-e29b-41d4-a716-446655440050', ...data })),
+      persist: jest.fn(() => {
+        pending += 1
+      }),
+      flush: jest.fn(async () => {
+        pending = 0
+      }),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      getUnitOfWork: () => ({
+        computeChangeSets: () => undefined,
+        getChangeSets: () => Array.from({ length: pending }),
+        getCollectionUpdates: () => [],
+        getExtraUpdates: () => new Set(),
+      }),
+      execute: jest.fn(async (sql: string) => {
+        statements.push(sql)
+        if (sql.includes('select inbound_sources_updated_at')) {
+          return [{ inbound_sources_updated_at: stored.version, is_active: stored.active ?? true }]
+        }
+        return []
+      }),
+      getConnection: () => ({ execute: jest.fn().mockResolvedValue([]) }),
+    }
+    em.fork = () => em
+    const commandBus = {
+      execute: jest.fn(async (_id: string, args: any) => {
+        if (composeImpl) return composeImpl(args)
+        return { result: { id: 'msg-1', threadId: 'thread-1' } }
+      }),
+    }
+    const ctx = {
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'channelAdapterRegistry') return { get: () => ({ providerKey: 'imap', capabilities: {} }) }
+          if (name === 'commandBus') return commandBus
+          return null
+        },
+      },
+    } as any
+    return { ctx, em, commandBus, statements }
+  }
+
+  function input(expected?: number | null): IngestInboundMessageInput {
+    return {
+      channelId: '550e8400-e29b-41d4-a716-446655440040',
+      providerKey: 'imap',
+      channelType: 'email',
+      scope: { tenantId: '550e8400-e29b-41d4-a716-446655440020', organizationId: '550e8400-e29b-41d4-a716-446655440030' },
+      message: {
+        externalMessageId: 'imap-message-1',
+        externalConversationId: 'thread-abc',
+        senderIdentifier: 'alice@example.com',
+        senderDisplayName: 'Alice',
+        subject: 'Offer',
+        body: 'Hello',
+        bodyFormat: 'text',
+        timestamp: new Date('2026-11-01T08:00:00Z'),
+        channelPayload: {},
+        channelContentType: 'email/mime',
+        channelMetadata: {},
+      },
+      ...(expected === undefined ? {} : { expectedInboundSourcesVersion: expected }),
+    } as IngestInboundMessageInput
+  }
+
+  const CHANNEL_ROW = { id: 'ch-1', isActive: true, providerKey: 'imap', channelType: 'email', userId: '550e8400-e29b-41d4-a716-446655440077' }
+
+  function primeLookups(options: { conversation?: Record<string, unknown> | null; channel?: Record<string, unknown> } = {}): void {
+    mockIngestFindOne.mockReset()
+    mockIngestFindOne
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce((options.channel ?? CHANNEL_ROW) as never)
+      .mockResolvedValueOnce((options.conversation ?? null) as never)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValue(null as never)
+  }
+
+  function composeCallOf(commandBus: { execute: jest.Mock }): any[] {
+    return commandBus.execute.mock.calls.find((call: unknown[]) => call[0] === 'messages.messages.compose') as any[]
+  }
+
+  it('checks the version inside the write transaction and hands the same check to compose', async () => {
+    primeLookups()
+    const { ctx, em, commandBus, statements } = makeCtx({ version: VERSION })
+    await ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)
+    expect(em.begin).toHaveBeenCalledTimes(1)
+    expect(em.commit).toHaveBeenCalledTimes(1)
+    expect(statements[0]).toContain('pg_advisory_xact_lock_shared')
+    expect(statements[1]).toMatch(/for share/i)
+    expect(em.begin.mock.invocationCallOrder[0]).toBeLessThan(em.execute.mock.invocationCallOrder[0])
+    expect(em.execute.mock.invocationCallOrder[1]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
+    const composeCall = composeCallOf(commandBus)
+    expect(typeof composeCall[1].ctx.composeTransactionGuard).toBe('function')
+    const guardTransaction = {
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('select inbound_sources_updated_at') ? [{ inbound_sources_updated_at: VERSION, is_active: true }] : [],
+      ),
+    }
+    await expect(composeCall[1].ctx.composeTransactionGuard(guardTransaction)).resolves.toBeUndefined()
+    expect(guardTransaction.execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes nothing and composes nothing when the setting changed before the first write', async () => {
+    primeLookups()
+    const { ctx, em, commandBus } = makeCtx({ version: new Date('2026-11-02T00:00:00.000Z') })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toMatchObject({
+      code: 'inbound_sources_changed',
+      reason: 'changed',
+    })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('treats a channel paused or deactivated since the run started as stale', async () => {
+    primeLookups()
+    const { ctx, em, commandBus } = makeCtx({ version: VERSION, active: false })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toMatchObject({ reason: 'missing' })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+
+    primeLookups({ channel: { ...CHANNEL_ROW, isActive: false } })
+    const inactive = makeCtx({ version: VERSION })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, inactive.ctx)).rejects.toMatchObject({
+      code: 'inbound_sources_changed',
+      reason: 'missing',
+    })
+  })
+
+  it('treats a channel deleted since the run started as stale', async () => {
+    mockIngestFindOne.mockReset()
+    mockIngestFindOne.mockResolvedValueOnce(null as never).mockResolvedValueOnce(null as never)
+    const { ctx, commandBus } = makeCtx({ version: VERSION })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toMatchObject({
+      code: 'inbound_sources_changed',
+      reason: 'missing',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('reaches compose without a guarded transaction when nothing is pending, so a retry completes a message accepted before a change', async () => {
+    primeLookups({ conversation: { id: 'conv-1', lastMessageAt: new Date('2026-11-01T08:00:00Z'), contactPersonId: null } })
+    const replayed = jest.fn(async () => ({ result: { id: 'msg-accepted', threadId: 'thread-1', deduplicated: true } }))
+    const { ctx, em, commandBus, statements } = makeCtx({ version: new Date('2026-11-02T00:00:00.000Z') }, replayed)
+    const result = await ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)
+    expect(em.begin).not.toHaveBeenCalled()
+    expect(statements).toEqual([])
+    expect(typeof composeCallOf(commandBus)[1].ctx.composeTransactionGuard).toBe('function')
+    expect(result).toMatchObject({ status: 'created', messageId: 'msg-accepted' })
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('leaves the conversation it created in place when compose finds the setting changed', async () => {
+    primeLookups()
+    const stale = Object.assign(new Error('[internal] stale'), { code: 'inbound_sources_changed', reason: 'changed' })
+    const { ctx, em } = makeCtx({ version: VERSION }, async () => {
+      throw stale
+    })
+    await expect(ingestInboundMessageCommand.execute(input(VERSION.getTime()) as never, ctx)).rejects.toBe(stale)
+    expect(em.nativeDelete).toBeUndefined()
+  })
+
+  it('keeps the unchecked path for callers without an expected version', async () => {
+    primeLookups()
+    const { ctx, em, commandBus, statements } = makeCtx({ version: VERSION })
+    await ingestInboundMessageCommand.execute(input() as never, ctx)
+    expect(em.begin).not.toHaveBeenCalled()
+    expect(statements).toEqual([])
+    expect('composeTransactionGuard' in composeCallOf(commandBus)[1].ctx).toBe(false)
+  })
+
+  it('checks a null version for a channel that never had the setting', async () => {
+    primeLookups()
+    const { ctx, em } = makeCtx({ version: null })
+    await ingestInboundMessageCommand.execute(input(null) as never, ctx)
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+})

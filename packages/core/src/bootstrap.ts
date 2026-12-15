@@ -40,6 +40,16 @@ import {
 } from '@open-mercato/search'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  closePreparedRateLimitAdmissionProvider,
+  prepareRateLimitAdmissionProvider,
+} from '@open-mercato/shared/lib/ratelimit/admission'
+import {
+  closePreparedRateLimitProvider,
+  getPreparedRateLimitProvider,
+  isRateLimitProviderError,
+  prepareRateLimitProviderSelection,
+} from '@open-mercato/shared/lib/ratelimit/provider'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
@@ -63,6 +73,8 @@ const logger = createLogger('core')
 const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const RL_SHUTDOWN_KEY = '__openMercatoRateLimiterShutdown__'
 const RL_SHUTDOWN_HOOK_ID = 'core:rate-limiter'
+const RL_ADMISSION_SHUTDOWN_KEY = '__openMercatoRateLimitAdmissionShutdown__'
+const RL_ADMISSION_SHUTDOWN_HOOK_ID = 'core:rate-limit-admission'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
@@ -302,34 +314,54 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   if (!service) {
     try {
       const rateLimitConfig = readRateLimitConfig()
-      service = new RateLimiterService(rateLimitConfig)
-      // Fire-and-forget async init (only needed for Redis strategy;
-      // memory strategy works synchronously, and Redis has an in-memory
-      // insurance limiter so the first few requests are still protected)
+      const prepared = getPreparedRateLimitProvider()
+      service = new RateLimiterService(
+        rateLimitConfig,
+        prepared
+          ? {
+            store: prepared.store,
+            providerId: prepared.id,
+            placement: prepared.placement,
+            namespace: prepared.namespace,
+            digestKey: prepared.digestKey,
+            ownsStore: false,
+          }
+          : undefined,
+      )
+      // Fire-and-forget async init (only needed for stock Redis strategy;
+      // memory strategy works synchronously, and opt-in providers are already
+      // prepared by prepareRateLimitProviderSelection()).
       service.initialize().catch(() => {
         logger.warn('Async initialization failed', { component: 'ratelimit' })
         reportTelemetryError(new Error('[internal] Async initialization failed'), { module: 'core', code: 'core.rate_limiter_init_failed' })
       })
       ;(globalThis as any)[RL_GLOBAL_KEY] = service
 
-      // Register shutdown hook once to disconnect Redis on process exit
+      // Register shutdown hook once to disconnect Redis / close provider store on process exit
       const rateLimiterGlobals = globalThis as Record<string, unknown>
       if (!rateLimiterGlobals[RL_SHUTDOWN_KEY]) {
         const shutdown = async () => {
           const current = rateLimiterGlobals[RL_GLOBAL_KEY] as RateLimiterService | null | undefined
           delete rateLimiterGlobals[RL_GLOBAL_KEY]
           delete rateLimiterGlobals[RL_SHUTDOWN_KEY]
-          if (!current) return
+          if (current) {
+            try {
+              await current.destroy()
+            } catch {
+              // Ignore rate limiter teardown errors during process shutdown
+            }
+          }
           try {
-            await current.destroy()
+            await closePreparedRateLimitProvider()
           } catch {
-            // Ignore rate limiter teardown errors during process shutdown
+            // Ignore provider teardown errors during process shutdown
           }
         }
         registerDeferredShutdownHook(RL_SHUTDOWN_HOOK_ID, shutdown)
         rateLimiterGlobals[RL_SHUTDOWN_KEY] = true
       }
-    } catch {
+    } catch (err) {
+      if (isRateLimitProviderError(err)) throw err
       logger.warn('Failed to create rate limiter service', { component: 'ratelimit' })
       reportTelemetryError(new Error('[internal] Failed to create rate limiter service'), { module: 'core', code: 'core.rate_limiter_create_failed' })
     }
@@ -337,8 +369,25 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   return service
 }
 
+async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
+  const prepared = await prepareRateLimitAdmissionProvider()
+  if (prepared.kind !== 'provider') return
+  const globals = globalThis as Record<string, unknown>
+  if (globals[RL_ADMISSION_SHUTDOWN_KEY]) return
+  globals[RL_ADMISSION_SHUTDOWN_KEY] = true
+  registerDeferredShutdownHook(RL_ADMISSION_SHUTDOWN_HOOK_ID, async () => {
+    delete globals[RL_ADMISSION_SHUTDOWN_KEY]
+    try {
+      await closePreparedRateLimitAdmissionProvider()
+    } catch {
+      // Ignore admission provider teardown errors during process shutdown
+    }
+  })
+}
+
 export async function bootstrap(container: AwilixContainer) {
   await prepareCacheProviderSelection()
+  await prepareSelectedRateLimitAdmissionProvider()
   runDeferredOAuthStateCacheWarningCheck()
   // Register the cache service. Prefer the process-wide singleton so caches
   // survive across request containers; fall back to a per-request instance
@@ -485,8 +534,10 @@ export async function bootstrap(container: AwilixContainer) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
   }
 
-  // Register rate limiter service (singleton via globalThis — reused across request containers)
-  // getCachedRateLimiterService() never throws; returns null on failure
+  // Register rate limiter service (singleton via globalThis — reused across request containers).
+  // Explicit OM_RATE_LIMIT_PROVIDER configuration is prepared first and throws loudly on error
+  // rather than silently degrading to per-process memory.
+  await prepareRateLimitProviderSelection()
   const rateLimiterService = getCachedRateLimiterService()
   if (rateLimiterService) {
     container.register({ rateLimiterService: asValue(rateLimiterService) })
@@ -589,6 +640,7 @@ async function prepareSelectedKmsDriver(): Promise<void> {
 
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
+  await prepareSelectedRateLimitAdmissionProvider()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')

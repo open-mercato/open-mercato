@@ -11,28 +11,37 @@ const logger = createLogger('ratelimit').child({ component: 'config' })
  * `RATE_LIMIT_*` configuration, so a deployment that disabled rate limiting on purpose
  * is recognised even when an unused setting such as `RATE_LIMIT_STRATEGY` is invalid.
  */
-export function readRateLimitEnabled(): boolean {
-  const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
-  if (integrationTest) {
-    return process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
+export function readRateLimitEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  const integrationTest = parseBooleanWithDefault(env.OM_INTEGRATION_TEST, false)
+  if (integrationTest && env.NODE_ENV !== 'production') {
+    return env.OM_TEST_MODE === '1' && env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
   }
-  return parseBooleanWithDefault(process.env.RATE_LIMIT_ENABLED, true)
+  return parseBooleanWithDefault(env.RATE_LIMIT_ENABLED, true)
 }
 
-export function readRateLimitConfig(): RateLimitGlobalConfig {
-  const strategy = (process.env.RATE_LIMIT_STRATEGY ?? 'memory') as RateLimitStrategy
-  if (!VALID_STRATEGIES.includes(strategy)) {
-    throw new Error(`Invalid RATE_LIMIT_STRATEGY "${strategy}". Must be one of: ${VALID_STRATEGIES.join(', ')}`)
-  }
+export function readRateLimitConfig(env: Record<string, string | undefined> = process.env): RateLimitGlobalConfig {
+  const enabled = readRateLimitEnabled(env)
+  const rawProviderId = env.OM_RATE_LIMIT_PROVIDER?.trim()
+  const providerId = rawProviderId && rawProviderId.length > 0 ? rawProviderId : undefined
+  const rawNamespace = env.OM_RATE_LIMIT_NAMESPACE?.trim()
+  const namespace = rawNamespace && rawNamespace.length > 0 ? rawNamespace : undefined
 
-  const trustProxyDepth = parseTrustProxyDepth(process.env.RATE_LIMIT_TRUST_PROXY_DEPTH)
+  const rawStrategy = (env.RATE_LIMIT_STRATEGY ?? 'memory') as RateLimitStrategy
+  if (!providerId && !VALID_STRATEGIES.includes(rawStrategy)) {
+    throw new Error(`Invalid RATE_LIMIT_STRATEGY "${rawStrategy}". Must be one of: ${VALID_STRATEGIES.join(', ')}`)
+  }
+  const strategy: RateLimitStrategy = VALID_STRATEGIES.includes(rawStrategy) ? rawStrategy : 'memory'
+
+  const trustProxyDepth = parseTrustProxyDepth(env.RATE_LIMIT_TRUST_PROXY_DEPTH)
 
   return {
-    enabled: readRateLimitEnabled(),
+    enabled,
     strategy,
-    keyPrefix: resolveRateLimitKeyPrefix(process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl'),
-    redisUrl: process.env.REDIS_URL,
+    keyPrefix: resolveRateLimitKeyPrefix(env.RATE_LIMIT_KEY_PREFIX ?? 'rl'),
+    redisUrl: env.REDIS_URL,
     trustProxyDepth,
+    ...(providerId !== undefined ? { providerId } : {}),
+    ...(namespace !== undefined ? { namespace } : {}),
   }
 }
 

@@ -8,8 +8,8 @@ import { runStandalonePresetInitialization } from './standalone-preset-initializ
 import { runCommand } from './verdaccio'
 
 const goldenPathRegressions: Record<BootPreset, string[]> = {
-  empty: ['TC-DIR-015'],
-  crm: ['TC-CRM-8801', 'TC-CRM-8802', 'TC-DICT-8803', 'TC-CONF-008', 'TC-CONF-009'],
+  empty: [],
+  crm: ['TC-CRM-8801', 'TC-CRM-8802', 'TC-DICT-8803', 'TC-CONF-008', 'TC-CONF-009', 'TC-DIR-013', 'TC-DIR-015'],
   wms: [],
 }
 

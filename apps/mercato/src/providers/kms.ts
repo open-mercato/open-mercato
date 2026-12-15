@@ -24,6 +24,7 @@ export const kmsDrivers = [
       mountPath: process.env.VAULT_KV_PATH,
       requestTimeoutMs: process.env.VAULT_REQUEST_TIMEOUT_MS,
       recoveryCooldownMs: process.env.VAULT_RECOVERY_COOLDOWN_MS,
+      dekCacheTtlMs: process.env.VAULT_DEK_CACHE_TTL_MS,
     }),
   }),
 ]
