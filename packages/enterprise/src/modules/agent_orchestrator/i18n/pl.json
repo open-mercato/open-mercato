@@ -1771,6 +1771,7 @@
   "agent_orchestrator.proposals.dispose.reject": "Odrzuć",
   "agent_orchestrator.proposals.title": "Propozycje",
   "agent_orchestrator.proposeOnly.notice": "Agenci tylko proponują. Nic nie zmienia się w systemie, dopóki propozycja nie zostanie zatwierdzona w Kolejce zadań — albo automatycznie rozpatrzona przez skonfigurowaną regułę.",
+  "agent_orchestrator.runStatus.cancelled": "Anulowane",
   "agent_orchestrator.runStatus.error": "Niepowodzenie",
   "agent_orchestrator.runStatus.ok": "Ukończone",
   "agent_orchestrator.runStatus.running": "W toku",

@@ -1771,6 +1771,7 @@
   "agent_orchestrator.proposals.dispose.reject": "거부",
   "agent_orchestrator.proposals.title": "제안",
   "agent_orchestrator.proposeOnly.notice": "에이전트는 제안만 합니다. 제안이 작업 대기열에서 승인되거나 설정한 규칙에 따라 자동으로 처리되기 전까지 시스템에서는 아무것도 바뀌지 않습니다.",
+  "agent_orchestrator.runStatus.cancelled": "취소됨",
   "agent_orchestrator.runStatus.error": "실패",
   "agent_orchestrator.runStatus.ok": "완료됨",
   "agent_orchestrator.runStatus.running": "실행 중",

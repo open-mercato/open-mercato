@@ -1771,6 +1771,7 @@
   "agent_orchestrator.proposals.dispose.reject": "Ablehnen",
   "agent_orchestrator.proposals.title": "Vorschläge",
   "agent_orchestrator.proposeOnly.notice": "Agenten schlagen nur vor. Im System ändert sich nichts, bis ein Vorschlag in der Fallliste genehmigt wird — oder automatisch durch eine von Ihnen konfigurierte Regel erledigt ist.",
+  "agent_orchestrator.runStatus.cancelled": "Abgebrochen",
   "agent_orchestrator.runStatus.error": "Fehlgeschlagen",
   "agent_orchestrator.runStatus.ok": "Abgeschlossen",
   "agent_orchestrator.runStatus.running": "Läuft",

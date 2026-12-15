@@ -72,6 +72,7 @@ import {
   AgentGuardrailBlockedError,
   AgentOutputInvalidError,
   AgentPrincipalMissingError,
+  AgentRunCancelledError,
   AgentRunTimeoutError,
 } from './errors'
 import {
@@ -82,6 +83,7 @@ import {
   createRun,
   completeRun,
   failRun,
+  cancelRun,
   createProposal,
   shapeResult,
   type RunUsageStamp,
@@ -316,10 +318,12 @@ export class NativeAgentRunner {
     }
 
     // Wall-clock deadline for the WHOLE model execution (performance hardening
-    // Phase 2) — a hung provider call can never pin a worker slot forever.
-    // The timer is cancellable + unref'd (same hygiene as openCodeAgentRunner).
-    const runTimeoutMs = resolveNativeRunTimeoutMs()
-    const deadline = createRunDeadline(runTimeoutMs)
+    // Phase 2) — honors per-run `ctx.runTimeoutMs` (e.g. MCP dispatch or
+    // delegate_agent) and falls back to `OM_AGENT_RUN_TIMEOUT_MS`. Combined
+    // with `ctx.abortSignal` into one AbortController so cancellation or
+    // deadline expiry cooperatively aborts in-flight AI SDK and budget calls.
+    const runTimeoutMs = resolveNativeRunTimeoutMs(ctx.runTimeoutMs)
+    const runAbort = createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
     const deadlineAtMs = Date.now() + runTimeoutMs
 
     // Per-step trace recording (Phase 1): the object-mode `loop.onStepFinish`
@@ -580,7 +584,39 @@ export class NativeAgentRunner {
         })
       })
     }
+    const settleCancelled = async (): Promise<never> => {
+      const reason = formatAbortReason(ctx.abortSignal?.reason)
+      try {
+        await cancelRun(this.commandBus, commandCtx, {
+          runId,
+          reason,
+          ...(await buildUsageStamp()),
+        })
+      } catch (cancelRunError) {
+        reportSettleFailure(cancelRunError, 'agent_orchestrator.native_cancel_run_failed', runId)
+      }
+      try {
+        await captureTrace()
+      } catch (captureError) {
+        reportSettleFailure(captureError, 'agent_orchestrator.native_trace_capture_failed', runId)
+      }
+      throw new AgentRunCancelledError(agentId, ctx.abortSignal?.reason)
+    }
+
+    const settleTimedOut = async (): Promise<never> => {
+      await failRun(this.commandBus, commandCtx, {
+        runId,
+        errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
+        ...(await buildUsageStamp()),
+      })
+      await captureTrace()
+      throw new AgentRunTimeoutError(agentId, runTimeoutMs)
+    }
+
     try {
+      if (runAbort.isCancelledByCaller()) {
+        await settleCancelled()
+      }
       // Bind this run's id as the current in-process run so a `delegate_agent`
       // tool call (from a sub-agent-capable agent) can stamp `parent_run_id` on
       // its nested run for traceability (Phase 4).
@@ -591,7 +627,7 @@ export class NativeAgentRunner {
           runId,
           () =>
             withAuditCorrelation(buildRunAuditCorrelation(ctx, runId, auditAgent), () =>
-              runWithProviderBudget({ providerId, deadlineAtMs }, async () => {
+              runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                 const objectResult = await runAiAgentObject({
                   agentId,
                   input: renderUntrustedModelInput(input, entry.untrustedInputs, createUntrustedInputNonce()),
@@ -605,6 +641,7 @@ export class NativeAgentRunner {
                   // Writes never execute directly (read-only policy + proposal → effector).
                   enableTools: true,
                   trace: { persist: false },
+                  abortSignal: runAbort.signal,
                   ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
                   ...(traceEnabled ? { observe: runObserver } : {}),
                   ...(wireStepFinish
@@ -629,12 +666,20 @@ export class NativeAgentRunner {
           resolveInvoker(ctx) ?? undefined,
           runToolCallSink,
           agentId,
+          runAbort.signal,
         ),
       )
       const raced = await Promise.race([
         modelExecution,
-        deadline.promise.then(() => RUN_TIMED_OUT),
+        runAbort.racePromise,
       ])
+      if (raced === RUN_CANCELLED) {
+        void modelExecution.then(
+          () => undefined,
+          () => undefined,
+        )
+        await settleCancelled()
+      }
       if (raced === RUN_TIMED_OUT) {
         // The run is settled as timed out: swallow the late-arriving model
         // settle (result OR rejection) so it can neither complete the run nor
@@ -643,18 +688,18 @@ export class NativeAgentRunner {
           () => undefined,
           () => undefined,
         )
-        await failRun(this.commandBus, commandCtx, {
-          runId,
-          errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
-          ...(await buildUsageStamp()),
-        })
-        throw new AgentRunTimeoutError(agentId, runTimeoutMs)
+        await settleTimedOut()
       }
       rawObject = entry.normalizeModelOutput ? entry.normalizeModelOutput(raced) : raced
     } catch (err) {
-      if (err instanceof AgentRunTimeoutError) {
-        await captureTrace()
+      if (err instanceof AgentRunCancelledError || err instanceof AgentRunTimeoutError) {
         throw err
+      }
+      if (runAbort.isCancelledByCaller()) {
+        await settleCancelled()
+      }
+      if (runAbort.isTimedOut()) {
+        await settleTimedOut()
       }
       // A file agent's model is given the strict variant of its OUTCOME schema
       // (A-2). When the provider's structured output fails, the answer goes on to
@@ -679,7 +724,11 @@ export class NativeAgentRunner {
         throw err
       }
     } finally {
-      deadline.cancel()
+      runAbort.cleanup()
+    }
+
+    if (ctx.abortSignal?.aborted) {
+      await settleCancelled()
     }
 
     // POST-CALL output guardrail hook (Phase 1): the per-capability proposal
@@ -899,6 +948,13 @@ export class NativeAgentRunner {
 }
 
 const RUN_TIMED_OUT = Symbol('agent-run-timed-out')
+const RUN_CANCELLED = Symbol('agent-run-cancelled')
+
+function formatAbortReason(reason: unknown): string {
+  if (reason instanceof Error && reason.message.trim().length > 0) return reason.message.trim()
+  if (typeof reason === 'string' && reason.trim().length > 0) return reason.trim()
+  return '[internal] agent run cancelled'
+}
 
 function resolveToolIsMutation(toolName: string): boolean | undefined {
   try {
@@ -933,30 +989,84 @@ function buildAttemptedTools(toolCalls: readonly IntegrityToolCall[]): Attempted
  * lazily per run so deployments and tests can vary the env without a restart.
  */
 const DEFAULT_NATIVE_RUN_TIMEOUT_MS = 5 * 60_000
-function resolveNativeRunTimeoutMs(): number {
+function resolveNativeRunTimeoutMs(overrideMs?: number): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs
+  }
   const raw = Number.parseInt(process.env.OM_AGENT_RUN_TIMEOUT_MS ?? '', 10)
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_NATIVE_RUN_TIMEOUT_MS
 }
 
+type RunAbortControl = {
+  signal: AbortSignal
+  racePromise: Promise<typeof RUN_CANCELLED | typeof RUN_TIMED_OUT>
+  isCancelledByCaller: () => boolean
+  isTimedOut: () => boolean
+  cleanup: () => void
+}
+
 /**
- * A cancellable wall-clock deadline (same hygiene as the OpenCode runner's):
- * `promise` resolves once `ms` elapses; `cancel()` clears the timer in the
- * caller's `finally` so a completed run leaks no timer. The timer is `unref`'d
- * so it never keeps the process alive on its own.
+ * Combines the run's wall-clock deadline and optional caller `AbortSignal` into
+ * one cancellable `AbortController`. Both the timer (unref'd) and the caller
+ * signal listener are cleaned up in `cleanup()` so completed runs leak neither.
  */
-function createRunDeadline(ms: number): { promise: Promise<void>; cancel: () => void } {
+function createRunAbortControl(
+  timeoutMs: number,
+  callerSignal: AbortSignal | undefined,
+  agentId: string,
+): RunAbortControl {
+  const controller = new AbortController()
+  let cancelledByCaller = false
+  let timedOut = false
   let timer: ReturnType<typeof setTimeout> | null = null
-  const promise = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms)
+  let resolveRace: ((outcome: typeof RUN_CANCELLED | typeof RUN_TIMED_OUT) => void) | null = null
+
+  const racePromise = new Promise<typeof RUN_CANCELLED | typeof RUN_TIMED_OUT>((resolve) => {
+    resolveRace = resolve
+  })
+
+  const onCallerAbort = (): void => {
+    if (cancelledByCaller) return
+    cancelledByCaller = true
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (!controller.signal.aborted) controller.abort(callerSignal?.reason)
+    resolveRace?.(RUN_CANCELLED)
+  }
+
+  if (callerSignal?.aborted) {
+    onCallerAbort()
+  } else {
+    if (callerSignal) {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    }
+    timer = setTimeout(() => {
+      timer = null
+      if (cancelledByCaller) return
+      timedOut = true
+      if (!controller.signal.aborted) {
+        controller.abort(new AgentRunTimeoutError(agentId, timeoutMs))
+      }
+      resolveRace?.(RUN_TIMED_OUT)
+    }, timeoutMs)
     const maybeUnref = timer as { unref?: () => void }
     if (typeof maybeUnref.unref === 'function') maybeUnref.unref()
-  })
+  }
+
   return {
-    promise,
-    cancel() {
+    signal: controller.signal,
+    racePromise,
+    isCancelledByCaller: () => cancelledByCaller || callerSignal?.aborted === true,
+    isTimedOut: () => timedOut && !cancelledByCaller && callerSignal?.aborted !== true,
+    cleanup() {
       if (timer) {
         clearTimeout(timer)
         timer = null
+      }
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort)
       }
     },
   }

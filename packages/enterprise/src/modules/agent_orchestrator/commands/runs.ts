@@ -91,6 +91,14 @@ const failAgentRunSchema = z
   .merge(runUsageStampSchema)
 export type FailAgentRunInput = z.infer<typeof failAgentRunSchema>
 
+const cancelAgentRunSchema = z
+  .object({
+    runId: z.string().uuid(),
+    reason: z.string().optional(),
+  })
+  .merge(runUsageStampSchema)
+export type CancelAgentRunInput = z.infer<typeof cancelAgentRunSchema>
+
 /**
  * Apply the optional usage/cost stamps; absent (undefined) fields leave columns
  * untouched. The engine's micros cost becomes the run's `MoneyColumns` here, at
@@ -234,6 +242,40 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
   },
 }
 
+export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId: string }> = {
+  id: 'agent_orchestrator.runs.cancel',
+  async execute(rawInput, ctx) {
+    const input = cancelAgentRunSchema.parse(rawInput)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const run = await em.findOne(AgentRun, { id: input.runId })
+    if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    run.status = 'cancelled'
+    if (input.reason !== undefined) run.errorMessage = input.reason
+    // Cancelled runs may still have consumed tokens before aborting — stamp usage/cost when supplied.
+    await applyUsageStamp(run, input, ctx.container)
+    if (!run.completedAt) run.completedAt = new Date()
+    run.updatedAt = new Date()
+    await em.flush()
+    await invalidateAgentRunCache(
+      ctx.container,
+      { id: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
+      'agent_orchestrator.runs.cancel',
+    )
+
+    await emitAgentOrchestratorEvent('agent_orchestrator.run.completed', {
+      id: run.id,
+      agentId: run.agentId,
+      status: run.status,
+      ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    }, { persistent: true })
+
+    return { runId: run.id }
+  },
+}
+
 registerCommand(createAgentRunCommand)
 registerCommand(completeAgentRunCommand)
 registerCommand(failAgentRunCommand)
+registerCommand(cancelAgentRunCommand)
