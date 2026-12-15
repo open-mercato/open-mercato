@@ -58,6 +58,7 @@ See the [wrapper and advanced recipes](../../apps/docs/docs/framework/admin-ui/c
 - API routes MUST export `openApi` for documentation generation
 - CRUD routes: use `makeCrudRoute` with `indexer: { entityType }` for query index coverage
 - Write operations: implement via the Command pattern (see `packages/core/src/modules/customers/commands/*`)
+- App modules: never import `commands/*` from `di.ts`, `cli.ts` or `setup.ts`; move shared code into `lib/`. CLI and worker processes bundle each generated registry separately, so such a command file is evaluated twice and its module-level state is duplicated (#8634). Outside development the command registry keeps the first handler and warns; `yarn generate` warns about the import. Process-wide app state belongs on `globalThis` under a `Symbol.for(...)` key.
 - Feature naming convention: `<module>.<action>` (e.g., `example.view`, `example.create`).
 - setup.ts: always declare `defaultRoleFeatures` when adding features to `acl.ts`; grant admin and any appropriate default roles automatically, then run `yarn mercato auth sync-role-acls` so existing tenants receive the new ACLs
 - Every module with guarded routes or pages MUST declare features in `acl.ts` — never ship an empty `acl.ts` with `requireRoles` guards

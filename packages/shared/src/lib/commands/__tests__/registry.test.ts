@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
   return { createLogger: jest.fn(() => mocked) }
 })
 const loggerDebug = createLogger('shared').debug as jest.Mock
+const loggerWarn = createLogger('shared').warn as jest.Mock
 
 
 describe('command registry registration', () => {
@@ -25,20 +26,45 @@ describe('command registry registration', () => {
     jest.restoreAllMocks()
   })
 
-  it('throws on duplicate command ids outside development', () => {
-    process.env.NODE_ENV = 'test'
+  it('keeps the first handler and warns once on duplicate command ids outside development', () => {
+    process.env.NODE_ENV = 'production'
+    loggerWarn.mockClear()
+    const firstExecute = jest.fn(async () => 'first')
 
-    registerCommand({
-      id: 'test.command.duplicate',
-      execute: jest.fn(),
+    registerCommand({ id: 'test.command.duplicate', execute: firstExecute })
+
+    expect(() => {
+      registerCommand({ id: 'test.command.duplicate', execute: jest.fn(async () => 'second') })
+      registerCommand({ id: 'test.command.duplicate', execute: jest.fn(async () => 'third') })
+    }).not.toThrow()
+
+    expect(commandRegistry.get('test.command.duplicate')?.execute).toBe(firstExecute)
+    expect(loggerWarn).toHaveBeenCalledTimes(1)
+    expect(loggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('registered more than once'),
+      expect.objectContaining({ commandId: 'test.command.duplicate' }),
+    )
+  })
+
+  it('keeps the first loader and warns once on duplicate loader registration outside development', async () => {
+    process.env.NODE_ENV = 'production'
+    loggerWarn.mockClear()
+    const firstLoad = jest.fn(async () => {
+      registerCommand({ id: 'test.loader.duplicate', execute: jest.fn() })
     })
+    const secondLoad = jest.fn(async () => undefined)
 
-    expect(() =>
-      registerCommand({
-        id: 'test.command.duplicate',
-        execute: jest.fn(),
-      })
-    ).toThrow('Duplicate command registration for id test.command.duplicate')
+    expect(() => {
+      registerCommandLoaders([{ id: 'test.loader.duplicate', moduleId: 'test', key: 'test:commands:a', load: firstLoad }])
+      registerCommandLoaders([{ id: 'test.loader.duplicate', moduleId: 'test', key: 'test:commands:a', load: secondLoad }])
+      registerCommandLoaders([{ moduleId: 'test', key: 'test:commands:a', load: firstLoad }])
+      registerCommandLoaders([{ moduleId: 'test', key: 'test:commands:a', load: secondLoad }])
+    }).not.toThrow()
+
+    await commandRegistry.load('test.loader.duplicate')
+    expect(firstLoad).toHaveBeenCalled()
+    expect(secondLoad).not.toHaveBeenCalled()
+    expect(loggerWarn).toHaveBeenCalledTimes(2)
   })
 
   it('overwrites duplicate command ids in development to tolerate HMR re-evaluation', () => {
