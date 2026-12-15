@@ -1,8 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { randomInt, randomUUID } from 'node:crypto';
 import { postForm } from '@open-mercato/core/modules/core/__integration__/helpers/api';
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { DEFAULT_CREDENTIALS } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
 /**
@@ -155,10 +153,8 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
   test.skip(process.env.OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE !== '1', 'Requires the dedicated auth rate-limit fixture');
 
   for (const audience of ['staff', 'portal'] as const) {
-    test(`${audience} login enforces a separate quota for each identifier`, async ({ request }) => {
-      const tenantId = audience === 'portal'
-        ? getTokenContext(await getAuthToken(request, 'admin')).tenantId
-        : undefined;
+    test(`${audience} login enforces the shared fallback quota across identifiers`, async ({ request }) => {
+      const tenantId = randomUUID();
       const headers = { 'x-om-test-rate-limit': 'on' };
       const login = (email: string) => {
         const data = { email, password: 'fixture-password' };
@@ -167,17 +163,14 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
           : request.post('/api/customer_accounts/login', { data: { ...data, tenantId }, headers });
       };
 
-      const identifier = `rate-limit-${randomUUID()}@test.invalid`;
-      expect((await login(identifier)).status()).toBe(401);
-      expect((await login(identifier)).status()).toBe(401);
+      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
+      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
 
-      const limited = await login(identifier);
-      expect(limited.status(), 'The dedicated fixture must enforce the two-attempt quota').toBe(429);
+      const limited = await login(`rate-limit-${randomUUID()}@test.invalid`);
+      expect(limited.status(), 'The dedicated fixture must enforce the shared two-attempt quota').toBe(429);
       expect(limited.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
       expect(limited.headers()['x-ratelimit-limit']).toBe('2');
       expect(limited.headers()['x-ratelimit-remaining']).toBe('0');
-
-      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
     });
   }
 });
