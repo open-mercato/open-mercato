@@ -266,6 +266,9 @@ export const runSourceSchema = z.enum(['runtime', 'eval'])
 export type RunSource = z.infer<typeof runSourceSchema>
 
 /** Query schema for GET /runs (list + ?id= detail). */
+/** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
+export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
+
 export const runListQuerySchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
@@ -286,6 +289,14 @@ export const runListQuerySchema = z
     createdBefore: z.string().datetime({ offset: true }).optional(),
     /** Only runs that belong to this workflow / process instance. */
     workflowInstanceId: z.string().uuid().optional(),
+    /** The door the run came through (`agent_runs.entry_point`, e.g. `run_api`, `workflow`, `tool`). */
+    entryPoint: z.string().min(1).max(32).optional(),
+    /** Caller-supplied correlation id (`agent_runs.correlation_id`). */
+    correlationId: z.string().min(1).max(128).optional(),
+    /** The user that invoked the run (`agent_runs.invoker_user_id`). */
+    invokerUserId: z.string().uuid().optional(),
+    /** Run-level integrity outcome (`agent_runs.integrity_outcome`). */
+    integrityOutcome: runIntegrityOutcomeSchema.optional(),
     // Trace facets + window (trace-eval overlay).
     filter: runFilterFacet.optional(),
     window: runWindow.optional(),

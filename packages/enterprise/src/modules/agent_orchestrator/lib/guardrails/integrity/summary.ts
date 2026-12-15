@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { AgentGuardrailCheck } from '../../../data/entities'
-import { INTEGRITY_RULE_CHECK_KIND, type GuardrailCheck } from '../../../data/validators'
+import { INTEGRITY_RULE_CHECK_KIND, runIntegrityOutcomeSchema, type GuardrailCheck } from '../../../data/validators'
 import { splitGuardrailCheckColumns } from '../checkColumns'
 
 /**
@@ -11,7 +11,7 @@ import { splitGuardrailCheckColumns } from '../checkColumns'
  * an integrity kind and a `rule_id`). Counts and reason-free fields
  * only — the evidence itself never leaves the trace endpoints.
  */
-export const integrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
+export const integrityOutcomeSchema = runIntegrityOutcomeSchema
 export type IntegrityOutcome = z.infer<typeof integrityOutcomeSchema>
 
 export const integritySummaryCheckSchema = z.object({
