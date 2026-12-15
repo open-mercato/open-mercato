@@ -8,7 +8,10 @@ Keep process-wide infrastructure registrations together in `src/providers/`. The
 | Queue | `src/providers/queue.ts` exports `queueProviders`. Select Local, BullMQ, or an installed queue driver with `QUEUE_STRATEGY`. | [Default queue provider settings](../../src/providers/queue.example.ts) |
 | KMS | `src/providers/kms.ts` exports `kmsDrivers` with the default Vault registration. Select a driver with `OM_KMS_DRIVER`; unset keeps the legacy Vault/derived-key selection. | [KMS registry](../../src/providers/kms.ts) |
 | Search tokens | `src/providers/search-token.ts` exports `searchTokenProviders` with the stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1. | [Search token registry](../../src/providers/search-token.ts) |
+| Vector storage | `src/providers/vector.ts` exports `vectorProviders` with PostgreSQL pgvector (`open-mercato/pgvector`, `@open-mercato/vector-store-pgvector`) and Qdrant (`open-mercato/qdrant`, `@open-mercato/vector-store-qdrant`). Select a provider with `VECTOR_STORE_PROVIDER`; unset defaults to `open-mercato/pgvector`. | [Vector store registry](../../src/providers/vector.ts) |
 | Scheduler triggers | `src/providers/scheduler.ts` exports `schedulerProviders` with the local (`@open-mercato/scheduler-provider-local`), BullMQ (`@open-mercato/scheduler-provider-bullmq`), and PostgreSQL (`@open-mercato/scheduler-provider-postgres`) packages. Select a provider with `OM_SCHEDULER_TRIGGER_PROVIDER`. | [Scheduler trigger registry](../../src/providers/scheduler.ts) |
+| Storage | `src/providers/storage.ts` exports `storageProviders` (default `@open-mercato/storage-provider-local`; opt-in MIT OSS `@open-mercato/storage-s3`; Enterprise `@open-mercato/enterprise-storage-{cloudflare-r2,gcs,azure-blob}`) and optional `retiredStorageProviderKeys`. Select default provider with `OM_DEFAULT_STORAGE_PROVIDER` or per attachment partition. | [Storage registry](../../src/providers/storage.ts) |
+| Browser event transport | `src/providers/event-transport.ts` exports `eventTransportProviders` with the default PostgreSQL package (`@open-mercato/event-transport-provider-postgres`, `open-mercato/postgres`) enabled by default. Optionally install and register `@open-mercato/event-transport-provider-nats` (`open-mercato/nats`) and select with `OM_BROWSER_EVENT_TRANSPORT` + `OM_EVENT_TRANSPORT_NAMESPACE`. Private coordination always stays on PostgreSQL. | [Event transport registry](../../src/providers/event-transport.ts) |
 
 ## Registration and bootstrap
 
@@ -26,3 +29,9 @@ Keep process-wide infrastructure registrations together in `src/providers/`. The
 - To author a driver, export a `queueDriver` built with `defineQueueDriver` from `@open-mercato/queue/driver`. Declare the driver contract version and edition under `openMercato.queueDriver` in `package.json`. Run the conformance helper from `@open-mercato/queue/testing` before registering it in the app.
 
 Run `yarn generate` after updating `src/providers/queue.ts`. Check the resolved routes with `yarn mercato queue routing`. [Add a queue driver](https://docs.openmercato.com/framework/events/queue-workers#add-a-queue-driver)
+
+## Storage providers
+
+- Local (`@open-mercato/storage-provider-local`, `driverKey: 'local'`) is registered by default in `src/providers/storage.ts`. Opt in to S3 (`@open-mercato/storage-s3`, `OM_ENABLE_STORAGE_S3=true`) or commercial Enterprise cloud drivers (`@open-mercato/enterprise-storage-{cloudflare-r2,gcs,azure-blob}`, `OM_ENABLE_ENTERPRISE_MODULES=true`) by adding a `defineStorageProviderRegistration` entry and running `yarn generate`.
+- To author a storage driver, export a default `defineStorageDriver` from `@open-mercato/shared/lib/storage/storage-driver`, declare `openMercato.storageDriver` metadata in `package.json`, and verify it with `describeStorageDriverContract` from `@open-mercato/shared/lib/storage/testing`.
+- When retiring a previously active storage provider, move its key(s) into `retiredStorageProviderKeys` in `src/providers/storage.ts` so historical records fail closed instead of falling back to local disk.

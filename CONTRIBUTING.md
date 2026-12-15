@@ -177,29 +177,32 @@ On demand (not daily, not automatically) a maintainer cuts `main` into one batch
 > [!IMPORTANT]
 > **We cannot accept external contributions to the enterprise module.**
 
-The `@open-mercato/enterprise` package (`packages/enterprise/`) is commercial,
-proprietary software governed by its own [license](packages/enterprise/LICENSE.md) — not
-the open-source terms that cover the rest of this repository. Because of the licensing and
-intellectual-property / IP-transfer constraints around that package, **we are unable to
-review, accept, or merge pull requests that modify anything under `packages/enterprise/`**,
+The `@open-mercato/enterprise` package (`packages/enterprise/`) and commercial Enterprise
+provider/kit packages (`packages/enterprise-*/`, such as `enterprise-storage-*`,
+`enterprise-backup-storage-*`, `enterprise-queue-*`, `enterprise-kms-*`, and
+`enterprise-cache-*`) are commercial, proprietary software governed by their own
+[license](packages/enterprise/LICENSE.md) — not the open-source terms that cover the rest
+of this repository. Because of the licensing and intellectual-property / IP-transfer
+constraints around those packages, **we are unable to review, accept, or merge pull
+requests that modify anything under `packages/enterprise/` or `packages/enterprise-*/`**,
 even when they are otherwise high quality.
 
 What this means in practice:
 
 - Do not open PRs that add to, modify, refactor, or reverse-engineer files under
-  `packages/enterprise/`. They will be closed without merge.
+  `packages/enterprise/` or `packages/enterprise-*/`. They will be closed without merge.
 - The Contributor License Agreement (see [`apps/docs/cla.md`](apps/docs/cla.md)) governs
   contributions to the open-source projects only; it does not grant rights to the
   commercial enterprise codebase, so it cannot be used to upstream enterprise changes.
-- If you have found a bug in an enterprise module, please report it through your
-  commercial support channel or open an issue describing the problem (without proposing a
-  code change to the package).
+- If you have found a bug in an enterprise module or provider package, please report it
+  through your commercial support channel or open an issue describing the problem (without
+  proposing a code change to the package).
 - If you want to build or extend enterprise functionality, reach out about the
   [Open Mercato Partnership Program](packages/enterprise/README.md) and commercial
   licensing instead.
 
 Contributions to every other package and app in this repository are welcome — only the
-`packages/enterprise/` tree is off-limits.
+`packages/enterprise/` and `packages/enterprise-*/` trees are off-limits.
 
 ### Package Previews
 
