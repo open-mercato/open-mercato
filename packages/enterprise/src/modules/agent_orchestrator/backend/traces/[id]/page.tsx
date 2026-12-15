@@ -49,6 +49,7 @@ import { RunFilesCard } from '../../../components/trace/RunFilesCard'
 import { TraceExplorer } from '../../../components/trace/TraceExplorer'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
+import { reasoningOutputRelation, resolveRunReasoningTokensFromSpans } from '../../../lib/trace/runReasoningTokens'
 
 const RunCompareDialog = dynamic(() => import('../../../components/trace/RunCompareDialog'), { ssr: false })
 
@@ -583,6 +584,23 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                 ? (run.inputTokens ?? 0) + (run.outputTokens ?? 0)
                 : null
             const tokensLabel = formatTokens(tokensTotal)
+            const reasoningTokens = resolveRunReasoningTokensFromSpans(run, detail.spans)
+            const formattedReasoning = reasoningTokens != null ? formatNumber(reasoningTokens, locale) : null
+            const reasoningRelation = reasoningOutputRelation(run.runtime)
+            const reasoningNote = formattedReasoning
+              ? reasoningRelation === 'included'
+                ? t('agent_orchestrator.traces.detail.tokensReasoningIncluded', 'incl. {count} reasoning', {
+                    count: formattedReasoning,
+                  })
+                : reasoningRelation === 'separate'
+                  ? t('agent_orchestrator.traces.detail.tokensReasoningSeparate', '+{count} reasoning', {
+                      count: formattedReasoning,
+                    })
+                  : t('agent_orchestrator.traces.detail.tokensReasoning', '{count} reasoning', {
+                      count: formattedReasoning,
+                    })
+              : null
+            const tokensDetailValue = `${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}${reasoningNote ? ` (${reasoningNote})` : ''}`
             const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
             const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
             const runLabel = run.externalRunId ?? `RUN-${run.id.slice(0, 8)}`
@@ -794,7 +812,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       <MetricItem
                         icon={Hash}
                         label={t('agent_orchestrator.traces.detail.tokens')}
-                        value={`${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}`}
+                        value={tokensDetailValue}
                       />
                     ) : null}
                     {costLabel ? (
