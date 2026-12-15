@@ -62,9 +62,9 @@ Propagate cooperative `AbortSignal` cancellation (and honor `ctx.runTimeoutMs`) 
 
 ### Phase 1: Cooperative cancellation (`AbortSignal`, `runTimeoutMs`, `'cancelled'` status)
 
-- [ ] 1.1 Add AgentRunCancelledError, runs.cancel command, cancelRun helper, AgentRunCtx.abortSignal, and cancelled status UI/i18n
-- [ ] 1.2 Wire optional abortSignal through admission, providerBudget, agentRuntime, aiAgentRunDispatcher, runContext, and delegate_agent
-- [ ] 1.3 Wire ctx.runTimeoutMs and combined AbortController into NativeAgentRunner
+- [x] 1.1 Add AgentRunCancelledError, runs.cancel command, cancelRun helper, AgentRunCtx.abortSignal, and cancelled status UI/i18n — 6171e42657d
+- [x] 1.2 Wire optional abortSignal through admission, providerBudget, agentRuntime, aiAgentRunDispatcher, runContext, and delegate_agent — 6171e42657d
+- [x] 1.3 Wire ctx.runTimeoutMs and combined AbortController into NativeAgentRunner — 6171e42657d
 
 ### Phase 2: Bounded 1-turn structured-output repair retry & trace/replay integration
 
