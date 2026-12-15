@@ -5,6 +5,7 @@
     "agent_orchestrator.pricing.source.litellm": "LiteLLM",
     "agent_orchestrator.pricing.source.models_dev": "models.dev",
     "ai_assistant.audit.resources.mcp_tool_call.context.channel.mcp": "MCP",
+    "ai_assistant.audit.resources.mcp_transport_auth.context.channel.mcp": "MCP",
     "auth.users.consents.documentVersion": "v{version}",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",
     "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",

@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -19,13 +20,14 @@ import {
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
-import { CheckoutTransaction } from '../data/entities'
+import { CheckoutSession, CheckoutTransaction, type CheckoutSessionStatus } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
 const DEFAULT_SCAN_BUDGET_MS = 30_000
 const DAY_MS = 86_400_000
 const OPEN_STATUSES = new Set(['pending', 'processing'])
+const SESSION_IN_FLIGHT_STATUSES = new Set<CheckoutSessionStatus>(['submitting', 'awaiting_payment'])
 
 export type PaymentGatewayPrivacyServiceLike = {
   clearPersonalData(
@@ -632,6 +634,238 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
       })
 
       return { deleted: 0, anonymized: batch.length, done }
+    },
+  }
+}
+
+export type CheckoutSessionPrivacyHandlerDeps = {
+  em: EntityManager
+}
+
+function toSessionRef(session: CheckoutSession): PrivacyRecordRef {
+  return {
+    entityType: 'checkout:checkout_session',
+    recordId: session.id,
+    organizationId: session.organizationId ?? null,
+  }
+}
+
+export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacyHandlerDeps): PrivacyHandler {
+  const { em } = deps
+
+  const scanMatchingSessions = async (
+    targetEm: EntityManager,
+    scope: PrivacyScope,
+    lookup: PrivacyLookup,
+    subject?: PrivacySubject,
+    opts?: PrivacyFindSubjectsOptions,
+  ): Promise<CheckoutSession[]> => {
+    if (!scope.tenantId) return []
+    const emails = new Set(getLookupValuesByKind(lookup, 'email'))
+    const personIds = new Set(getLookupValuesByKind(lookup, 'person_id').filter((id) => UUID_RE.test(id)))
+    if (subject?.kind === 'customers:person' && UUID_RE.test(subject.id)) {
+      personIds.add(subject.id)
+    }
+    if (emails.size === 0 && personIds.size === 0) return []
+
+    const base = scopeWhere(scope)
+    const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+    const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
+
+    const matched: CheckoutSession[] = []
+    let lastId: string | null = null
+
+    for (;;) {
+      if (Date.now() >= deadline) {
+        markScanIncomplete(opts)
+        break
+      }
+      const batch: CheckoutSession[] = await findWithDecryption(
+        targetEm,
+        CheckoutSession,
+        {
+          ...base,
+          ...(lastId ? { id: { $gt: lastId } } : {}),
+        },
+        { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+        decryptScope,
+      )
+      if (batch.length === 0) break
+
+      for (const session of batch) {
+        lastId = session.id
+        if (session.customerId && personIds.has(session.customerId)) {
+          matched.push(session)
+          continue
+        }
+        if (emails.size === 0 || session.email === null || session.email === undefined) continue
+        if (looksLikeEncryptedPayload(session.email)) {
+          markScanIncomplete(opts)
+          continue
+        }
+        const normalized = session.email.trim().toLowerCase()
+        if (normalized && emails.has(normalized)) matched.push(session)
+      }
+
+      if (batch.length < SCAN_BATCH_SIZE) break
+    }
+
+    return matched
+  }
+
+  return {
+    async findSubjects(
+      scope: PrivacyScope,
+      lookup: PrivacyLookup,
+      opts?: PrivacyFindSubjectsOptions,
+    ): Promise<PrivacySubject[]> {
+      const sessions = await scanMatchingSessions(em, scope, lookup, undefined, opts)
+      const found = new Map<string, PrivacySubject>()
+      for (const session of sessions) {
+        if (session.customerId && UUID_RE.test(session.customerId)) {
+          found.set(session.customerId, { kind: 'customers:person', id: session.customerId })
+        }
+      }
+      return Array.from(found.values())
+    },
+
+    async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
+      if (request.subject && request.subject.kind !== 'customers:person') {
+        return { sections: [], files: 0 }
+      }
+      const sessions = await scanMatchingSessions(em, request.scope, request.lookup, request.subject)
+      return {
+        sections: sessions.length > 0 ? [{ key: 'checkout_sessions', records: sessions.length }] : [],
+        files: 0,
+      }
+    },
+
+    async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
+      if (request.subject && request.subject.kind !== 'customers:person') {
+        return { sections: [] }
+      }
+      const sessions = await scanMatchingSessions(em, request.scope, request.lookup, request.subject)
+      if (sessions.length === 0) return { sections: [] }
+      return {
+        sections: [
+          {
+            key: 'checkout_sessions',
+            records: sessions.map((session) => ({
+              id: session.id,
+              cartId: session.cartId,
+              storeId: session.storeId ?? null,
+              linkId: session.linkId ?? null,
+              channel: session.channel,
+              status: session.status,
+              step: session.step,
+              currencyCode: session.currencyCode,
+              locale: session.locale,
+              email: session.email ?? null,
+              phone: session.phone ?? null,
+              customerId: session.customerId ?? null,
+              customerUserId: session.customerUserId ?? null,
+              shippingAddress: parseJsonRecord(session.shippingAddress),
+              billingAddress: parseJsonRecord(session.billingAddress),
+              billingSameAsShipping: session.billingSameAsShipping,
+              consentFlags: parseJsonRecord(session.consentFlags),
+              termsAcceptedAt: toIso(session.termsAcceptedAt),
+              completedAt: toIso(session.completedAt),
+              expiresAt: toIso(session.expiresAt),
+              createdAt: toIso(session.createdAt),
+              updatedAt: toIso(session.updatedAt),
+            })),
+          },
+        ],
+      }
+    },
+
+    async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
+      const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
+        const ownerEm = ownerTx ?? em
+        if (request.subject && request.subject.kind !== 'customers:person') {
+          return emptyEraseResult()
+        }
+
+        const sessions = await scanMatchingSessions(ownerEm, request.scope, request.lookup, request.subject)
+        if (sessions.length === 0) return emptyEraseResult()
+
+        const inFlight = sessions.filter((session) => SESSION_IN_FLIGHT_STATUSES.has(session.status))
+        if (inFlight.length > 0) {
+          const blocker: PrivacyEraseBlocker = {
+            table: 'checkout_sessions',
+            count: inFlight.length,
+            reason: 'open_case',
+            ...(request.subject ? { subject: request.subject } : {}),
+            retainedUntil: null,
+            canFallbackAnonymize: false,
+          }
+          return {
+            ...emptyEraseResult(),
+            blockers: [blocker],
+            tableBreakdown: [{ table: 'checkout_sessions', action: 'blocked', count: inFlight.length, reason: 'open_case' }],
+          }
+        }
+
+        const refs = sessions.map(toSessionRef)
+        const result: PrivacyEraseResult = {
+          ...emptyEraseResult(),
+          anonymized: refs.length,
+          touched: refs,
+          anonymizedRefs: refs,
+          tableBreakdown: [{ table: 'checkout_sessions', action: 'anonymize', count: refs.length }],
+        }
+        if (opts.dryRun) return result
+
+        const base = scopeWhere(request.scope)
+        const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
+        const sessionIds = sessions.map((session) => session.id)
+        const mutate = async (txEm: EntityManager): Promise<PrivacyEraseResult> => {
+          const managed = await findWithDecryption(
+            txEm,
+            CheckoutSession,
+            { ...base, id: { $in: sessionIds } },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
+            decryptScope,
+          )
+          const newlyInFlight = managed.filter((session) => SESSION_IN_FLIGHT_STATUSES.has(session.status))
+          if (newlyInFlight.length > 0) {
+            return {
+              ...emptyEraseResult(),
+              blockers: [{
+                table: 'checkout_sessions',
+                count: newlyInFlight.length,
+                reason: 'open_case',
+                ...(request.subject ? { subject: request.subject } : {}),
+                retainedUntil: null,
+                canFallbackAnonymize: false,
+              }],
+              tableBreakdown: [{ table: 'checkout_sessions', action: 'blocked', count: newlyInFlight.length, reason: 'open_case' }],
+            }
+          }
+          for (const session of managed) {
+            session.email = null
+            session.phone = null
+            session.shippingAddress = null
+            session.billingAddress = null
+          }
+          await txEm.flush()
+          const anonymizedRefs = managed.map(toSessionRef)
+          return {
+            ...emptyEraseResult(),
+            anonymized: anonymizedRefs.length,
+            touched: anonymizedRefs,
+            anonymizedRefs,
+            tableBreakdown: anonymizedRefs.length > 0
+              ? [{ table: 'checkout_sessions', action: 'anonymize', count: anonymizedRefs.length }]
+              : [],
+          }
+        }
+
+        return ownerTx ? mutate(ownerTx) : em.fork().transactional(mutate)
+      }
+
+      const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
+      return withReceipt ? withReceipt('erase', erase) : erase()
     },
   }
 }
