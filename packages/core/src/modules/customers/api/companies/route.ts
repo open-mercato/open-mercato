@@ -40,7 +40,7 @@ import {
   withCustomerPersonCompanyLinkScope,
   withScopedCustomerDealLinkWhere,
 } from '../../lib/personCompanyLinkTable'
-import { bindCompanyMutationScope, bindExistingCompanyScope } from './mutationScope'
+import { bindCompanyMutationScope } from './mutationScope'
 import { normalizeCompanyProfilePayload } from './payload'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -425,7 +425,7 @@ const crud = makeCrudRoute({
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const { base, custom } = splitCustomFieldPayload(scoped)
         const parsed = withExactAmounts(companyCreateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
-        bindCompanyMutationScope(ctx, parsed.organizationId)
+        if (parsed.taxId || parsed.identifiers?.length) bindCompanyMutationScope(ctx, parsed.organizationId)
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       response: ({ result }) => ({
@@ -446,7 +446,6 @@ const crud = makeCrudRoute({
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = withExactAmounts(companyUpdateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
-        await bindExistingCompanyScope(ctx, parsed.id, translate('customers.errors.company_not_found', 'Company not found'))
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       // Return the freshly-bumped updatedAt so inline-edit detail pages can refresh
@@ -474,9 +473,7 @@ const crud = makeCrudRoute({
           parsed?.query?.id ??
           (ctx.request ? new URL(ctx.request.url).searchParams.get('id') : null)
         if (!id) throw new CrudHttpError(400, { error: translate('customers.errors.company_required', 'Company id is required') })
-        const companyId = z.string().uuid().parse(id)
-        await bindExistingCompanyScope(ctx, companyId, translate('customers.errors.company_not_found', 'Company not found'))
-        return { id: companyId }
+        return { id }
       },
       response: () => ({ ok: true }),
     },

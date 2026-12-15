@@ -3617,6 +3617,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         'PUT',
         dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({}))),
       )
+      const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
 
@@ -3636,7 +3637,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const interceptedBody = interceptorRequestPayload.body ?? {}
         const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
         let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
-        const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
         const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
         const candidateId = normalizeIdentifierValue((input as Record<string, unknown> | null | undefined)?.id)
 
@@ -3759,7 +3759,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return response
       }
 
-      const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       const updateConfig = opts.update
       if (!updateConfig) throw new Error('Update configuration missing')
 
@@ -3975,6 +3974,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       const useCommand = !!opts.actions?.delete
       const url = new URL(request.url)
+      const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
 
@@ -4004,7 +4004,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         const reparsed = action.schema ? action.schema.parse(reparsedRaw) : reparsedRaw
         const input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: reparsedRaw, ctx }) : reparsed
-        const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
         const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: reparsedRaw, ctx }) : null
         const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
         const candidateId = normalizeIdentifierValue(
@@ -4112,7 +4111,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return response
       }
 
-      const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       const idFrom = opts.del?.idFrom || 'query'
       const id = idFrom === 'query'
         ? url.searchParams.get('id')

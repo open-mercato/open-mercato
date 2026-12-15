@@ -47,7 +47,7 @@ async function authorizeMutation<T extends { id?: string; companyEntityId?: stri
   const { scope } = await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), lookup, {
     id: input.id, companyEntityId: input.companyEntityId, mode: 'manage',
   })
-  bindCompanyMutationScope(ctx, scope.organizationId)
+  if (input.companyEntityId) bindCompanyMutationScope(ctx, scope.organizationId)
   return input
 }
 

@@ -262,10 +262,10 @@ describe('company identifier routes', () => {
     }
   })
 
-  it('runs company guards and callbacks in the owning organization when VAT writes target a permitted sibling', async () => {
+  it('binds identifier drafts to their owner and preserves the selection used for existing company locks', async () => {
     const { execute } = setup()
-    const allowedIds = [siblingOrganizationId, organizationId]
-    mockOrganization.mockResolvedValue({ tenantId, selectedId: siblingOrganizationId, filterIds: [siblingOrganizationId], allowedIds })
+    const allowedIds = [parentOrganizationId, organizationId]
+    mockOrganization.mockResolvedValue({ tenantId, selectedId: parentOrganizationId, filterIds: allowedIds, allowedIds })
     const validate = jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true })
     const afterSuccess = jest.fn().mockResolvedValue(undefined)
     const guard = { id: 'test', targetEntity: '*', operations: ['create', 'update', 'delete'], validate, afterSuccess }
@@ -279,18 +279,19 @@ describe('company identifier routes', () => {
     expect((await deleteCompany(new Request(`${url}?id=${companyEntityId}`, { method: 'DELETE', headers }))).status).toBe(200)
     for (const callback of [validate, afterSuccess]) {
       expect(callback.mock.calls.map(([entry]) => [entry.operation, entry.organizationId])).toEqual([
-        ['create', organizationId], ['update', organizationId], ['delete', organizationId],
+        ['create', organizationId], ['update', parentOrganizationId], ['delete', parentOrganizationId],
       ])
     }
-    for (const [, { ctx }] of execute.mock.calls) {
-      expect(ctx).toMatchObject({
-        selectedOrganizationId: organizationId, organizationIds: [organizationId],
-        organizationScope: { selectedId: organizationId, filterIds: [organizationId], allowedIds },
-      })
+    expect(execute.mock.calls[0][1].ctx).toMatchObject({
+      selectedOrganizationId: organizationId, organizationIds: [organizationId],
+      organizationScope: { selectedId: organizationId, filterIds: [organizationId], allowedIds },
+    })
+    for (const [, { ctx }] of execute.mock.calls.slice(1)) {
+      expect(ctx.organizationScope).toMatchObject({ selectedId: parentOrganizationId, filterIds: allowedIds, allowedIds })
     }
   })
 
-  it.each([parentOrganizationId, null])('runs guards and callbacks as the verified owner with selected organization %s', async (selectedId) => {
+  it.each([parentOrganizationId, null])('checks the owner and keeps update and delete guards in the original lock scope with selection %s', async (selectedId) => {
     const { execute } = setup()
     const ids = [parentOrganizationId, organizationId]
     mockOrganization.mockResolvedValue({ tenantId, selectedId, filterIds: ids, allowedIds: ids })
@@ -303,14 +304,15 @@ describe('company identifier routes', () => {
     expect((await DELETE(request('DELETE', `?id=${id}`))).status).toBe(200)
     for (const callback of [validate, afterSuccess]) {
       expect(callback.mock.calls.map(([entry]) => [entry.operation, entry.organizationId])).toEqual([
-        ['create', organizationId], ['update', organizationId], ['delete', organizationId],
+        ['create', organizationId], ['update', selectedId], ['delete', selectedId],
       ])
     }
-    for (const [, { ctx }] of execute.mock.calls) {
-      expect(ctx).toMatchObject({
-        selectedOrganizationId: organizationId, organizationIds: [organizationId],
-        organizationScope: { selectedId: organizationId, filterIds: [organizationId] },
-      })
+    expect(execute.mock.calls[0][1].ctx).toMatchObject({
+      selectedOrganizationId: organizationId, organizationIds: [organizationId],
+      organizationScope: { selectedId: organizationId, filterIds: [organizationId] },
+    })
+    for (const [, { ctx }] of execute.mock.calls.slice(1)) {
+      expect(ctx.organizationScope).toMatchObject({ selectedId, filterIds: ids, allowedIds: ids })
     }
   })
 
