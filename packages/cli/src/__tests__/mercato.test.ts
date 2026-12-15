@@ -603,31 +603,41 @@ describe('--help never triggers side effects (issue #5581)', () => {
       consoleErrorSpy.mockRestore()
     })
 
-    it('prints usage instead of destroying data when greenfield --yes --help is passed', async () => {
+    it('states that greenfield requires --yes and never resets on --help', async () => {
       const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
       const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
-      const dbGreenfield = jest.fn()
+      registerCliModules([])
 
-      registerCliModules([
-        {
-          id: 'db',
-          cli: [{
-            command: 'greenfield',
-            help: 'Destroys all data.',
-            run: dbGreenfield,
-          }],
-        } as any,
-      ])
-
-      // --yes is the flag that skips greenfield's confirmation prompt, so pairing it with
-      // --help is the scenario that must never reach `run`, regardless of flag order.
       const exitCode = await run(['node', 'mercato', 'db', 'greenfield', '--yes', '--help'])
 
       expect(exitCode).toBe(0)
-      expect(dbGreenfield).not.toHaveBeenCalled()
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('requires --yes (-y) to proceed'))
+      expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Database reset target'))
 
       consoleLogSpy.mockRestore()
       consoleErrorSpy.mockRestore()
+    })
+
+    it('forwards both greenfield approval flags and requires one to be present', async () => {
+      jest.spyOn(console, 'log').mockImplementation()
+      registerCliModules([])
+      const resolver = {}
+      const dbGreenfield = jest.fn().mockResolvedValue(undefined)
+      jest.doMock('../lib/resolver', () => ({ createResolver: () => resolver }))
+      jest.doMock('../lib/db', () => ({ dbGreenfield }))
+      try {
+        await expect(run(['node', 'mercato', 'db', 'greenfield'])).resolves.toBe(0)
+        await expect(run(['node', 'mercato', 'db', 'greenfield', '--yes'])).resolves.toBe(0)
+        await expect(run(['node', 'mercato', 'db', 'greenfield', '-y'])).resolves.toBe(0)
+        expect(dbGreenfield.mock.calls).toEqual([
+          [resolver, { yes: false }],
+          [resolver, { yes: true }],
+          [resolver, { yes: true }],
+        ])
+      } finally {
+        jest.dontMock('../lib/resolver')
+        jest.dontMock('../lib/db')
+      }
     })
 
     it('forwards --help to commands that declare handlesHelp', async () => {

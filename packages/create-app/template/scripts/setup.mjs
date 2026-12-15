@@ -99,7 +99,7 @@ try {
   if (interrupted) throw new Error('Setup interrupted while verifying service connections.')
   child = spawn(process.execPath, [
     './scripts/dev.mjs', '--setup',
-    ...(argv.includes('--reinstall') ? ['--reinstall'] : []),
+    ...(argv.includes('--reinstall') ? argv.filter((arg) => arg === '--reinstall' || arg === '--yes') : []),
     ...(argv.includes('--classic') ? ['--classic'] : []),
     ...(verbose ? ['--verbose'] : []),
     ...(services.noInfra ? [NO_INFRA_FLAG] : []),
