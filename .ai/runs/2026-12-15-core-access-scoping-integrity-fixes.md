@@ -91,11 +91,11 @@ Every included fix was verified directly against `origin/main` source and its li
 
 ### Phase 3: Data Integrity, Expiry, Search & Viewer Permissions
 
-- [ ] 3.1 Honor in-app notification expiry across queries, unread counts, and emits (#11858)
-- [ ] 3.2 Restore hash-only company tax ID search in Companies list and token index (#12635)
-- [ ] 3.3 Save catalog product custom fields atomically inside product update transaction (#11921)
-- [ ] 3.4 Preserve stored files when attachments are copied concurrently with deletion (#11401)
-- [ ] 3.5 Hide customer account user-detail write controls from view-only users (#10580)
+- [x] 3.1 Honor in-app notification expiry across queries, unread counts, and emits (#11858) — cd17d88c53
+- [x] 3.2 Restore hash-only company tax ID search in Companies list and token index (#12635) — 3bfd7edfbd
+- [x] 3.3 Save catalog product custom fields atomically inside product update transaction (#11921) — a0eb8999db
+- [x] 3.4 Preserve stored files when attachments are copied concurrently with deletion (#11401) — eb2c37b301
+- [x] 3.5 Hide customer account user-detail write controls from view-only users (#10580) — 0ec75ea878
 
 ### Phase 4: Full Validation Gate & Finalization
 
