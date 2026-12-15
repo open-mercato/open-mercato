@@ -1,0 +1,181 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
+import { calendarSetupsQuerySchema } from '../../data/validators'
+import { readChannelRowsByIds } from '../../lib/channel-reader'
+import { deriveSetupState } from '../../lib/lifecycle'
+import { getCalendarProviderAdapter } from '../../lib/provider'
+
+export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },
+}
+
+const cursorSchema = z.object({
+  createdAt: z.string(),
+  channelId: z.string().uuid(),
+})
+
+function decodeCursor(raw?: string): { createdAt: Date; channelId: string } | null {
+  if (!raw) return null
+  try {
+    const parsed = cursorSchema.parse(JSON.parse(Buffer.from(raw, 'base64').toString('utf8')))
+    const date = new Date(parsed.createdAt)
+    if (Number.isNaN(date.getTime())) return null
+    return { createdAt: date, channelId: parsed.channelId }
+  } catch {
+    return null
+  }
+}
+
+function encodeCursor(createdAt: Date, channelId: string): string {
+  return Buffer.from(JSON.stringify({ createdAt: createdAt.toISOString(), channelId }), 'utf8').toString('base64')
+}
+
+export async function GET(req: Request) {
+  try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth?.tenantId || !auth.sub) {
+      throw new CrudHttpError(401, { error: 'Unauthorized' })
+    }
+    const url = new URL(req.url)
+    const query = calendarSetupsQuerySchema.parse(Object.fromEntries(url.searchParams))
+    const cursor = decodeCursor(query.cursor)
+    if (query.cursor && !cursor) {
+      throw new CrudHttpError(400, { error: 'Invalid cursor' })
+    }
+
+    const container = await createRequestContainer()
+    const em = (container.resolve('em') as EntityManager).fork()
+
+    // Deliberately cross-organization for the caller's own rows (tenant_id + user_id).
+    const setupWhere: Record<string, unknown> = {
+      tenantId: auth.tenantId,
+      userId: auth.sub,
+    }
+    if (cursor) {
+      setupWhere.$or = [
+        { createdAt: { $gt: cursor.createdAt } },
+        { createdAt: cursor.createdAt, channelId: { $gt: cursor.channelId } },
+      ]
+    }
+
+    const [setupRows, orgLessConnections] = await Promise.all([
+      em.find(CalendarChannelSetup, setupWhere, {
+        orderBy: { createdAt: 'ASC', channelId: 'ASC' },
+        limit: query.limit + 1,
+      }),
+      em.find(
+        CalendarConnection,
+        {
+          tenantId: auth.tenantId,
+          userId: auth.sub,
+          organizationId: null,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'ASC' } },
+      ),
+    ])
+
+    const hasMore = setupRows.length > query.limit
+    const pageSetups = setupRows.slice(0, query.limit)
+    const channels = await readChannelRowsByIds(
+      em,
+      pageSetups.map((s) => s.channelId),
+      auth.tenantId,
+    )
+
+    const pendingSetups = pageSetups.map((setup) => {
+      const channel = channels.get(setup.channelId) ?? null
+      const providerKey = channel?.providerKey ?? 'unknown'
+      const adapter = getCalendarProviderAdapter(providerKey)
+      return {
+        channelId: setup.channelId,
+        providerKey,
+        providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`,
+        attempts: setup.attempts,
+        lastAttemptAt: setup.lastAttemptAt?.toISOString() ?? null,
+        lastError: setup.lastError ?? null,
+        retryAfterAt: setup.retryAfterAt?.toISOString() ?? null,
+        state: deriveSetupState(channel, setup),
+      }
+    })
+
+    const organizationRequiredConnections = orgLessConnections.map((conn) => {
+      const adapter = getCalendarProviderAdapter(conn.providerKey)
+      return {
+        id: conn.id,
+        channelId: conn.channelId,
+        providerKey: conn.providerKey,
+        providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`,
+        externalCalendarId: conn.externalCalendarId,
+        status: conn.status,
+        lastError: conn.lastError ?? 'organization_required',
+        guidanceCode: 'organization_required' as const,
+      }
+    })
+
+    const last = pageSetups[pageSetups.length - 1]
+    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.channelId) : undefined
+
+    return NextResponse.json({
+      setups: pendingSetups,
+      organizationRequiredConnections,
+      ...(nextCursor ? { nextCursor } : {}),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+    }
+    return NextResponse.json({ error: 'Failed to load calendar setups' }, { status: 500 })
+  }
+}
+
+export const openApi = {
+  tags: ['Calendar Sync'],
+  summary: 'List caller pending calendar setups and org-less connections',
+  methods: {
+    GET: {
+      summary: 'List caller pending setups',
+      query: calendarSetupsQuerySchema,
+      responses: [
+        {
+          status: 200,
+          description: 'Pending setups and organization_required connections',
+          schema: z.object({
+            setups: z.array(
+              z.object({
+                channelId: z.string().uuid(),
+                providerKey: z.string(),
+                providerLabelKey: z.string(),
+                attempts: z.number().int(),
+                lastAttemptAt: z.string().nullable(),
+                lastError: z.string().nullable(),
+                retryAfterAt: z.string().nullable(),
+                state: z.enum(['setting_up', 'setup_failed', 'setup_blocked_reauth']),
+              }),
+            ),
+            organizationRequiredConnections: z.array(
+              z.object({
+                id: z.string().uuid(),
+                channelId: z.string().uuid(),
+                providerKey: z.string(),
+                providerLabelKey: z.string(),
+                externalCalendarId: z.string(),
+                status: z.string(),
+                lastError: z.string(),
+                guidanceCode: z.literal('organization_required'),
+              }),
+            ),
+            nextCursor: z.string().optional(),
+          }),
+        },
+      ],
+    },
+  },
+}

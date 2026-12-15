@@ -21,7 +21,7 @@
 | 3 | 3.1 | Scaffold OSS @open-mercato/calendar-sync package, provider contract, registry, and conformance suite | inline | done | step 3.1 |
 | 3 | 3.2 | Add calendar_sync entities, migrations, RLS inventory, and fake adapter | inline | done | step 3.2 |
 | 3 | 3.3 | Implement calendar_sync lifecycle reconciliation, setups, and connection management | inline | done | step 3.3 |
-| 3 | 3.4 | Add calendar_sync connections, setups, and settings APIs, UI pages, and i18n | inline | todo | — |
+| 3 | 3.4 | Add calendar_sync connections, setups, and settings APIs, UI pages, and i18n | inline | done | step 3.4 |
 | 4 | 4.1 | Implement inbound placement, shared-meeting identity, and status/demotion engine | inline | todo | — |
 | 4 | 4.2 | Add inbound, work, demote workers, schedules, CLI, redacted events API, and calendar widgets | inline | todo | — |
 | 5 | 5.1 | Add auto-create, manual promotion command/API/worker, person subscriber, and details actions | inline | todo | — |

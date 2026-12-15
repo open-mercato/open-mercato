@@ -1,0 +1,207 @@
+'use client'
+
+import * as React from 'react'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { TagsInput } from '@open-mercato/ui/backend/inputs/TagsInput'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { Input } from '@open-mercato/ui/primitives/input'
+import { Switch } from '@open-mercato/ui/primitives/switch'
+
+type OrgSettingsPayload = {
+  autoCreateEnabled: boolean
+  autoCreateExcludedDomains: string[]
+  autoCreateMaxAttendees: number
+  updatedAt: string | null
+  resyncHint?: boolean
+}
+
+export function CalendarSyncOrgSettings() {
+  const t = useT()
+  const [loading, setLoading] = React.useState(true)
+  const [saving, setSaving] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [settings, setSettings] = React.useState<OrgSettingsPayload>({
+    autoCreateEnabled: false,
+    autoCreateExcludedDomains: [],
+    autoCreateMaxAttendees: 15,
+    updatedAt: null,
+  })
+
+  const load = React.useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const payload = await readApiResultOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings')
+      setSettings({
+        autoCreateEnabled: Boolean(payload.autoCreateEnabled),
+        autoCreateExcludedDomains: Array.isArray(payload.autoCreateExcludedDomains)
+          ? payload.autoCreateExcludedDomains
+          : [],
+        autoCreateMaxAttendees:
+          typeof payload.autoCreateMaxAttendees === 'number' ? payload.autoCreateMaxAttendees : 15,
+        updatedAt: payload.updatedAt ?? null,
+      })
+    } catch {
+      setError(t('calendar_sync.errors.loadSettingsFailed', 'Failed to load calendar sync organization settings.'))
+    } finally {
+      setLoading(false)
+    }
+  }, [t])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      const response = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(settings.updatedAt),
+        () =>
+          apiCallOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              autoCreateEnabled: settings.autoCreateEnabled,
+              autoCreateExcludedDomains: settings.autoCreateExcludedDomains,
+              autoCreateMaxAttendees: settings.autoCreateMaxAttendees,
+            }),
+          }),
+      )
+      const saved = response.result
+      if (saved) {
+        setSettings({
+          autoCreateEnabled: saved.autoCreateEnabled,
+          autoCreateExcludedDomains: saved.autoCreateExcludedDomains,
+          autoCreateMaxAttendees: saved.autoCreateMaxAttendees,
+          updatedAt: saved.updatedAt,
+        })
+      }
+      if (saved?.resyncHint) {
+        flash(
+          t(
+            'calendar_sync.settings.savedWithResyncHint',
+            'Settings saved. Auto-creating people applies to new events only — run a full resync to re-evaluate existing meetings.',
+          ),
+          'success',
+        )
+      } else {
+        flash(t('calendar_sync.settings.saved', 'Calendar sync settings saved'), 'success')
+      }
+    } catch (err) {
+      if (extractOptimisticLockConflict(err)) {
+        surfaceRecordConflict(err, t)
+        return
+      }
+      flash(t('calendar_sync.errors.saveSettingsFailed', 'Failed to save calendar sync settings'), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) {
+    return <LoadingMessage label={t('calendar_sync.settings.loading', 'Loading calendar sync settings…')} />
+  }
+  if (error) {
+    return (
+      <ErrorMessage
+        label={error}
+        action={
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+            {t('calendar_sync.connections.retry', 'Retry')}
+          </Button>
+        }
+      />
+    )
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="max-w-2xl space-y-6 rounded-lg border border-border bg-card p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium text-foreground">
+            {t('calendar_sync.settings.autoCreateEnabled', 'Auto-create CRM people from unknown attendees')}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t(
+              'calendar_sync.settings.autoCreateEnabledHelp',
+              'When enabled, non-private meetings with unknown attendees automatically create CRM Person records and log the meeting.',
+            )}
+          </p>
+        </div>
+        <Switch
+          checked={settings.autoCreateEnabled}
+          onCheckedChange={(checked) => setSettings((prev) => ({ ...prev, autoCreateEnabled: checked }))}
+          aria-label={t('calendar_sync.settings.autoCreateEnabled', 'Auto-create CRM people from unknown attendees')}
+        />
+      </div>
+
+      {settings.autoCreateEnabled && settings.autoCreateExcludedDomains.length === 0 ? (
+        <Alert variant="warning">
+          <AlertDescription>
+            {t(
+              'calendar_sync.settings.emptyExcludedDomainsWarning',
+              'No excluded domains configured. Add your internal company domains below so colleagues are not auto-created as CRM customers.',
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="space-y-2">
+        <label className="text-sm font-medium text-foreground">
+          {t('calendar_sync.settings.excludedDomains', 'Excluded email domains')}
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {t('calendar_sync.settings.excludedDomainsHelp', 'Attendees on these domains are skipped during auto-creation (e.g. yourcompany.com).')}
+        </p>
+        <TagsInput
+          value={settings.autoCreateExcludedDomains}
+          onChange={(next) =>
+            setSettings((prev) => ({
+              ...prev,
+              autoCreateExcludedDomains: next.map((d) => d.trim().toLowerCase()).filter(Boolean),
+            }))
+          }
+          placeholder={t('calendar_sync.settings.excludedDomainsPlaceholder', 'Add domain and press Enter…')}
+        />
+      </div>
+
+      <div className="space-y-2">
+        <label htmlFor="calendar-sync-max-attendees" className="text-sm font-medium text-foreground">
+          {t('calendar_sync.settings.maxAttendees', 'Maximum eligible attendees per meeting')}
+        </label>
+        <p className="text-xs text-muted-foreground">
+          {t('calendar_sync.settings.maxAttendeesHelp', 'Meetings with more eligible attendees than this limit will not auto-create people (1–100).')}
+        </p>
+        <Input
+          id="calendar-sync-max-attendees"
+          type="number"
+          min={1}
+          max={100}
+          value={settings.autoCreateMaxAttendees}
+          onChange={(e) => {
+            const parsed = Number.parseInt(e.target.value, 10)
+            setSettings((prev) => ({
+              ...prev,
+              autoCreateMaxAttendees: Number.isFinite(parsed) ? Math.min(100, Math.max(1, parsed)) : 15,
+            }))
+          }}
+          className="max-w-36"
+        />
+      </div>
+
+      <div className="flex justify-end border-t border-border pt-4">
+        <Button type="submit" disabled={saving}>
+          {t('calendar_sync.settings.save', 'Save settings')}
+        </Button>
+      </div>
+    </form>
+  )
+}

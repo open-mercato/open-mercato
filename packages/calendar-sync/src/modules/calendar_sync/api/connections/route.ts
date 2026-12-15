@@ -1,0 +1,256 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isAutomaticSyncAvailable } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
+import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
+import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { CalendarConnection, CalendarEventLink } from '../../data/entities'
+import { calendarConnectionUpdateSchema } from '../../data/validators'
+import { readChannelRowsByIds } from '../../lib/channel-reader'
+import { getCalendarProviderAdapter } from '../../lib/provider'
+import '../../commands/connection'
+
+export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },
+  PUT: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },
+}
+
+const listQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export async function GET(req: Request) {
+  try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth?.tenantId || !auth.sub) {
+      throw new CrudHttpError(401, { error: 'Unauthorized' })
+    }
+    const url = new URL(req.url)
+    const query = listQuerySchema.parse(Object.fromEntries(url.searchParams))
+    const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const em = (container.resolve('em') as EntityManager).fork()
+
+    const where: Record<string, unknown> = {
+      tenantId: auth.tenantId,
+      userId: auth.sub,
+      deletedAt: null,
+    }
+    if (organizationIds !== undefined) {
+      if (organizationIds.length === 0) {
+        return NextResponse.json({
+          items: [],
+          total: 0,
+          page: query.page,
+          pageSize: query.pageSize,
+          automaticSyncAvailable: isAutomaticSyncAvailable(container as never),
+        })
+      }
+      where.organizationId = { $in: organizationIds }
+    } else {
+      where.organizationId = { $ne: null }
+    }
+
+    const [connections, total] = await em.findAndCount(
+      CalendarConnection,
+      where,
+      {
+        orderBy: { createdAt: 'ASC' },
+        limit: query.pageSize,
+        offset: (query.page - 1) * query.pageSize,
+      },
+    )
+
+    const channels = await readChannelRowsByIds(
+      em,
+      connections.map((c) => c.channelId),
+      auth.tenantId,
+    )
+
+    let logService: IntegrationLogService | undefined
+    try {
+      logService = container.resolve<IntegrationLogService>('integrationLogService')
+    } catch {
+      logService = undefined
+    }
+
+    const items = await Promise.all(
+      connections.map(async (conn) => {
+        const adapter = getCalendarProviderAdapter(conn.providerKey)
+        const channel = channels.get(conn.channelId)
+        const notificationsActive = channel?.channelState?.pushStatus === 'active'
+        const privacyChangedKeptCount = await em.count(CalendarEventLink, {
+          connection: conn.id,
+          tenantId: conn.tenantId,
+          lastError: 'privacy_changed_kept',
+          deletedAt: null,
+        })
+        let inboundFailuresSinceFullSync = 0
+        if (logService && typeof logService.count === 'function' && conn.organizationId) {
+          inboundFailuresSinceFullSync = await logService.count(
+            {
+              integrationId: `channel_${conn.providerKey}`,
+              level: 'error',
+              scopeEntityType: 'calendar_sync.connection',
+              scopeEntityId: conn.id,
+              createdFrom: conn.lastFullSyncAt ?? undefined,
+            },
+            { tenantId: conn.tenantId, organizationId: conn.organizationId },
+          )
+        }
+        return {
+          id: conn.id,
+          channelId: conn.channelId,
+          providerKey: conn.providerKey,
+          providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`,
+          externalCalendarId: conn.externalCalendarId,
+          status: conn.status,
+          shareEventDetails: conn.shareEventDetails,
+          importInteractionType: conn.importInteractionType,
+          pushDefaultEnabled: conn.pushDefaultEnabled,
+          notifyAttendeesDefault: conn.notifyAttendeesDefault,
+          lastFullSyncAt: conn.lastFullSyncAt?.toISOString() ?? null,
+          lastIncrementalSyncAt: conn.lastIncrementalSyncAt?.toISOString() ?? null,
+          lastError: conn.lastError ?? null,
+          notificationsActive,
+          inboundFailuresSinceFullSync,
+          privacyChangedKeptCount,
+          updatedAt: conn.settingsUpdatedAt.toISOString(),
+        }
+      }),
+    )
+
+    return NextResponse.json({
+      items,
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      selectedOrganizationId: rbacOrganizationId,
+      automaticSyncAvailable: isAutomaticSyncAvailable(container as never),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+    }
+    return NextResponse.json({ error: 'Failed to load calendar connections' }, { status: 500 })
+  }
+}
+
+export async function PUT(req: Request) {
+  try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth?.tenantId || !auth.sub) {
+      throw new CrudHttpError(401, { error: 'Unauthorized' })
+    }
+    const rawBody = await req.json()
+    const parsed = calendarConnectionUpdateSchema.parse(rawBody)
+    const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+
+    const guardResult = await runMutationGuards({
+      container,
+      tenantId: auth.tenantId,
+      organizationId: rbacOrganizationId ?? auth.orgId ?? null,
+      userId: auth.sub,
+      resourceKind: 'calendar_sync.connection',
+      resourceId: parsed.id,
+      operation: 'update',
+      requestMethod: 'PUT',
+      requestHeaders: req.headers,
+      mutationPayload: parsed,
+    })
+    if (!guardResult.ok) {
+      throw new CrudHttpError(guardResult.status ?? 403, guardResult.body ?? { error: guardResult.message ?? 'Blocked' })
+    }
+
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result } = await commandBus.execute<
+      typeof parsed,
+      { id: string; updatedAt: string }
+    >('calendar_sync.connection.update', {
+      input: parsed,
+      ctx: {
+        container,
+        auth,
+        organizationScope: scope,
+        selectedOrganizationId: rbacOrganizationId ?? auth.orgId ?? null,
+        organizationIds: scope.filterIds ?? null,
+        request: req,
+      },
+    })
+
+    return NextResponse.json({ ok: true, id: result.id, updatedAt: result.updatedAt })
+  } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+    }
+    return NextResponse.json({ error: 'Failed to update calendar connection' }, { status: 500 })
+  }
+}
+
+const connectionItemSchema = z.object({
+  id: z.string().uuid(),
+  channelId: z.string().uuid(),
+  providerKey: z.string(),
+  providerLabelKey: z.string(),
+  externalCalendarId: z.string(),
+  status: z.enum(['active', 'paused', 'error', 'requires_reauth']),
+  shareEventDetails: z.boolean(),
+  importInteractionType: z.string(),
+  pushDefaultEnabled: z.boolean(),
+  notifyAttendeesDefault: z.boolean(),
+  lastFullSyncAt: z.string().nullable(),
+  lastIncrementalSyncAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  notificationsActive: z.boolean(),
+  inboundFailuresSinceFullSync: z.number().int(),
+  privacyChangedKeptCount: z.number().int(),
+  updatedAt: z.string(),
+})
+
+export const openApi = {
+  tags: ['Calendar Sync'],
+  summary: 'List and update the caller calendar sync connections',
+  methods: {
+    GET: {
+      summary: 'List caller calendar connections',
+      query: listQuerySchema,
+      responses: [
+        {
+          status: 200,
+          description: 'Caller calendar connections',
+          schema: z.object({
+            items: z.array(connectionItemSchema),
+            total: z.number().int(),
+            page: z.number().int(),
+            pageSize: z.number().int(),
+            automaticSyncAvailable: z.boolean(),
+          }),
+        },
+      ],
+    },
+    PUT: {
+      summary: 'Update caller calendar connection settings',
+      requestBody: { contentType: 'application/json', schema: calendarConnectionUpdateSchema },
+      responses: [
+        {
+          status: 200,
+          description: 'Updated connection settings',
+          schema: z.object({ ok: z.boolean(), id: z.string().uuid(), updatedAt: z.string() }),
+        },
+      ],
+    },
+  },
+}

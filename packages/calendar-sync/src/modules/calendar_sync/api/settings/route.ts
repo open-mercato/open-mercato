@@ -1,0 +1,155 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { CalendarSyncSettings } from '../../data/entities'
+import { calendarSyncSettingsUpdateSchema } from '../../data/validators'
+import { DEFAULT_CALENDAR_SYNC_SETTINGS } from '../../commands/settings'
+import '../../commands/settings'
+
+export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['calendar_sync.configure'] },
+  PUT: { requireAuth: true, requireFeatures: ['calendar_sync.configure'] },
+}
+
+export async function GET(req: Request) {
+  try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth?.tenantId || !auth.sub) {
+      throw new CrudHttpError(401, { error: 'Unauthorized' })
+    }
+    const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const organizationId = rbacOrganizationId ?? auth.orgId
+    if (!organizationId) {
+      throw new CrudHttpError(400, { error: 'Organization scope is required' })
+    }
+    const em = (container.resolve('em') as EntityManager).fork()
+    const row = await em.findOne(CalendarSyncSettings, {
+      tenantId: auth.tenantId,
+      organizationId,
+      deletedAt: null,
+    })
+
+    if (!row) {
+      return NextResponse.json({
+        ...DEFAULT_CALENDAR_SYNC_SETTINGS,
+        updatedAt: null,
+      })
+    }
+    return NextResponse.json({
+      id: row.id,
+      autoCreateEnabled: row.autoCreateEnabled,
+      autoCreateExcludedDomains: row.autoCreateExcludedDomains,
+      autoCreateMaxAttendees: row.autoCreateMaxAttendees,
+      updatedAt: row.updatedAt.toISOString(),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    return NextResponse.json({ error: 'Failed to load calendar sync settings' }, { status: 500 })
+  }
+}
+
+export async function PUT(req: Request) {
+  try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth?.tenantId || !auth.sub) {
+      throw new CrudHttpError(401, { error: 'Unauthorized' })
+    }
+    const parsed = calendarSyncSettingsUpdateSchema.parse(await req.json())
+    const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const organizationId = rbacOrganizationId ?? auth.orgId
+    if (!organizationId) {
+      throw new CrudHttpError(400, { error: 'Organization scope is required' })
+    }
+
+    const guardResult = await runMutationGuards({
+      container,
+      tenantId: auth.tenantId,
+      organizationId,
+      userId: auth.sub,
+      resourceKind: 'calendar_sync.settings',
+      resourceId: organizationId,
+      operation: 'update',
+      requestMethod: 'PUT',
+      requestHeaders: req.headers,
+      mutationPayload: parsed,
+    })
+    if (!guardResult.ok) {
+      throw new CrudHttpError(guardResult.status ?? 403, guardResult.body ?? { error: guardResult.message ?? 'Blocked' })
+    }
+
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result } = await commandBus.execute<
+      typeof parsed,
+      {
+        id: string
+        autoCreateEnabled: boolean
+        autoCreateExcludedDomains: string[]
+        autoCreateMaxAttendees: number
+        updatedAt: string
+        turnedAutoCreateOn: boolean
+      }
+    >('calendar_sync.settings.update', {
+      input: parsed,
+      ctx: {
+        container,
+        auth,
+        organizationScope: scope,
+        selectedOrganizationId: organizationId,
+        organizationIds: scope.filterIds ?? null,
+        request: req,
+      },
+    })
+
+    return NextResponse.json({
+      id: result.id,
+      autoCreateEnabled: result.autoCreateEnabled,
+      autoCreateExcludedDomains: result.autoCreateExcludedDomains,
+      autoCreateMaxAttendees: result.autoCreateMaxAttendees,
+      updatedAt: result.updatedAt,
+      resyncHint: result.turnedAutoCreateOn,
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+    }
+    return NextResponse.json({ error: 'Failed to save calendar sync settings' }, { status: 500 })
+  }
+}
+
+const settingsResponseSchema = z.object({
+  id: z.string().uuid().optional(),
+  autoCreateEnabled: z.boolean(),
+  autoCreateExcludedDomains: z.array(z.string()),
+  autoCreateMaxAttendees: z.number().int(),
+  updatedAt: z.string().nullable(),
+  resyncHint: z.boolean().optional(),
+})
+
+export const openApi = {
+  tags: ['Calendar Sync'],
+  summary: 'Read and update organization calendar sync settings',
+  methods: {
+    GET: {
+      summary: 'Get organization calendar sync settings',
+      responses: [{ status: 200, description: 'Organization settings', schema: settingsResponseSchema }],
+    },
+    PUT: {
+      summary: 'Update organization calendar sync settings',
+      requestBody: { contentType: 'application/json', schema: calendarSyncSettingsUpdateSchema },
+      responses: [{ status: 200, description: 'Updated organization settings', schema: settingsResponseSchema }],
+    },
+  },
+}

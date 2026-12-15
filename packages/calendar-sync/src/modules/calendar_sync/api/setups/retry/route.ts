@@ -1,0 +1,191 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { CalendarChannelSetup, CalendarConnection } from '../../data/entities'
+import { calendarSetupRetrySchema } from '../../data/validators'
+import { readChannelRow } from '../../lib/channel-reader'
+import { runHubReadCommittedTx } from '../../lib/lifecycle'
+import { hasCalendarProviderAdapter } from '../../lib/provider'
+import { enqueueLifecycleReconcile } from '../../lib/queues'
+
+export const metadata = {
+  POST: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },
+}
+
+const RETRY_RATE_LIMIT_MS = 60_000
+const retryLimiter = new Map<string, number>()
+
+export function clearSetupRetryRateLimitForTest(): void {
+  retryLimiter.clear()
+}
+
+export async function POST(req: Request) {
+  try {
+    const auth = await getAuthFromRequest(req)
+    if (!auth?.tenantId || !auth.sub) {
+      throw new CrudHttpError(401, { error: 'Unauthorized' })
+    }
+    const parsed = calendarSetupRetrySchema.parse(await req.json())
+    const container = await createRequestContainer()
+
+    const guardResult = await runMutationGuards({
+      container,
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      resourceKind: 'calendar_sync.channel_setup',
+      resourceId: parsed.channelId,
+      operation: 'update',
+      requestMethod: 'POST',
+      requestHeaders: req.headers,
+      mutationPayload: parsed,
+    })
+    if (!guardResult.ok) {
+      throw new CrudHttpError(guardResult.status ?? 403, guardResult.body ?? { error: guardResult.message ?? 'Blocked' })
+    }
+
+    const rateKey = `${auth.tenantId}:${parsed.channelId}`
+    const nowMs = Date.now()
+    const lastCallMs = retryLimiter.get(rateKey)
+    if (lastCallMs !== undefined && nowMs - lastCallMs < RETRY_RATE_LIMIT_MS) {
+      throw new CrudHttpError(429, {
+        error: 'Retry setup can be called at most once per minute per channel',
+        code: 'rate_limited',
+      })
+    }
+
+    const em = (container.resolve('em') as EntityManager).fork()
+
+    const outcome = await runHubReadCommittedTx(em, async (trx) => {
+      const channel = await readChannelRow(trx, parsed.channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
+      if (!channel || channel.userId !== auth.sub) {
+        throw notFound('Channel not found')
+      }
+
+      const existingConn = await trx.findOne(CalendarConnection, {
+        channelId: parsed.channelId,
+        tenantId: auth.tenantId!,
+        deletedAt: null,
+      })
+
+      if (existingConn) {
+        if (!existingConn.organizationId || existingConn.lastError === 'organization_required') {
+          return { queued: true as const, retryAfterAt: null as string | null }
+        }
+        return { queued: false as const, retryAfterAt: null as string | null }
+      }
+
+      // Pending setup or no-setup-row branches require a connected calendar channel
+      if (channel.deletedAt || channel.status !== 'connected') {
+        throw new CrudHttpError(409, {
+          error: 'Channel is not connected',
+          code: 'channel_not_connected',
+        })
+      }
+      if (!hasCalendarProviderAdapter(channel.providerKey)) {
+        throw new CrudHttpError(400, {
+          error: 'Channel provider is not a registered calendar provider',
+          code: 'unsupported_provider',
+        })
+      }
+
+      const setup = await trx.findOne(
+        CalendarChannelSetup,
+        { channelId: parsed.channelId, tenantId: auth.tenantId! },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      )
+
+      if (setup) {
+        setup.attempts = 0
+        setup.lastAttemptAt = null
+        setup.attemptToken = null
+        setup.lastError = null
+        await trx.flush()
+        return {
+          queued: true as const,
+          retryAfterAt: setup.retryAfterAt?.toISOString() ?? null,
+        }
+      }
+
+      // Guarded insert: create setup row if still no connection exists
+      const connRecheck = await trx.findOne(CalendarConnection, {
+        channelId: parsed.channelId,
+        tenantId: auth.tenantId!,
+        deletedAt: null,
+      })
+      if (connRecheck) {
+        if (!connRecheck.organizationId || connRecheck.lastError === 'organization_required') {
+          return { queued: true as const, retryAfterAt: null as string | null }
+        }
+        return { queued: false as const, retryAfterAt: null as string | null }
+      }
+
+      const freshSetup = trx.create(CalendarChannelSetup, {
+        channelId: channel.id,
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId,
+        userId: auth.sub!,
+        attempts: 0,
+      })
+      trx.persist(freshSetup)
+      await trx.flush()
+      return { queued: true as const, retryAfterAt: null as string | null }
+    })
+
+    if (!outcome.queued) {
+      return NextResponse.json({ queued: false }, { status: 200 })
+    }
+
+    retryLimiter.set(rateKey, nowMs)
+    const delayMs = outcome.retryAfterAt
+      ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
+      : undefined
+    await enqueueLifecycleReconcile(
+      { channelId: parsed.channelId, tenantId: auth.tenantId },
+      delayMs && delayMs > 0 ? { delayMs } : undefined,
+    )
+
+    return NextResponse.json(
+      {
+        queued: true,
+        ...(outcome.retryAfterAt ? { retryAfterAt: outcome.retryAfterAt } : {}),
+      },
+      { status: 202 },
+    )
+  } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+    }
+    return NextResponse.json({ error: 'Failed to retry calendar setup' }, { status: 500 })
+  }
+}
+
+export const openApi = {
+  tags: ['Calendar Sync'],
+  summary: 'Retry pending calendar discovery or organization pinning',
+  methods: {
+    POST: {
+      summary: 'Retry calendar channel setup',
+      requestBody: { contentType: 'application/json', schema: calendarSetupRetrySchema },
+      responses: [
+        {
+          status: 202,
+          description: 'Setup retry queued',
+          schema: z.object({ queued: z.literal(true), retryAfterAt: z.string().optional() }),
+        },
+        {
+          status: 200,
+          description: 'Connection already active',
+          schema: z.object({ queued: z.literal(false) }),
+        },
+      ],
+    },
+  },
+}
