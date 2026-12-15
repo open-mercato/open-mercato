@@ -2284,6 +2284,7 @@
   "agent_orchestrator.traces.detail.integrity.rawUnavailable": "모델의 원래 출력을 저장하지 못해 비교할 수 없습니다.",
   "agent_orchestrator.traces.detail.integrity.rawVsFinal": "모델 출력 대 반환된 출력",
   "agent_orchestrator.traces.detail.integrity.ruleId": "무결성 규칙 {ruleId}",
+  "agent_orchestrator.traces.detail.integrity.shadow": "섀도 모드",
   "agent_orchestrator.traces.detail.latency": "지연 시간",
   "agent_orchestrator.traces.detail.legend.llm": "LLM 단계",
   "agent_orchestrator.traces.detail.legend.tool": "도구 호출",

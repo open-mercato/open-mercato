@@ -2284,6 +2284,7 @@
   "agent_orchestrator.traces.detail.integrity.rawUnavailable": "No se pudo guardar la salida original del modelo, por lo que la comparación no está disponible.",
   "agent_orchestrator.traces.detail.integrity.rawVsFinal": "Salida del modelo frente a salida devuelta",
   "agent_orchestrator.traces.detail.integrity.ruleId": "Regla de integridad {ruleId}",
+  "agent_orchestrator.traces.detail.integrity.shadow": "Modo sombra",
   "agent_orchestrator.traces.detail.latency": "Latencia",
   "agent_orchestrator.traces.detail.legend.llm": "Paso LLM",
   "agent_orchestrator.traces.detail.legend.tool": "Llamada de herramienta",

@@ -212,11 +212,15 @@ export type GuardrailCheckView = {
   capability: string
   guardrailSetVersion: string | null
   evidence: unknown
-  /** Integrity rule id (API `ruleId`, else evidence `ruleId`); null for non-integrity checks. */
+  /** Integrity rule id (the check's `rule_id` column); null for non-integrity checks. */
   ruleId: string | null
+  /** The `abstain_or_review` outcome the check recorded (`needs_review` | `not_applicable` | `none`); null otherwise. */
+  outcome: string | null
   holdsAutoApproval: boolean
   dropped: number
   repaired: number
+  /** Recorded in shadow mode: evaluated but never enforced. */
+  shadow: boolean
   /** Whether the pre-repair raw output was stored for this check's change; null when it changed nothing. */
   rawOutputStatus: RawOutputStatus | null
 }
@@ -742,6 +746,8 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
   const result = rawResult === 'block' || rawResult === 'warn' ? rawResult : 'pass'
   const evidence = item.evidence ?? null
   const flags = readGuardEvidence(evidence)
+  const count = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   return {
     id,
     phase: asString(item.phase) ?? 'output',
@@ -750,10 +756,12 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
     capability: asString(item.capability) ?? '',
     guardrailSetVersion: asString(item.guardrail_set_version) ?? asString(item.guardrailSetVersion),
     evidence,
-    ruleId: asString(item.ruleId) || flags.ruleId,
-    holdsAutoApproval: flags.holdsAutoApproval,
-    dropped: flags.dropped,
-    repaired: flags.repaired,
+    ruleId: asString(item.ruleId) || asString(item.rule_id) || null,
+    outcome: asString(item.outcome),
+    holdsAutoApproval: (item.holdsAutoApproval ?? item.holds_auto_approval) === true,
+    dropped: count(item.droppedCount ?? item.dropped_count),
+    repaired: count(item.repairedCount ?? item.repaired_count),
+    shadow: item.shadow === true,
     rawOutputStatus: flags.rawOutputStatus,
   }
 }

@@ -2284,6 +2284,7 @@
   "agent_orchestrator.traces.detail.integrity.rawUnavailable": "Oryginalnego wyniku modelu nie udało się zapisać, więc porównanie jest niedostępne.",
   "agent_orchestrator.traces.detail.integrity.rawVsFinal": "Wynik modelu a zwrócony wynik",
   "agent_orchestrator.traces.detail.integrity.ruleId": "Reguła integralności {ruleId}",
+  "agent_orchestrator.traces.detail.integrity.shadow": "Tryb cienia",
   "agent_orchestrator.traces.detail.latency": "Opóźnienie",
   "agent_orchestrator.traces.detail.legend.llm": "Krok LLM",
   "agent_orchestrator.traces.detail.legend.tool": "Wywołanie narzędzia",

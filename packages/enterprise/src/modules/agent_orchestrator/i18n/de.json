@@ -2284,6 +2284,7 @@
   "agent_orchestrator.traces.detail.integrity.rawUnavailable": "Die ursprüngliche Modellausgabe konnte nicht gespeichert werden, daher ist kein Vergleich möglich.",
   "agent_orchestrator.traces.detail.integrity.rawVsFinal": "Modellausgabe vs. zurückgegebene Ausgabe",
   "agent_orchestrator.traces.detail.integrity.ruleId": "Integritätsregel {ruleId}",
+  "agent_orchestrator.traces.detail.integrity.shadow": "Schattenmodus",
   "agent_orchestrator.traces.detail.latency": "Latenz",
   "agent_orchestrator.traces.detail.legend.llm": "LLM-Schritt",
   "agent_orchestrator.traces.detail.legend.tool": "Tool-Aufruf",
