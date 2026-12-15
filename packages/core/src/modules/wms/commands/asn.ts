@@ -317,7 +317,7 @@ async function requireStagingLocation(
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null },
+    { id: locationId, deletedAt: null, ...(options.planned ? scope : {}) },
     undefined,
     scope,
   )
@@ -363,7 +363,7 @@ async function validatePlannedStagingLocations(
   const locations = await findWithDecryption(
     em,
     WarehouseLocation,
-    { id: { $in: [...fieldsByLocation.keys()] }, deletedAt: null },
+    { ...scope, id: { $in: [...fieldsByLocation.keys()] }, deletedAt: null },
     undefined,
     scope,
   )
@@ -1383,7 +1383,7 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         }
         if (
           before.targetStagingLocationId &&
-          before.targetStagingLocationId.toLowerCase() !== line.targetStagingLocationId?.toLowerCase()
+          (line.deletedAt || before.targetStagingLocationId.toLowerCase() !== line.targetStagingLocationId?.toLowerCase())
         ) {
           await requireStagingLocation(trx, ctx, before.targetStagingLocationId, asnWarehouseId(asn), scope, {
             planned: true,

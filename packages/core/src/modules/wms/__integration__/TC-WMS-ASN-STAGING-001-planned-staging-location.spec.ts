@@ -11,10 +11,11 @@ import {
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectOperation, undoByToken, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 import { createCrudFixture, ensureRoleFeatures } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'catalog'],
+  dependsOnModules: ['wms', 'catalog', 'audit_logs'],
 }
 
 test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-line writes', async ({ request }) => {
@@ -29,7 +30,7 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
   const locationsPath = '/api/wms/locations'
   const entities: Array<{ path: string; id: string }> = []
   const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, tenantId, 'admin', [
-    'wms.view', 'wms.manage_warehouses', 'wms.manage_locations', 'wms.manage_asn',
+    'wms.view', 'wms.manage_warehouses', 'wms.manage_locations', 'wms.manage_asn', 'audit_logs.view_self', 'audit_logs.undo_self',
   ])
   let productId: string | null = null
 
@@ -92,6 +93,19 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
     expect(rejectedLine.status()).toBe(422)
     expect(await readJsonSafe(rejectedLine)).toMatchObject({ error: 'invalid_staging_location' })
 
+    const unknownLocation = await apiRequest(request, 'POST', linePath, {
+      token,
+      data: { ...scope, ...line, asnId, targetStagingLocationId: randomUUID() },
+    })
+    expect(unknownLocation.status()).toBe(404)
+
+    const oldLineId = await createFixture(linePath, { ...line, asnId, targetStagingLocationId: stagingId })
+    const oldLineEdit = await apiRequest(request, 'PUT', linePath, {
+      token, data: { id: oldLineId, expectedQty: 2 },
+    })
+    expect(oldLineEdit.ok()).toBe(true)
+    await deleteGeneralEntityIfExists(request, token, linePath, oldLineId)
+
     const rejectedEdit = await apiRequest(request, 'PUT', linePath, {
       token,
       data: { id: lineId, targetStagingLocationId: otherDockId },
@@ -107,12 +121,23 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
     expect((await apiRequest(request, 'PUT', linePath, {
       token, data: { id: lineId, targetStagingLocationId: null },
     })).ok()).toBe(true)
-    expect((await apiRequest(request, 'PUT', asnPath, {
+    const moved = await apiRequest(request, 'PUT', asnPath, {
       token, data: { id: asnId, warehouseId: otherWarehouseId },
-    })).ok()).toBe(true)
+    })
+    expect(moved.ok()).toBe(true)
     expect((await apiRequest(request, 'PUT', linePath, {
       token, data: { id: lineId, targetStagingLocationId: otherDockId },
     })).ok()).toBe(true)
+
+    if (!undoTestsDisabled()) {
+      const undoMove = expectOperation(moved, 'ASN warehouse move')
+      const undoLineEdit = expectOperation(oldLineEdit, 'receiving-line quantity edit')
+      for (const operation of [undoMove, undoLineEdit]) {
+        const response = await undoByToken(request, token, operation.undoToken)
+        expect(response.status()).toBe(422)
+        expect(await readJsonSafe(response)).toMatchObject({ error: 'invalid_location' })
+      }
+    }
   } finally {
     for (const { path, id } of entities.reverse()) {
       await deleteGeneralEntityIfExists(request, token, path, id)
