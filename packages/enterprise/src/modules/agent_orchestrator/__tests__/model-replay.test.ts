@@ -191,3 +191,85 @@ it('replays URL attachments through the actual object runtime with its prepared 
     for (const provider of providers) llmProviderRegistry.register(provider)
   }
 })
+
+it('records and deterministically replays a 1-turn structured-output repair retry offline', async () => {
+  const { runAiAgentObject } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime')
+  const { seedAgentRegistryForTests, resetAgentRegistryForTests } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry')
+  const { llmProviderRegistry } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry')
+  const { buildStructuredOutputRepairPrompt, formatZodValidationErrors, readStructuredOutputFailure } = await import(
+    '../lib/runtime/structuredOutputFailure'
+  )
+  const providers = [...llmProviderRegistry.list()]
+  const schema = z.object({ kind: z.literal('research'), data: z.object({ summary: z.string().min(1) }) })
+  // Call 1 returns invalid JSON shape (missing required summary); Call 2 (repair) returns valid JSON.
+  const live = factory([
+    textResult('{"kind":"research","data":{}}'),
+    textResult('{"kind":"research","data":{"summary":"repaired offline"}}'),
+  ])
+  try {
+    llmProviderRegistry.reset()
+    llmProviderRegistry.register({
+      id: 'synthetic', name: 'Synthetic', envKeys: [], defaultModel: 'fixture-model', defaultModels: [],
+      isConfigured: () => true, resolveApiKey: () => 'synthetic-only', getConfiguredEnvKey: () => '', createModel: () => live.model,
+    })
+    seedAgentRegistryForTests([{
+      id: 'synthetic.repair', moduleId: 'synthetic', label: 'Synthetic repair', description: 'Synthetic repair',
+      executionMode: 'object', defaultProvider: 'synthetic', defaultModel: 'fixture-model',
+      systemPrompt: 'Return a synthetic result.', allowedTools: [], mutationPolicy: 'read-only',
+      output: { schemaName: 'SyntheticRepair', schema },
+    }])
+    const invokeWithRepair = async () => {
+      const renderedInput = JSON.stringify({ question: 'summarize' })
+      try {
+        const primary = await runAiAgentObject({
+          agentId: 'synthetic.repair',
+          authContext: { tenantId: 't1', organizationId: 'o1', userId: 'u1', features: ['*'], isSuperAdmin: true },
+          input: renderedInput,
+          enableTools: false,
+          trace: { persist: false },
+          callSettings: { temperature: 0 },
+        })
+        if (primary.mode === 'generate') return primary.object
+        return await primary.object
+      } catch (err) {
+        const failure = readStructuredOutputFailure(err)
+        expect(failure).not.toBeNull()
+        const parsed = schema.safeParse(failure?.recovered)
+        expect(parsed.success).toBe(false)
+        const repairPrompt = buildStructuredOutputRepairPrompt({
+          renderedInput,
+          failureReason: failure!.reason,
+          validationSummary: formatZodValidationErrors(parsed.success ? { issues: [] } : parsed.error),
+          previousOutput: failure?.recovered,
+        })
+        const repaired = await runAiAgentObject({
+          agentId: 'synthetic.repair',
+          authContext: { tenantId: 't1', organizationId: 'o1', userId: 'u1', features: ['*'], isSuperAdmin: true },
+          input: repairPrompt,
+          enableTools: false,
+          trace: { persist: false },
+          callSettings: { temperature: 0 },
+        })
+        if (repaired.mode === 'generate') return repaired.object
+        return await repaired.object
+      }
+    }
+
+    const recorded = createModelReplaySession('record')
+    const before = await recorded.run(invokeWithRepair)
+    recorded.assertComplete()
+    expect(before).toEqual({ kind: 'research', data: { summary: 'repaired offline' } })
+    expect(recorded.recorded).toHaveLength(2)
+
+    llmProviderRegistry.reset()
+    const replay = createModelReplaySession('replay', recorded.recorded)
+    const after = await replay.run(invokeWithRepair)
+    replay.assertComplete()
+    expect(after).toEqual(before)
+    expect(live.liveCall).toHaveBeenCalledTimes(2)
+  } finally {
+    resetAgentRegistryForTests()
+    llmProviderRegistry.reset()
+    for (const provider of providers) llmProviderRegistry.register(provider)
+  }
+})

@@ -107,11 +107,11 @@ describe('guardrail_check scorer', () => {
   })
 
   it('rejects writes without a target, with an unknown kind or with a malformed expectation', () => {
-    expect(parseScorerConfig('guardrail_check', { expect: 'pass' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('guardrail_check', { kind: 'nope', expect: 'pass' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'maybe' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'outcome:needs_review' }, 'write').ok).toBe(true)
-    expect(parseScorerConfig('guardrail_check', { kind: 'pii', expect: 'not_block' }, 'write').ok).toBe(true)
+    expect(parseScorerConfig('guardrail_check', { expect: 'pass' }).ok).toBe(false)
+    expect(parseScorerConfig('guardrail_check', { kind: 'nope', expect: 'pass' }).ok).toBe(false)
+    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'maybe' }).ok).toBe(false)
+    expect(parseScorerConfig('guardrail_check', { ruleId: 'quotes', expect: 'outcome:needs_review' }).ok).toBe(true)
+    expect(parseScorerConfig('guardrail_check', { kind: 'pii', expect: 'not_block' }).ok).toBe(true)
   })
 })
 

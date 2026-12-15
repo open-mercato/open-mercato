@@ -13,8 +13,6 @@ import { traceIngestSchema, type TraceIngest, type TraceSpanIngest } from '../..
 import {
   ARTIFACT_REFS,
   type ArtifactEncryptionRef,
-  type ArtifactOffloader,
-  type ArtifactPutResult,
   type ArtifactResultOffloader,
 } from './artifactStore'
 import { computeRunCost } from '../pricing/runCost'
@@ -50,16 +48,11 @@ export type IngestTraceOptions = {
   /**
    * When supplied, payloads exceeding the inline cap are offloaded to encrypted
    * storage and the returned key is stamped on the row's artifact-key column
-   * (F1). Absent (unit tests, storage-less callers) → capped inline only,
-   * exactly as before. Injected rather than resolved here so `ingestTrace` stays
-   * pure over the EntityManager.
-   */
-  offloadArtifact?: ArtifactOffloader
-  /**
-   * Like `offloadArtifact`, but reports why a payload was not offloaded; takes
-   * precedence when both are supplied. The reason is stamped as `offloadStatus`
-   * on the truncated inline summary so the trace UI can explain the missing
-   * full payload.
+   * (F1); a payload that was not offloaded gets the reason stamped as
+   * `offloadStatus` on its truncated inline summary so the trace UI can explain
+   * the missing full payload. Absent (unit tests, storage-less callers) → capped
+   * inline only. Injected rather than resolved here so `ingestTrace` stays pure
+   * over the EntityManager.
    */
   offloadArtifactResult?: ArtifactResultOffloader
   /**
@@ -114,9 +107,8 @@ function capSummary(value: unknown): unknown {
 
 /**
  * External adapters MAY send `gen_ai.*` / `om.*` keys directly on llm spans;
- * those spans get the same type-checked, legacy-backfilled shape the native
- * runner writes. Spans carrying only legacy keys (capture level `off`, older
- * adapters) and non-llm spans are stored exactly as sent.
+ * those spans get the same type-checked shape the native runner writes. Spans
+ * carrying no vocabulary key and non-llm spans are stored exactly as sent.
  */
 function normalizeLlmSpanAttributes(span: TraceSpanIngest): unknown {
   if (span.kind !== 'llm' || !hasGenAiVocabularyKey(span.attributes)) return span.attributes
@@ -182,7 +174,7 @@ function resolveManifestPlacement(spans: TraceSpanIngest[]): { sequence: number;
 async function offloadOrCap(
   value: unknown,
   ref: ArtifactEncryptionRef,
-  offload: PayloadOffloader | undefined,
+  offload: ArtifactResultOffloader | undefined,
 ): Promise<{ summary: unknown; key: string | null }> {
   if (value === undefined || value === null) return { summary: value ?? null, key: null }
   let serialized: string
@@ -202,18 +194,6 @@ async function offloadOrCap(
       preview: serialized.slice(0, SUMMARY_CHAR_LIMIT),
     },
     key,
-  }
-}
-
-type PayloadOffloader = (ref: ArtifactEncryptionRef, value: unknown) => Promise<ArtifactPutResult | null>
-
-function resolvePayloadOffloader(options: IngestTraceOptions): PayloadOffloader | undefined {
-  if (options.offloadArtifactResult) return options.offloadArtifactResult
-  const legacy = options.offloadArtifact
-  if (!legacy) return undefined
-  return async (ref, value) => {
-    const key = await legacy(ref, value)
-    return key ? { status: 'stored', key } : null
   }
 }
 
@@ -237,7 +217,7 @@ export async function ingestTrace(
 ): Promise<IngestTraceResult> {
   const payload: TraceIngest = traceIngestSchema.parse(rawPayload)
   const { tenantId, organizationId } = scope
-  const offload = resolvePayloadOffloader(options)
+  const offload: ArtifactResultOffloader | undefined = options.offloadArtifactResult
 
   // 1. Upsert the run, then flush so its id is available and run-level scalar
   //    changes are committed before any subsequent find (avoids the MikroORM

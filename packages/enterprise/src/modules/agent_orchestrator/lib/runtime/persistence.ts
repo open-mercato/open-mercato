@@ -8,7 +8,8 @@ import {
   type GuardResults,
 } from '../../data/validators'
 import type { AgentResultKind } from '../sdk/defineAgent'
-import { normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
@@ -101,6 +102,12 @@ export type AgentRunCtx = {
   correlationId?: string
   /** Per-call model settings, forwarded to `runAiAgentObject` by the native runner. */
   callSettings?: AiAgentCallSettings
+  /**
+   * Optional caller cancellation signal (e.g. MCP timeout or client disconnect).
+   * Propagated through admission, provider budget waits, and AI SDK calls so an
+   * aborted run stops burning tokens and settles cleanly as `'cancelled'`.
+   */
+  abortSignal?: AbortSignal
 }
 
 export type AgentInvoker =
@@ -330,6 +337,26 @@ export async function failRun(
   )
 }
 
+export async function cancelRun(
+  commandBus: CommandBus,
+  commandCtx: CommandRuntimeContext,
+  input: { runId: string; reason?: string } & RunUsageStamp,
+): Promise<void> {
+  await withAuditedCommand(() =>
+    commandBus.execute<{ runId: string; reason?: string } & RunUsageStamp, { runId: string }>(
+      'agent_orchestrator.runs.cancel',
+      {
+        input: {
+          runId: input.runId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...pickUsageStamp(input),
+        },
+        ctx: commandCtx,
+      },
+    ),
+  )
+}
+
 function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {
   const stamp: RunUsageStamp = {}
   if (input.inputTokens !== undefined) stamp.inputTokens = input.inputTokens
@@ -391,10 +418,15 @@ export function shapeResult(
       ? { kind: 'artifact', artifacts: parsed.data.artifacts, ...(parsed.data.summary ? { summary: parsed.data.summary } : {}) }
       : { kind: 'artifact', artifacts: [] }
   }
-  // An agent's OUTCOME schema is authored per agent and may still declare the
-  // pre-envelope `{ actions, confidence, rationale }` shape. Lifting it here — by the
-  // SAME rule the backfill migration applies — is what makes the option envelope the
-  // one persisted contract without rewriting every agent's declared OUTCOME.
-  const proposal = normalizeProposalEnvelope(record.proposal ?? data, agentId)
-  return { kind: 'proposal', proposal }
+  // The option envelope is the one proposal contract. An OUTCOME that still declares
+  // the retired `{ actions, confidence, rationale }` shape fails the run loudly rather
+  // than persisting as an empty option set the operator would read as "nothing proposed".
+  const raw = record.proposal ?? data
+  if (!hasProposalOptions(raw)) {
+    throw new AgentOutputInvalidError(
+      agentId ?? 'unknown',
+      'a proposal must be the { options[], rationale? } envelope; top-level `actions` is no longer accepted',
+    )
+  }
+  return { kind: 'proposal', proposal: normalizeProposalEnvelope(raw, agentId) }
 }

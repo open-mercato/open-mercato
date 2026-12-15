@@ -140,6 +140,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     entryPoint: 'agent_api',
     correlationId: resolveCorrelationId(req.headers.get(CORRELATION_ID_HEADER)),
     onRunPersisted: runIdObserver.onRunPersisted,
+    abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 

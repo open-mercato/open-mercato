@@ -3,6 +3,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, type AgentRunStatus } from '../data/entities'
 import { agentTypeSchema } from '../data/validators'
 import { emitAgentOrchestratorEvent } from '../events'
@@ -90,6 +91,14 @@ const failAgentRunSchema = z
   })
   .merge(runUsageStampSchema)
 export type FailAgentRunInput = z.infer<typeof failAgentRunSchema>
+
+const cancelAgentRunSchema = z
+  .object({
+    runId: z.string().uuid(),
+    reason: z.string().optional(),
+  })
+  .merge(runUsageStampSchema)
+export type CancelAgentRunInput = z.infer<typeof cancelAgentRunSchema>
 
 /**
  * Apply the optional usage/cost stamps; absent (undefined) fields leave columns
@@ -234,6 +243,44 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
   },
 }
 
+export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId: string }> = {
+  id: 'agent_orchestrator.runs.cancel',
+  async execute(rawInput, ctx) {
+    const input = cancelAgentRunSchema.parse(rawInput)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const tenantId = ctx.auth?.tenantId
+    const organizationId = ctx.selectedOrganizationId
+    if (!tenantId || !organizationId) throw new Error('[internal] agent run cancellation requires tenant and organization')
+    const scope = { tenantId, organizationId }
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
+    if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    run.status = 'cancelled'
+    if (input.reason !== undefined) run.errorMessage = input.reason
+    // Cancelled runs may still have consumed tokens before aborting — stamp usage/cost when supplied.
+    await applyUsageStamp(run, input, ctx.container)
+    if (!run.completedAt) run.completedAt = new Date()
+    run.updatedAt = new Date()
+    await em.flush()
+    await invalidateAgentRunCache(
+      ctx.container,
+      { id: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
+      'agent_orchestrator.runs.cancel',
+    )
+
+    await emitAgentOrchestratorEvent('agent_orchestrator.run.completed', {
+      id: run.id,
+      agentId: run.agentId,
+      status: run.status,
+      ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    }, { persistent: true })
+
+    return { runId: run.id }
+  },
+}
+
 registerCommand(createAgentRunCommand)
 registerCommand(completeAgentRunCommand)
 registerCommand(failAgentRunCommand)
+registerCommand(cancelAgentRunCommand)

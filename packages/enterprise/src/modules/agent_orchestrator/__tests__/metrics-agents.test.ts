@@ -168,6 +168,7 @@ function freshRollup(agentId: string, metrics: Record<string, unknown>, window: 
       avgLatencyMs: null,
       costMinorTotal: 0,
       costMinorByCurrency: {},
+      currency: null,
       disposedProposals: 0,
       approveUnchangedRate: null,
       errorRuns: 0,
