@@ -278,6 +278,8 @@
   "promotions.operators.lt": "Kleiner als",
   "promotions.operators.lte": "Kleiner oder gleich",
   "promotions.operators.neq": "Ungleich",
+  "promotions.optionalRequires.notifications": "Benachrichtigungen bei abgelehnter Wiederherstellung der Aktionsnutzung",
+  "promotions.optionalRequires.sales": "Verknüpfungen zu Bestellungen bei abgelehnter Wiederherstellung der Aktionsnutzung",
   "promotions.rules.delete": "Regel löschen",
   "promotions.rules.typeLabel": "Regeltyp",
   "promotions.rules.typePlaceholder": "Regeltyp auswählen...",
