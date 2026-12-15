@@ -24,12 +24,13 @@ Remove installed versions affected by GHSA-rfgr-cjwv-66j6 from the root Yarn dep
 BullMQ and Cucumber pin semver exactly, and Stryker 9 restricts it to the 7.7 minor line. Check that the selected patch works under those consumers and retains major-version boundaries. The patched 6 and 7 releases were published on November 2, 2026, and satisfy Yarn's five-day package-age gate.
 
 ## Progress
+PR: #12713
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Dependency remediation
 
-- [ ] 1.1 Resolve and verify patched semver versions
+- [x] 1.1 Resolve and verify patched semver versions — d628690edc
 
 ### Phase 2: Validation and review
 
