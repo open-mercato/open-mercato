@@ -55,7 +55,33 @@ Each rule that runs writes one guardrail check row, visible in the run trace: `p
 
 ### `evidence_quote`
 
-Each quote at `items[*].<quote>` must appear in the input field named by `source.input`. Whitespace and typography are normalised by default; case is not folded. For a quote that is found, the platform recomputes the `start`/`end` offsets and writes them back (when `offsets` is declared), and replaces the quote with the exact source text (when `repairQuote` is on, the default). A quote that is not in the source, or is shorter than `minChars` (default 3), is a violation. Default `onViolation`: `drop`.
+Each quote at `items[*].<quote>` must appear in the declared `source`. Four source forms are supported:
+
+- **`{ input: path }`** — a single string at `path` inside the run input.
+- **`{ fromItem: path }`** — an item-relative path whose string value names the run-input path to quote from.
+- **`{ fromToolResult: { tools, items?, text?, match?, includeSubRuns? } }`** — successful in-memory tool results from `tools` (`a__b` ≡ `a.b`, ignoring errored calls and `{ found: false }` results). Omit `items` to read from the tool result root, or set `items` (e.g. `'items[*]'`) and `text` (e.g. `'content'`). Add `match: { itemPath, resultPath }` to bind each output item to the matching tool-result record (e.g. section id or locator); `itemPath` is validated against the output item schema at registration. Set `includeSubRuns: true` to include in-process `delegate_agent` sub-run tool calls.
+- **`{ fromCitableSources: { sourceKinds?, match? } }`** — redacted text attached in memory to the run's context-assembled `citableSources` (filtered optionally by `sourceKinds` and/or bound by `match: { itemPath, field?: 'sourceRef' | 'locator' }`).
+
+```ts
+{
+  id: 'document-quotes',
+  kind: 'evidence_quote',
+  items: 'data.findings[*].evidence[*]',
+  quote: 'quote',
+  offsets: { start: 'start', end: 'end' },
+  source: {
+    fromToolResult: {
+      tools: ['attachments.get_document_sections'],
+      items: 'items[*]',
+      text: 'content',
+      match: { itemPath: 'sectionId', resultPath: 'id' },
+    },
+  },
+  onViolation: 'drop',
+}
+```
+
+Whitespace and typography are normalised by default; case is not folded. For a quote that matches a single candidate source, the platform recomputes the `start`/`end` offsets and writes them back (when `offsets` is declared), and replaces the quote with the exact source text (when `repairQuote` is on, the default). A quote that is missing, shorter than `minChars` (default 3), absent from the source, or matches more than one distinct candidate source (`ambiguous_source`) is a violation — cross-source matches fail closed instead of guessing which section or record the quote came from. Default `onViolation`: `drop`.
 
 ### `reference_exists`
 
