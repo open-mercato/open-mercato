@@ -580,6 +580,61 @@ describe('HybridQueryEngine', () => {
     expect(tiebreak).toEqual(['b.id', 'asc'])
   })
 
+  test.each([
+    ['orders by a scoped subquery on a to-one join', 'one' as const],
+    ['skips the sort when the join is not declared to-one', undefined],
+  ])('%s (#11788)', async (_name, cardinality) => {
+    const table = 'sales_quotes'
+    const db = createFakeKysely({
+      baseTable: table,
+      hasIndexAny: true,
+      baseCount: 4,
+      indexCount: 4,
+      columns: [
+        ...['id', 'tenant_id', 'organization_id', 'customer_entity_id'].map((column_name) => ({ table_name: table, column_name })),
+        ...['id', 'tenant_id', 'display_name'].map((column_name) => ({ table_name: 'customer_entities', column_name })),
+      ],
+    })
+    const fallback = { query: jest.fn() }
+    const engine = new HybridQueryEngine(
+      buildEm(db),
+      fallback as unknown as BasicQueryEngine,
+      () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+    )
+
+    await engine.query('sales:sales_quote', {
+      fields: ['id'],
+      joins: [{
+        alias: 'customer',
+        table: 'customer_entities',
+        from: { field: 'customer_entity_id' },
+        to: { field: 'id' },
+        ...(cardinality ? { cardinality } : {}),
+      }],
+      sort: [{ field: 'customer.display_name', dir: SortDir.Desc }],
+      organizationId: 'org1',
+      tenantId: 't1',
+      page: { page: 1, pageSize: 2 },
+    })
+
+    expect(fallback.query).not.toHaveBeenCalled()
+    const subquery = (db._chains as ChainLog[]).find((chain) => (
+      chain.table === 'customer_entities' && chain.selects.some((select: any) => select?.alias === 'sort_value')
+    ))
+    const dataQuery = (db._chains as ChainLog[]).find((chain) => chain.table === table && chain.orderBys.length > 0)
+    if (!cardinality) {
+      expect(subquery).toBeUndefined()
+      expect(dataQuery).toBeUndefined()
+      return
+    }
+    expect(subquery!.wheres).toContainEqual(['customer.tenant_id', '=', 't1'])
+    expect(subquery!.wheres).toContainEqual(['customer.id', '=', 'b.customer_entity_id'])
+    expect(subquery!.limit).toBe(1)
+    const [[, direction], tiebreak] = dataQuery!.orderBys
+    expect(direction).toBe('desc')
+    expect(tiebreak).toEqual(['b.id', 'asc'])
+  })
+
   test('casts a numeric-kind cf sort to numeric instead of ordering it as jsonb text (#5674)', async () => {
     const db = createFakeKysely({
       baseTable: 'todos', hasIndexAny: true, baseCount: 3, indexCount: 3,

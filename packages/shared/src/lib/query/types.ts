@@ -97,6 +97,12 @@ export type QueryJoinEdge = {
   /** Disable organization scoping for a tenant-wide joined entity. */
   organizationScoped?: false
   type?: 'left' | 'inner'
+  /**
+   * `'one'` declares that each base row matches at most one joined row (many-to-one,
+   * or one-to-one on a unique key). Only such edges, along their whole chain, can be
+   * sorted by with `<alias>.<column>`. Unset edges are treated as to-many.
+   */
+  cardinality?: 'one' | 'many'
 }
 
 /**

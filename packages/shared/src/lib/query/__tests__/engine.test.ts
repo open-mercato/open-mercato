@@ -749,6 +749,114 @@ describe('BasicQueryEngine (Kysely)', () => {
     expect(hasInFilter).toBe(true)
   })
 
+  describe('sort by a joined column (#11788)', () => {
+    const customerJoin = {
+      alias: 'customer',
+      table: 'customer_entities',
+      from: { field: 'customer_entity_id' },
+      to: { field: 'id' },
+    }
+    const fixture = () => createFakeKysely({
+      sales_orders: [],
+      customer_entities: [],
+      'information_schema.columns': [
+        { table_name: 'sales_orders', column_name: 'tenant_id' },
+        { table_name: 'sales_orders', column_name: 'placed_at' },
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+    })
+    const sortValueSubquery = (fakeDb: any) => fakeDb._calls.find((call: any) => (
+      call._ops.table === 'customer_entities'
+      && call._ops.selects.some((select: any) => select?.alias === 'sort_value')
+    ))
+    const orderedBaseCall = (fakeDb: any) => fakeDb._calls.find((call: any) => (
+      call._ops.table === 'sales_orders' && call._ops.orderBys.length > 0
+    ))
+
+    test('orders by a tenant-scoped subquery on a to-one join', async () => {
+      const fakeDb = fixture()
+      const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+      await engine.query('sales:sales_order', {
+        tenantId: 't1',
+        fields: ['id'],
+        joins: [{ ...customerJoin, cardinality: 'one' }],
+        sort: [{ field: 'customer.display_name', dir: SortDir.Desc }],
+        page: { page: 1, pageSize: 10 },
+      })
+
+      const subquery = sortValueSubquery(fakeDb)
+      expect(subquery?._ops.alias).toBe('customer')
+      expect(subquery._ops.wheres).toContainEqual(['customer.tenant_id', '=', 't1'])
+      expect(subquery._ops.wheres).toContainEqual(['ref', 'customer.id', '=', 'sales_orders.customer_entity_id'])
+      expect(subquery._ops.limits).toBe(1)
+      const baseCall = orderedBaseCall(fakeDb)
+      expect(baseCall._ops.joins).toEqual([])
+      expect(baseCall._ops.orderBys).toHaveLength(2)
+      expect(baseCall._ops.orderBys[0][1]).toBe('desc')
+      expect(baseCall._ops.orderBys[1]).toEqual(['sales_orders.id', 'asc'])
+    })
+
+    test('skips the sort when the join is not declared to-one', async () => {
+      const fakeDb = fixture()
+      const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+      await engine.query('sales:sales_order', {
+        tenantId: 't1',
+        fields: ['id'],
+        joins: [customerJoin],
+        sort: [{ field: 'customer.display_name', dir: SortDir.Desc }, { field: 'placed_at', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 10 },
+      })
+
+      expect(sortValueSubquery(fakeDb)).toBeUndefined()
+      expect(orderedBaseCall(fakeDb)._ops.orderBys).toEqual([
+        ['sales_orders.placed_at', 'asc'],
+        ['sales_orders.id', 'asc'],
+      ])
+    })
+
+    test('projects the joined value for the in-memory sort behind an encrypted base sort', async () => {
+      const fakeDb = createFakeKysely({
+        // `customer.display_name` stands for the subquery the candidate scan selects.
+        users: [
+          { id: '1', tenant_id: 't1', email: 'cipher-1', 'customer.display_name': 'b' },
+          { id: '2', tenant_id: 't1', email: 'cipher-2', 'customer.display_name': 'a' },
+          { id: '3', tenant_id: 't1', email: 'cipher-3', 'customer.display_name': 'a' },
+        ],
+        'information_schema.columns': [
+          { table_name: 'users', column_name: 'id' },
+          { table_name: 'users', column_name: 'tenant_id' },
+          { table_name: 'users', column_name: 'email' },
+          { table_name: 'customer_entities', column_name: 'display_name' },
+        ],
+      })
+      const emailById: Record<string, string> = { '1': 'dup@example.com', '2': 'dup@example.com', '3': 'zzz@example.com' }
+      const engine = new BasicQueryEngine(
+        {} as any,
+        () => fakeDb as any,
+        () => ({
+          isEnabled: () => true,
+          getEncryptedFieldNames: async () => ['email'],
+          decryptEntityPayload: async (_entityId, payload) => ({ email: emailById[String(payload.id)] }),
+        }),
+      )
+
+      const result = await engine.query('auth:user', {
+        tenantId: 't1',
+        fields: ['id', 'email'],
+        joins: [{ ...customerJoin, cardinality: 'one' }],
+        sort: [{ field: 'email', dir: SortDir.Asc }, { field: 'customer.display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 3 },
+      })
+
+      expect(result.items.map((item: any) => item.id)).toEqual(['2', '1', '3'])
+      const candidateScan = fakeDb._calls.find((call: any) => (
+        call._ops.table === 'users' && call._ops.selects.some((select: any) => select?.alias === 'customer.display_name')
+      ))
+      expect(candidateScan).toBeDefined()
+    })
+  })
+
   test('exposes resolved customFieldDefinitions when includeCustomFields is true (issue #2133)', async () => {
     const fakeDb = createFakeKysely()
     const engine = new BasicQueryEngine({} as any, () => fakeDb as any)

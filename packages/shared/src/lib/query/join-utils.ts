@@ -212,6 +212,7 @@ export type ResolvedJoin = {
   toField: string
   organizationScoped?: false
   type: 'left' | 'inner'
+  cardinality?: 'one'
 }
 
 export type BaseFilter = NormalizedFilter & { qualified?: string | null }
@@ -249,6 +250,7 @@ export function resolveJoins(
       toField,
       ...(entry.organizationScoped === false ? { organizationScoped: false } : {}),
       type,
+      ...(entry.cardinality === 'one' ? { cardinality: 'one' as const } : {}),
     })
     seen.add(alias)
   }
@@ -334,6 +336,29 @@ type ApplyJoinFiltersOptions = {
   columnExists?: (table: string, column: string) => Promise<boolean> | boolean
 }
 
+export type CorrelatedJoinChainOptions = Pick<ApplyJoinFiltersOptions, 'db' | 'baseTable' | 'qualifyBase' | 'applyAliasScope'>
+
+/** Scoped `FROM` over a join chain, correlated to the base row. The caller adds the selection. */
+export async function buildCorrelatedJoinChain(
+  chain: ResolvedJoin[],
+  { db, baseTable, qualifyBase, applyAliasScope }: CorrelatedJoinChainOptions,
+): Promise<AnyBuilder> {
+  const parentRef = (cfg: ResolvedJoin) => (!cfg.fromAlias || cfg.fromAlias === 'base' || cfg.fromAlias === baseTable)
+    ? qualifyBase(cfg.fromField)
+    : `${cfg.fromAlias}.${cfg.fromField}`
+  const [first, ...rest] = chain
+  let sub: AnyBuilder = db.selectFrom(`${first.table} as ${first.alias}` as any)
+  sub = await applyAliasScope(sub, first.alias, first.table)
+  sub = sub.whereRef(`${first.alias}.${first.toField}`, '=', parentRef(first))
+  for (const cfg of rest) {
+    const joinFn = cfg.type === 'inner' ? 'innerJoin' : 'leftJoin'
+    sub = (sub as any)[joinFn](`${cfg.table} as ${cfg.alias}`, (jb: any) =>
+      jb.onRef(`${cfg.alias}.${cfg.toField}`, '=', parentRef(cfg)))
+    sub = await applyAliasScope(sub, cfg.alias, cfg.table)
+  }
+  return sub
+}
+
 export async function applyJoinFilters({
   db,
   baseTable,
@@ -347,29 +372,12 @@ export async function applyJoinFilters({
   applyJoinFilterOp,
   columnExists,
 }: ApplyJoinFiltersOptions): Promise<AnyBuilder> {
-  const resolveAliasName = (aliasName?: string | null) => {
-    if (!aliasName || aliasName === 'base') return baseTable
-    return aliasName
-  }
-
   let nextBuilder = builder
   for (const [alias, filtersForAlias] of joinFilters.entries()) {
     const chain = buildJoinChain(alias, joinMap, baseTable)
     if (!chain.length) continue
-    const first = chain[0]
-    let sub: AnyBuilder = db.selectFrom(`${first.table} as ${first.alias}` as any).select(sql`1`.as('one'))
-    sub = await applyAliasScope(sub, first.alias, first.table)
-    const parentAlias = resolveAliasName(first.fromAlias)
-    const parentRef = parentAlias === baseTable ? qualifyBase(first.fromField) : `${parentAlias}.${first.fromField}`
-    sub = sub.whereRef(`${first.alias}.${first.toField}`, '=', parentRef)
-    for (const cfg of chain.slice(1)) {
-      const parent = resolveAliasName(cfg.fromAlias)
-      const rightRef = parent === baseTable ? qualifyBase(cfg.fromField) : `${parent}.${cfg.fromField}`
-      const joinFn = cfg.type === 'inner' ? 'innerJoin' : 'leftJoin'
-      sub = (sub as any)[joinFn](`${cfg.table} as ${cfg.alias}`, (jb: any) =>
-        jb.onRef(`${cfg.alias}.${cfg.toField}`, '=', rightRef))
-      sub = await applyAliasScope(sub, cfg.alias, cfg.table)
-    }
+    let sub: AnyBuilder = (await buildCorrelatedJoinChain(chain, { db, baseTable, qualifyBase, applyAliasScope }))
+      .select(sql`1`.as('one'))
     let existsDirective: boolean | null = null
     for (const filter of filtersForAlias) {
       if (filter.op === 'exists') {
