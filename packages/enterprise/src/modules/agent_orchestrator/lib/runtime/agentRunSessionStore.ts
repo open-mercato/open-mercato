@@ -1,7 +1,24 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRunSession } from '../../data/entities'
 import { withRuntimeAuditWrite } from '../identity/agentWriteScope'
+
+/**
+ * `agent_run_sessions.outcome` is an encrypted JSONB column. When decryption
+ * hands back a JSON-encoded string (e.g. `decryptFields` does not auto-parse
+ * strings to protect text columns), decode it back into its structured value.
+ */
+function parseDecryptedOutcome(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw
+  const trimmed = raw.trim()
+  if (!trimmed) return raw
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return raw
+  }
+}
 
 /**
  * Cross-process correlation store for OpenCode file-agent runs. The runner and
@@ -83,13 +100,13 @@ export class DbAgentRunSessionStore implements AgentRunSessionStore {
 
   async resolveActiveAgentId(sessionToken: string): Promise<string | null> {
     const em = this.em()
-    const row = await em.findOne(AgentRunSession, { sessionToken })
+    const row = await em.findOne(AgentRunSession, { sessionToken }, { fields: ['id', 'agentId'] })
     return row?.agentId ?? null
   }
 
   async resolveActiveRunId(sessionToken: string): Promise<string | null> {
     const em = this.em()
-    const row = await em.findOne(AgentRunSession, { sessionToken })
+    const row = await em.findOne(AgentRunSession, { sessionToken }, { fields: ['id', 'runId'] })
     return row?.runId ?? null
   }
 
@@ -98,7 +115,7 @@ export class DbAgentRunSessionStore implements AgentRunSessionStore {
     outcome: unknown,
   ): Promise<'completed' | 'not_found' | 'already_completed'> {
     const em = this.em()
-    const row = await em.findOne(AgentRunSession, { sessionToken })
+    const row = await findOneWithDecryption(em, AgentRunSession, { sessionToken })
     if (!row) return 'not_found'
     if (row.status === 'completed') return 'already_completed'
     row.status = 'completed'
@@ -109,9 +126,9 @@ export class DbAgentRunSessionStore implements AgentRunSessionStore {
 
   async readOutcome(sessionToken: string): Promise<{ done: boolean; outcome?: unknown }> {
     const em = this.em()
-    const row = await em.findOne(AgentRunSession, { sessionToken })
+    const row = await findOneWithDecryption(em, AgentRunSession, { sessionToken })
     if (!row || row.status !== 'completed') return { done: false }
-    return { done: true, outcome: row.outcome }
+    return { done: true, outcome: parseDecryptedOutcome(row.outcome) }
   }
 
   async dispose(sessionToken: string): Promise<void> {

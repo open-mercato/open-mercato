@@ -76,10 +76,16 @@ const deleteAttachments: ModuleCli = {
       }
       const removedIds = new Set<string>()
       for (const entry of attachments) {
-        const driver = await storageDriverFactory.resolveForPartition(entry.partitionCode, {
+        const driverScope = {
           tenantId: entry.tenantId ?? '',
           organizationId: entry.organizationId ?? '',
-        })
+        }
+        const driver = typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+          ? await storageDriverFactory.resolveForAttachmentRecord(
+              { partitionCode: entry.partitionCode, storageDriver: entry.storageDriver },
+              driverScope,
+            )
+          : await storageDriverFactory.resolveForPartition(entry.partitionCode, driverScope)
         const removal = await removeAttachmentRecord(em, entry)
         if (!removal.removed) continue
         if (removal.releaseStorage) await driver.delete(entry.partitionCode, entry.storagePath)
@@ -396,6 +402,7 @@ async function runStructureSearchSync(rest: string[]): Promise<void> {
     ...(input.mode ? { mode: input.mode } : {}),
     maxPages: null,
     dryRun: input.dryRun,
+    allowUnambiguousPartition: true,
   })
   if (result.kind === 'partition_not_found') {
     console.error(`[attachments] Partition ${input.partitionCode} not found.`)

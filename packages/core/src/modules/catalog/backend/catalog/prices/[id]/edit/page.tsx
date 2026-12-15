@@ -1,5 +1,7 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
+
 import * as React from 'react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
@@ -7,10 +9,11 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { E } from '#generated/entities.ids.generated'
 import { usePriceFormFields, type PriceFormValues } from '../../../../../components/prices/priceFormFields'
 import { normalizePriceRecord } from '../../../../../components/prices/normalizePriceRecord'
+import { normalizePriceFormAmounts } from '../../../../../components/prices/priceFormAmounts'
 
 type PriceListResponse = {
   items?: Array<Record<string, unknown>>
@@ -26,6 +29,7 @@ function toDateInputValue(value: string | null | undefined): string {
 function buildUpdatePayload(
   id: string,
   values: PriceFormValues,
+  locale: string,
   t: (key: string, fallback?: string) => string,
 ): Record<string, unknown> {
   const productId = values.productId?.trim() || undefined
@@ -40,8 +44,7 @@ function buildUpdatePayload(
     variantId,
     priceKindId: values.priceKindId?.trim() || undefined,
     currencyCode: values.currencyCode?.trim() || undefined,
-    unitPriceNet: values.unitPriceNet?.trim() || undefined,
-    unitPriceGross: values.unitPriceGross?.trim() || undefined,
+    ...normalizePriceFormAmounts(values, locale, t),
     taxRate: values.taxRate?.trim() || undefined,
     minQuantity: values.minQuantity ?? undefined,
     maxQuantity: values.maxQuantity ?? undefined,
@@ -59,7 +62,9 @@ function buildUpdatePayload(
 export default function EditCatalogPricePage({ params }: { params?: { id?: string } }) {
   const priceId = params?.id ?? ''
   const t = useT()
+  const locale = useLocale()
   const { fields, groups } = usePriceFormFields()
+  const { loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const [initialValues, setInitialValues] = React.useState<PriceFormValues | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -167,6 +172,8 @@ export default function EditCatalogPricePage({ params }: { params?: { id?: strin
     <Page>
       <PageBody>
         <CrudForm<PriceFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t('catalog.commercialLookups.error')} /> : undefined}
           title={t('catalog.prices.form.editTitle', 'Edit price rule')}
           titleHeadingLevel={1}
           backHref="/backend/catalog/prices"
@@ -176,13 +183,13 @@ export default function EditCatalogPricePage({ params }: { params?: { id?: strin
           entityId={E.catalog.catalog_product_price}
           initialValues={initialValues ?? { id: priceId }}
           optimisticLockUpdatedAt={initialValues?.updatedAt}
-          isLoading={loading}
-          loadingMessage={t('catalog.prices.form.loading', 'Loading price rule...')}
+          isLoading={loading || lookupLoading}
+          loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.prices.form.loading', 'Loading price rule...')}
           submitLabel={t('catalog.prices.form.action.save', 'Save')}
           cancelHref="/backend/catalog/prices"
           successRedirect={`/backend/catalog/prices?flash=${encodeURIComponent(t('catalog.prices.flash.updated', 'Price rule updated'))}&type=success`}
           onSubmit={async (values) => {
-            const payload = buildUpdatePayload(priceId, values, t)
+            const payload = buildUpdatePayload(priceId, values, locale, t)
             await updateCrud('catalog/prices', payload)
           }}
           onDelete={async () => {

@@ -200,7 +200,7 @@ PUT runs the mutation guards through `runRouteMutationGuards` (registry guards p
 
 #### Migration & Backward Compatibility
 
-Client, extension and operator actions are published in [UPGRADE_NOTES.md](../../../UPGRADE_NOTES.md#dashboard-user-widget-target-scope-8281-2026-11-16). Publishing that disclosure does not grant the required human contract decision or personal isolation QA.
+Client, extension and operator actions are published in [the pending compatibility record](../../../upgrade-notes/security-exceptions/2026-11-16-dashboard-user-widget-target-scope.md). Publishing that disclosure does not grant the required human contract decision or personal isolation QA.
 
 - Before this change the row was keyed by the caller's session scope. Overrides saved for a user in another organization or tenant answered `200` but never applied. They now apply.
 - New `403` on GET and PUT for non-superadmin callers whose organization visibility excludes the target's organization, and for callers whose `dashboards.admin.assign-widgets` grant does not cover the target's organization. Before, both answered `200`. There is no bridge: keeping the old behaviour would let a restricted assigner change the dashboard of users in organizations they cannot see, now that the override takes effect.
@@ -450,6 +450,13 @@ const scope = {
 - Respect `organizationId` when provided
 - Never expose cross-tenant data
 
+Role widget assignment reads and writes use the role tenant for superadmins.
+When the role is in the session tenant, an organization selection in that
+tenant can still be used. When the role is in a different tenant, the editor
+uses its tenant-wide defaults. Scoped administrators continue to use their
+authenticated tenant and organization. The request and storage formats are unchanged.
+
+
 ---
 
 ## Testing
@@ -588,7 +595,45 @@ curl -H "Authorization: Bearer <token>" \
 
 ---
 
+## Legacy role-assignment repair (#7805)
+
+`mercato dashboards repair-role-widgets --tenant <uuid> (--organization <uuid> | --tenant-wide) [--apply]`
+previews legacy foreign-role assignments in one explicit scope. `--organization`
+selects only that organization after validating it belongs to the tenant.
+`--tenant-wide` selects only rows whose `organization_id IS NULL`; it never
+visits every organization. The scopes are mutually exclusive, the tenant must
+exist and not be deleted, and the command remains read-only unless `--apply` is set.
+
+Apply removes only the selected foreign assignments and restores the matching
+local default role's widgets when no active effective assignment exists. Active
+custom and empty settings, including applicable fallbacks, remain unchanged.
+An exact-scope soft-deleted row is reused for restoration, preserving its ID
+and creation time and clearing its deletion marker. The repair shares the
+existing transactional path and changes no schema or access-filter behavior.
+
+### Migration & Backward Compatibility
+
+The existing organization invocation and preview/apply output remain supported.
+The new optional `--tenant-wide` alternative is additive; omission of both scopes
+still fails closed. No database migration, automatic repair, default role grant,
+API change, or deployment change is required. Operators preview and apply each
+explicit scope separately. Protected personal QA remains required before merge.
+
+### Verification
+
+The self-contained disposable PostgreSQL suite
+`dashboards/__tests__/repair-role-widgets.test.ts` covers preview, apply and repeat
+runs for both scopes; tombstone reuse without uniqueness conflicts; active empty
+fallback preservation; wrong-organization, missing/deleted tenant and ambiguous
+scope rejection; unaffected sibling organization/other-tenant rows; and atomic
+failure when the widget registry is unavailable. This CLI-only repair changes
+no API or browser path; existing widget feature-filter tests cover its consumer.
+
 ## Changelog
+
+### 2026-11-25
+
+- Document the opt-in legacy role repair, explicit tenant-wide scope and exact-scope tombstone restoration.
 
 ### 2026-11-16
 - Published target-scope selector, permission, guard and stored-row upgrade instructions; human approvals remain required.

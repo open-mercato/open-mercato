@@ -7,6 +7,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'catalog',
     entityType: 'product',
+    previewRequiredFeatures: ['catalog.products.view'],
     messageTypes: objectMessageTypes,
     entityId: 'catalog:catalog_product',
     optionLabelField: 'title',
@@ -40,6 +41,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'catalog',
     entityType: 'variant',
+    previewRequiredFeatures: ['catalog.products.view'],
     messageTypes: objectMessageTypes,
     entityId: 'catalog:catalog_product_variant',
     optionLabelField: 'name',
@@ -73,6 +75,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'catalog',
     entityType: 'category',
+    previewRequiredFeatures: ['catalog.categories.view'],
     messageTypes: objectMessageTypes,
     entityId: 'catalog:catalog_product_category',
     optionLabelField: 'name',

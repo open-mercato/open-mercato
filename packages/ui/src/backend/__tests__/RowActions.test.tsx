@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { screen, fireEvent } from '@testing-library/react'
+import { act, screen, fireEvent } from '@testing-library/react'
 import { RowActions, type RowActionItem } from '../RowActions'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
@@ -190,6 +190,31 @@ describe('RowActions — keyboard navigation (#6718)', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: TRIGGER_LABEL }))
   })
 
+  it('keeps a deliberately opened menu focused after the pointer leaves', () => {
+    jest.useFakeTimers()
+    try {
+      renderMenu(THREE_ITEMS)
+      const trigger = screen.getByRole('button', { name: TRIGGER_LABEL })
+      fireEvent.pointerEnter(trigger, { pointerType: 'mouse' })
+      fireEvent.pointerLeave(trigger, { pointerType: 'mouse' })
+      trigger.focus()
+      openMenu()
+
+      act(() => jest.advanceTimersByTime(200))
+      const first = itemNamed('Set as primary')
+      expect(first).toHaveFocus()
+      fireEvent.pointerLeave(screen.getByRole('menu'), { pointerType: 'mouse' })
+      act(() => jest.advanceTimersByTime(200))
+      expect(first).toHaveFocus()
+
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+      expect(trigger).toHaveFocus()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('still runs the action when an item is activated', () => {
     const onSelect = jest.fn()
     renderMenu([{ id: 'poll-now', label: 'Poll now', onSelect }])
@@ -198,6 +223,57 @@ describe('RowActions — keyboard navigation (#6718)', () => {
     fireEvent.click(itemNamed('Poll now'))
 
     expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('RowActions — focus after an item is activated', () => {
+
+  it('returns focus to the trigger so it is not lost with the unmounted menu', () => {
+    // Activating an item unmounts the menu. Without handing focus back, it fell
+    // to <body>, and a confirmation dialog opened by the action then had nothing
+    // to restore focus to when it closed.
+    const onSelect = jest.fn()
+    renderMenu([{ id: 'delete', label: 'Delete', onSelect }])
+    openMenu()
+    expect(document.activeElement).toBe(itemNamed('Delete'))
+
+    fireEvent.click(itemNamed('Delete'))
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: TRIGGER_LABEL }))
+  })
+
+  it('hands focus back before the action runs so the action can move it', () => {
+    const elsewhere = document.createElement('button')
+    document.body.appendChild(elsewhere)
+    let focusedWhenActionRan: Element | null = null
+    const onSelect = jest.fn(() => {
+      focusedWhenActionRan = document.activeElement
+      elsewhere.focus()
+    })
+    renderMenu([{ id: 'open-panel', label: 'Open panel', onSelect }])
+    openMenu()
+
+    fireEvent.click(itemNamed('Open panel'))
+
+    expect(focusedWhenActionRan).toBe(screen.getByRole('button', { name: TRIGGER_LABEL }))
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+
+  it('does not take focus when the item is activated while focus is elsewhere (#6771)', () => {
+    const onSelect = jest.fn()
+    renderMenu([{ id: 'poll-now', label: 'Poll now', onSelect }])
+    const field = document.createElement('input')
+    document.body.appendChild(field)
+    field.focus()
+    fireEvent.pointerEnter(screen.getByRole('button', { name: TRIGGER_LABEL }), { pointerType: 'mouse' })
+
+    fireEvent.click(itemNamed('Poll now'))
+
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(field)
+    field.remove()
   })
 })
 

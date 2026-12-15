@@ -1,5 +1,8 @@
 import { BasicQueryEngine, clearColumnExistsCache } from '../engine'
 import { normalizeFilters } from '../join-utils'
+import { SortDir } from '../types'
+import { clearSearchTokenPresenceCache } from '../../search/availability'
+import { setSearchTokenStorageModeForTests } from '../../search/storageMode'
 
 // The column-existence answer is memoized on the module, not the instance (#5605), and
 // the fixtures below declare mutually contradictory `information_schema.columns` shapes
@@ -238,6 +241,31 @@ describe('normalizeFilters $or clause grouping', () => {
     expect(withoutGroup).toEqual(['is_enabled'])
     expect(withGroup.sort()).toEqual(['a', 'b'])
   })
+})
+
+test('BasicQueryEngine orders by the first non-null date before applying the page', async () => {
+  const table = 'sales_quotes'
+  const fakeDb = createFakeKysely({
+    [table]: [],
+    'information_schema.columns': ['id', 'tenant_id', 'placed_at', 'valid_until', 'created_at'].map((column_name) => ({
+      table_name: table,
+      column_name,
+    })),
+  })
+  const engine = new BasicQueryEngine({} as ConstructorParameters<typeof BasicQueryEngine>[0], () => fakeDb)
+
+  await engine.query('sales:sales_quote', {
+    tenantId: 't1',
+    fields: ['id'],
+    sort: [{ field: 'placed_at', fallbackFields: ['valid_until', 'created_at'], dir: SortDir.Desc }],
+    page: { page: 2, pageSize: 2 },
+  })
+
+  const dataQuery = fakeDb._calls.find((call: { _ops: { offsets: number } }) => call._ops.offsets === 2)
+  const [[expression, direction], tiebreak] = dataQuery._ops.orderBys
+  expect(JSON.stringify(expression.toOperationNode())).toMatch(/coalesce\(.*placed_at.*valid_until.*created_at/)
+  expect(direction).toBe('desc')
+  expect(tiebreak).toEqual(['sales_quotes.id', 'asc'])
 })
 
 describe('BasicQueryEngine — null equality', () => {
@@ -586,5 +614,173 @@ describe('BasicQueryEngine — custom-field leaves inside an $or group (#5039)',
       (w: any) => Array.isArray(w) && w.length === 3 && w[1] === '=' && w[2] === 'high',
     )
     expect(directFilter).toBe(true)
+  })
+})
+
+describe('BasicQueryEngine — custom-field overlap as a per-record EXISTS (#7459)', () => {
+  const customFieldDb = () => createFakeKysely({
+    scheduled_jobs: [],
+    custom_field_defs: [
+      { key: 'labels', entity_id: 'scheduler:scheduled_job', is_active: true, tenant_id: null, kind: 'text' },
+    ],
+    custom_field_values: [],
+    'information_schema.columns': [
+      { table_name: 'scheduled_jobs', column_name: 'organization_id' },
+      { table_name: 'scheduled_jobs', column_name: 'tenant_id' },
+    ],
+  })
+
+  test('has_all_of on a multi custom field applies one EXISTS per value instead of AND-ing one joined row', async () => {
+    const fakeDb = customFieldDb()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    await engine.query('scheduler:scheduled_job', {
+      tenantId: 't1',
+      fields: ['id', 'cf:labels'],
+      omitAutomaticTenantOrgScope: true,
+      filters: { $and: [{ 'cf:labels': { $overlap: ['vip'] } }, { 'cf:labels': { $overlap: ['eu'] } }] },
+    })
+    const baseCall = fakeDb._calls.find((b: any) => b._ops.table === 'scheduled_jobs')
+    expect(baseCall).toBeTruthy()
+    const existsEntries = baseCall._ops.wheres.filter((w: any) => Array.isArray(w) && w[0] === 'exists')
+    expect(existsEntries).toHaveLength(2)
+    for (const entry of existsEntries) {
+      expect(entry[1]._ops.table).toBe('custom_field_values')
+    }
+  })
+
+  test('an OR-grouped custom-field overlap compiles to an EXISTS leg', async () => {
+    const fakeDb = customFieldDb()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    await engine.query('scheduler:scheduled_job', {
+      tenantId: 't1',
+      fields: ['id', 'cf:labels'],
+      omitAutomaticTenantOrgScope: true,
+      filters: { $or: [{ 'cf:labels': { $overlap: ['vip'] } }, { 'cf:labels': { $eq: 'x' } }] },
+    })
+    const baseCall = fakeDb._calls.find((b: any) => b._ops.table === 'scheduled_jobs')
+    const orEntry = baseCall._ops.wheres.find((w: any) => Array.isArray(w) && w[0] === 'or')
+    expect(orEntry).toBeTruthy()
+    expect(orEntry[1].some((part: any) => part?.kind === 'exists')).toBe(true)
+  })
+})
+
+describe('BasicQueryEngine — join organizationScoped: false', () => {
+  const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+
+  beforeEach(() => {
+    process.env.OM_SEARCH_ENABLED = 'true'
+    clearSearchTokenPresenceCache()
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
+    clearSearchTokenPresenceCache()
+    if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+    else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+  })
+
+  function buildJoinScopeDb() {
+    return createFakeKysely({
+      catalog_product_prices: [],
+      catalog_price_kinds: [],
+      catalog_products: [],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'catalog_product_prices', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'kind', data_type: 'text' },
+        { table_name: 'catalog_product_prices', column_name: 'price_kind_id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'product_id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'title', data_type: 'text' },
+        { table_name: 'catalog_products', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'catalog_products', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'catalog_products', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'catalog_products', column_name: 'title', data_type: 'text' },
+      ],
+    })
+  }
+
+  test('omits organization scope on joined table and search_tokens when organizationScoped is false while keeping org scope on default joins', async () => {
+    const fakeDb = buildJoinScopeDb()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const availability = (engine as any).searchAvailability()
+    const hasTokensSpy = jest.spyOn(availability, 'hasTokens').mockResolvedValue(true)
+    const applyTokensSpy = jest.spyOn(engine as any, 'applySearchTokens')
+
+    await engine.query('catalog:catalog_product_price', {
+      tenantId: 't1',
+      organizationId: 'org-b',
+      fields: ['id'],
+      joins: [
+        {
+          alias: 'price_kind',
+          table: 'catalog_price_kinds',
+          entityId: 'catalog:catalog_price_kind',
+          from: { field: 'price_kind_id' },
+          to: { field: 'id' },
+          organizationScoped: false,
+        },
+        {
+          alias: 'price_product',
+          table: 'catalog_products',
+          entityId: 'catalog:catalog_product',
+          from: { field: 'product_id' },
+          to: { field: 'id' },
+        },
+      ],
+      filters: {
+        $or: [
+          { 'price_kind.title': { $ilike: '%wholesale%' } },
+          { 'price_product.title': { $ilike: '%wholesale%' } },
+        ],
+      },
+    })
+
+    const priceKindCall = fakeDb._calls.find((b: any) => b._ops.table === 'catalog_price_kinds')
+    expect(priceKindCall).toBeTruthy()
+    expect(priceKindCall._ops.wheres).toContainEqual(['price_kind.tenant_id', '=', 't1'])
+    const priceKindCmps = priceKindCall._ops.wheres.flatMap((w: any) =>
+      Array.isArray(w) && (w[0] === 'expr' || w[0] === 'and' || w[0] === 'or')
+        ? flattenCmps(w[0] === 'expr' ? w[1] : { kind: w[0], parts: w[1] })
+        : [],
+    )
+    expect(priceKindCmps.some((c) => c.column === 'price_kind.organization_id')).toBe(false)
+
+    const productCall = fakeDb._calls.find((b: any) => b._ops.table === 'catalog_products')
+    expect(productCall).toBeTruthy()
+    expect(productCall._ops.wheres).toContainEqual(['price_product.tenant_id', '=', 't1'])
+    const productCmps = productCall._ops.wheres.flatMap((w: any) =>
+      Array.isArray(w) && (w[0] === 'expr' || w[0] === 'and' || w[0] === 'or')
+        ? flattenCmps(w[0] === 'expr' ? w[1] : { kind: w[0], parts: w[1] })
+        : [],
+    )
+    expect(productCmps).toContainEqual({ kind: 'cmp', column: 'price_product.organization_id', op: 'in', value: ['org-b'] })
+
+    expect(hasTokensSpy).toHaveBeenCalledWith('catalog:catalog_price_kind', 't1', null)
+    expect(hasTokensSpy).toHaveBeenCalledWith('catalog:catalog_product', 't1', { ids: ['org-b'], includeNull: false })
+    expect(applyTokensSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        entity: 'catalog:catalog_price_kind',
+        field: 'title',
+        tenantId: 't1',
+        organizationScope: null,
+      }),
+    )
+    expect(applyTokensSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        entity: 'catalog:catalog_product',
+        field: 'title',
+        tenantId: 't1',
+        organizationScope: { ids: ['org-b'], includeNull: false },
+      }),
+    )
   })
 })

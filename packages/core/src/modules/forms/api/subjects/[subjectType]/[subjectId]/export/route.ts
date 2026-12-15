@@ -14,14 +14,17 @@
  * `export` access-audit row is written per submission accessed.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { buildJsonExportDisposition } from '../../../../../lib/export-filename'
 import { ExportService } from '../../../../../services/export-service'
 import {
+  resolveAccessAuditActorId,
   FormsAccessAuditLogger,
   type AccessAuditLogger,
 } from '../../../../../services/access-audit-logger'
@@ -88,25 +91,28 @@ export async function GET(
       await auditor.log(em, {
         organizationId: auth.orgId,
         submissionId,
-        accessedBy: auth.sub,
+        accessedBy: resolveAccessAuditActorId(auth),
         accessPurpose: 'export',
         ip: req.headers.get('x-forwarded-for') ?? null,
         ua: req.headers.get('user-agent') ?? null,
       })
     }
-    const filename = `forms-export-${subjectType}-${subjectId}.json`
+    const filenameSubjectType = subjectType.replace(/[^a-zA-Z0-9._-]/g, '_')
+    const filename = `forms-export-${filenameSubjectType}-${subjectId}.json`
     return new NextResponse(JSON.stringify(document, null, 2), {
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
-        'content-disposition': `attachment; filename="${filename}"`,
+        'content-disposition': buildJsonExportDisposition(filename),
       },
     })
   } catch (error) {
-    return NextResponse.json(
-      { error: 'forms.errors.internal', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.subject_export_failed',
+      body: (message) => ({ error: 'forms.errors.internal', message }),
+    })
   }
 }
 

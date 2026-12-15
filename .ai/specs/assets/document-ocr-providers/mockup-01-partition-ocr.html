@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Storage · Edit attachment partition</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --background: oklch(1 0 0);
+      --foreground: oklch(.145 0 0);
+      --primary: oklch(.205 0 0);
+      --primary-foreground: oklch(.985 0 0);
+      --muted: oklch(.97 0 0);
+      --muted-foreground: oklch(.545 0 0);
+      --border: oklch(.922 0 0);
+      --ring: oklch(.708 0 0);
+      --status-info-bg: oklch(.962 .018 272.314);
+      --status-info-text: oklch(.359 .144 278.697);
+      --status-info-border: oklch(.870 .065 274.039);
+      --status-warning-bg: oklch(.987 .022 95.277);
+      --status-warning-text: oklch(.414 .112 45.904);
+      --status-warning-border: oklch(.924 .12 95.746);
+      --radius: .625rem;
+      font: 14px/1.5 system-ui, sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; color: var(--foreground); background: var(--background); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 1.5rem; font-weight: 650; }
+    h2 { font-size: 1.25rem; font-weight: 650; }
+    label, legend { font-weight: 550; }
+    button, input, select { font: inherit; }
+    input[type="text"], select {
+      display: block;
+      padding: .5rem .75rem;
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) - 2px);
+      background: var(--background);
+      color: var(--foreground);
+    }
+    input[readonly] { background: var(--muted); color: var(--muted-foreground); }
+    input[type="checkbox"] { accent-color: var(--primary); inline-size: 1rem; block-size: 1rem; margin: .25rem 0 0; }
+    button {
+      padding: .5rem .875rem;
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) - 2px);
+      background: var(--background);
+      color: var(--foreground);
+      font-weight: 550;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    button.primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+    button:hover { filter: brightness(.96); }
+    :focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    .shell { display: grid; min-height: 100vh; grid-template-columns: 15rem 1fr; }
+    .sidebar { border-inline-end: 1px solid var(--border); padding: 1.5rem 1rem; }
+    .brand { display: block; font-size: 1rem; margin-bottom: 2rem; }
+    .nav-group { margin: 1.5rem .75rem .5rem; color: var(--muted-foreground); font-size: .875rem; }
+    .nav-item { display: block; padding: .5rem .75rem; border-radius: calc(var(--radius) - 2px); }
+    .nav-item[aria-current] { background: var(--muted); font-weight: 600; }
+    .main { min-width: 0; padding: 2rem; }
+    .crumb, .muted, .hint { color: var(--muted-foreground); }
+    .crumb { margin-bottom: 1.25rem; }
+    .main h1 { margin-bottom: 1.5rem; }
+    .surface { border: 1px solid var(--border); border-radius: var(--radius); }
+    .surface > header { padding: 1.25rem; }
+    .table-scroll { overflow-x: auto; }
+    table { text-align: left; width: 100%; border-collapse: collapse; }
+    td, th { padding: .75rem 1.25rem; border-top: 1px solid var(--border); }
+    dialog {
+      width: min(100% - 2rem, 34rem);
+      max-height: min(100% - 2rem, 53rem);
+      padding: 0;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--background);
+      color: var(--foreground);
+      box-shadow: 0 1rem 2rem oklch(.145 0 0 / .18);
+    }
+    dialog::backdrop { background: oklch(.145 0 0 / .47); }
+    dialog header { padding: 1.25rem 1.5rem .875rem; }
+    dialog header p { margin-top: .25rem; }
+    .form-content { padding: 0 1.5rem 1.5rem; display: grid; gap: .875rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: .75rem; }
+    .field { display: grid; gap: .25rem; }
+    .toggle { display: flex; align-items: start; gap: .625rem; }
+    .toggle span { display: block; }
+    .hint { font-weight: 400; }
+    .ocr-panel { border-inline-start: 1px solid var(--border); padding-inline-start: .875rem; margin-inline-start: 1.625rem; display: grid; gap: .625rem; }
+    .alert { padding: .75rem .875rem; border: 1px solid var(--status-info-border); border-radius: calc(var(--radius) - 2px); color: var(--status-info-text); background: var(--status-info-bg); }
+    .alert[data-severity="warning"] { border-color: var(--status-warning-border); color: var(--status-warning-text); background: var(--status-warning-bg); }
+    .alert p { margin-top: .125rem; }
+    .plain { margin-inline-start: 1.625rem; }
+    .sections { padding-top: .875rem; border-top: 1px solid var(--border); display: grid; gap: .625rem; }
+    footer { display: flex; justify-content: flex-end; gap: .5rem; padding: 1rem 1.5rem; border-top: 1px solid var(--border); }
+    @media (max-width: 42rem) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { display: none; }
+      .main { padding: 1rem; }
+      th, td { padding-inline: .5rem; }
+    }
+    @media (max-width: 28rem) {
+      .grid { grid-template-columns: 1fr; }
+      dialog header, footer { padding-inline: 1rem; }
+      .form-content { padding-inline: 1rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Settings navigation">
+      <strong class="brand">Open Mercato</strong>
+      <p class="nav-group">Settings</p>
+      <span class="nav-item">Users &amp; roles</span>
+      <span class="nav-item">Organizations</span>
+      <p class="nav-group">Module configs</p>
+      <span class="nav-item">Search</span>
+      <span class="nav-item" aria-current="page">Storage</span>
+    </aside>
+    <main class="main">
+      <p class="crumb">Settings / Storage</p>
+      <h1>Storage</h1>
+      <section class="surface" aria-labelledby="partition-list-title">
+        <header>
+          <h2 id="partition-list-title">Attachment partitions</h2>
+          <p class="muted">Define storage partitions and visibility for uploads.</p>
+        </header>
+        <div class="table-scroll">
+        <table>
+          <thead><tr><th>Title</th><th>Code</th><th>Storage</th><th><span>Actions</span></th></tr></thead>
+          <tbody><tr><td id="partition-name">Supplier documents</td><td>supplier-documents</td><td>Local</td><td><button type="button" id="edit-partition">Edit partition</button></td></tr></tbody>
+        </table>
+        </div>
+      </section>
+      <p id="save-status" role="status" aria-live="polite"></p>
+    </main>
+  </div>
+  <dialog id="partition-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description">
+    <header>
+      <h2 id="dialog-title">Edit partition</h2>
+      <p class="muted" id="dialog-description">Update partition metadata and visibility.</p>
+    </header>
+    <form id="partition-form" method="dialog">
+      <div class="form-content">
+        <div class="grid">
+          <label class="field">Code<input name="code" type="text" value="supplier-documents" readonly></label>
+          <label class="field">Title<input name="title" type="text" value="Supplier documents" required autofocus></label>
+        </div>
+        <label class="toggle"><input name="public" type="checkbox"><span>Publicly accessible</span></label>
+        <label class="toggle"><input id="ocr-toggle" name="ocr" type="checkbox" aria-controls="ocr-panel" checked><span>Require OCR/text extraction</span></label>
+        <section class="ocr-panel" id="ocr-panel" aria-label="OCR processing">
+          <div class="alert" id="provider-alert" aria-live="polite">
+            <strong id="provider-title">OCR runs on this deployment</strong>
+            <p id="provider-description">Tesseract recognizes eligible page images on the server. Document images are not sent to an external OCR service.</p>
+          </div>
+          <label class="field" id="model-field" hidden>OCR model
+            <select id="model" name="model" aria-describedby="model-help">
+              <option value="">Deployment default</option>
+              <option value="gpt-4o" selected>GPT-4o</option>
+              <option value="gpt-4o-mini">GPT-4o Mini</option>
+            </select>
+            <span class="hint" id="model-help">The deployment default uses the configured OCR model.</span>
+          </label>
+        </section>
+        <div class="sections">
+          <label class="toggle"><input id="structure" name="structure" type="checkbox" checked><span>Extract document structure<span class="hint">Parse supported files into an outline with page references.</span></span></label>
+          <label class="toggle"><input id="index-sections" name="indexSections" type="checkbox"><span>Index document sections in search<span class="hint">Make extracted sections searchable on their own.</span></span></label>
+          <p class="alert plain" data-severity="warning" id="index-warning" hidden>Section text is sent to search stores in plaintext. Keep this off for partitions holding personal or confidential data.</p>
+        </div>
+        <label class="field">Storage driver<select name="storage"><option>Local</option><option>Legacy public</option></select></label>
+      </div>
+      <footer>
+        <button type="button" id="cancel">Cancel</button>
+        <button class="primary" type="submit">Save changes</button>
+      </footer>
+    </form>
+  </dialog>
+  <script>
+    const previews = {
+      local: { title: 'OCR runs on this deployment', detail: 'Tesseract recognizes eligible page images on the server. Document images are not sent to an external OCR service.' },
+      external: { title: 'OCR uses an external service', detail: 'Eligible page images are sent to OpenAI for recognition.', hasModel: true },
+      unavailable: { title: 'OCR provider unavailable', detail: 'OCR will not run until your deployment operator fixes its configuration. Built-in text extraction can still run when available.', warning: true },
+      off: { title: 'OCR disabled for this deployment', detail: 'The deployment operator has turned off page recognition. Built-in text extraction can still run when available.', warning: true },
+    }
+    const state = new URLSearchParams(location.search).get('provider')
+    const provider = Object.hasOwn(previews, state) ? previews[state] : previews.local
+    const dialog = document.querySelector('#partition-dialog')
+    const form = document.querySelector('#partition-form')
+    const openButton = document.querySelector('#edit-partition')
+    const ocrToggle = document.querySelector('#ocr-toggle')
+    const panel = document.querySelector('#ocr-panel')
+    const structure = document.querySelector('#structure')
+    const sectionIndex = document.querySelector('#index-sections')
+    const indexWarning = document.querySelector('#index-warning')
+    const modelField = document.querySelector('#model-field')
+    const model = document.querySelector('#model')
+    const alert = document.querySelector('#provider-alert')
+    let saved = new FormData(form)
+
+    document.querySelector('#provider-title').textContent = provider.title
+    document.querySelector('#provider-description').textContent = provider.detail
+    alert.dataset.severity = provider.warning ? 'warning' : 'information'
+
+    function updateDisclosure() {
+      panel.hidden = !ocrToggle.checked
+      modelField.hidden = !provider.hasModel
+      model.disabled = !ocrToggle.checked || !provider.hasModel
+    }
+    function updateIndexing() {
+      sectionIndex.disabled = !structure.checked
+      if (!structure.checked) sectionIndex.checked = false
+      indexWarning.hidden = !sectionIndex.checked
+    }
+    function openEditor() {
+      for (const element of form.querySelectorAll('input, select')) {
+        if (element.type === 'checkbox') element.checked = saved.has(element.name)
+        else if (saved.has(element.name)) element.value = saved.get(element.name)
+      }
+      updateDisclosure()
+      updateIndexing()
+      dialog.showModal()
+    }
+
+    ocrToggle.addEventListener('change', updateDisclosure)
+    structure.addEventListener('change', updateIndexing)
+    sectionIndex.addEventListener('change', updateIndexing)
+    openButton.addEventListener('click', openEditor)
+    document.querySelector('#cancel').addEventListener('click', () => dialog.close())
+    dialog.addEventListener('close', () => openButton.focus())
+    form.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault()
+        form.requestSubmit()
+      }
+    })
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      const modelOverride = saved.get('model')
+      saved = new FormData(form)
+      if (!saved.has('model') && modelOverride !== null) saved.set('model', modelOverride)
+      document.querySelector('#partition-name').textContent = saved.get('title')
+      document.querySelector('#save-status').textContent = 'Partition settings updated.'
+      dialog.close()
+    })
+    openEditor()
+  </script>
+</body>
+</html>

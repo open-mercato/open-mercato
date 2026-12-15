@@ -191,13 +191,20 @@ export type TemplateNextStepsInput = {
  * `yarn install`, `yarn initialize`, `yarn dev` otherwise. `cp .env.example .env` is skipped only for an infra-aware
  * app with no declared keys, because its setup copies the file itself.
  */
+const ENV_COPY_KEY_NOTE = '  # TENANT_DATA_ENCRYPTION_FALLBACK_KEY stays empty in the copy; on a fresh database setup/initialize generates it (keep it).'
+
+function logEnvCopy(log: (line: string) => void): void {
+  log(pc.cyan('  cp .env.example .env'))
+  log(pc.dim(ENV_COPY_KEY_NOTE))
+}
+
 export function printTemplateImportNextSteps(input: TemplateNextStepsInput, log: (line: string) => void = console.log): void {
   const hasKeys = input.envKeys.length > 0
   const copiesEnv = input.hasEnvExample && (input.startup !== 'infra' || hasKeys)
   log('Next steps:')
   log('')
   log(pc.cyan(`  cd ${input.appName}`))
-  if (copiesEnv) log(pc.cyan('  cp .env.example .env'))
+  if (copiesEnv) logEnvCopy(log)
   if (hasKeys) {
     const width = Math.max(...input.envKeys.map((key) => key.name.length))
     log(pc.dim(`  # Fill in the keys this template declares${input.hasEnvExample ? '' : ' in .env'}:`))
@@ -213,7 +220,7 @@ export function printTemplateImportNextSteps(input: TemplateNextStepsInput, log:
     log(pc.dim('  # Needs Node 24, Yarn 4 (corepack enable) and a running Docker engine. Safe to re-run: data and .env are kept.'))
     log('')
     log('Using your own PostgreSQL, Redis and Meilisearch instead of Docker:')
-    if (input.hasEnvExample && !copiesEnv) log(pc.cyan('  cp .env.example .env'))
+    if (input.hasEnvExample && !copiesEnv) logEnvCopy(log)
     log(pc.dim('  # Point DATABASE_URL (and Redis/Meilisearch settings) at your services, then:'))
     log(pc.cyan('  yarn setup --no-infra'))
     log(pc.dim('  # Makes no Docker calls and keeps your URLs'))

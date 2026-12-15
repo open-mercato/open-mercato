@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -25,6 +25,9 @@ import type { MfaVerificationService } from './MfaVerificationService'
 import { sudoTargets as defaultSudoTargets } from '../security.sudo'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { emitMfaEmergencyBypassActiveWarning, readSecurityModuleConfig, requestMfaEmergencyBypassNotification } from '../lib/security-config'
+import { configAuthority, sudoConfigMutationCriteria, type SudoAuthScope } from '../lib/sudo-config-scope'
+
+export type { SudoAuthScope } from '../lib/sudo-config-scope'
 
 type SudoMethod = 'password' | 'mfa'
 
@@ -37,6 +40,14 @@ export type SudoAvailableMethod = {
 export type SudoProtectionResolution = {
   protected: boolean
   config?: SudoChallengeConfig
+  /** Effective TTL: the shortest TTL across every applicable enabled config. */
+  ttlSeconds?: number
+}
+
+const CHALLENGE_METHOD_STRENGTH: Record<ChallengeMethod, number> = {
+  [ChallengeMethod.PASSWORD]: 0,
+  [ChallengeMethod.AUTO]: 1,
+  [ChallengeMethod.MFA]: 2,
 }
 
 const signedSudoTokenPayloadSchema = z.object({
@@ -62,10 +73,11 @@ type BoundPendingSudoSession = SudoSession & {
   sudoConfigUpdatedAt: Date
 }
 
-export type SudoAuthScope = {
-  tenantId: string | null
-  organizationId?: string | null
-  isSuperAdmin?: boolean
+function readableConfigCriteria(scope?: SudoAuthScope) {
+  const authority = configAuthority(scope)
+  if (authority.kind === 'unselected') return null
+  if (authority.kind === 'platform') return {}
+  return { $or: [{ tenantId: authority.tenantId }, { tenantId: null }] }
 }
 
 type DeveloperDefaultPayload = {
@@ -90,6 +102,10 @@ export class SudoChallengeServiceError extends Error {
   }
 }
 
+function configNotFound(): SudoChallengeServiceError {
+  return new SudoChallengeServiceError('Sudo configuration not found', 404)
+}
+
 export class SudoChallengeService {
   constructor(
     private readonly em: EntityManager,
@@ -101,17 +117,11 @@ export class SudoChallengeService {
 
   async listConfigs(scope?: SudoAuthScope): Promise<SudoChallengeConfig[]> {
     await this.ensureDeveloperDefaultsRegistered()
-    const filter: FilterQuery<SudoChallengeConfig> = { deletedAt: null }
-    if (scope && !scope.isSuperAdmin) {
-      if (!scope.tenantId) return []
-      ;(filter as Record<string, unknown>).$or = [
-        { tenantId: scope.tenantId },
-        { tenantId: null },
-      ]
-    }
+    const visible = readableConfigCriteria(scope)
+    if (visible === null) return []
     return this.em.find(
       SudoChallengeConfig,
-      filter,
+      { ...visible, deletedAt: null },
       {
         orderBy: {
           targetIdentifier: 'asc',
@@ -125,10 +135,9 @@ export class SudoChallengeService {
 
   async getConfigById(id: string, scope?: SudoAuthScope): Promise<SudoChallengeConfig | null> {
     await this.ensureDeveloperDefaultsRegistered()
-    const config = await this.em.findOne(SudoChallengeConfig, { id, deletedAt: null })
-    if (!config) return null
-    if (scope && !this.isConfigVisibleToScope(config, scope)) return null
-    return config
+    const visible = readableConfigCriteria(scope)
+    if (visible === null) return null
+    return this.em.findOne(SudoChallengeConfig, { ...visible, id, deletedAt: null })
   }
 
   async isProtected(
@@ -333,7 +342,7 @@ export class SudoChallengeService {
         throw new SudoChallengeServiceError('Unable to verify sudo challenge', 403)
       }
 
-      const ttlSeconds = this.normalizeTtl(currentProtection.config.ttlSeconds)
+      const ttlSeconds = currentProtection.ttlSeconds ?? this.normalizeTtl(currentProtection.config.ttlSeconds)
       const currentVerifiedAt = new Date()
       const currentExpiresAt = new Date(Date.now() + ttlSeconds * 1000)
       const currentSudoToken = this.signToken({
@@ -420,15 +429,13 @@ export class SudoChallengeService {
     scope?: SudoAuthScope,
   ): Promise<SudoChallengeConfig> {
     await this.ensureDeveloperDefaultsRegistered()
-    const inputTenantId = input.tenantId ?? null
-    const inputOrganizationId = input.organizationId ?? null
-    this.validateScope(inputTenantId, inputOrganizationId)
-    if (scope) this.assertWriteScope(inputTenantId, inputOrganizationId, scope)
-    await this.ensureUniqueConfig(input.targetIdentifier, inputTenantId, inputOrganizationId)
+    const location = { tenantId: input.tenantId ?? null, organizationId: input.organizationId ?? null }
+    this.validateScope(location.tenantId, location.organizationId)
+    this.assertWritableLocation(scope, location.tenantId, location.organizationId)
+    await this.ensureUniqueConfig(input.targetIdentifier, location.tenantId, location.organizationId)
 
     const config = this.em.create(SudoChallengeConfig, {
-      tenantId: inputTenantId,
-      organizationId: inputOrganizationId,
+      ...location,
       label: input.label ?? null,
       targetIdentifier: input.targetIdentifier,
       isEnabled: input.isEnabled,
@@ -451,6 +458,56 @@ export class SudoChallengeService {
     return config
   }
 
+  async findWritableConfig(id: string, scope: SudoAuthScope | undefined, lockEm?: EntityManager) {
+    const where = sudoConfigMutationCriteria(id, scope)
+    if (where === null) return null
+    const config = await findOneWithDecryption(
+      lockEm ?? this.em,
+      SudoChallengeConfig,
+      where,
+      lockEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : { refresh: true },
+      scope,
+    )
+    if (config) this.assertWritableLocation(scope, config.tenantId ?? null, config.organizationId ?? null)
+    return config
+  }
+
+  async writeConfig<TBefore, TResult>(
+    id: string,
+    scope: SudoAuthScope | undefined,
+    mutation: { data: SudoConfigUpdateInput; configuredBy: string } | null,
+    boundary: {
+      onMissing?: () => void
+      before: (config: SudoChallengeConfig) => Promise<TBefore>
+      after: (config: SudoChallengeConfig, before: TBefore) => TResult
+    },
+  ): Promise<TResult> {
+    const { result, event } = await this.em.transactional(async (em) => {
+      const config = await this.findWritableConfig(id, scope, em)
+      if (!config) {
+        boundary.onMissing?.()
+        throw new SudoChallengeServiceError('Sudo configuration not found', 404)
+      }
+      const before = await boundary.before(config)
+      if (mutation) {
+        await this.applyConfigUpdate(em, config, mutation.data, mutation.configuredBy, scope)
+      } else {
+        await this.applyConfigDelete(em, config)
+      }
+      return {
+        result: boundary.after(config, before),
+        event: { id: config.id, targetIdentifier: config.targetIdentifier },
+      }
+    })
+
+    if (mutation) {
+      await emitSecurityEvent('security.sudo.config.updated', { ...event, configuredBy: mutation.configuredBy })
+    } else {
+      await emitSecurityEvent('security.sudo.config.deleted', event)
+    }
+    return result
+  }
+
   async updateConfig(
     id: string,
     input: SudoConfigUpdateInput,
@@ -458,23 +515,32 @@ export class SudoChallengeService {
     scope?: SudoAuthScope,
   ): Promise<SudoChallengeConfig> {
     await this.ensureDeveloperDefaultsRegistered()
-    const config = await this.em.findOne(SudoChallengeConfig, { id, deletedAt: null })
-    if (!config) {
-      throw new SudoChallengeServiceError('Sudo configuration not found', 404)
-    }
-    if (scope) {
-      this.assertWriteScope(config.tenantId ?? null, config.organizationId ?? null, scope)
-      if (config.isDeveloperDefault && !scope.isSuperAdmin) {
-        throw new SudoChallengeServiceError('Sudo configuration not found', 404)
-      }
-    }
+    return this.writeConfig(id, scope, { data: input, configuredBy }, {
+      before: async () => {},
+      after: (config) => config,
+    })
+  }
 
+  async deleteConfig(id: string, scope?: SudoAuthScope): Promise<void> {
+    await this.writeConfig(id, scope, null, {
+      before: async () => {},
+      after: () => undefined,
+    })
+  }
+
+  private async applyConfigUpdate(
+    em: EntityManager,
+    config: SudoChallengeConfig,
+    input: SudoConfigUpdateInput,
+    configuredBy: string,
+    scope?: SudoAuthScope,
+  ): Promise<void> {
     const nextTenantId = input.tenantId !== undefined ? input.tenantId ?? null : config.tenantId ?? null
     const nextOrganizationId = input.organizationId !== undefined ? input.organizationId ?? null : config.organizationId ?? null
     const nextTargetIdentifier = input.targetIdentifier ?? config.targetIdentifier
     this.validateScope(nextTenantId, nextOrganizationId)
-    if (scope) this.assertWriteScope(nextTenantId, nextOrganizationId, scope)
-    await this.ensureUniqueConfig(nextTargetIdentifier, nextTenantId, nextOrganizationId, config.id)
+    this.assertWritableLocation(scope, nextTenantId, nextOrganizationId)
+    await this.ensureUniqueConfig(nextTargetIdentifier, nextTenantId, nextOrganizationId, config.id, em)
 
     if (input.tenantId !== undefined) config.tenantId = input.tenantId ?? null
     if (input.organizationId !== undefined) config.organizationId = input.organizationId ?? null
@@ -484,37 +550,14 @@ export class SudoChallengeService {
     if (input.ttlSeconds !== undefined) config.ttlSeconds = this.normalizeTtl(input.ttlSeconds)
     if (input.challengeMethod !== undefined) config.challengeMethod = input.challengeMethod
     config.configuredBy = configuredBy
-    config.updatedAt = new Date()
-    await this.em.flush()
-
-    await emitSecurityEvent('security.sudo.config.updated', {
-      id: config.id,
-      targetIdentifier: config.targetIdentifier,
-      configuredBy,
-    })
-
-    return config
+    config.updatedAt = new Date(Math.max(Date.now(), config.updatedAt.getTime() + 1))
+    await em.flush()
   }
 
-  async deleteConfig(id: string, scope?: SudoAuthScope): Promise<void> {
-    const config = await this.em.findOne(SudoChallengeConfig, { id, deletedAt: null })
-    if (!config) {
-      throw new SudoChallengeServiceError('Sudo configuration not found', 404)
-    }
-    if (scope) {
-      this.assertWriteScope(config.tenantId ?? null, config.organizationId ?? null, scope)
-      if (config.isDeveloperDefault && !scope.isSuperAdmin) {
-        throw new SudoChallengeServiceError('Sudo configuration not found', 404)
-      }
-    }
+  private async applyConfigDelete(em: EntityManager, config: SudoChallengeConfig): Promise<void> {
     config.deletedAt = new Date()
-    config.updatedAt = new Date()
-    await this.em.flush()
-
-    await emitSecurityEvent('security.sudo.config.deleted', {
-      id: config.id,
-      targetIdentifier: config.targetIdentifier,
-    })
+    config.updatedAt = new Date(Math.max(Date.now(), config.updatedAt.getTime() + 1))
+    await em.flush()
   }
 
   async registerDeveloperDefault(
@@ -595,8 +638,9 @@ export class SudoChallengeService {
     tenantId: string | null,
     organizationId: string | null,
     ignoreId?: string,
+    em = this.em,
   ): Promise<void> {
-    const existing = await this.em.findOne(SudoChallengeConfig, {
+    const existing = await em.findOne(SudoChallengeConfig, {
       targetIdentifier,
       tenantId,
       organizationId,
@@ -613,33 +657,26 @@ export class SudoChallengeService {
     }
   }
 
-  private isConfigVisibleToScope(config: SudoChallengeConfig, scope: SudoAuthScope): boolean {
-    if (scope.isSuperAdmin) return true
-    if (!scope.tenantId) return false
-    const configTenantId = config.tenantId ?? null
-    if (configTenantId === null) return true
-    return configTenantId === scope.tenantId
-  }
-
-  private assertWriteScope(
-    targetTenantId: string | null,
-    targetOrganizationId: string | null,
-    scope: SudoAuthScope,
+  private assertWritableLocation(
+    scope: SudoAuthScope | undefined,
+    tenantId: string | null,
+    organizationId: string | null,
   ): void {
-    if (scope.isSuperAdmin) return
-    if (!scope.tenantId) {
-      throw new SudoChallengeServiceError('Sudo configuration not found', 404)
-    }
-    if ((targetTenantId ?? null) !== scope.tenantId) {
-      throw new SudoChallengeServiceError('Sudo configuration not found', 404)
-    }
+    const authority = configAuthority(scope)
+    if (authority.kind === 'platform') return
     if (
-      scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && targetOrganizationId !== null
-      && targetOrganizationId !== scope.organizationId
+      authority.kind !== 'tenant'
+      || authority.tenantId !== tenantId
+      || (authority.organizationId !== null && organizationId !== null && authority.organizationId !== organizationId)
     ) {
-      throw new SudoChallengeServiceError('Sudo configuration not found', 404)
+      throw configNotFound()
+    }
+    if (authority.allowedOrganizationIds === null) return
+    if (organizationId === null) {
+      throw new SudoChallengeServiceError('Tenant-wide security settings require access to all organizations.', 403)
+    }
+    if (!authority.allowedOrganizationIds.includes(organizationId)) {
+      throw configNotFound()
     }
   }
 
@@ -696,15 +733,25 @@ export class SudoChallengeService {
       deletedAt: null,
     })
 
-    const resolved = candidates
+    const ordered = candidates
       .filter((config) => this.matchesScope(config, tenantId, organizationId))
-      .sort((left, right) => this.compareConfigPriority(left, right, tenantId, organizationId))[0]
+      .sort((left, right) => this.compareConfigPriority(left, right, tenantId, organizationId))
+    const resolved = ordered[0]
+    if (!resolved) return { protected: false }
 
-    if (!resolved || !resolved.isEnabled) {
-      return { protected: false }
-    }
+    const mandates = ordered.filter((config) => config.isEnabled && !config.isDeveloperDefault)
+    const applicable = resolved.isEnabled
+      ? [resolved, ...mandates.filter((config) => config !== resolved)]
+      : mandates
+    if (applicable.length === 0) return { protected: false }
 
-    return { protected: true, config: resolved }
+    const strictest = applicable.reduce((current, candidate) =>
+      CHALLENGE_METHOD_STRENGTH[candidate.challengeMethod] > CHALLENGE_METHOD_STRENGTH[current.challengeMethod]
+        ? candidate
+        : current,
+    )
+    const ttlSeconds = Math.min(...applicable.map((config) => this.normalizeTtl(config.ttlSeconds)))
+    return { protected: true, config: strictest, ttlSeconds }
   }
 
   private matchesScope(config: SudoChallengeConfig, tenantId: string | null, organizationId: string | null): boolean {

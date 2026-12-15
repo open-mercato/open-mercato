@@ -111,6 +111,7 @@ function makeHarness() {
     rbacService: { loadAcl: async () => ({ isSuperAdmin: false, features: [] }) },
     em,
     agentRunSessionStore: new InMemoryAgentRunSessionStore(),
+    tenantEncryptionService: {},
   }
   const container = {
     resolve(name: string) {
@@ -249,6 +250,35 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     expect(persisted.verdict.result).not.toBe('block')
   })
 
+  it('hands reference resolvers the run user and the session key its tools read as', async () => {
+    const entry = registerOpenCodeAgent('opencode.integrity_reference_principal_agent', [{
+      id: 'deals',
+      kind: 'reference_exists',
+      ids: 'data.dealIds[*]',
+      resolver: 'acme.deal',
+      onViolation: 'flag',
+    }])
+    const harness = makeHarness()
+    const scopes: unknown[] = []
+    const registrations = harness.container as unknown as { resolve: (name: string) => unknown }
+    const baseResolve = registrations.resolve.bind(registrations)
+    registrations.resolve = (name: string) => name === 'agentReferenceResolver:acme.deal'
+      ? {
+          id: 'acme.deal',
+          contractVersion: 1,
+          async resolve(refs: Array<{ id: string }>, scope: unknown) {
+            scopes.push(scope)
+            return new Map(refs.map((ref) => [ref.id, { status: 'exists' as const }]))
+          },
+        }
+      : baseResolve(name)
+    const outcome = { ...RAW_OUTCOME, data: { ...RAW_OUTCOME.data, dealIds: ['deal-1'] } }
+
+    await makeRunner(harness, makeClient(harness.container, outcome)).run(entry, { content: CONTENT }, runCtx)
+
+    expect(scopes).toEqual([{ tenantId: 'tenant-1', organizationId: 'org-1', principal: { userId: 'user-1', apiKeyId: 'key-1' } }])
+  })
+
   it('maps OpenCode MCP tool names back to registry ids for tool_consulted', async () => {
     const entry = registerOpenCodeAgent(
       'opencode.integrity_tool_consulted_agent',
@@ -325,8 +355,14 @@ describe('OpenCodeAgentRunner output pipeline', () => {
       schema: z.object({
         kind: z.literal('proposal'),
         proposal: z.object({
-          actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
-          confidence: z.number(),
+          options: z
+            .array(
+              z.object({
+                actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
+                confidence: z.number(),
+              }),
+            )
+            .min(1),
           rationale: z.string(),
           evidence: z.array(z.object({ quote: z.string() })),
         }),
@@ -345,8 +381,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const outcome = {
       kind: 'proposal',
       proposal: {
-        actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }],
-        confidence: 0.7,
+        options: [{ actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }], confidence: 0.7 }],
         rationale: 'Delivery terms are clear.',
         evidence: [{ quote: 'deliver within 30 days' }, { quote: 'free shipping forever' }],
       },
@@ -396,8 +431,14 @@ describe('OpenCodeAgentRunner output pipeline', () => {
       schema: z.object({
         kind: z.literal('proposal'),
         proposal: z.object({
-          actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
-          confidence: z.number(),
+          options: z
+            .array(
+              z.object({
+                actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
+                confidence: z.number(),
+              }),
+            )
+            .min(1),
           rationale: z.string(),
         }),
       }),
@@ -413,7 +454,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const harness = makeHarness()
     const outcome = {
       kind: 'proposal',
-      proposal: { actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9, rationale: 'Signed.' },
+      proposal: { options: [{ actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9 }], rationale: 'Signed.' },
     }
 
     await makeRunner(harness, makeClient(harness.container, outcome)).run(entry, { content: CONTENT }, runCtx)

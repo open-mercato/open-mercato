@@ -21,10 +21,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -33,7 +33,10 @@ jest.mock(
   },
 )
 
+import { z } from 'zod'
+import './scope-fixture'
 import dealsAiTools from '../../ai-tools/deals-pack'
+import type { CustomersToolContext } from '../../ai-tools/types'
 import { knownFeatureIds, makeCtx } from './shared'
 
 function findTool(name: string) {
@@ -60,6 +63,18 @@ describe('customers.list_deals', () => {
   it('rejects limit > 100', () => {
     expect(tool.inputSchema.safeParse({ limit: 101 }).success).toBe(false)
     expect(tool.inputSchema.safeParse({ limit: 100 }).success).toBe(true)
+  })
+
+  it('describes and validates the exact stored token accepted by the dealType filter', () => {
+    const schema = z.toJSONSchema(tool.inputSchema)
+    expect(schema.properties?.dealType).toMatchObject({
+      description: expect.stringMatching(/exact, case-sensitive stored deal-type token.*configured value.*list_deals.*get_deal/i),
+    })
+    expect(tool.inputSchema.parse({ dealType: ' UpSell ' })).toMatchObject({ dealType: 'UpSell' })
+    expect(tool.inputSchema.safeParse({ dealType: ' ' }).success).toBe(false)
+    expect(tool.inputSchema.safeParse({ dealType: 'a'.repeat(150) }).success).toBe(true)
+    expect(tool.inputSchema.safeParse({ dealType: 'a'.repeat(151) }).success).toBe(false)
+    expect(tool.inputSchema.safeParse({ dealType: ['a', 'b'] }).success).toBe(false)
   })
 
   it('delegates to the API runner with default page/pageSize and maps the response', async () => {
@@ -91,12 +106,24 @@ describe('customers.list_deals', () => {
     expect(items[0].pipelineStageId).toBe('stage-1')
     expect(items[0].valueAmount).toBe('1000')
     expect(items[0].valueCurrency).toBe('USD')
+    expect(items[0].dealType).toBeNull()
 
     expect(runMock).toHaveBeenCalledTimes(1)
     const operation = runMock.mock.calls[0][0]
     expect(operation.method).toBe('GET')
     expect(operation.path).toBe('/customers/deals')
     expect(operation.query).toMatchObject({ page: 1, pageSize: 50 })
+  })
+
+  it('forwards a token containing a comma as one scalar and maps deal_type to dealType', async () => {
+    const dealType = 'New, Business'
+    runMock.mockResolvedValue({
+      success: true,
+      data: { items: [{ id: 'd1', deal_type: dealType }], total: 1 },
+    })
+    const result = await tool.handler({ dealType }, makeCtx() as unknown as CustomersToolContext)
+    expect(runMock.mock.calls[0][0].query).toEqual({ page: 1, pageSize: 50, dealType })
+    expect(result).toMatchObject({ items: [{ dealType }] })
   })
 
   it('translates personId/companyId/pipelineStageId/status filters to API query params', async () => {
@@ -191,6 +218,7 @@ describe('customers.get_deal', () => {
           id: dealId,
           title: 'Big deal',
           description: null,
+          dealType: 'Renewal',
           status: 'open',
           pipelineId: null,
           pipelineStageId: 'stage-1',
@@ -216,6 +244,7 @@ describe('customers.get_deal', () => {
     expect(runMock).toHaveBeenCalledTimes(1)
     const deal = result.deal as Record<string, unknown>
     expect(deal.title).toBe('Big deal')
+    expect(deal.dealType).toBe('Renewal')
     expect(deal.pipelineStageId).toBe('stage-1')
     expect(deal.valueAmount).toBe('1000')
     expect(result.customFields).toEqual({ lane: 'enterprise' })
@@ -282,6 +311,7 @@ describe('customers.get_deal', () => {
     )) as Record<string, unknown>
     expect(result.found).toBe(true)
     expect(runMock).toHaveBeenCalledTimes(3)
+    expect(result.deal).toMatchObject({ dealType: null })
     const detailOp = runMock.mock.calls[0][0]
     expect(detailOp.path).toBe(`/customers/deals/${dealId}`)
     const activitiesOp = runMock.mock.calls[1][0]
@@ -310,5 +340,25 @@ describe('customers.get_deal', () => {
     await expect(tool.handler({ dealId }, ctx as any)).rejects.toThrow(
       /Tenant context is required/,
     )
+  })
+})
+
+it('customers.update_deal_stage only writes the requested stage change on a typed deal', async () => {
+  const tool = findTool('customers.update_deal_stage')
+  const dealId = '35dc2d65-6b3f-4846-a37f-a5ca7b89037c'
+  const ctx = makeCtx()
+  findOneWithDecryptionMock.mockResolvedValue({
+    id: dealId,
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    dealType: 'Renewal',
+  })
+  runMock.mockReset().mockResolvedValue({ success: true })
+  await tool.handler({ dealId, toStage: 'open', dealType: 'upsell' }, ctx as unknown as CustomersToolContext)
+  expect(runMock.mock.calls[0][0].body).toEqual({
+    id: dealId,
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    status: 'open',
   })
 })

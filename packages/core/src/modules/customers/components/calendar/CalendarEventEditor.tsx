@@ -43,7 +43,9 @@ import type { CalendarItem } from './types'
 import { EDITOR_SCROLL_EVENT, Field } from './editor/inputs'
 import { SegmentGroup } from './editor/SegmentGroup'
 import { RelatedToField } from './editor/RelatedToField'
-import { useConflictProbe, useEditorLabelResolution } from './editor/hooks'
+import { resolveDraftConflictRange, useConflictProbe, useEditorLabelResolution } from './editor/hooks'
+import { useStaffAvailability } from './useStaffAvailability'
+import { findStaffAvailabilityConflicts, formatStaffAvailabilityConflict } from '../../lib/calendar/staffAvailability'
 import { EventTypePanel } from './editor/EventTypePanel'
 import { eventTypeConfig, eventTypeOptions, isSelectableEventType, selectedEventType, useEventTypeCatalog } from './editor/useEventTypeCatalog'
 import type { ScopedCalendarEventType } from '../../lib/calendar/eventTypeResolver'
@@ -183,6 +185,7 @@ const EditorBody = React.memo(function EditorBody({
   onSelectedTypeChange,
 }: EditorBodyProps) {
   const t = useT()
+  const activeOrgId = useCurrentOrganization()?.id ?? null
   const form = formStateOfValues(values)
   const selectedType = form.category ?? form.kind
   const definition = selectedEventType(catalogItems, selectedType)
@@ -207,7 +210,7 @@ const EditorBody = React.memo(function EditorBody({
     [update],
   )
   const deal = React.useMemo(
-    () => form.dealId && form.dealLabel ? { id: form.dealId, label: form.dealLabel } : null,
+    () => form.dealId ? { id: form.dealId, label: form.dealLabel } : null,
     [form.dealId, form.dealLabel],
   )
   const capabilities = React.useMemo(() => ({ resourcesEnabled, staffEnabled }), [resourcesEnabled, staffEnabled])
@@ -223,7 +226,44 @@ const EditorBody = React.memo(function EditorBody({
   const draftResources = resourcesEnabled && definition.behavior.fields.resources
     ? form.resources
     : parseLinkedEntities(isEdit ? item?.raw.linkedEntities : undefined).resources
-  const conflict = useConflictProbe(open, form, config, isEdit && item ? item.raw.id : null, draftOwnerUserId, conflictScope, currentUserId, draftResources)
+  const draftRange = React.useMemo(
+    () => resolveDraftConflictRange(form, config),
+    [form.date, form.timezone, form.startTime, form.endDate, form.endTime, form.allDay, config.hasAllDay, config.hasEnd], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const conflict = useConflictProbe(open, form, config, isEdit && item ? item.raw.id : null, draftOwnerUserId, conflictScope, currentUserId, draftResources, draftRange)
+  const eventOrganization = item?.raw.organizationId
+  const organizationId = isEdit && typeof eventOrganization === 'string' ? eventOrganization : activeOrgId
+  const staffAvailabilityRequest = React.useMemo(() => open && draftRange && organizationId ? {
+    range: config.hasAllDay && form.allDay
+      ? { from: draftRange.from, to: new Date(draftRange.to.getTime() + 1) }
+      : draftRange,
+    organizationId,
+  } : null, [open, draftRange, organizationId, config.hasAllDay, form.allDay])
+  const draftPeople = new Map<string, string>()
+  if (draftOwnerUserId) {
+    draftPeople.set(draftOwnerUserId, draftOwnerUserId === form.assigneeUserId ? form.assigneeName ?? '' : '')
+  }
+  if (config.people && config.people !== 'assignee') {
+    for (const person of form.participants) {
+      if (person.userId && !person.isCustomer && !draftPeople.get(person.userId)) {
+        draftPeople.set(person.userId, person.name || person.email || '')
+      }
+    }
+  }
+  const staffAvailability = useStaffAvailability({
+    userIds: [...draftPeople.keys()],
+    range: form.status === 'canceled' ? null : staffAvailabilityRequest?.range ?? null,
+    organizationId,
+    debounceMs: 500,
+  })
+  const staffConflicts = staffAvailabilityRequest
+    ? findStaffAvailabilityConflicts(
+      staffAvailability,
+      staffAvailabilityRequest.range,
+      organizationId,
+      Array.from(draftPeople, ([userId, label]) => ({ userId, label })),
+    )
+    : []
 
   const typeOptions = React.useMemo(
     () => eventTypeOptions(catalogItems, selectedType, t),
@@ -247,10 +287,17 @@ const EditorBody = React.memo(function EditorBody({
 
   return (
     <div className="grid w-full grid-cols-1 items-start gap-4 lg:grid-cols-2 lg:gap-x-6">
-      {conflict ? (
+      {conflict || staffConflicts.length ? (
         <Alert status="warning" className="rounded-lg lg:col-span-2">
           <AlertTitle>{t('customers.calendar.editor.conflictTitle', 'Calendar conflict')}</AlertTitle>
-          <AlertDescription>{conflict}</AlertDescription>
+          <AlertDescription className="space-y-1">
+            {conflict ? <p>{conflict}</p> : null}
+            {staffConflicts.map((staffConflict) => (
+              <p key={JSON.stringify([staffConflict.userId, staffConflict.kind, staffConflict.reason])}>
+                {formatStaffAvailabilityConflict(staffConflict, t)}
+              </p>
+            ))}
+          </AlertDescription>
         </Alert>
       ) : null}
       {!catalogReady ? (
@@ -303,6 +350,7 @@ const EditorBody = React.memo(function EditorBody({
           errors={errors}
           disabled={saving}
           capabilities={capabilities}
+          staffAvailability={staffAvailabilityRequest}
           setValue={setValue}
         />
       </div>
@@ -363,8 +411,8 @@ export function CalendarEventEditor({
         const confirmed = await confirm({
           title: t('ui.forms.unsavedChangesTitle', 'Discard unsaved changes?'),
           description: t('ui.forms.unsavedChangesDescription', 'Your edits will be lost if you leave now.'),
-          confirmText: t('customers.deals.detail.unsavedConfirm', 'Discard changes'),
-          cancelText: t('customers.deals.detail.unsavedCancel', 'Keep editing'),
+          confirmText: t('ui.forms.unsavedChangesDiscard', 'Discard changes'),
+          cancelText: t('ui.forms.unsavedChangesKeep', 'Keep editing'),
           variant: 'destructive',
         })
         if (!confirmed) return
@@ -491,7 +539,7 @@ export function CalendarEventEditor({
       if (!form.title.trim()) {
         fieldErrors.title = t('customers.calendar.editor.validation.titleRequired', 'Title is required')
       }
-      if (!form.relatedTo) {
+      if ((selectedKey === 'email' || (isEdit && initialTypeKey === 'email')) && !form.relatedTo) {
         fieldErrors.relatedTo = t('customers.calendar.editor.validation.relatedToRequired', 'Select a person or company to link this event')
       }
       if (!fieldErrors.ends && !fieldErrors.startTime && !fieldErrors.date && config.hasEnd && !form.allDay && computeDurationMinutes(form) === null) {
@@ -526,6 +574,10 @@ export function CalendarEventEditor({
         payload.scheduledAt = (form.allDay && applicable.allDay ? calendarDayStartInstant(form.date, timezone) : calendarWallTimeToInstant(form.date, time, timezone))!.toISOString()
         payload.timezone = timezone
         payload.allDay = applicable.allDay ? form.allDay : null
+        if (isEdit && item && selectedKey === initialTypeKey) {
+          if (item.raw.timezone == null && timezone === initialValues.timezone) delete payload.timezone
+          if (item.raw.allDay == null && form.allDay === initialValues.allDay) delete payload.allDay
+        }
         payload.durationMinutes = applicable.endTime && !(form.allDay && applicable.allDay) ? computeDurationMinutes(form) : null
         payload.location = applicable.location === 'none' ? null : form.location.trim() || null
         const recurrenceRule = applicable.recurrence ? buildRecurrenceRule(form) : null
@@ -604,7 +656,7 @@ export function CalendarEventEditor({
         setSaving(false)
       }
     },
-    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, isEdit, item?.id, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
+    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, initialValues.allDay, initialValues.timezone, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -728,7 +780,7 @@ export function CalendarEventEditor({
           <Button
             type="button"
             variant="outline"
-            onClick={() => onOpenChange(false)}
+            onClick={() => { void requestClose() }}
           >
             {t('customers.calendar.editor.cancel', 'Cancel')}
           </Button>

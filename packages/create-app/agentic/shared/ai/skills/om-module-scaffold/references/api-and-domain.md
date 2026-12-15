@@ -33,6 +33,12 @@ Use `ctx.auth` instead of resolving auth again, and create the request container
 
 Command IDs in `actions` are stable strings; a route does not import command implementations merely to declare them. Use exact installed `customers` route/command patterns when a remaining signature is uncertain; do not use the obsolete flat CRUD action options or HTTP-method directory routes.
 
+## Audit payload redaction
+
+When command snapshots need masking or viewer-specific access, read the [audit redaction provider guide](https://docs.openmercato.com/framework/commands/overview#audit-payload-redaction-providers). Check the installed `@open-mercato/core/modules/audit_logs/lib/actionLogRedaction` contract and prefix map for your version. Register the module's `ActionLogRedactionProvider` factory in `di.ts` with `asScopedService` and `defineProcessDiRegistrar`. The provider loads scoped authorization data for the batch and redacts each entry before it is returned.
+
+The platform dispatches only mapped resource prefixes. A new standalone module's provider needs a corresponding mapping in the installed platform build. Keep sensitive data out of snapshots until that mapping is available. If you expose a custom audit history route, use `redactActionLogEntries` with the authenticated viewer and trusted tenant and organization scope before returning payloads. Test denied reads and missing-provider suppression alongside authorized reads and exports.
+
 ## Canonical example source
 
 | Capability | Exact file |

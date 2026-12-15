@@ -42,7 +42,7 @@ describe('resolveEntityTypeLabel against the real module dictionaries', () => {
     ...loadModuleDictionary('../../../../../../../core/src/modules/wms/i18n'),
     ...loadModuleDictionary('../../../../../../../core/src/modules/eudr/i18n'),
     ...loadModuleDictionary('../../../../../../../documents/src/modules/documents/i18n'),
-    ...loadModuleDictionary('../../../../../../../core/src/modules/ecommerce/i18n'),
+    ...loadModuleDictionary('../../../../../../../ecommerce/src/modules/ecommerce/i18n'),
   }
   const t: TranslateFn = (key, fallbackOrParams) =>
     key in merged ? merged[key] : (typeof fallbackOrParams === 'string' ? fallbackOrParams : key)

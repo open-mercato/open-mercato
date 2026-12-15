@@ -22,9 +22,12 @@ const em = {
 
 const rbac = { loadAcl: jest.fn(), userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn() }
 
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
+
 const container = {
-  hasRegistration: (name: string) => name === 'em' || name === 'rbacService',
+  hasRegistration: (name: string) => name === 'em' || name === 'rbacService' || name === 'crudMutationGuardService',
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -99,6 +102,8 @@ describe('dashboards user widgets route mutation guard', () => {
     rbac.userHasAllFeatures.mockResolvedValue(true)
     rbac.getGrantedFeatures.mockResolvedValue([assignFeature])
     getAuthFromRequestMock.mockResolvedValue({ sub: adminUserId, tenantId, orgId: organizationId })
+    mutationGuard.validateMutation.mockReset()
+    mutationGuard.afterMutationSuccess.mockReset()
     guardValidateMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
     guardAfterSuccessMock.mockResolvedValue(undefined)
   })
@@ -118,6 +123,38 @@ describe('dashboards user widgets route mutation guard', () => {
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
     expect(guardAfterSuccessMock).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('runs the legacy mutation guard in target scope (allowed: %s)', async (allowed) => {
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: targetOrgId })
+    em.findOne.mockResolvedValueOnce(null)
+    mutationGuard.validateMutation.mockResolvedValue(allowed
+      ? { ok: true, shouldRunAfterSuccess: true, metadata: { token: 'legacy' } }
+      : { ok: false, status: 409, body: { error: 'conflict' } })
+
+    const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
+    const context = {
+      tenantId,
+      organizationId: targetOrgId,
+      resourceKind: 'dashboards.userWidgets',
+      resourceId: targetUserId,
+      userId: adminUserId,
+      operation: 'update',
+    }
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(expect.objectContaining(context))
+    if (allowed) {
+      expect(response.status).toBe(200)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+      expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        ...context,
+        metadata: { token: 'legacy' },
+      }))
+    } else {
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: 'conflict' })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+    }
   })
 
   it('evaluates the guards in the target user scope with the caller identity', async () => {

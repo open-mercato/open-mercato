@@ -46,7 +46,9 @@ import { aiTools, SUBMIT_OUTCOME_TOOL_ID } from '../ai-tools'
 import { compileOutcome } from '../lib/sdk/outcomeSchema'
 import { InMemoryAgentRunSessionStore } from '../lib/runtime/agentRunSessionStore'
 import { RUN_MANIFEST_SPAN_NAME } from '../lib/trace/runManifest'
+import { getTraceIngestAuthority } from '../lib/trace/ingestAuthority'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 const submitOutcomeTool = aiTools.find((t) => t.name === SUBMIT_OUTCOME_TOOL_ID) as AiToolDefinition
 
@@ -55,27 +57,38 @@ const { resultSchema } = compileOutcome({
   schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['actions', 'confidence', 'rationale'],
+    required: ['options', 'rationale'],
     properties: {
-      actions: {
+      options: {
         type: 'array',
         minItems: 1,
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['type', 'payload'],
+          required: ['actions', 'confidence'],
           properties: {
-            type: { const: 'set_stage' },
-            payload: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['stage'],
-              properties: { stage: { type: 'string', minLength: 1 } },
+            actions: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['type', 'payload'],
+                properties: {
+                  type: { const: 'set_stage' },
+                  payload: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['stage'],
+                    properties: { stage: { type: 'string', minLength: 1 } },
+                  },
+                },
+              },
             },
+            confidence: { type: 'number', minimum: 0, maximum: 1 },
           },
         },
       },
-      confidence: { type: 'number', minimum: 0, maximum: 1 },
       rationale: { type: 'string', minLength: 1 },
     },
   },
@@ -106,7 +119,7 @@ function registerExampleFileAgent(): AgentRegistryEntry {
   return entry
 }
 
-type RecordedCommand = { id: string; input: unknown }
+type RecordedCommand = { id: string; input: unknown; ctx: CommandRuntimeContext }
 
 type IngestCommandInput = {
   tenantId: string
@@ -137,8 +150,8 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
   const executed: RecordedCommand[] = []
   const commandBus = {
     executed,
-    async execute<I, O>(id: string, opts: { input: I }): Promise<{ result: O }> {
-      executed.push({ id, input: opts.input })
+    async execute<I, O>(id: string, opts: { input: I; ctx: CommandRuntimeContext }): Promise<{ result: O }> {
+      executed.push({ id, input: opts.input, ctx: opts.ctx })
       return { result: { runId: 'run-123' } as unknown as O }
     },
   }
@@ -146,7 +159,7 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
   // `em` needs a `fork()` because the runner forks it for the (mocked) trace ingest.
   const em = { fork: () => ({}) }
   const agentRunSessionStore = new InMemoryAgentRunSessionStore()
-  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore }
+  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore, tenantEncryptionService: {} }
   if (options.capturePolicy !== undefined) {
     registrations.moduleConfigService = { getRecord: async () => ({ value: options.capturePolicy }) }
   }
@@ -162,8 +175,7 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
 const validOutcome = {
   kind: 'proposal',
   proposal: {
-    actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }],
-    confidence: 0.9,
+    options: [{ actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }], confidence: 0.9 }],
     rationale: 'Known issue with a documented fix.',
   },
 }
@@ -287,7 +299,11 @@ describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
       openCodeClient: makeFakeClient({ container }),
     })
 
-    const result = await runner.run(entry, { subject: 'payouts stuck' }, runCtx)
+    const result = await runner.run(entry, { subject: 'payouts stuck' }, {
+      ...runCtx,
+      workflowInstanceId: 'workflow-1',
+      stepId: 'parallel-review',
+    })
     expect(result.kind).toBe('proposal')
 
     // Assert the run ingested its trace through the audited command with the
@@ -303,6 +319,14 @@ describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
     expect(payload.runtime).toBe('opencode')
     expect(payload.externalRunId).toBe('ses_trace_1')
     expect(payload.agentId).toBe(FILE_AGENT_ID)
+    expect(payload).not.toHaveProperty('workflowInstanceId')
+    const ingestContext = commandBus.executed.find((call) => call.id === 'agent_orchestrator.trace.ingest')!.ctx
+    expect(getTraceIngestAuthority(ingestContext)).toEqual({
+      source: 'opencode',
+      runId: 'run-123',
+      tenantId: runCtx.tenantId,
+      organizationId: runCtx.organizationId,
+    })
 
     const toolNames = payload.spans.flatMap((s) => (s.toolCalls ?? []).map((c) => c.toolName))
     expect(toolNames).toEqual(['load_skill', 'run_skill_script'])

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import type { SearchViewer } from '@open-mercato/shared/modules/search'
 import { z } from 'zod'
 import { AgentContextBundle } from '../../data/entities'
 import {
@@ -18,7 +19,8 @@ import {
   type ContextSourceHit,
 } from './registry'
 import { estimateTokens, packCandidates, type PackCandidate } from './packer'
-import { DEFAULT_RETRIEVAL_LIMIT, readRetrievalSource } from './retrievalSource'
+import { DEFAULT_RETRIEVAL_LIMIT, readRetrievalSource, type RetrievalScope } from './retrievalSource'
+import { buildRetrievalSearchViewer, type ContextViewerInput } from './retrievalViewer'
 import type { DocumentExtraction } from '../../data/validators'
 import type { ContextRedactionApplied, UntrustedSpan, CitableSource } from '../../data/validators'
 import {
@@ -79,6 +81,7 @@ export interface EncryptedFieldNameSource {
     entityId: string,
     tenantId: string | null | undefined,
     organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
   ): Promise<string[]>
 }
 
@@ -115,6 +118,10 @@ export type AssembleInput = z.infer<typeof assembleInputSchema> & {
   documentMinConfidence?: number
   /** Trace content capture; the packed payload is offloaded only at the `full` level. */
   contentCapture?: AssembleContentCapture
+  /** Pre-built search viewer for visibility-filtered retrieval sources; overrides `viewerContext`. */
+  viewer?: SearchViewer
+  /** Run identity/ACL context from which the resolver builds a least-privilege `SearchViewer`. */
+  viewerContext?: ContextViewerInput
 }
 
 export type AssembleResult = {
@@ -143,6 +150,10 @@ export type RetrieveScope = {
   tenantId: string
   organizationId: string
   capability: string
+  /** Pre-built search viewer for visibility-filtered retrieval sources; overrides `viewerContext`. */
+  viewer?: SearchViewer
+  /** Run identity/ACL context from which the resolver builds a least-privilege `SearchViewer`. */
+  viewerContext?: ContextViewerInput
 }
 
 /**
@@ -248,6 +259,7 @@ export class ContextResolverImpl implements ContextResolver {
           entityType,
           scope.tenantId,
           scope.organizationId,
+          { ignoreRuntimeHealth: true },
         )
         for (const field of tenantFields) fields.add(field)
       } catch {
@@ -267,6 +279,8 @@ export class ContextResolverImpl implements ContextResolver {
       documentInputs: input.documentInputs,
       documentExtractions: input.documentExtractions,
       documentMinConfidence: input.documentMinConfidence,
+      viewer: input.viewer,
+      viewerContext: input.viewerContext,
     }
     const module = resolveContextModule(parsed.capability)
     if (!module) throw new ContextModuleNotFoundError(parsed.capability)
@@ -299,13 +313,21 @@ export class ContextResolverImpl implements ContextResolver {
     // Derive the citable sources (grounding cite target) from the routed set:
     // every routed source with a locator, carrying its score (a routed entity read
     // has a certain score of 1; retrieval/document carry their ranked score).
-    const citableSources: CitableSource[] = packed.routedSources
-      .filter((source) => typeof source.locator === 'string' && source.locator.length > 0)
-      .map((source) => ({
-        sourceKind: source.kind,
-        sourceRef: source.ref,
-        locator: source.locator as string,
-        score: typeof source.score === 'number' ? source.score : 1,
+    // Attach the already-redacted candidate text in memory only (never persisted
+    // to `agent_context_bundles`) so `evidence_quote` (`fromCitableSources`) can
+    // verify quotes without re-reading tenant data. Reading directly from
+    // `packed.routedCandidates` keeps 1:1 order and excludes pruned candidates.
+    const citableSources: CitableSource[] = packed.routedCandidates
+      .filter((candidate) => typeof candidate.hit.locator === 'string' && candidate.hit.locator.length > 0)
+      .map((candidate) => ({
+        sourceKind: candidate.kind,
+        sourceRef: candidate.hit.ref,
+        locator: candidate.hit.locator as string,
+        score: typeof candidate.hit.score === 'number' ? candidate.hit.score : 1,
+        text:
+          typeof candidate.hit.record.snippet === 'string'
+            ? candidate.hit.record.snippet
+            : JSON.stringify(candidate.hit.record),
       }))
 
     // Validate the jsonb shapes at the Zod boundary before persisting.
@@ -418,13 +440,21 @@ export class ContextResolverImpl implements ContextResolver {
     if (!module) throw new ContextModuleNotFoundError(scope.capability)
 
     const readScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+    const hasRetrievalSources = module.sources.some((source) => source.kind === 'retrieval')
+    const retrievalViewer = hasRetrievalSources
+      ? await this.resolveSearchViewer(scope.capability, readScope, scope)
+      : undefined
+    const retrievalScope: RetrievalScope = {
+      ...readScope,
+      ...(retrievalViewer ? { viewer: retrievalViewer } : {}),
+    }
     const snippets: RetrievedSnippet[] = []
 
     // Retrieval sources: RRF-ranked `searchService` hits (the primary grounding
     // surface). Every hit is citable by construction (locator + score).
     for (const source of module.sources) {
       if (source.kind !== 'retrieval') continue
-      const hits = await readRetrievalSource(this.container, source, query, readScope)
+      const hits = await readRetrievalSource(this.container, source, query, retrievalScope)
       for (const hit of hits) {
         if (!hit.locator || typeof hit.score !== 'number') continue
         snippets.push({
@@ -514,13 +544,21 @@ export class ContextResolverImpl implements ContextResolver {
     const retrievalQuery = buildRetrievalQuery(candidates, input.capability)
     const retrievalQueryHash = createHash('sha256').update(retrievalQuery).digest('hex')
     const retrievalQueries: ContextPayloadRetrievalInput[] = []
+    const hasRetrievalSources = ordered.some((source) => source.kind === 'retrieval')
+    const retrievalViewer = hasRetrievalSources
+      ? await this.resolveSearchViewer(input.capability, scope, input)
+      : undefined
+    const retrievalScope: RetrievalScope = {
+      ...scope,
+      ...(retrievalViewer ? { viewer: retrievalViewer } : {}),
+    }
     for (const source of ordered) {
       if (source.kind !== 'retrieval') continue
       const requestedK = source.limit ?? DEFAULT_RETRIEVAL_LIMIT
       if (retrievalQuery) {
         retrievalQueries.push({ query: retrievalQuery, queryHash: retrievalQueryHash, k: requestedK })
       }
-      const hits = await readRetrievalSource(this.container, source, retrievalQuery, scope)
+      const hits = await readRetrievalSource(this.container, source, retrievalQuery, retrievalScope)
       for (const [index, hit] of hits.entries()) {
         const { record, redactions } = redactRecord(hit.record, [])
         recordRedactions(redactions)
@@ -590,6 +628,25 @@ export class ContextResolverImpl implements ContextResolver {
       }
     }
     return extractions
+  }
+
+  private async resolveSearchViewer(
+    capability: string,
+    scope: { tenantId: string; organizationId: string },
+    input: { viewer?: SearchViewer; viewerContext?: ContextViewerInput },
+  ): Promise<SearchViewer | undefined> {
+    if (input.viewer) {
+      return input.viewer.container !== undefined
+        ? input.viewer
+        : { ...input.viewer, container: this.container }
+    }
+    if (!input.viewerContext) return undefined
+    return buildRetrievalSearchViewer(this.container, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      capability,
+      viewerContext: input.viewerContext,
+    })
   }
 
   /**

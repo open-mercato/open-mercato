@@ -193,6 +193,8 @@ Contract surfaces touched (per `BACKWARD_COMPATIBILITY.md`): **DB schema** (`mod
 - **Search APIs:** only add response fields and tenant scoping of writes; request shapes are unchanged. The previously-global behavior is replaced by per-tenant behavior — this is the intended bug fix, documented in UPGRADE_NOTES with the cross-tenant-overwrite rationale.
 - **Provider availability:** `isProviderConfigured('ollama')` changes from always-true to probe-backed. Documented as a behavior fix; environments that relied on the false-positive must ensure Ollama is actually reachable (which was already required for it to function).
 
+- **Global Search stale saves (#11622):** GET and POST add a nullable `updatedAt`. POST may return 409 when a client supplies a stale version in the optimistic-lock header. Existing clients can omit the header. The exported `saveGlobalSearchStrategies` helper continues to resolve to `void`. The POST route uses the additive `saveGlobalSearchStrategiesRecord` helper to return the new version.
+
 No event IDs, widget spot IDs, ACL feature IDs, import paths, or CLI commands change.
 
 ## Risks & Impact Review

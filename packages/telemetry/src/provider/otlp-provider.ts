@@ -129,13 +129,29 @@ const backupHeaderPropagator: TextMapPropagator = {
   fields: () => [...queuePropagator.fields(), BACKUP_TRACEPARENT, BACKUP_TRACESTATE],
 }
 
-function cleanAttributes(attributes?: Attributes): Record<string, AttributeValue> {
-  const out: Record<string, AttributeValue> = {}
-  if (!attributes) return out
-  for (const [key, value] of Object.entries(redactAttributes(attributes))) {
-    if (value !== undefined) out[key] = value
+function cleanAttributesOptional(attributes?: Attributes): Record<string, AttributeValue> | undefined {
+  if (!attributes) return undefined
+  let hasOwn = false
+  for (const key in attributes) {
+    if (Object.prototype.hasOwnProperty.call(attributes, key)) {
+      hasOwn = true
+      break
+    }
+  }
+  if (!hasOwn) return undefined
+  const redacted = redactAttributes(attributes)
+  let out: Record<string, AttributeValue> | undefined
+  for (const [key, value] of Object.entries(redacted)) {
+    if (value !== undefined) {
+      if (!out) out = {}
+      out[key] = value
+    }
   }
   return out
+}
+
+function cleanAttributes(attributes?: Attributes): Record<string, AttributeValue> {
+  return cleanAttributesOptional(attributes) ?? {}
 }
 
 const SPAN_KIND: Record<SpanKind, OtelSpanKind> = {
@@ -169,7 +185,7 @@ function spanLinks(carriers?: TraceCarrier[]): Link[] | undefined {
 function toOtelSpanOptions(options: SpanOptions): OtelSpanOptions {
   return {
     kind: options.kind ? SPAN_KIND[options.kind] : undefined,
-    attributes: cleanAttributes(options.attributes),
+    attributes: cleanAttributesOptional(options.attributes),
     root: options.root,
     links: spanLinks(options.links),
   }
@@ -190,7 +206,8 @@ class OtelSpan implements Span {
     if (redacted !== undefined) this.span.setAttribute(key, redacted)
   }
   setAttributes(attributes: Attributes): void {
-    this.span.setAttributes(cleanAttributes(attributes))
+    const cleaned = cleanAttributesOptional(attributes)
+    if (cleaned) this.span.setAttributes(cleaned)
   }
   updateName(name: string): void {
     this.span.updateName(name)
@@ -228,6 +245,7 @@ export type OtlpProviderOptions = {
  * `db.query.text` (stable semconv, 0.73+) and `db.statement` (older releases).
  */
 export const PG_STATEMENT_ATTRIBUTE_KEYS = ['db.query.text', 'db.statement'] as const
+export const PG_STATEMENT_MAX_SCAN_BYTES = 65_536
 
 /**
  * PII guard (telemetry spec Privacy / R12). The single source of truth for pg
@@ -236,15 +254,28 @@ export const PG_STATEMENT_ATTRIBUTE_KEYS = ['db.query.text', 'db.statement'] as 
  * - `enhancedDatabaseReporting: false` keeps the bound parameter VALUES array
  *   off the span. This must never be flipped on.
  * - `requestHook` rewrites the statement text with every literal replaced by
- *   `?`. MikroORM inlines parameters into the SQL before it reaches `pg`, so
- *   without this the statement itself carries record content and ids. When the
- *   text cannot be tokenized the hook fails closed with a fixed marker.
+ *   `?`, collapses `IN`/`ARRAY`/`VALUES` lists for stable statement grouping,
+ *   and bounds scanning at `PG_STATEMENT_MAX_SCAN_BYTES`. MikroORM inlines
+ *   parameters into the SQL before it reaches `pg`, so without this the
+ *   statement itself carries record content and ids. When the text cannot be
+ *   tokenized the hook fails closed with a fixed marker. Spans the sampler
+ *   dropped are skipped: they never export, so sanitizing them is wasted work.
+ *
+ * `ignoreConnectSpans: true` drops the `pg-pool.connect` / `pg.connect` spans,
+ * which roughly doubled the span count. Pool wait time is already reported by
+ * the `om.db.pool.wait_time` metric.
  */
 export const PG_INSTRUMENTATION_OPTIONS = {
   enhancedDatabaseReporting: false,
+  ignoreConnectSpans: true,
   requestHook: (span, { query }) => {
+    if (!span.isRecording()) return
     if (typeof query.text !== 'string' || query.text.length === 0) return
-    const statement = sanitizeSqlStatement(query.text) ?? REDACTED_SQL_STATEMENT
+    const statement =
+      sanitizeSqlStatement(query.text, {
+        collapseLists: true,
+        maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES,
+      }) ?? REDACTED_SQL_STATEMENT
     for (const key of PG_STATEMENT_ATTRIBUTE_KEYS) span.setAttribute(key, statement)
   },
 } as const satisfies PgInstrumentationConfig
@@ -254,10 +285,11 @@ export const PG_INSTRUMENTATION_OPTIONS = {
  * advice the SDK falls back to millisecond-scaled defaults (0, 5, 10 … 10000),
  * which puts every realistic latency in the first bucket and leaves percentiles
  * uncomputable. A superset of the semconv HTTP-duration advice, plus a 1 ms
- * bucket for sub-millisecond pool acquisitions.
+ * bucket for sub-millisecond pool acquisitions and 30/60/300 s buckets for
+ * multi-minute queue waits and background jobs.
  */
 export const SECONDS_HISTOGRAM_BUCKETS: readonly number[] = [
-  0.001, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
+  0.001, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10, 30, 60, 300,
 ]
 
 function histogramOptions(unit: string | undefined): MetricOptions | undefined {
@@ -265,13 +297,20 @@ function histogramOptions(unit: string | undefined): MetricOptions | undefined {
   return { unit, advice: { explicitBucketBoundaries: [...SECONDS_HISTOGRAM_BUCKETS] } }
 }
 
+const MAX_METRIC_LABEL_CACHE_SIZE = 512
+const MAX_CACHED_METRIC_LABEL_KEYS = 8
+const MAX_CACHED_METRIC_LABEL_VALUE_LENGTH = 128
+
 export class OtlpProvider implements TelemetryProvider {
   /** The configured backend name (signoz | newrelic | otlp) — all OTLP, vendor differs only by endpoint. */
   readonly name: string
   readonly supports: readonly TelemetrySignal[] = ['traces', 'metrics', 'logs', 'errors']
 
   private sdk: NodeSDK | undefined
-  private readonly instruments = new Map<string, Counter | Histogram | Gauge>()
+  private readonly counters = new Map<string, Counter>()
+  private readonly histograms = new Map<string, Histogram>()
+  private readonly gauges = new Map<string, Gauge>()
+  private readonly metricLabelCache = new Map<string, Record<string, AttributeValue>>()
 
   constructor(private readonly options: OtlpProviderOptions = {}, name = 'otlp') {
     this.name = name
@@ -296,7 +335,11 @@ export class OtlpProvider implements TelemetryProvider {
         new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
       ],
       metricReaders: this.options.metricReaders ?? [
-        new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+        new PeriodicExportingMetricReader({
+          exporter: new OTLPMetricExporter(),
+          exportIntervalMillis: env.metricExportIntervalMs,
+          exportTimeoutMillis: env.metricExportTimeoutMs,
+        }),
       ],
       instrumentations: this.options.instrumentations ?? [
         new PgInstrumentation(PG_INSTRUMENTATION_OPTIONS),
@@ -310,6 +353,10 @@ export class OtlpProvider implements TelemetryProvider {
     if (!this.sdk) return
     await this.sdk.shutdown()
     this.sdk = undefined
+    this.counters.clear()
+    this.histograms.clear()
+    this.gauges.clear()
+    this.metricLabelCache.clear()
   }
 
   runInSpan<T>(name: string, options: SpanOptions, fn: (span: Span) => T): T {
@@ -360,25 +407,90 @@ export class OtlpProvider implements TelemetryProvider {
   }
 
   recordMetric(point: MetricPoint): void {
-    const labels = cleanAttributes(point.labels)
-    const instrument = this.getInstrument(point)
-    if (point.kind === 'counter') (instrument as Counter).add(point.value, labels)
-    else (instrument as Histogram | Gauge).record(point.value, labels)
+    const labels = this.cleanMetricLabels(point.labels)
+    if (point.kind === 'counter') {
+      this.getCounter(point.name, point.unit).add(point.value, labels)
+    } else if (point.kind === 'histogram') {
+      this.getHistogram(point.name, point.unit).record(point.value, labels)
+    } else {
+      this.getGauge(point.name, point.unit).record(point.value, labels)
+    }
   }
 
-  private getInstrument(point: MetricPoint): Counter | Histogram | Gauge {
-    const key = `${point.kind}:${point.name}`
-    let instrument = this.instruments.get(key)
+  private cleanMetricLabels(labels?: Attributes): Record<string, AttributeValue> | undefined {
+    if (!labels) return undefined
+    let entryCount = 0
+    let cacheable = true
+    let cacheKey = ''
+    for (const key in labels) {
+      if (!Object.prototype.hasOwnProperty.call(labels, key)) continue
+      const value = labels[key]
+      entryCount += 1
+      if (entryCount > MAX_CACHED_METRIC_LABEL_KEYS || value === undefined) {
+        cacheable = false
+        break
+      }
+      if (typeof value === 'string') {
+        if (value.length > MAX_CACHED_METRIC_LABEL_VALUE_LENGTH) {
+          cacheable = false
+          break
+        }
+        cacheKey += `${key.length}:${key}=s${value.length}:${value};`
+      } else if (typeof value === 'number') {
+        cacheKey += `${key.length}:${key}=n:${value};`
+      } else if (typeof value === 'boolean') {
+        cacheKey += `${key.length}:${key}=b:${value ? '1' : '0'};`
+      } else {
+        cacheable = false
+        break
+      }
+    }
+    if (entryCount === 0) return undefined
+    if (cacheable) {
+      const cached = this.metricLabelCache.get(cacheKey)
+      if (cached) return cached
+    }
+    const cleaned = cleanAttributesOptional(labels)
+    if (cacheable && cleaned && this.metricLabelCache.size < MAX_METRIC_LABEL_CACHE_SIZE) {
+      // Never retain raw PII or secret values in cache keys: cache only clean, unmodified label bags.
+      let unmodified = true
+      for (const key in labels) {
+        if (!Object.prototype.hasOwnProperty.call(labels, key)) continue
+        if (!Object.is(cleaned[key], labels[key])) {
+          unmodified = false
+          break
+        }
+      }
+      if (unmodified) {
+        this.metricLabelCache.set(cacheKey, Object.freeze(cleaned))
+      }
+    }
+    return cleaned
+  }
+
+  private getCounter(name: string, unit: string | undefined): Counter {
+    let instrument = this.counters.get(name)
     if (!instrument) {
-      const meter = metrics.getMeter(TRACER_NAME)
-      const opts = point.unit ? { unit: point.unit } : undefined
-      instrument =
-        point.kind === 'counter'
-          ? meter.createCounter(point.name, opts)
-          : point.kind === 'histogram'
-            ? meter.createHistogram(point.name, histogramOptions(point.unit))
-            : meter.createGauge(point.name, opts)
-      this.instruments.set(key, instrument)
+      instrument = metrics.getMeter(TRACER_NAME).createCounter(name, unit ? { unit } : undefined)
+      this.counters.set(name, instrument)
+    }
+    return instrument
+  }
+
+  private getHistogram(name: string, unit: string | undefined): Histogram {
+    let instrument = this.histograms.get(name)
+    if (!instrument) {
+      instrument = metrics.getMeter(TRACER_NAME).createHistogram(name, histogramOptions(unit))
+      this.histograms.set(name, instrument)
+    }
+    return instrument
+  }
+
+  private getGauge(name: string, unit: string | undefined): Gauge {
+    let instrument = this.gauges.get(name)
+    if (!instrument) {
+      instrument = metrics.getMeter(TRACER_NAME).createGauge(name, unit ? { unit } : undefined)
+      this.gauges.set(name, instrument)
     }
     return instrument
   }
