@@ -1,6 +1,7 @@
-import { LockMode } from '@mikro-orm/core'
+import { type EntityManager, LockMode, MetadataStorage } from '@mikro-orm/core'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { ModuleConfig } from '../../data/entities'
 import { createModuleConfigService } from '../module-config-service'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 
@@ -458,6 +459,24 @@ function createTransactionalContainer(initialRows: Row[] = []) {
 }
 
 describe('ModuleConfigService.getScopedRecordFresh and mutateScopedRecord', () => {
+  it('preserves the locked version when the ORM update hook runs in the same millisecond', () => {
+    const clock = new Date('2026-01-01T00:00:00.000Z')
+    jest.useFakeTimers({ now: clock })
+    try {
+      const row = new ModuleConfig()
+      row.updatedAt = new Date(clock.getTime() + 1)
+      const metadata = Object.values(MetadataStorage.getMetadata()).find((entry) => entry.className === ModuleConfig.name)
+      const onUpdate = metadata?.properties.updatedAt?.onUpdate
+      if (!onUpdate) throw new Error('[internal] Missing ModuleConfig.updatedAt hook')
+      const em = createTransactionalContainer().container.resolve<EntityManager>('em')
+      expect(onUpdate(row, em)).toEqual(row.updatedAt)
+      jest.advanceTimersByTime(10)
+      expect(onUpdate(row, em)).toEqual(new Date(clock.getTime() + 10))
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('reads the exact tenant row directly without falling back to global or cache', async () => {
     const now = new Date('2026-11-01T00:00:00.000Z')
     const { container, cacheStore } = createTransactionalContainer([
