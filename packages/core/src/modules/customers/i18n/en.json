@@ -2626,6 +2626,7 @@
   "customers.people.detail.facts.company": "Company",
   "customers.people.detail.facts.email": "Email",
   "customers.people.detail.facts.jobTitle": "Job title",
+  "customers.people.detail.facts.owner": "Owner",
   "customers.people.detail.facts.phone": "Phone",
   "customers.people.detail.fields.department": "Department",
   "customers.people.detail.fields.description": "Description",

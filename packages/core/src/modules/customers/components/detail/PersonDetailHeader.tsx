@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { Trash2, Pencil } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -100,6 +101,7 @@ export function PersonDetailHeader({
   const [manageTagsOpen, setManageTagsOpen] = React.useState(false)
   const person = data.person
   const profile = data.profile
+  const owner = data.owner ?? null
   const displayName = person.displayName || t('customers.people.detail.untitled', 'Untitled')
 
   const jobTitle = profile?.jobTitle ?? null
@@ -190,7 +192,15 @@ export function PersonDetailHeader({
                   <a href={`mailto:${person.primaryEmail}`} className="hover:underline">{person.primaryEmail}</a>
                 </HeaderFact>
               ) : null}
-              <CreatedByFact createdByUserId={createdByUserId} />
+              {owner ? (
+                <HeaderFact label={t('customers.people.detail.facts.owner', 'Owner')}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Avatar label={owner.name} size="xs" variant="monochrome" />
+                    {owner.name}
+                  </span>
+                </HeaderFact>
+              ) : null}
+              <CreatedByFact createdByUserId={createdByUserId} ownerUserId={owner?.id} ownerName={owner?.name} />
             </dl>
 
             <div className="flex flex-wrap items-center gap-2">

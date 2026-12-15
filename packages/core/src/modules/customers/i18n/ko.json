@@ -2626,6 +2626,7 @@
   "customers.people.detail.facts.company": "회사",
   "customers.people.detail.facts.email": "이메일",
   "customers.people.detail.facts.jobTitle": "직함",
+  "customers.people.detail.facts.owner": "담당자",
   "customers.people.detail.facts.phone": "전화",
   "customers.people.detail.fields.department": "부서",
   "customers.people.detail.fields.description": "설명",

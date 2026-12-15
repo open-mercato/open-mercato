@@ -2626,6 +2626,7 @@
   "customers.people.detail.facts.company": "Firma",
   "customers.people.detail.facts.email": "E-mail",
   "customers.people.detail.facts.jobTitle": "Stanowisko",
+  "customers.people.detail.facts.owner": "Właściciel",
   "customers.people.detail.facts.phone": "Telefon",
   "customers.people.detail.fields.department": "Dział",
   "customers.people.detail.fields.description": "Opis",

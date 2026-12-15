@@ -208,6 +208,85 @@ describe('PersonDetailHeader', () => {
     expect(screen.queryByRole('button', { name: 'audit_logs.version_history.title' })).not.toBeInTheDocument()
   })
 
+  it('shows the owner and reuses the owner name for a creator who is the owner', () => {
+    renderWithProviders(
+      <PersonDetailHeader
+        createdByUserId="user-owner"
+        data={{
+          person: {
+            id: 'person-1',
+            displayName: 'Jane Doe',
+            organizationId: 'org-1',
+            ownerUserId: 'user-owner',
+            status: null,
+            lifecycleStage: null,
+            source: null,
+            temperature: null,
+            renewalQuarter: null,
+          },
+          owner: { id: 'user-owner', name: 'Olivia Owner', email: 'olivia@example.com' },
+          profile: null,
+          customFields: {},
+          tags: [],
+          comments: [],
+          activities: [],
+          interactions: [],
+          deals: [],
+          todos: [],
+          companies: [],
+          viewer: null,
+        }}
+        onTagsChange={jest.fn()}
+        tagsSectionControllerRef={{ current: null }}
+        onSave={jest.fn()}
+        onDelete={jest.fn(async () => undefined)}
+        isDirty={false}
+        isSaving={false}
+      />,
+    )
+
+    expect(screen.getByText('Owner')).toBeInTheDocument()
+    expect(screen.getAllByText('Olivia Owner')).toHaveLength(2)
+  })
+
+  it('leaves the owner fact out when the person has no owner', () => {
+    renderWithProviders(
+      <PersonDetailHeader
+        data={{
+          person: {
+            id: 'person-1',
+            displayName: 'Jane Doe',
+            organizationId: 'org-1',
+            status: null,
+            lifecycleStage: null,
+            source: null,
+            temperature: null,
+            renewalQuarter: null,
+          },
+          owner: null,
+          profile: null,
+          customFields: {},
+          tags: [],
+          comments: [],
+          activities: [],
+          interactions: [],
+          deals: [],
+          todos: [],
+          companies: [],
+          viewer: null,
+        }}
+        onTagsChange={jest.fn()}
+        tagsSectionControllerRef={{ current: null }}
+        onSave={jest.fn()}
+        onDelete={jest.fn(async () => undefined)}
+        isDirty={false}
+        isSaving={false}
+      />,
+    )
+
+    expect(screen.queryByText('Owner')).not.toBeInTheDocument()
+  })
+
   it('triggers deletion directly from the trash action', () => {
     const onDelete = jest.fn(async () => undefined)
 

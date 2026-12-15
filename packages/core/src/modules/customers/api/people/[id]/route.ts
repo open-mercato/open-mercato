@@ -806,6 +806,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       }
     }
     if (viewerUserId) authorIds.add(viewerUserId)
+    if (person.ownerUserId) authorIds.add(person.ownerUserId)
 
     if (authorIds.size) {
       const users = await findWithDecryption(em, User, {
@@ -1157,6 +1158,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       })(),
       ...(view.interactions ? { plannedActivitiesPreview: plannedPreviewInteractions } : {}),
       counts,
+      owner: null as { id: string; name: string; email: string } | null,
       viewer: {
         userId: viewerUserIdFinal,
         name: viewerUserIdFinal ? userMap.get(viewerUserIdFinal)?.name ?? null : null,
@@ -1165,6 +1167,15 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
 
     payload.person = await recordAccess.projectRecord(E.customers.customer_entity, payload.person)
+    const projectedOwnerUserId = typeof payload.person.ownerUserId === 'string' ? payload.person.ownerUserId : null
+    const ownerUser = projectedOwnerUserId ? userMap.get(projectedOwnerUserId) : null
+    payload.owner = projectedOwnerUserId && ownerUser
+      ? {
+          id: projectedOwnerUserId,
+          name: ownerUser.name?.trim() || ownerUser.email?.trim() || projectedOwnerUserId,
+          email: ownerUser.email ?? '',
+        }
+      : null
     payload.profile = payload.profile
       ? await recordAccess.projectRecord(E.customers.customer_person_profile, payload.profile)
       : null
@@ -1384,6 +1395,14 @@ const personDetailResponseSchema = z.object({
       isPrimary: z.boolean(),
     }),
   ),
+  owner: z
+    .object({
+      id: z.string().uuid(),
+      name: z.string(),
+      email: z.string(),
+    })
+    .nullable()
+    .optional(),
   viewer: z.object({
     userId: z.string().uuid().nullable(),
     name: z.string().nullable(),

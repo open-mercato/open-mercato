@@ -2203,6 +2203,7 @@ export type CompanyOverview = {
 
 export type PersonOverview = {
   canViewCompanies?: boolean
+  owner?: { id: string; name: string; email: string } | null
   person: {
     id: string
     displayName: string

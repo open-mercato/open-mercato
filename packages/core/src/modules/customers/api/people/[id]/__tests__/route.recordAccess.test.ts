@@ -15,6 +15,10 @@ const mockEm = {
   findOne: jest.fn(),
   find: jest.fn(),
   count: jest.fn(),
+  createQueryBuilder: jest.fn(() => ({
+    select: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+  })),
 }
 
 const mockContainer = {
@@ -23,6 +27,10 @@ const mockContainer = {
     if (token === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
     if (token === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
+    if (token === 'rbacService') return {
+      getGrantedFeatures: async () => ['customers.*'],
+      userHasAllFeatures: async () => true,
+    }
     return null
   }),
 }
@@ -143,5 +151,40 @@ describe('GET /api/customers/people/[id] — record access', () => {
     expect(denied.body).toEqual(missing.body)
     expect(mockFixture.decideCalls[0]?.subject).toMatchObject({ kind: 'principal', userId: 'user-1', tenantId: 'tenant-1' })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  async function callDetailWithOwner() {
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
+      where?.id === EXISTING_ID ? { ...buildPerson(EXISTING_ID), ownerUserId: 'owner-1' } : null,
+    )
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === User ? [{ id: 'owner-1', tenantId: 'tenant-1', name: 'Olivia Owner', email: 'olivia@example.com' }] : [],
+    )
+    return callDetail(EXISTING_ID)
+  }
+
+  it('returns the owner when the field hook leaves the owner field visible', async () => {
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_entity': { primaryEmail: 'hidden' } },
+    })
+
+    const { status, body } = await callDetailWithOwner()
+
+    expect(status).toBe(200)
+    expect(body.owner).toEqual({ id: 'owner-1', name: 'Olivia Owner', email: 'olivia@example.com' })
+  })
+
+  it.each(['hidden', 'masked'] as const)('omits the owner when the field hook makes the owner field %s', async (level) => {
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_entity': { ownerUserId: level } },
+    })
+
+    const { status, body } = await callDetailWithOwner()
+
+    expect(status).toBe(200)
+    expect(body.owner).toBeNull()
+    expect(JSON.stringify(body)).not.toContain('Olivia Owner')
+    expect(JSON.stringify(body)).not.toContain('olivia@example.com')
   })
 })

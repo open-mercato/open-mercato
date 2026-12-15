@@ -2626,6 +2626,7 @@
   "customers.people.detail.facts.company": "Empresa",
   "customers.people.detail.facts.email": "Correo",
   "customers.people.detail.facts.jobTitle": "Cargo",
+  "customers.people.detail.facts.owner": "Propietario",
   "customers.people.detail.facts.phone": "Teléfono",
   "customers.people.detail.fields.department": "Departamento",
   "customers.people.detail.fields.description": "Descripción",

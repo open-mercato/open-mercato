@@ -259,6 +259,74 @@ describe('GET /api/customers/people/[id] — parallel enrichment (issue #3203)',
     }), {}, { tenantId: 'tenant-1', organizationId: 'org-1' })
   })
 
+  it('returns the owner with a display name from the tenant users', async () => {
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({ ...buildPerson(), ownerUserId: 'owner-1' })
+      .mockResolvedValue(null)
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity !== User) return []
+      const ids = (where.id as { $in: string[] }).$in
+      return ids.includes('owner-1') && where.tenantId === 'tenant-1'
+        ? [{ id: 'owner-1', tenantId: 'tenant-1', name: 'Olivia Owner', email: 'olivia@example.com' }]
+        : []
+    })
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/people/${PERSON_ID}`),
+      { params: { id: PERSON_ID } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.person.ownerUserId).toBe('owner-1')
+    expect(body.owner).toEqual({ id: 'owner-1', name: 'Olivia Owner', email: 'olivia@example.com' })
+  })
+
+  it('falls back to the owner email when the owner name is blank', async () => {
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({ ...buildPerson(), ownerUserId: 'owner-1' })
+      .mockResolvedValue(null)
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === User ? [{ id: 'owner-1', tenantId: 'tenant-1', name: '  ', email: 'olivia@example.com' }] : [],
+    )
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/people/${PERSON_ID}`),
+      { params: { id: PERSON_ID } },
+    )
+    const body = await response.json()
+
+    expect(body.owner).toEqual({ id: 'owner-1', name: 'olivia@example.com', email: 'olivia@example.com' })
+  })
+
+  it('returns no owner when the owner user is not found in the tenant', async () => {
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({ ...buildPerson(), ownerUserId: 'owner-gone' })
+      .mockResolvedValue(null)
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/people/${PERSON_ID}`),
+      { params: { id: PERSON_ID } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.owner).toBeNull()
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(mockEm, User, expect.objectContaining({
+      id: { $in: expect.arrayContaining(['owner-gone']) },
+      tenantId: 'tenant-1',
+    }), {}, expect.anything())
+  })
+
   it('enriches person cold/cache-hit reads and preserves cached native data', async () => {
     mockCacheEnabled = true
     mockCache.get.mockResolvedValue(null)
