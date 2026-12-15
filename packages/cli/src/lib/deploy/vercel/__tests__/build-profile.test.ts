@@ -27,6 +27,7 @@ describe('the staged Vercel build profile', () => {
     const source = await readFile(join(appDir, 'next.config.ts'), 'utf8')
     expect(source).toContain("process.env.VERCEL === '1' && phase !== PHASE_DEVELOPMENT_SERVER")
     expect(source).toContain("ignoreBuildErrors: process.env.OM_TYPES_VERIFIED === '1'")
+    expect(source).toContain('experimental: { ...nextConfig.experimental, cpus: 1 },')
     expect(source).toContain("...(nextConfig.outputFileTracingIncludes?.['/*'] ?? [])")
     for (const asset of ['package.json', 'legacy/build/*.mjs', 'cmaps/**/*', 'standard_fonts/**/*', 'wasm/**/*']) {
       expect(source).toContain(`./node_modules/pdfjs-dist/${asset}`)
@@ -59,6 +60,7 @@ describe('the staged Vercel build profile', () => {
     }, null, 2) + '\n'
     expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(previous)
     const previousNext = await readFile(join(appDir, 'next.config.ts'), 'utf8')
+    expect(previousNext).not.toContain('cpus: 1')
     await prepareVercelBuildProfile(appDir)
     expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(previous)
     expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(previousNext)
@@ -71,6 +73,20 @@ describe('the staged Vercel build profile', () => {
     expect(JSON.parse(content)).toMatchObject({ regions: ['fra1'], buildCommand: expect.stringContaining('--max-old-space-size=4096') })
     await prepareVercelBuildProfile(appDir)
     expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(content)
+  })
+
+  it.each(['\n', '\r\n'])('upgrades the previously generated Vercel resolver idempotently (%j)', async newline => {
+    await writeFile(join(appDir, 'next.config.ts'), next.replaceAll('\n', newline))
+    await prepareVercelBuildProfile(appDir)
+    const file = join(appDir, 'next.config.ts')
+    const singleWorker = await readFile(file, 'utf8')
+    const old = singleWorker.replace('      experimental: { ...nextConfig.experimental, cpus: 1 },' + newline, '')
+    expect(old).not.toEqual(singleWorker)
+    await writeFile(file, old)
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(file, 'utf8')).toBe(singleWorker)
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(file, 'utf8')).toBe(singleWorker)
   })
 
   it('keeps an existing Node 24 pin byte-for-byte', async () => {

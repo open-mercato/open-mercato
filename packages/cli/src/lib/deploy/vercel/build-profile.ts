@@ -26,18 +26,22 @@ const hostedNextConfig = `  if (process.env.VERCEL === '1' && phase !== PHASE_DE
     }
   }`
 
-function withNextProfile(source: string): string {
+function withNextProfile(source: string, useCiProfile: boolean): string {
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
-  const original = [resolverStart, productionReturn].join('\n').replaceAll('\n', newline)
-  const upgraded = [resolverStart, hostedNextConfig, productionReturn].join('\n').replaceAll('\n', newline)
+  const resolver = (...lines: string[]) => [resolverStart, ...lines, productionReturn, ''].join('\n').replaceAll('\n', newline)
+  const legacyResolver = resolver(hostedNextConfig)
+  const upgraded = useCiProfile ? resolver(hostedNextConfig.replace('      ...nextConfig,',
+    '      ...nextConfig,\n      experimental: { ...nextConfig.experimental, cpus: 1 },')) : legacyResolver
   if (!/^\s*distDir:\s*['"]\.mercato\/next['"],?\s*$/m.test(source)) {
     throw new Error('The Vercel profile requires .mercato/next as the Next.js distDir. Review next.config.ts.')
   }
-  if (source.includes(upgraded + newline)) return source
-  if (!source.includes(original + newline)) {
+  if (source.includes(upgraded)) return source
+  if (source.includes(legacyResolver)) return source.replace(legacyResolver, upgraded)
+  const original = resolver()
+  if (!source.includes(original)) {
     throw new Error('This custom next.config.ts does not use the supported standalone config resolver. Merge the Vercel settings into the staged config resolver before deploying.')
   }
-  return source.replace(original + newline, upgraded + newline)
+  return source.replace(original, upgraded)
 }
 
 function supportsCiBuildProfile(nextConfig: string): boolean {
@@ -49,7 +53,7 @@ function supportsCiBuildProfile(nextConfig: string): boolean {
   ].every(line => lines.has(line))
 }
 
-function withVercelSettings(source: string | null, nextConfig: string): string {
+function withVercelSettings(source: string | null, useCiProfile: boolean): string {
   const config: unknown = source === null ? {} : JSON.parse(source)
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected an object in vercel.json.')
   const record = config as Record<string, unknown>
@@ -59,7 +63,7 @@ function withVercelSettings(source: string | null, nextConfig: string): string {
     record.regions = ['iad1']
     updated = true
   }
-  const buildCommand = supportsCiBuildProfile(nextConfig) ? verifiedCiBuild : hostedBuild
+  const buildCommand = useCiProfile ? verifiedCiBuild : hostedBuild
   const settings = { framework: 'nextjs', installCommand: 'corepack yarn install --immutable', buildCommand, outputDirectory: '.mercato/next' }
   for (const [name, value] of Object.entries(settings)) {
     if (record[name] === value) continue
@@ -120,7 +124,8 @@ export async function prepareVercelBuildProfile(appDir: string): Promise<void> {
   if (next === null) throw new Error('The standalone Vercel profile requires next.config.ts.')
   if (manifest === null) throw new Error('The standalone Vercel profile requires package.json.')
   const original = [next, vercel, ignore, manifest]
-  const updated = [withNextProfile(next), withVercelSettings(vercel, next), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
+  const useCiProfile = supportsCiBuildProfile(next)
+  const updated = [withNextProfile(next, useCiProfile), withVercelSettings(vercel, useCiProfile), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
   for (const [index, name] of names.entries()) {
     if (original[index] !== updated[index]) await writeFile(join(appDir, name), updated[index], { flag: original[index] === null ? 'wx' : 'w' })
   }

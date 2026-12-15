@@ -46,7 +46,7 @@ After the first successful health check, the CLI records the team, project and c
 
 ## What the command does
 
-The provider prepares a temporary standalone source tree, installs locked dependencies, generates modules and route types, and checks TypeScript before submitting the hosted build. For current templates, the hosted build uses the scaffold’s CI settings and a 4 GiB Node heap after the local typecheck succeeds. Vercel uses `.mercato/next` as its Next.js output directory and includes the runtime PDF assets required at application startup.
+The provider prepares a temporary standalone source tree, installs locked dependencies, generates modules and route types, and checks TypeScript before submitting the hosted build. For current templates, the hosted build uses the scaffold’s CI settings and a 4 GiB Node heap after the local typecheck succeeds. It collects Next.js page data with one worker to fit the standard 8 GB builder. Vercel uses `.mercato/next` as its Next.js output directory and includes the runtime PDF assets required at application startup.
 
 The release process acquires a PostgreSQL advisory lock on the direct connection. It initializes an empty database or applies pending migrations to an existing installation. A successful release is required before the CLI submits the deployment. The web app uses the pooled connection. The CLI reports each release phase. During initialization and migration, it prints elapsed time once per minute. For a first installation, migrations and search indexing can take substantially longer than the web build. Run CI near the database region where possible.
 
