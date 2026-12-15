@@ -1,6 +1,14 @@
+import { asValue, createContainer } from 'awilix'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryPublishProcessStart } from '../lib/processes/startPublication'
+import '../commands/processes'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import type { ProcessTrigger } from '../data/validators'
+
+jest.mock('../lib/processes/startPublication', () => ({ tryPublishProcessStart: jest.fn(async () => true) }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'), reportTelemetryError: jest.fn() }))
 
 import handle from '../subscribers/process-event-trigger'
 
@@ -76,6 +84,14 @@ function createFakeEm() {
       const rows = storeFor(entity).filter((row) => matches(row, where))
       return typeof opts?.limit === 'number' ? rows.slice(0, opts.limit) : rows
     },
+    create(_entity: unknown, data: Row) {
+      return { id: '55555555-5555-4555-8555-555555555555', ...data }
+    },
+    persist(row: Row) {
+      storeFor(ProcessInstance).push(row)
+      return em
+    },
+    async flush() {},
     async count(entity: unknown, where: Row) {
       return storeFor(entity).filter((row) => matches(row, where)).length
     },
@@ -107,12 +123,13 @@ function seed(storeFor: (entity: unknown) => Row[], trigger: Partial<ProcessTrig
 }
 
 function makeCtx(em: EntityManager, executeMock: jest.Mock, eventName: string) {
+  const container = createContainer().register({
+    em: asValue(em),
+    commandBus: asValue({ execute: executeMock }),
+  })
   return {
-    resolve: <T = unknown>(name: string): T => {
-      if (name === 'em') return em as unknown as T
-      if (name === 'commandBus') return { execute: executeMock } as unknown as T
-      throw new Error(`unexpected resolve(${name})`)
-    },
+    container,
+    resolve: container.resolve.bind(container),
     eventName,
     tenantId: TENANT,
     organizationId: ORG,
@@ -225,5 +242,77 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
 
     await handle({ id: 'c' }, ctx)
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('process-event-trigger with the real command bus', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  function commandContext(workflowsAvailable: boolean) {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor, {}, { workflowId: 'qa-event-command' })
+    const container = createContainer().register({
+      em: asValue(em),
+      commandBus: asValue(new CommandBus()),
+      actionLogService: asValue({ log: jest.fn(async () => null) }),
+      dataEngine: asValue({ flushOrmEntityChanges: jest.fn(async () => undefined) }),
+    })
+    if (workflowsAvailable) container.register({ workflowExecutor: asValue({}) })
+    return {
+      container,
+      storeFor,
+      ctx: { container, resolve: container.resolve.bind(container), eventName: 'claims.claim.reported', tenantId: TENANT, organizationId: ORG },
+    }
+  }
+
+  it('starts through real registration-aware commands under the emitter scope, never payload scope', async () => {
+    const { container, storeFor, ctx } = commandContext(true)
+
+    await handle({ id: 'claim-9', tenantId: 'forged-tenant', organizationId: 'forged-org', userId: 'forged-user' }, ctx)
+
+    expect(storeFor(ProcessInstance)).toEqual([
+      expect.objectContaining({ tenantId: TENANT, organizationId: ORG, processDefinitionId: TASK_ID, input: { claimId: 'claim-9' }, triggeredBy: { kind: 'event', ref: 'claims.claim.reported' } }),
+    ])
+    expect(tryPublishProcessStart).toHaveBeenCalledWith(container, { id: '55555555-5555-4555-8555-555555555555', tenantId: TENANT, organizationId: ORG })
+    expect(reportTelemetryError).not.toHaveBeenCalled()
+  })
+
+  it('preserves the actual missing-workflows refusal and creates no execution', async () => {
+    const { storeFor, ctx } = commandContext(false)
+
+    await handle({ id: 'claim-9' }, ctx)
+
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+    expect(tryPublishProcessStart).not.toHaveBeenCalled()
+    expect(reportTelemetryError).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 503, body: expect.objectContaining({ code: 'workflows_unavailable' }) }),
+      expect.objectContaining({ code: 'agent_orchestrator.event_trigger_start_failed' }),
+    )
+  })
+
+  it('keeps a filtered-out event a no-op without a backing container', async () => {
+    const { ctx, storeFor } = commandContext(true)
+    storeFor(ProcessDefinition)[0].triggers = [{
+      kind: 'event', eventPattern: 'claims.claim.reported', enabled: true,
+      config: { filterConditions: [{ field: 'status', operator: 'eq', value: 'open' }] },
+    }]
+    const { container: _container, ...resolveOnlyContext } = ctx
+
+    await expect(handle({ id: 'claim-9', status: 'closed' }, resolveOnlyContext)).resolves.toBeUndefined()
+
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+    expect(tryPublishProcessStart).not.toHaveBeenCalled()
+    expect(reportTelemetryError).not.toHaveBeenCalled()
+  })
+
+  it('reports and refuses a missing backing container before starting a command', async () => {
+    const { ctx } = commandContext(true)
+    const { container: _container, ...resolveOnlyContext } = ctx
+
+    await expect(handle({ id: 'claim-9' }, resolveOnlyContext)).rejects.toThrow('requires its backing DI container')
+
+    expect(tryPublishProcessStart).not.toHaveBeenCalled()
+    expect(reportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'agent_orchestrator.event_trigger_container_unavailable' }))
   })
 })

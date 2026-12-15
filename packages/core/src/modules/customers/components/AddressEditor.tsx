@@ -24,6 +24,7 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { buildCountryOptions } from '@open-mercato/shared/lib/location/countries'
 import { buildHrefWithReturnTo } from '@open-mercato/shared/lib/navigation/returnTo'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { resolveTaxIdLabel, type AddressFormatStrategy } from '../utils/addressFormat'
 import { useAddressTypes } from './detail/hooks/useAddressTypes'
 
@@ -55,6 +56,13 @@ export type AddressEditorDraft = {
    */
   taxIdType?: string
   phone?: string
+  /**
+   * Who to call about this specific address — distinct from `name`, the address's own label.
+   * Gated by its own `showRecipientNameField`, not bundled with `showPhoneField`: the customer
+   * address book (Phase 3) opts into both, but a future caller whose storage holds only one
+   * should not be forced to render the other.
+   */
+  recipientName?: string
   latitude?: string
   longitude?: string
   isPrimary: boolean
@@ -75,6 +83,7 @@ export type AddressEditorField =
   | 'taxId'
   | 'taxIdType'
   | 'phone'
+  | 'recipientName'
   | 'latitude'
   | 'longitude'
   | 'isPrimary'
@@ -104,6 +113,17 @@ type AddressEditorProps = {
    * it carries a value and takes the same `disabled` as every neighbour.
    */
   showTaxIdField?: boolean
+  children?: React.ReactNode
+  /**
+   * Controls whether the Customers address-types dictionary and settings links are queried and shown.
+   * Defaults to the detected `customers` module enablement so callers without Customers never trigger 404s.
+   */
+  addressTypesEnabled?: boolean
+  /**
+   * Render the recipient name. Its own flag, not bundled with `showPhoneField` — see the
+   * field's doc comment on `AddressEditorDraft` for why.
+   */
+  showRecipientNameField?: boolean
 }
 
 /**
@@ -128,10 +148,18 @@ export function AddressEditor({
   showCoordinateFields = false,
   showPhoneField = false,
   showTaxIdField = false,
+  addressTypesEnabled,
+  children,
+  showRecipientNameField = false,
 }: AddressEditorProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const { options: addressTypes, loading: addressTypesLoading, error: addressTypeError, createType } = useAddressTypes(t)
+  const detectedCustomersEnabled = useModuleEnabled('customers')
+  const addressTypesAvailable = addressTypesEnabled ?? (detectedCustomersEnabled === true)
+  const { options: addressTypes, loading: addressTypesLoading, error: addressTypeError, createType } = useAddressTypes(
+    t,
+    addressTypesAvailable,
+  )
   const [typeDialogOpen, setTypeDialogOpen] = React.useState(false)
   const [typeValue, setTypeValue] = React.useState('')
   const [typeFormError, setTypeFormError] = React.useState<string | null>(null)
@@ -166,17 +194,23 @@ export function AddressEditor({
     taxId: value.taxId ?? '',
     taxIdType: value.taxIdType ?? '',
     phone: value.phone ?? '',
+    recipientName: value.recipientName ?? '',
     ...(showCoordinateFields
       ? { latitude: value.latitude ?? '', longitude: value.longitude ?? '' }
       : {}),
     isPrimary: value.isPrimary ?? false,
   }
 
+  const currentRef = React.useRef(current)
+  currentRef.current = current
+
   const update = React.useCallback(
     (key: keyof AddressEditorDraft, nextValue: string | boolean) => {
-      onChange({ ...current, [key]: nextValue })
+      const next = { ...currentRef.current, [key]: nextValue }
+      currentRef.current = next
+      onChange(next)
     },
-    [current, onChange],
+    [onChange],
   )
 
   const filteredCountryOptions = React.useMemo(() => {
@@ -243,6 +277,7 @@ export function AddressEditor({
           >
             <SelectTrigger
               className={errors.purpose ? 'border-destructive' : undefined}
+              aria-label={t('customers.people.detail.addresses.fields.type', 'Address type')}
               aria-invalid={errors.purpose ? 'true' : undefined}
             >
               <SelectValue
@@ -254,6 +289,9 @@ export function AddressEditor({
               />
             </SelectTrigger>
             <SelectContent>
+              {current.purpose && !addressTypes.some((entry) => entry.value === current.purpose) ? (
+                <SelectItem value={current.purpose}>{current.purpose}</SelectItem>
+              ) : null}
               {addressTypes.map((entry) => (
                 <SelectItem key={entry.value} value={entry.value}>
                   {entry.label}
@@ -261,59 +299,71 @@ export function AddressEditor({
               ))}
             </SelectContent>
           </Select>
-          <Dialog open={typeDialogOpen} onOpenChange={setTypeDialogOpen}>
-            <DialogTrigger asChild>
-              <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={disabled}>
-                <Plus className="h-4 w-4" />
+          {addressTypesAvailable ? (
+            <>
+              <Dialog open={typeDialogOpen} onOpenChange={setTypeDialogOpen}>
+                <DialogTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="shrink-0"
+                    disabled={disabled}
+                    title={t('customers.people.detail.addresses.types.add', 'Add address type')}
+                    aria-label={t('customers.people.detail.addresses.types.add', 'Add address type')}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="sm:max-w-md">
+                  <DialogHeader>
+                    <DialogTitle>{t('customers.people.detail.addresses.types.add', 'Add address type')}</DialogTitle>
+                    <DialogDescription>
+                      {t('customers.people.detail.addresses.types.addHint', 'Create a new address type for reuse.')}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form className="space-y-3" onSubmit={handleTypeSubmit}>
+                    <Input
+                      autoFocus
+                      value={typeValue}
+                      onChange={(evt) => {
+                        setTypeValue(evt.target.value)
+                        if (typeFormError) setTypeFormError(null)
+                      }}
+                      placeholder={t('customers.people.detail.addresses.types.placeholder', 'Address type')}
+                      disabled={disabled}
+                      aria-invalid={typeFormError ? 'true' : undefined}
+                    />
+                    {typeFormError ? <p className="text-sm text-destructive">{typeFormError}</p> : null}
+                    <DialogFooter>
+                      <Button type="button" variant="outline" onClick={() => setTypeDialogOpen(false)} disabled={disabled}>
+                        {t('customers.people.detail.addresses.types.cancel', 'Cancel')}
+                      </Button>
+                      <Button type="submit" disabled={disabled || !typeValue.trim()}>
+                        {t('customers.people.detail.addresses.types.save', 'Save')}
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </DialogContent>
+              </Dialog>
+              <Button
+                asChild
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="shrink-0"
+                disabled={disabled}
+                title={t('customers.people.detail.addresses.types.manage', 'Manage address types')}
+              >
+                <Link
+                  href={manageAddressTypesHref}
+                  aria-label={t('customers.people.detail.addresses.types.manage', 'Manage address types')}
+                >
+                  <Settings className="h-4 w-4" />
+                </Link>
               </Button>
-            </DialogTrigger>
-            <DialogContent className="sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>{t('customers.people.detail.addresses.types.add', 'Add address type')}</DialogTitle>
-                <DialogDescription>
-                  {t('customers.people.detail.addresses.types.addHint', 'Create a new address type for reuse.')}
-                </DialogDescription>
-              </DialogHeader>
-              <form className="space-y-3" onSubmit={handleTypeSubmit}>
-                <Input
-                  autoFocus
-                  value={typeValue}
-                  onChange={(evt) => {
-                    setTypeValue(evt.target.value)
-                    if (typeFormError) setTypeFormError(null)
-                  }}
-                  placeholder={t('customers.people.detail.addresses.types.placeholder', 'Address type')}
-                  disabled={disabled}
-                  aria-invalid={typeFormError ? 'true' : undefined}
-                />
-                {typeFormError ? <p className="text-sm text-destructive">{typeFormError}</p> : null}
-                <DialogFooter>
-                  <Button type="button" variant="outline" onClick={() => setTypeDialogOpen(false)} disabled={disabled}>
-                    {t('customers.people.detail.addresses.types.cancel', 'Cancel')}
-                  </Button>
-                  <Button type="submit" disabled={disabled || !typeValue.trim()}>
-                    {t('customers.people.detail.addresses.types.save', 'Save')}
-                  </Button>
-                </DialogFooter>
-              </form>
-            </DialogContent>
-          </Dialog>
-          <Button
-            asChild
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="shrink-0"
-            disabled={disabled}
-            title={t('customers.people.detail.addresses.types.manage', 'Manage address types')}
-          >
-            <Link
-              href={manageAddressTypesHref}
-              aria-label={t('customers.people.detail.addresses.types.manage', 'Manage address types')}
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
-          </Button>
+            </>
+          ) : null}
         </div>
       </div>
       {errors.purpose ? <p className="text-xs text-destructive">{errors.purpose}</p> : null}
@@ -587,6 +637,20 @@ export function AddressEditor({
             {errors.phone ? <p className="text-xs text-destructive">{errors.phone}</p> : null}
           </>
         ) : null}
+        {showRecipientNameField ? (
+          <>
+            <Input
+              className={inputClass('recipientName')}
+              placeholder={t('customers.people.detail.addresses.fields.recipientName', 'Recipient name')}
+              aria-label={t('customers.people.detail.addresses.fields.recipientName', 'Recipient name')}
+              value={current.recipientName ?? ''}
+              onChange={(evt) => update('recipientName', evt.target.value)}
+              disabled={disabled}
+              aria-invalid={errors.recipientName ? 'true' : undefined}
+            />
+            {errors.recipientName ? <p className="text-xs text-status-error-text">{errors.recipientName}</p> : null}
+          </>
+        ) : null}
       </div>
       {!hidePrimaryToggle ? (
         <label className="inline-flex items-center gap-2 text-sm">
@@ -601,6 +665,7 @@ export function AddressEditor({
         </label>
       ) : null}
       {errors.isPrimary ? <p className="text-xs text-destructive">{errors.isPrimary}</p> : null}
+      {children}
     </div>
   )
 }

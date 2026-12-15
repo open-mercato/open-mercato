@@ -5,6 +5,16 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteAgentProposalsByIds,
@@ -12,6 +22,7 @@ import {
   insertAgentProposalFixtures,
   insertAgentRunFixtures,
 } from './helpers/agentPerfFixtures'
+import { loginAs } from './helpers/evalReportFixtures'
 import {
   RUN_ACTIONS_AGENT_ID,
   RUN_ACTION_RESOURCE_KIND,
@@ -146,6 +157,67 @@ async function openRowMenu(page: Page, label: string) {
 const EMPTY: Seeded = { runIds: [], proposalIds: [], actionLogIds: [] }
 
 test.describe('TC-AGENT-ACC-011: audit entry → agent run links', () => {
+  test('the Audit operator button opens the chain with a pointer or keyboard', async ({ context, page, request, baseURL }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenScope(adminToken)
+    const stamp = randomUUID()
+    const email = `qa-audit-operator-${stamp}@example.com`
+    const password = `QaOperator-${randomUUID()}!`
+    const operatorName = 'QA Audit Operator'
+    const reason = `QA operator decision ${stamp}`
+    let organizationId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    let runIds: string[] = []
+    let proposalIds: string[] = []
+
+    try {
+      organizationId = await createOrganizationFixture(request, superadminToken, { tenantId, name: `qa-audit-operator-${stamp}` })
+      roleId = await createRoleFixture(request, superadminToken, { tenantId, name: `qa-audit-operator-${stamp}` })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['agent_orchestrator.agents.view', 'agent_orchestrator.proposals.view', 'agent_orchestrator.trace.view', 'agent_orchestrator.identity.read', 'auth.users.list'],
+        organizations: null,
+      })
+      userId = await createUserFixture(request, superadminToken, { email, password, name: operatorName, organizationId, roles: [roleId] })
+      const fixture = { tenantId, organizationId, agentId: RUN_ACTIONS_AGENT_ID, createdAt: new Date() }
+      runIds = await insertAgentRunFixtures([fixture])
+      proposalIds = await insertAgentProposalFixtures([{ ...fixture, runId: runIds[0], disposition: 'approved' }])
+      await withClient((client) => client.query(
+        'update agent_proposals set disposition_by = $1, disposition_reason = $2 where id = $3',
+        [userId, reason, proposalIds[0]],
+      ))
+
+      await loginAs(page, email, password)
+      await context.addCookies([{ name: 'locale', value: 'en', url: baseURL! }])
+      await page.goto('/backend/audit', { waitUntil: 'domcontentloaded' })
+      const row = page.getByRole('row').filter({ hasText: reason })
+      const operator = row.getByRole('button', { name: englishMessage('agent_orchestrator.audit.actions.chains') })
+      await expect(operator).toHaveText(operatorName)
+      const chainPath = new RegExp(`/backend/audit/by-instigator/${userId}$`)
+
+      await operator.click()
+      await expect(page).toHaveURL(chainPath)
+
+      await page.goto('/backend/audit', { waitUntil: 'domcontentloaded' })
+      await operator.focus()
+      await expect(operator).toBeFocused()
+      await operator.press('Enter')
+      await expect(page).toHaveURL(chainPath)
+
+      await page.goto('/backend/audit', { waitUntil: 'domcontentloaded' })
+      await row.getByText(reason, { exact: true }).click()
+      await expect(page).toHaveURL(new RegExp(`/backend/caseload/${proposalIds[0]}$`))
+    } finally {
+      await deleteAgentProposalsByIds(proposalIds)
+      await deleteAgentRunsByIds(runIds)
+      if (userId) await deleteUserIfExists(request, superadminToken, userId)
+      if (roleId) await deleteRoleIfExists(request, superadminToken, roleId)
+      if (organizationId) await deleteOrganizationIfExists(request, superadminToken, organizationId)
+    }
+  })
+
   test('the audit API narrows by ids and returns the run correlation', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId, userId } = getTokenScope(adminToken)

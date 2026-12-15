@@ -1,3 +1,7 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { assertScheduleEnvelope, resolveScheduleDatabaseContext, withSchedulerMaintenance } from '../lib/databaseContext.js'
 import type { EntityManager } from '@mikro-orm/core'
 import type { Queue } from '@open-mercato/queue'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -5,18 +9,21 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { ScheduledJob } from '../data/entities.js'
 import { LocalLockStrategy } from '../lib/localLockStrategy'
 import { recalculateNextRun } from '../lib/nextRunCalculator'
+import { recordScheduleRuntimeTimestamps } from '../lib/nextRunSync.js'
 import { emitSchedulerEvent } from '../events.js'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { assertSchedulerSafeCommandAuthorized } from '../lib/scheduler-safe-commands.js'
 import { buildScheduledCommandContext, resolveScheduledCommandActorUserId } from '../lib/commandContext.js'
 import { buildQueueTargetPayload, buildSchedulerIdempotencyKey } from '../lib/queueTargetPayload.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { beginWorkerJob, notifyWorkerRunnerStarted, shouldPauseWork } from '@open-mercato/shared/lib/runtime/worker-gate'
 import {
   canDispatchScheduleQueueTarget,
   getSchedulerQueueRequiredFeatures,
   sanitizeSchedulerTargetPayload,
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets'
+import { describeDisabledSourceModule, isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
 
 const logger = createLogger('scheduler').child({ component: 'local' })
 
@@ -57,6 +64,7 @@ export interface LocalSchedulerConfig {
 export class LocalSchedulerService {
   private isRunning = false
   private pollTimer?: NodeJS.Timeout
+  private activePolls = new Set<Promise<void>>()
   private lockStrategy: LocalLockStrategy
 
   constructor(
@@ -71,24 +79,28 @@ export class LocalSchedulerService {
   /**
    * Start the local scheduler polling engine
    */
-  async start(): Promise<void> {
+  async start({ externallyClocked = false }: { externallyClocked?: boolean } = {}): Promise<void> {
     if (this.isRunning) {
       logger.warn('Polling engine already running')
       return
     }
 
     this.isRunning = true
-    logger.info('Starting polling engine', { pollIntervalMs: this.config.pollIntervalMs })
+    logger.info('Starting polling engine', externallyClocked ? undefined : { pollIntervalMs: this.config.pollIntervalMs })
     logger.warn(
       'Local scheduler strategy provides no cross-process protection: duplicate prevention is in-process only, so a second process polling the same database will execute the same due schedule. Run exactly one process with QUEUE_STRATEGY=local, or use the async strategy for distributed locking.',
     )
 
+    notifyWorkerRunnerStarted({ kind: 'scheduler' })
+    if (externallyClocked) return
+
     // Run initial poll immediately
-    await this.poll()
+    await this.runPoll()
+    if (!this.isRunning) return
 
     // Schedule recurring polls
     this.pollTimer = setInterval(() => {
-      this.poll().catch((error) => {
+      this.runPoll().catch((error) => {
         logger.error('Poll error', { err: error })
       })
     }, this.config.pollIntervalMs)
@@ -108,17 +120,79 @@ export class LocalSchedulerService {
       this.pollTimer = undefined
     }
 
+    if (isDatabaseRuntimeEnabled()) await Promise.allSettled([...this.activePolls])
     logger.info('Polling engine stopped')
   }
 
   /**
    * Poll for due schedules and execute them
    */
-  private async poll(): Promise<void> {
-    if (!this.isRunning) {
+  async runPoll(options?: { batchSize: number; signal: AbortSignal }): Promise<void> {
+    const polling = this.poll(options)
+    this.activePolls.add(polling)
+    try { await polling } finally { this.activePolls.delete(polling) }
+  }
+
+  private async poll(options?: { batchSize: number; signal: AbortSignal }): Promise<void> {
+    if (!this.isRunning || options?.signal.aborted) {
       return
     }
+    if (shouldPauseWork({ kind: 'scheduler' })) {
+      logger.debug('Scheduler tick skipped: work is paused by a worker gate')
+      return
+    }
+    const releaseTick = beginWorkerJob({ kind: 'scheduler' })
+    try {
+      await this.pollDueSchedules(options)
+    } finally {
+      releaseTick()
+    }
+  }
 
+  private async pollDueSchedules(options?: { batchSize: number; signal: AbortSignal }): Promise<void> {
+    const batchSize = options?.batchSize ?? 100
+
+    if (isDatabaseRuntimeEnabled()) {
+      const schedules = await withSchedulerMaintenance('scheduler.local-poll', async (em) => {
+        const found = await em.find(ScheduledJob, {
+          isEnabled: true, deletedAt: null, nextRunAt: { $lte: new Date() },
+        }, { limit: batchSize, orderBy: { nextRunAt: 'ASC' } })
+        return found.map((schedule) => ({
+          id: schedule.id, scopeType: schedule.scopeType, tenantId: schedule.tenantId,
+          organizationId: schedule.organizationId, sourceType: schedule.sourceType,
+          sourceModule: schedule.sourceModule, createdByUserId: schedule.createdByUserId,
+          updatedByUserId: schedule.updatedByUserId, targetType: schedule.targetType,
+          targetQueue: schedule.targetQueue, targetPayload: schedule.targetPayload,
+        }))
+      })
+      for (const schedule of schedules) {
+        if (!this.isRunning || options?.signal.aborted) break
+        try {
+          const context = await resolveScheduleDatabaseContext(schedule)
+          await runWithFreshDatabaseExecutionContext(context, async () => {
+            const container = await createRequestContainer()
+            try {
+              const em = container.resolve<EntityManager>('em')
+              const persisted = await em.findOne(ScheduledJob, { id: schedule.id, deletedAt: null, isEnabled: true })
+              if (!persisted) return
+              assertScheduleEnvelope(persisted, {
+                scheduleId: schedule.id, scopeType: schedule.scopeType,
+                tenantId: schedule.tenantId, organizationId: schedule.organizationId,
+              })
+              if (persisted.scopeType === 'system') await resolveScheduleDatabaseContext(persisted)
+              const service = container.resolve<LocalSchedulerService>('localSchedulerService')
+              await service.executeScheduleInContext(persisted, this.lockStrategy)
+            } finally {
+              try { container.resolve<EntityManager>('em').clear() } finally { await container.dispose() }
+            }
+          })
+        } catch (error) {
+          logger.error('Scoped schedule execution failed', { scheduleId: schedule.id, err: error })
+          getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.scoped_execution_failed' })
+        }
+      }
+      return
+    }
     const em = this.em().fork()
 
     try {
@@ -128,7 +202,7 @@ export class LocalSchedulerService {
         deletedAt: null,
         nextRunAt: { $lte: new Date() },
       }, {
-        limit: 100,
+        limit: batchSize,
         orderBy: { nextRunAt: 'ASC' },
       })
 
@@ -141,9 +215,11 @@ export class LocalSchedulerService {
 
       // Execute each schedule
       for (const schedule of dueSchedules) {
+        if (options?.signal.aborted) break
         await this.executeSchedule(schedule)
       }
     } catch (error: unknown) {
+      if (options) throw error
       logger.error('Poll failed', { err: error })
     }
   }
@@ -152,10 +228,29 @@ export class LocalSchedulerService {
    * Execute a single schedule
    */
   private async executeSchedule(schedule: ScheduledJob): Promise<void> {
+    return this.executeScheduleInContext(schedule, this.lockStrategy)
+  }
+
+  private async executeScheduleInContext(schedule: ScheduledJob, lockStrategy: LocalLockStrategy): Promise<void> {
     const lockKey = `schedule:${schedule.id}`
     const scheduleLogger = logger.child({ scheduleId: schedule.id, scheduleName: schedule.name })
 
-    const { acquired } = await this.lockStrategy.runWithLock(lockKey, async () => {
+    const { acquired } = await lockStrategy.runWithLock(lockKey, async () => {
+      if (isScheduleSourceModuleDisabled(schedule)) {
+        scheduleLogger.info('Schedule skipped: source module is not enabled', { sourceModule: schedule.sourceModule })
+        await emitSchedulerEvent('scheduler.job.skipped', {
+          id: schedule.id,
+          tenantId: schedule.tenantId,
+          organizationId: schedule.organizationId,
+          scheduleName: schedule.name,
+          scopeType: schedule.scopeType,
+          reason: describeDisabledSourceModule(schedule),
+          skippedAt: new Date(),
+        })
+        await this.updateNextRun(schedule)
+        return
+      }
+
       scheduleLogger.info('Executing schedule')
 
       // Emit started event
@@ -202,12 +297,13 @@ export class LocalSchedulerService {
           throw new Error(`Unknown target type: ${schedule.targetType}`)
         }
 
-        // Update last run and next run times
+        // Update last run and next run times via scoped SQL so updated_at stays untouched
         const em = this.em().fork()
         const freshSchedule = await em.findOne(ScheduledJob, { id: schedule.id })
         
         if (freshSchedule) {
-          freshSchedule.lastRunAt = new Date()
+          const lastRunAt = new Date()
+          freshSchedule.lastRunAt = lastRunAt
           
           // Calculate next run time
           const nextRun = recalculateNextRun(
@@ -220,7 +316,10 @@ export class LocalSchedulerService {
             freshSchedule.nextRunAt = nextRun
           }
           
-          await em.flush()
+          await recordScheduleRuntimeTimestamps(em, freshSchedule, {
+            lastRunAt,
+            nextRunAt: nextRun ?? null,
+          })
         }
 
         scheduleLogger.info('Schedule completed')
@@ -251,7 +350,7 @@ export class LocalSchedulerService {
         // Still update next run time even on failure
         await this.updateNextRun(schedule)
       }
-    })
+    }, this.em)
 
     if (!acquired) {
       scheduleLogger.debug('Schedule already locked, skipping')
@@ -404,7 +503,7 @@ export class LocalSchedulerService {
       
       if (nextRun) {
         freshSchedule.nextRunAt = nextRun
-        await em.flush()
+        await recordScheduleRuntimeTimestamps(em, freshSchedule, { nextRunAt: nextRun })
       }
     }
   }

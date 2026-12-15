@@ -12,11 +12,14 @@ import {
 } from '@open-mercato/web-research'
 import { z } from 'zod'
 
+const DEFAULT_SEARCH_DEPTH = 'basic'
+const DEFAULT_INCLUDE_CONTENT = false
+
 export const tavilyOptionsSchema = z.object({
   apiKey: z.string().min(1).optional(),
   baseUrl: z.url().optional(),
-  searchDepth: z.enum(['basic', 'advanced']).optional(),
-  includeContent: z.boolean().optional(),
+  searchDepth: z.enum(['basic', 'advanced']).optional().meta({ default: DEFAULT_SEARCH_DEPTH }),
+  includeContent: z.boolean().optional().meta({ default: DEFAULT_INCLUDE_CONTENT }),
   timeoutMs: z.number().int().min(1000).max(120_000).optional(),
 })
 
@@ -52,8 +55,8 @@ function parseJson(body: string): unknown {
 export function createTavilyAdapter(options: TavilyOptions): SearchAdapter {
   const apiKey = options.apiKey?.trim() ?? ''
   const baseUrl = stripTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL)
-  const searchDepth = options.searchDepth ?? 'basic'
-  const includeContent = options.includeContent ?? false
+  const searchDepth = options.searchDepth ?? DEFAULT_SEARCH_DEPTH
+  const includeContent = options.includeContent ?? DEFAULT_INCLUDE_CONTENT
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
   return {
@@ -89,6 +92,13 @@ export function createTavilyAdapter(options: TavilyOptions): SearchAdapter {
           timeoutMs,
           signal: context.signal,
         })
+        if (response.truncated) {
+          return {
+            status: 'error',
+            reason: 'Tavily response exceeded the HTTP byte limit and was truncated',
+            retriable: false,
+          }
+        }
         const parsed = responseSchema.safeParse(parseJson(response.body))
         if (!parsed.success) {
           return { status: 'error', reason: 'Tavily returned an unrecognized response shape', retriable: false }

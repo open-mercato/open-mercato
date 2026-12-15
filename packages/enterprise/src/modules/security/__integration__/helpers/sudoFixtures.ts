@@ -12,7 +12,7 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { createSuperadminApiToken, enrollTotp, fetchJson, generateTotpCode, loginViaApi } from './securityFixtures'
+import { createSuperadminApiToken, enrollTotp, fetchJson, generateNextTotpCode, loginViaApi } from './securityFixtures'
 
 export type SudoTestContext = {
   token: string
@@ -254,7 +254,7 @@ export async function verifyTotpSudoChallenge(
       sessionId: initiated.body.sessionId,
       targetIdentifier: input.targetIdentifier,
       methodType: 'totp',
-      payload: { code: generateTotpCode(input.secret) },
+      payload: { code: generateNextTotpCode(input.secret) },
     },
   })
   expect(verified.status).toBe(200)

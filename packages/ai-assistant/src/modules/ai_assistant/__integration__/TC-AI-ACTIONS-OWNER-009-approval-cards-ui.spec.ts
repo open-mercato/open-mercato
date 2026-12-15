@@ -18,6 +18,8 @@ import {
   readCatalogProductTitleInDb,
 } from './helpers/aiAssistantFixtures';
 
+export const integrationMeta = { dependsOnModules: ['catalog'] };
+
 /**
  * TC-AI-ACTIONS-OWNER-009 — the approval cards in the browser honour the
  * owner scope and the tool-feature re-check from TC-AI-ACTIONS-OWNER-008.
@@ -34,7 +36,7 @@ const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
 const PLAYGROUND = '/backend/config/ai-assistant/playground';
 const AGENT_ID = 'catalog.merchandising_assistant';
 const TOOL_NAME = 'catalog.update_product';
-const PASSWORD = 'Secret123!';
+const PASSWORD = 'QaSecret123!';
 
 type Cleanup = () => Promise<void>;
 

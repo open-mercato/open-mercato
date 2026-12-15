@@ -146,6 +146,52 @@ export async function seedReviewHoldRun(scope: {
   }
 }
 
+export const NOT_APPLICABLE_RULE_ID = 'abstain'
+
+/**
+ * Seeds one `support.policy_check` run whose output-phase `abstain_or_review`
+ * check recorded a not-applicable outcome. `result: 'pass'` is the abstention
+ * the Traces "not-applicable" facet lists; `result: 'block'` is the shape of a
+ * not-applicable `set` that could not be written, which the facet excludes.
+ */
+export async function seedNotApplicableRun(
+  scope: { tenantId: string; organizationId: string },
+  options: { result?: 'pass' | 'block' } = {},
+): Promise<SeededRun> {
+  const [runId] = await insertAgentRunFixtures([
+    { tenantId: scope.tenantId, organizationId: scope.organizationId, agentId: POLICY_CHECK_AGENT_ID, createdAt: new Date() },
+  ])
+  const result = options.result ?? 'pass'
+  try {
+    const checkIds = await insertAgentGuardrailCheckFixtures([
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        agentRunId: runId,
+        phase: 'output',
+        kind: 'abstain_or_review',
+        result,
+        capability: POLICY_CHECK_AGENT_ID,
+        guardrailSetVersion: INTEGRITY_SEED_VERSION,
+        evidence: {
+          ruleId: NOT_APPLICABLE_RULE_ID,
+          items: 0,
+          violations: [],
+          dropped: 0,
+          repaired: 0,
+          ambiguous: 0,
+          outcome: 'not_applicable',
+          ...(result === 'block' ? { detail: 'integrity_repair_invalid' } : { reasons: ['retrieval_empty'] }),
+        },
+      },
+    ])
+    return { runId, checkIds }
+  } catch (error) {
+    await deleteAgentRunsByIds([runId])
+    throw error
+  }
+}
+
 /** Seeds one run of an agent that declares no integrity rules, with no guardrail checks. */
 export async function seedRuleLessRun(scope: { tenantId: string; organizationId: string }): Promise<SeededRun> {
   const [runId] = await insertAgentRunFixtures([

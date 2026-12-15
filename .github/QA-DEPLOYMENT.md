@@ -4,11 +4,11 @@ This guide explains how to deploy a branch to a QA environment and what to expec
 
 ---
 
-## QA-approval merge gate
+## QA and merging
 
-A PR labeled `needs-qa` **cannot be merged until it also carries `qa-approved`**, even when every other check is green. This is a label policy enforced by reviewers and the PR-automation tooling (`om-merge-buddy` / `om-approve-merge-pr` treat a `needs-qa` PR without `qa-approved` as not-mergeable), and may additionally be backed by a branch-protection rule that requires the `qa-approved` label; there is no longer a dedicated `merge-gate` CI workflow. The same policy blocks merge on `qa-failed`, `do-not-merge`, `blocked`, and a contradictory `needs-qa` + `skip-qa` pair. Once QA passes, add `qa-approved` (alongside the `qa` → `merge-queue` transition).
+QA is not a merge gate for PRs into `main`. A PR merges when required CI is green on its current head, it has an approval, no outstanding changes requested, no conflicts, and the Enterprise guard passed; a `needs-qa` or `needs-human-qa` PR does **not** wait for `qa-approved`. `qa-failed`, `do-not-merge`, `blocked`, and a contradictory `needs-qa` + `skip-qa` pair still block the merge. QA happens on the batch: on demand a maintainer cuts `stabilize/qa-<date>` from `main`, QA deploys it to a slot (below), makes one pass and records `qa-approved` or `qa-failed` on the batch PR; the batch is then tagged `green/<date>` and squash-merged back to `main`. Blockers are fixed by the stabilizer directly on the batch branch. Runbook: `CONTRIBUTING.md` → "Batch: stabilizer runbook".
 
-**Self-QA exception:** manual QA is normally done by the dedicated QA reviewers. When they have no capacity, any engineer may self-QA — but only by checking the PR out, running it locally, clicking through the affected flow, and attaching proof to the PR (a screenshot showing it working, or a written confirmation of what was exercised). Then add **both** `qa-approved` (so the gate passes) and `qa-self-verified` (so the audit trail shows a non-QA engineer signed off via this exception). Those two labels need `triage` permission or higher: a contributor with `read` access (typical for fork-based PRs) can run the QA and post the evidence, but a maintainer has to apply the labels on top of it — the PR stays gated until they do. `skip-qa` remains the opt-out for genuinely low-risk, non-customer-facing changes — never combine it with `needs-qa`. See `AGENTS.md` → PR Workflow for the authoritative rules.
+**Self-QA exception:** manual QA is normally done by the dedicated QA reviewers. When they have no capacity, any engineer may self-QA — but only by checking the PR out, running it locally, clicking through the affected flow, and attaching proof to the PR (a screenshot showing it working, or a written confirmation of what was exercised). Then add **both** `qa-approved` (the record that QA passed) and `qa-self-verified` (so the audit trail shows a non-QA engineer signed off via this exception). Those two labels need `triage` permission or higher: a contributor with `read` access (typical for fork-based PRs) can run the QA and post the evidence, but a maintainer has to apply the labels on top of it. `skip-qa` remains the opt-out for genuinely low-risk, non-customer-facing changes — never combine it with `needs-qa`, `needs-human-qa` or `qa-approved`. See `.ai/docs/pr-workflow.md` for the authoritative rules.
 
 ---
 
@@ -47,6 +47,8 @@ The URL is posted as a comment on the PR once the environment is ready.
 ### Notes
 
 - Preview environments use a fresh database seeded with demo data, identical to slot-based deployments.
+- Every QA slot (`qa1`–`qa4`) and dynamic preview environment MUST configure unique per-environment secrets in Dokploy: `JWT_SECRET` (32+ high-entropy bytes), `OM_INIT_SUPERADMIN_PASSWORD`, `OM_INIT_ADMIN_PASSWORD`, and `OM_INIT_EMPLOYEE_PASSWORD` (each >= 12 characters with uppercase, lowercase, digit, and symbol; never published defaults). The preview container refuses to boot when any required secret is missing, weak, or equal to a repository constant (`NEXTAUTH_SECRET` alone is not sufficient).
+- Rotate credentials across existing QA slots whenever migrating from older preview images, and do not enable `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` on hosted QA or preview environments.
 - Only PRs from the main repository qualify — forks do not trigger preview deployments. Use a slot-based deployment instead (see below).
 - The preview compose file moved to `starters/docker/compose.preview.yml` (previously the repo-root `docker-compose.preview.yaml`) — the Dokploy application configuration must be updated to point at the new path when this change merges.
 
@@ -150,16 +152,24 @@ You can build and run the same image used on QA slots on your own machine using 
 
 ### Prerequisites
 
-- Docker Desktop running (required — the container spawns a PostgreSQL container via the Docker socket)
+- Docker Desktop (or Colima / Docker Engine with Compose v2) running. `starters/docker/compose.preview.yml` starts an internal PostgreSQL sidecar without mounting `/var/run/docker.sock`.
 - Access to the repository
 
 ### 1. Create a `.env.preview` file
 
-Create `.env.preview` in the repo root with at minimum:
+Create `.env.preview` in the repo root with unique per-environment values (never reuse production or shared QA credentials):
 
+```dotenv
+PREVIEW_POSTGRES_PASSWORD=<generate with: openssl rand -hex 24>
+JWT_SECRET=<generate with: openssl rand -hex 32>
+FORMS_ENCRYPTION_MASTER_KEY=<generate with: openssl rand -hex 32; retain with database>
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=<generate with: openssl rand -hex 32; retain with database>
+OM_INIT_SUPERADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
+OM_INIT_ADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
+OM_INIT_EMPLOYEE_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
 ```
-NEXTAUTH_SECRET=any-random-string-at-least-32-chars
-```
+
+Setting only `NEXTAUTH_SECRET` is not enough — the preview entrypoint fails closed unless `JWT_SECRET` and all three `OM_INIT_*_PASSWORD` variables are supplied and pass policy checks. `FORMS_ENCRYPTION_MASTER_KEY` and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` must also be supplied whenever `DATABASE_URL` is configured, including Compose. Retain both keys across app restarts and redeployments for the lifetime of that database; changing them without a key migration makes stored encrypted data unreadable. Other optional signing secrets (`OM_SECURITY_MFA_SETUP_SECRET`, `OM_HUB_OAUTH_STATE_KEY`) are generated freshly per container boot when left unset. Per-boot encryption keys are generated only for disposable databases started by the integration harness. `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` and `OM_TEST_MODE` stay disabled in preview deployments.
 
 Any other app-specific secrets your tenant configuration requires can be added here too (see `apps/mercato/.env.example`).
 
@@ -173,25 +183,27 @@ The first run builds the image from scratch — expect **10–30 minutes** befor
 
 ### 3. Open the app
 
-Once you see `ready` in the logs, open:
+The preview port binds to loopback (`127.0.0.1:5000`) by default. Once you see `ready` in the logs, open:
 
 ```
-http://localhost:5000/backend
+http://127.0.0.1:5000/backend
 ```
+
+Sign in with the email/password you configured in `.env.preview` (for example `admin@acme.com` with `OM_INIT_ADMIN_PASSWORD`).
 
 ### 4. Stop and clean up
 
 ```bash
-docker compose --project-directory . -f starters/docker/compose.preview.yml down
+docker compose --project-directory . -f starters/docker/compose.preview.yml down -v
 ```
 
-> The container manages its own PostgreSQL instance internally — there are no external volumes to clean up.
+> The compose stack runs an internal PostgreSQL service on an isolated bridge network with no host port exposure and no Docker socket mount.
 
 ### Notes
 
 - The `.env.preview` file is gitignored by default and should **never be committed**.
-- On Linux, the `host.docker.internal` hostname resolves automatically via `extra_hosts`. On macOS and Windows, Docker Desktop handles it natively.
-- If the container exits immediately, run with `docker compose logs preview-app` to see the startup error.
+- To bind a different local port, set `PREVIEW_PORT` in `.env.preview`. Keep `PREVIEW_BIND_HOST=127.0.0.1` for local use.
+- If the container exits immediately, run with `docker compose --project-directory . -f starters/docker/compose.preview.yml logs preview-app` to see the preflight or startup error.
 
 ---
 

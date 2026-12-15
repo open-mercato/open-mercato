@@ -227,6 +227,20 @@ describe('evalRuns.complete — outcome', () => {
     expect(result.outcome).toBe('failed')
   })
 
+  it('returns the committed error count so a gate never re-reads it', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1' })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'error', score: null },
+        { id: 'cr-3', suiteRunId: CASE_A, ...SCOPE, status: 'error', score: null },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.errorCount).toBe(2)
+    expect(result.outcome).toBe('passed')
+  })
+
   it('is idempotent on an already-terminal run', async () => {
     const { em } = createFakeEm({
       suiteRuns: [suite({ status: 'completed', outcome: 'advisory', passScore: 1 })],
@@ -268,12 +282,14 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
   function withBaseline(currentPassed: boolean) {
     return createFakeEm({
       suiteRuns: [
-        // Baseline: older, completed, same agent + dataset pin.
+        // Baseline: older, completed, error-free, same agent + dataset pin.
         {
           id: BASE,
           ...SCOPE,
           agentDefinitionId: 'deals.health_check',
           status: 'completed',
+          errorCount: 0,
+          passScore: 1,
           evalSetVersion: 'v1',
           createdAt: new Date('2026-07-01'),
         },
@@ -316,6 +332,193 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
     expect(result.safetyRegressions).toEqual([])
   })
 
+  it('skips a newer completed run with errored cases and falls back to the latest clean run', async () => {
+    const ERRORED = '3f2504e0-4f89-41d3-9a0c-0305e82c3311'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: BASE,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 0,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: ERRORED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 1,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-02'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-03'),
+        },
+      ],
+      caseRuns: [
+        { id: 'base-cr', suiteRunId: BASE, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'err-cr', suiteRunId: ERRORED, ...SCOPE, status: 'error', score: null },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-base', evalCaseRunId: 'base-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: true, severity: 'gate' },
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBe(BASE)
+    expect(result.safetyRegressions).toEqual(['no_pii'])
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('returns no baseline when the only prior completed run had all cases error', async () => {
+    const ERRORED = '3f2504e0-4f89-41d3-9a0c-0305e82c3311'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: ERRORED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 2,
+          passScore: null,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-02'),
+        },
+      ],
+      caseRuns: [
+        { id: 'err-cr-1', suiteRunId: ERRORED, ...SCOPE, status: 'error', score: null },
+        { id: 'err-cr-2', suiteRunId: ERRORED, ...SCOPE, status: 'error', score: null },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBeNull()
+    expect(result.safetyRegressions).toEqual([])
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('skips an unmeasurable completed run whose passScore is null even with zero errors', async () => {
+    const SKIPPED = '3f2504e0-4f89-41d3-9a0c-0305e82c3312'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: BASE,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 0,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: SKIPPED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 0,
+          passScore: null,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-02'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-03'),
+        },
+      ],
+      caseRuns: [
+        { id: 'base-cr', suiteRunId: BASE, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'skip-cr', suiteRunId: SKIPPED, ...SCOPE, status: 'skipped', score: null },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-base', evalCaseRunId: 'base-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: true, severity: 'gate' },
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBe(BASE)
+    expect(result.safetyRegressions).toEqual(['no_pii'])
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('still honors an explicitly pinned baseline even if it had errored cases', async () => {
+    const PINNED = '3f2504e0-4f89-41d3-9a0c-0305e82c3313'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: PINNED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 1,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          baselineSuiteRunId: PINNED,
+          createdAt: new Date('2026-07-02'),
+        },
+      ],
+      caseRuns: [
+        { id: 'pin-cr', suiteRunId: PINNED, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-pin', evalCaseRunId: 'pin-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: true, severity: 'gate' },
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBe(PINNED)
+    expect(result.safetyRegressions).toEqual(['no_pii'])
+    expect(result.outcome).toBe('failed')
+  })
+
   it('returns the gate-relevant fields on the idempotent path too', async () => {
     // A caller racing the worker to the same suite would otherwise read
     // `undefined` and fail OPEN under optional chaining.
@@ -329,11 +532,13 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
         passScore: 0.5,
         safetyRegressions: ['no_pii'],
         baselineSuiteRunId: BASE,
+        errorCount: 3,
       }],
     })
     const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
     expect(result.safetyRegressions).toEqual(['no_pii'])
     expect(result.baselineSuiteRunId).toBe(BASE)
+    expect(result.errorCount).toBe(3)
   })
 })
 

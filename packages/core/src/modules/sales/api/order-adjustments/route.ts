@@ -93,6 +93,7 @@ const crud = makeCrudRoute({
           query,
           em,
           tenantId: ctx.auth?.tenantId ?? null,
+          allowsField: ctx.listFieldPolicy?.allows,
         })
         Object.assign(filters, cfFilters)
       } catch {

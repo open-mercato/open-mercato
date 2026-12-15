@@ -99,6 +99,17 @@ test.describe('TC-WF-040: work inbox claim-next loop', () => {
 
       // The loop walks the inbox order, so the first claim takes the highest priority.
       await pollWorkInbox(request, token, scoped, (body) => (body.data ?? []).length === 3)
+
+      // Rejected offset above ceiling refuses with 400 before reading or claiming any task (#8165 A9).
+      const rejectedClaim = await apiRequest(
+        request,
+        'POST',
+        `/api/workflows/work-inbox/next${scoped}&offset=100001`,
+        { token },
+      )
+      expect(rejectedClaim.status(), 'claim-next rejects offset above ceiling with 400').toBe(400)
+      expect(await rejectedClaim.json()).toMatchObject({ error: 'WORKFLOW_LIST_OFFSET_EXCEEDED' })
+
       const first = await claimNext()
       expect(first?.data?.id, 'claim-next takes the top of the queue').toBe(extremeTaskId)
       expect(first?.data?.status, 'the claimed row comes back already claimed').toBe('IN_PROGRESS')

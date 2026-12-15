@@ -46,6 +46,10 @@
       "types": "./src/vector/index.ts",
       "default": "./dist/vector/index.js"
     },
+    "./vector/provider": {
+      "types": "./src/vector/provider/index.ts",
+      "default": "./dist/vector/provider/index.js"
+    },
     "./fulltext": {
       "types": "./src/fulltext/index.ts",
       "default": "./dist/fulltext/index.js"
@@ -120,6 +124,7 @@
     "@ai-sdk/google": "^4.0.56",
     "@ai-sdk/mistral": "^4.0.16",
     "@ai-sdk/openai": "^4.0.50",
+    "@open-mercato/vector-store-pgvector": "workspace:*",
     "ai": "^7.0.83",
     "ai-sdk-ollama": "4.1.0",
     "meilisearch": "^0.60.0",

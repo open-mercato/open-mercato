@@ -1,5 +1,7 @@
 # Agent Orchestrator — OpenTelemetry GenAI Trace Export
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Date:** 2026-10-21 · **Package:** `packages/enterprise/src/modules/agent_orchestrator`
 > **Driven by:** a recurring operator question: "can agent traces go to our OpenTelemetry/OTLP backend with GenAI conventions?" Everything here is generic.
 > **Supersedes:** the "optional default-OFF OTel GenAI exporter" paragraphs of `next/2026-06-20-agent-eval-harness-and-metrics.md` (§(c), Phase 5) and `next/gap-analysis/gap-05-metrics-observability.md` option (d). Those documents assumed "`telemetry-and-otel` does not exist"; it now does (`packages/telemetry`, spec `.ai/specs/2026-04-29-telemetry-and-otel.md`), which changes the design. The flag name `OM_AGENT_OTEL_EXPORT` they reserved is kept.
@@ -396,7 +398,7 @@ None.
   - Integration: `TC-AGENT-OTEL-001/002` (delivery to a fake OTLP receiver, opt-out sends nothing); the CLI dry-run is a unit test.
 - Deviations:
   - **No queue job-id dedupe**: the queue only supports `delayMs`. Delivery is at-least-once with deterministic ids, and a retry re-sends every chunk of the run.
-  - **Export health** (`lastSuccessAt`, `lastErrorAt`, `lastErrorCode`) lives in module config `otel_export_health` (no DDL). There is no per-tenant settings cache.
+  - **Export health** (`lastSuccessAt`, `lastErrorAt`, `lastErrorCode`) is derived per organization from the append-only `agent_trace_exports` ledger (latest row per status); it replaced the single-slot `otel_export_health` module config (2026-12-15). There is no per-tenant settings cache.
   - **`content: 'full'` is always refused** with 422: `content_export_not_allowed` when the deployment denies content, else `content_export_unavailable` (Phase 2).
   - **The deployment counts as enabled** only with the switch on, `http/json`, and a usable http(s) endpoint. The client never follows redirects.
   - **Data the mapper cannot export yet:** no `om.proposal.option_count` (options live in the encrypted payload), no guardrail `rule_id` (no column), no process re-run link (no reader). The re-run link is emitted only when the original's trace id is known; otherwise the run span gets `om.run.rerun_of`. No code writes `proposal-execution:<id>` effector spans today, so `om.proposal.execute` stays empty until something does.
@@ -427,3 +429,13 @@ None.
 
 ### 2026-11-18
 - The exported-content second pass follows the run's captured `om.capture.redactPii` (spec review of #8251/#9648). It used to strip emails, IBANs, cards and phone numbers whatever the tenant chose, and the mapper's attribute backstop stripped emails from content attributes again. That overrode the tenant's choice with no recorded reason. Both now match capture: secrets are always scrubbed; PII is scrubbed unless the run's manifest records `redactPii: false` (a missing value fails closed). Non-content attributes keep the full backstop. Tests: `otel-genai-content.test.ts`, `otel-map-agent-run.test.ts`, `otel-load-run-export-content.test.ts`.
+
+### 2026-12-01
+- Late data and native tool content (gap C-7 of the #9648 coverage audit, feature row 20). Two results usually land after the run's one export, so each now re-enqueues the run's export through the existing gate and delay, following the at-least-once re-send rule above (deterministic ids, full run re-sent):
+  - **Proposal decisions:** persistent subscriber `otel-export-proposal-disposed` on `agent_orchestrator.proposal.disposed` looks up the proposal's run (tenant and organization scoped, `lib/trace/otel/disposedProposalExport.ts`) so the `om.proposal.disposition` span reaches the backend. A decision made before `run.completedAt + OM_AGENT_OTEL_EXPORT_DELAY_MS` (or on a run that is still running) is skipped, because the pending first export already carries it; this keeps auto-approvals from exporting every run twice. A terminal run without `completedAt` (an ingest whose spans carry no end, exported from `run.ingested`) uses its creation time instead.
+  - **Judge results:** the `llm-judge` worker re-enqueues the run whenever the run has committed judge results (written now, or by an earlier delivery of the same job), so the `gen_ai.evaluation.result` events reach the backend. A failed export enqueue fails the judge job, and its queue retry re-sends the committed results.
+  - **Native tool content:** native trace capture keeps the AI SDK `toolCallId` and stores it on the tool span as `gen_ai.tool.call.id`, so the 2026-10-30 tool-content deviation now applies to OpenCode runs only (follow-up: OpenCode needs the call id and tool-call parts in its reconstructed message artifacts).
+  - Tests: `otel-export-job.test.ts`, `otel-export-proposal-disposed.test.ts`, `llm-judge-otel-export.test.ts`, `native-trace-capture.test.ts`, `otel-map-agent-run.test.ts`. Integration: `TC-AGENT-OTEL-005-late-results.spec.ts` (gated like TC-AGENT-OTEL-002) proves a late decision and a late judge result traverse the real subscriber, judge worker and export queue and reach the OTLP receiver on the run's original trace id.
+
+### 2026-12-15
+- Export health moves out of the single-slot `otel_export_health` module config (a read-modify-write that let concurrent jobs overwrite each other) into the append-only `agent_trace_exports` ledger: one row per recorded outcome (status, sanitized error code, attempt, destination kind; `agent_run_id` null for a test span). Health is the latest row per status for the selected organization. The migration deletes the old module-config rows. The unused `content_export_unavailable` code is removed.

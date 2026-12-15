@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
+import pl from '../i18n/pl.json'
 import { ProposalCard } from '../components/ProposalCard'
 import { mapAdHocProposal, mapProposal } from '../components/types'
 import { normalizeProposalEnvelope } from '../data/proposalEnvelope'
@@ -85,14 +86,14 @@ describe('mapAdHocProposal — the run result projected onto the Caseload shape'
     expect(normalizeProposalEnvelope(adHoc.payload)).toEqual(normalizeProposalEnvelope(persisted!.payload))
   })
 
-  it('lifts a pre-envelope `{actions, confidence}` result to one option rather than none', () => {
+  it('no longer lifts a pre-envelope `{actions, confidence}` result — the runner rejects that shape', () => {
     const view = mapAdHocProposal('legacy_agent', {
       actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }],
       confidence: 0.7,
       rationale: 'Only one sensible move.',
     })
-    expect(normalizeProposalEnvelope(view.payload).options).toHaveLength(1)
-    expect(view.confidence).toBe(0.7)
+    expect(normalizeProposalEnvelope(view.payload).options).toHaveLength(0)
+    expect(view.confidence).toBeNull()
   })
 
   it('reports an empty option set as empty — the one case that IS `none_proposed`', () => {
@@ -120,6 +121,18 @@ describe('ProposalCard (playground, read-only) — the empty state is honest', (
     // The heading count is the option count, not zero.
     const heading = screen.getByText(dict['agent_orchestrator.proposal.options.heading'])
     expect(heading.parentElement?.textContent).toContain('2')
+  })
+
+  it('uses the picker label and translates the action without rewriting the proposal', () => {
+    const proposal = { options: [{ ...RUN_PROPOSAL.options[0], label: 'deals.health_check' }] }
+    const label = 'Ocena kondycji szansy'
+    const adHoc = mapAdHocProposal('deals.health_check', proposal)
+    renderWithProviders(<ProposalCard adHoc={adHoc} agentLabel={label} />, { dict: pl })
+
+    expect(screen.getByText(`${label} proponuje`)).toBeTruthy()
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(screen.getByText('Ustaw etap')).toBeTruthy()
+    expect(normalizeProposalEnvelope(adHoc.payload).options[0].label).toBe('deals.health_check')
   })
 
   it('still renders the empty state when the agent genuinely proposed nothing', () => {

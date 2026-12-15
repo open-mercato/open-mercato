@@ -1,0 +1,38 @@
+export const features = [
+  {
+    id: 'privacy.requests.view',
+    title: 'View privacy requests',
+    module: 'privacy',
+  },
+  {
+    id: 'privacy.requests.intake',
+    title: 'Record privacy requests',
+    module: 'privacy',
+    dependsOn: ['privacy.requests.view'],
+  },
+  {
+    id: 'privacy.requests.review',
+    title: 'Verify subjects and close privacy requests',
+    module: 'privacy',
+    dependsOn: ['privacy.requests.view'],
+  },
+  {
+    id: 'privacy.requests.evidence.view',
+    title: 'View restricted privacy request intake evidence',
+    module: 'privacy',
+    dependsOn: ['privacy.requests.view'],
+  },
+  {
+    id: 'privacy.requests.execute',
+    title: 'Confirm and queue Data Exit actions from privacy requests',
+    module: 'privacy',
+    dependsOn: ['privacy.requests.view'],
+  },
+  {
+    id: 'portal.privacy_requests.submit',
+    title: 'Submit personal-data removal requests in customer portal',
+    module: 'privacy',
+  },
+]
+
+export default features

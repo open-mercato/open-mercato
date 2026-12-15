@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createPagedListResponseSchema } from '../openapi'
 
@@ -41,6 +42,7 @@ export const metadata = {
 }
 
 export async function GET(request: Request) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('staff')) return new NextResponse(null, { status: 404 })
   const url = new URL(request.url)
   const target = new URL('/api/staff/team-members/assignable', url.origin)
   target.search = url.search
@@ -73,6 +75,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid request', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 404, description: 'Staff is not enabled' },
       ],
     },
   },

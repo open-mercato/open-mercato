@@ -4,16 +4,14 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { CustomerInteraction } from '@open-mercato/core/modules/customers/data/entities'
-import { loadCustomerSummaries } from '@open-mercato/core/modules/customers/lib/interactionReadModel'
 import { exampleTag } from '../../../../example/api/openapi'
 import { mappingListQuerySchema } from '../../../data/validators'
+import { resolveCustomerInteractionReader } from '../../../lib/customerInteractions'
 
 export const metadata = {
   path: '/example-customers-sync/mappings',
@@ -139,37 +137,18 @@ export async function GET(request: Request) {
     const rows = (await rowsQuery.execute()) as MappingRow[]
     const pageRows = rows.slice(0, query.limit)
     const interactionIds = Array.from(new Set(pageRows.map((row) => row.interaction_id)))
-    const interactions = interactionIds.length > 0
-      ? await findWithDecryption(
+    const reader = resolveCustomerInteractionReader(container)
+    const interactions = reader && interactionIds.length > 0
+      ? await reader.loadInteractionSummaries(
           em,
-          CustomerInteraction,
-          {
-            id: { $in: interactionIds },
-            tenantId: auth.tenantId,
-            ...(organizationIds.length > 0 ? { organizationId: { $in: organizationIds } } : {}),
-            deletedAt: null,
-          },
-          undefined,
-          { tenantId: auth.tenantId, organizationId: null },
+          { tenantId: auth.tenantId, organizationIds: organizationIds.length > 0 ? organizationIds : null },
+          interactionIds,
         )
       : []
     const interactionById = new Map(interactions.map((interaction) => [interaction.id, interaction]))
-    const customerSummaries = await loadCustomerSummaries(
-      em,
-      Array.from(new Set(
-        interactions
-          .map((interaction) => (typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id))
-          .filter((value): value is string => typeof value === 'string' && value.length > 0),
-      )),
-      auth.tenantId,
-      null,
-    )
 
     const items = pageRows.map((row) => {
       const interaction = interactionById.get(row.interaction_id)
-      const entityId = interaction
-        ? (typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id)
-        : null
       return {
         id: row.id,
         interactionId: row.interaction_id,
@@ -185,10 +164,10 @@ export async function GET(request: Request) {
         exampleHref: `/backend/todos/${encodeURIComponent(row.todo_id)}/edit`,
         interaction: interaction ? {
           id: interaction.id,
-          title: interaction.title ?? null,
+          title: interaction.title,
           status: interaction.status,
           interactionType: interaction.interactionType,
-          customer: entityId ? (customerSummaries.get(entityId) ?? null) : null,
+          customer: interaction.customer,
         } : null,
       }
     })
