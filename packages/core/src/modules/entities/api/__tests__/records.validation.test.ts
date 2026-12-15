@@ -166,4 +166,20 @@ describe('Records API validation (custom fields)', () => {
     })
     expect(translate).toHaveBeenCalledWith('entities.userEntities.edit.errors.validationFailed', 'Validation failed')
   })
+
+  it('does not write invalid values if loading translations fails', async () => {
+    jest.mocked(resolveTranslations).mockRejectedValueOnce(new Error('[internal] Translation load failed'))
+    mockEm.find.mockResolvedValue([])
+    const response = await PUT(new Request('http://x/api/entities/records', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        entityId: 'example:todo',
+        recordId: '123e4567-e89b-12d3-a456-426614174000',
+        values: { totally_unknown_field: 'x' },
+      }),
+    }))
+    expect(response.status).toBe(500)
+    expect(mockDataEngine.updateCustomEntityRecord).not.toHaveBeenCalled()
+  })
 })
