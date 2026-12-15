@@ -277,6 +277,18 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       }
     }
 
+    // 3b. An edit must stay an option envelope that still carries the chosen option,
+    // otherwise every downstream reader would see an empty plan.
+    if (input.disposition === 'edited') {
+      const editedOptionIds = listProposalOptionIds(input.payload)
+      if (!input.selectedOptionId || !editedOptionIds.includes(input.selectedOptionId)) {
+        throw new CrudHttpError(422, {
+          error: '[internal] edited payload must be an options envelope containing the selected option',
+          details: { selectedOptionId: input.selectedOptionId ?? null, editedOptionIds },
+        })
+      }
+    }
+
     // 3. Already-disposed guard. Re-disposing to the same verdict is idempotent;
     // a different verdict on an already-terminal proposal is a genuine conflict.
     if (proposal.disposition !== 'pending') {

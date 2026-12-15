@@ -53,11 +53,9 @@ export type AgentProposalSeed = {
 /**
  * A proposal the product could actually have produced.
  *
- * `normalizeProposalEnvelope` gives every persisted proposal at least one
- * option — a legacy `{ actions, confidence }` body is wrapped in a single
- * implicit one — and `dispose` REQUIRES `selectedOptionId` for an approve. A
- * seed with neither `options` nor `actions` is therefore a shape the runtime
- * never writes and that nothing can approve: the Caseload has no option to name,
+ * The runtime only ever persists the `{ options[] }` envelope, and `dispose`
+ * REQUIRES `selectedOptionId` for an approve. A seed without `options` is
+ * therefore a shape the runtime never writes and that nothing can approve: the Caseload has no option to name,
  * so it refuses the row before the request, and a hand-built request is refused
  * by the validator. Seeding the envelope is what makes these rows dispositionable.
  */
