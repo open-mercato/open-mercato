@@ -18,6 +18,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
+import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   parseEffectiveOrganizationHeader,
@@ -229,7 +230,7 @@ function isMalformedOrganizationSelection(selection: string | null): boolean {
 export function getSelectedOrganizationFromRequest(req: Request | { cookies?: { get: (name: string) => { value: string } | undefined }; headers?: { get(name: string): string | null } }): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_org')?.value
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
     return val ?? null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
@@ -242,7 +243,7 @@ export function getSelectedTenantFromRequest(
 ): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_tenant')?.value
+    const val = cookieContainer.get(SELECTED_TENANT_COOKIE)?.value
     return val ?? null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
@@ -894,7 +895,7 @@ export async function resolveAuthorizedOrganizationIdForRequest({
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
     const headers = 'method' in request && request.method === 'GET'
-      ? { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' }
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
       : undefined
     throw new CrudHttpError(422, {
       error: translate(

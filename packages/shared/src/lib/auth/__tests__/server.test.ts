@@ -442,6 +442,19 @@ describe('super-admin tenant cookie override', () => {
     expect((auth as { actorOrgId?: string | null }).actorOrgId).toBe(superAdminAuth.orgId)
   })
 
+  it('keeps the home organization when the organization cookie is absent', async () => {
+    const auth = await authFor('auth_token=jwt-token')
+
+    expect(auth?.orgId).toBe(superAdminAuth.orgId)
+  })
+
+  it('applies the all-organizations override when the organization cookie is blank', async () => {
+    const auth = await authFor('auth_token=jwt-token; om_selected_org=')
+
+    expect(auth?.orgId).toBeNull()
+    expect(auth).toHaveProperty('actorOrgId', superAdminAuth.orgId)
+  })
+
   it('leaves a non-super-admin session untouched by a blank tenant cookie', async () => {
     const staffAuth = { ...superAdminAuth, roles: ['employee'], isSuperAdmin: false }
     verifyJwt.mockReturnValue(staffAuth)

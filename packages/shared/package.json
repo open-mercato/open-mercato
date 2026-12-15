@@ -85,6 +85,10 @@
       "types": "./src/lib/auth/principal-service.ts",
       "default": "./dist/lib/auth/principal-service.js"
     },
+    "./lib/scope/cookies": {
+      "types": "./src/lib/scope/cookies.ts",
+      "default": "./dist/lib/scope/cookies.js"
+    },
     "./lib/auth/readScope": {
       "types": "./src/lib/auth/readScope.ts",
       "default": "./dist/lib/auth/readScope.js"

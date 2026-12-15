@@ -1,3 +1,11 @@
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  isAllOrganizationsSelection,
+  parseSelectedOrganizationCookie,
+  parseSelectedTenantCookie,
+  readScopeCookieRaw,
+} from '../scope/cookies'
+
 export const ORGANIZATION_SCOPE_CHANGED_EVENT = 'om:organization-scope-changed'
 
 export type OrganizationScopeChangedDetail = {
@@ -5,23 +13,15 @@ export type OrganizationScopeChangedDetail = {
   tenantId: string | null
 }
 
-function readPersistedScope(): OrganizationScopeChangedDetail {
-  if (typeof document === 'undefined') return { organizationId: null, tenantId: null }
-  const cookies = document.cookie.split(';').map((entry) => entry.trim())
-  const readSelection = (name: string): string | null => {
-    const entry = cookies.find((cookie) => cookie.startsWith(`${name}=`))
-    const raw = entry?.slice(name.length + 1)
-    if (!raw) return null
-    try { return decodeURIComponent(raw) || null } catch { return raw }
-  }
-  const organizationId = readSelection('om_selected_org')
+function parsePersistedScope(cookies: string): OrganizationScopeChangedDetail {
+  const organizationId = parseSelectedOrganizationCookie(cookies)
   return {
-    organizationId: organizationId === '__all__' ? null : organizationId,
-    tenantId: readSelection('om_selected_tenant'),
+    organizationId: isAllOrganizationsSelection(organizationId) ? null : organizationId,
+    tenantId: parseSelectedTenantCookie(cookies),
   }
 }
 
-const initialPersistedScope = readPersistedScope()
+const initialPersistedScope = parsePersistedScope(typeof document === 'undefined' ? '' : document.cookie)
 let currentScope: OrganizationScopeChangedDetail = { organizationId: null, tenantId: null }
 let currentVersion = 0
 let hasEmitted = false
@@ -41,8 +41,10 @@ export function getCurrentOrganizationScopeVersion(): number {
  */
 export function readRequestOrganizationScope(): OrganizationScopeChangedDetail | null {
   if (typeof document === 'undefined') return null
-  const hasOrganizationCookie = document.cookie.split(';').some((entry) => entry.trim().startsWith('om_selected_org='))
-  return hasOrganizationCookie ? readPersistedScope() : null
+  const cookies = document.cookie
+  return readScopeCookieRaw(cookies, SELECTED_ORGANIZATION_COOKIE) === undefined
+    ? null
+    : parsePersistedScope(cookies)
 }
 
 export function emitOrganizationScopeChanged(
