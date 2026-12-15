@@ -139,30 +139,38 @@ test('TC-UI-007 (UI-13 & UI-14 / #11096): CRM People and Companies restore page+
   const companyIds: string[] = [];
 
   try {
-    // Create 22 people and 22 companies so page=2 (pageSize=20) is populated
-    for (let i = 1; i <= 22; i += 1) {
-      const idx = String(i).padStart(2, '0');
-      personIds.push(
-        await createPersonFixture(request, token, {
-          firstName: `${stamp}`,
-          lastName: `Person ${idx}`,
-          displayName: `${stamp} Person ${idx}`,
-          primaryEmail: `${stamp.toLowerCase()}-${idx}@example.test`,
+    // Create 22 people and 22 companies in parallel so page=2 (pageSize=20) is populated well within timeout
+    const indices = Array.from({ length: 22 }, (_, idx) => String(idx + 1).padStart(2, '0'));
+    const [createdPeople, createdCompanies] = await Promise.all([
+      Promise.all(
+        indices.map((idx) =>
+          createPersonFixture(request, token, {
+            firstName: `${stamp}`,
+            lastName: `Person ${idx}`,
+            displayName: `${stamp} Person ${idx}`,
+            primaryEmail: `${stamp.toLowerCase()}-${idx}@example.test`,
+          }),
+        ),
+      ),
+      Promise.all(
+        indices.map(async (idx) => {
+          const coRes = await apiRequest(request, 'POST', '/api/customers/companies', {
+            token,
+            data: {
+              displayName: `${stamp} Company ${idx}`,
+              primaryEmail: `${stamp.toLowerCase()}-co-${idx}@example.test`,
+            },
+          });
+          expect(coRes.status(), 'Create company fixture should succeed').toBeLessThan(300);
+          const coBody = (await coRes.json()) as { id?: string; entityId?: string; companyId?: string };
+          const coId = coBody.id ?? coBody.entityId ?? coBody.companyId;
+          expect(typeof coId).toBe('string');
+          return coId as string;
         }),
-      );
-      const coRes = await apiRequest(request, 'POST', '/api/customers/companies', {
-        token,
-        data: {
-          displayName: `${stamp} Company ${idx}`,
-          primaryEmail: `${stamp.toLowerCase()}-co-${idx}@example.test`,
-        },
-      });
-      expect(coRes.status(), 'Create company fixture should succeed').toBeLessThan(300);
-      const coBody = (await coRes.json()) as { id?: string; entityId?: string; companyId?: string };
-      const coId = coBody.id ?? coBody.entityId ?? coBody.companyId;
-      expect(typeof coId).toBe('string');
-      companyIds.push(coId as string);
-    }
+      ),
+    ]);
+    personIds.push(...createdPeople);
+    companyIds.push(...createdCompanies);
 
     await login(page, 'admin');
 
@@ -221,12 +229,10 @@ test('TC-UI-007 (UI-13 & UI-14 / #11096): CRM People and Companies restore page+
       page.off('request', handler);
     }
   } finally {
-    for (const id of personIds) {
-      await deletePersonIfExists(request, token, id);
-    }
-    for (const id of companyIds) {
-      await deleteEntityIfExists(request, token, '/api/customers/companies', id);
-    }
+    await Promise.all([
+      ...personIds.map((id) => deletePersonIfExists(request, token, id)),
+      ...companyIds.map((id) => deleteEntityIfExists(request, token, '/api/customers/companies', id)),
+    ]);
   }
 });
 
@@ -308,10 +314,10 @@ test('TC-UI-007 (#12622): Currencies "Show only base currency" = No sends isBase
   await expect(page.locator('tbody tr').first()).toBeVisible();
 
   await page.getByRole('button', { name: /filters/i }).first().click();
-  const baseFilterTrigger = page.getByText(/show only base currency/i).locator('..').getByRole('combobox').first();
+  const baseFilterTrigger = page.getByText(/show base currency only/i).locator('..').getByRole('combobox').first();
   await baseFilterTrigger.click();
   await page.getByRole('option', { name: /^no$/i }).click();
-  await page.getByRole('button', { name: /^apply$/i }).click();
+  await page.getByRole('button', { name: /^apply$/i }).first().click();
 
   await expect.poll(() => requests.some((params) => params.get('isBase') === 'false')).toBe(true);
   await expect(page.locator('tbody').getByText(baseCurrency!.code!, { exact: true })).toHaveCount(0);
