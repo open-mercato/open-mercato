@@ -1,6 +1,6 @@
 # Raport z researchu: Opcjonalny moduł Enterprise APM w Open Mercato
 
-**Data:** 2026-12-08, stan na 2026-12-14 (rewizja v11 — wyniki Fazy 0 i decyzje z nich wynikające, §11.6; poprzednie rewizje v1–v9.1, tabele znalezisk Challenger Gate i Architecture Review `R-01`–`R-16` oraz historia decyzji są w historii gita tego pliku, ostatnia pełna wersja: commit `b14537a122c`).
+**Data:** 2026-12-08, stan na 2026-12-15 (rewizja v12 — wyniki Fazy 0 z follow-upem i decyzje z nich wynikające, §8.5, §11.6; poprzednie rewizje v1–v9.1, tabele znalezisk Challenger Gate i Architecture Review `R-01`–`R-16` oraz historia decyzji są w historii gita tego pliku, ostatnia pełna wersja: commit `b14537a122c`).
 **Baza kodu:** `origin/main` `85ef0fec35` (audyt), pomiary na `upstream/main` `32ce1a5753` (v8), `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, v9) i PoC Fazy 0 `poc/apm-phase0@e160d69322` (draft PR `#12432`, v11); statusy PR/issues sprawdzone na `origin/main` `7c6230e651` (2026-12-12).
 **Zakres:** audyt kodu i PR-ów `open-mercato`, audyt `open-mercato/performance-testing@perf` (`7e5456a5`), pomiary wydajności Tier M, standardy APM i strategia baseline'u, monitorowanie kluczowych kwerend, przyjmowanie metryk developerskich, wymienne drivery magazynu poza główną bazą, plan **Faza 0 (PoC) → MVP v1.0 → MVP v1.1 → Faza 2**.
 **Status:** read-only research przed `om-spec-writing`.
@@ -16,7 +16,7 @@
 3. **Baseline:** SLO z error budgetem są podstawą, baseline je uzupełnia. **v1.0:** SLO + rolling median + jawne stany baseline'u + ręczna rekalibracja. **v1.1 (po backtestingu):** sezonowy Double-MAD na `apm_buckets_1h` z ochroną przed zatruciem i 90-dniową kotwicą dryfu (§5).
 4. **Kluczowe kwerendy:** `attachPoolQueryObserver` na `pg.Pool` w istniejącym punkcie `mikro.ts:513-517` (przed granicą RLS) + **100% fingerprintingu** (`4,41 µs/SQL` = `0,26%` CPU, §11.1) z limitem `2 000–5 000` odcisków. *Query Metrics* rozdzielone od *Slow Samples*. v1.1: *Potential N+1* i opcjonalny poller `pg_stat_statements`; Faza 2: bezpieczny On-Demand `EXPLAIN` (§6).
 5. **Punkty pomiarowe:** bez publicznego API `checkpoints` w MVP (`B4`). Kod OM używa istniejących helperów `shared` (`withTelemetrySpan`, `recordTelemetryMetric`, `registerTelemetryMetricCollector`); APM przyjmuje metryki generycznie wg konwencji nazw, z limitami cardinality i allowlistą PII na wejściu (§7).
-6. **Architektura: wybrany wariant D** — własna lekka ścieżka bez `@opentelemetry/sdk-node` za granicą *ingestion adapter*, ze wspólnymi nazwami OTel SemConv i W3C `traceId`/`spanId`. Wariant B (APM jako konsument OTel SDK) odrzucony pomiarami: nawet `metrics-only` kosztuje `+19,4%` p95 i `+1,53 s` startu. Stub D (`V4`): `srv p95 +0,89%`, start `−0,26 s`, RSS `+3,8 MiB`, `0` błędów; wyłączony (`V4-off`) nieodróżnialny od braku modułu (§8.1, §11.2). **Faza 0** (PoC z I/O, `#12432`) potwierdziła zapis, fail-open, 400 tenantów i wiele podów przy narzucie 0–3% CPU/p95 (w szumie pomiaru); wymaga naprawy cichej utraty minuty danych (podwójny `rotate()`) (§11.6).
+6. **Architektura: wybrany wariant D** — własna lekka ścieżka bez `@opentelemetry/sdk-node` za granicą *ingestion adapter*, ze wspólnymi nazwami OTel SemConv i W3C `traceId`/`spanId`. Wariant B (APM jako konsument OTel SDK) odrzucony pomiarami: nawet `metrics-only` kosztuje `+19,4%` p95 i `+1,53 s` startu. Stub D (`V4`): `srv p95 +0,89%`, start `−0,26 s`, RSS `+3,8 MiB`, `0` błędów; wyłączony (`V4-off`) nieodróżnialny od braku modułu (§8.1, §11.2). **Faza 0** (PoC z I/O, `#12432`) potwierdziła zapis, fail-open, 400 tenantów i wiele podów przy narzucie ~2–3,5% CPU `app` i p95 (n=7; p95 `+3,45%` ponad budżet `+3%`, źródło nieznane — profil CPU w trakcie specu); wymaga naprawy cichej utraty minuty danych (podwójny `rotate()`) (§8.5, §11.6).
 7. **Storage poza główną bazą (wymóg CTO):** w MVP jeden driver `@open-mercato/enterprise-apm-driver-postgres` (`OM_APM_DATABASE_URL`, partycje dzienne PG 15+, warstwy `1m → 5m → 1h`, idempotentny zapis, guard same-DB). v1.1: TimescaleDB + dev-SQLite; Faza 2: ClickHouse, Prometheus/VictoriaMetrics + Tempo (`#9347`) (§8.2–8.4).
 8. **Opcjonalność, bezpieczeństwo, tenanci:** moduł opt-in (`OM_ENABLE_ENTERPRISE_MODULES_APM`, `OM_APM_ENABLED`), panel tylko dla superadmina z audytem odczytu próbek, osobna lekka rodzina **Tenant Health** (`O(T)`), tenant **nigdy** nie jest etykietą metryk OTel, zero styku z *Phone Home* (§9).
 9. **MVP v1.0:** 4 zakładki w `Settings → System → Performance Monitoring`, driver `postgres`, poprawny Time Breakdown (Wall-Clock vs Cumulative + interval union), HTTP/SLO/Apdex, Tenant Health, konsumpcja gotowych sygnałów OSS, Key Queries + Slow Samples, własny 10s sampler runtime/PG Pool, generyczne metryki custom, telemetry completeness; obserwacja tylko `/api/[...slug]` i puli głównej (SSR, login i pule wtórne w v1.1). Faza 0 zakończona (§11.6). Do napisania zostają głównie: ingestion adapter, `attachPoolQueryObserver`, pre-agregator, driver PG i UI (§10, §12).
@@ -125,8 +125,8 @@ Cały ruch MikroORM v7, Kysely i `HybridQueryEngine` idzie przez `pg.Pool` z `mi
 
 **Etapy:** v1.0 — hook na `pg.Pool` (działa na każdym managed PG, daje atrybucję do trasy/modułu/tenanta); v1.1 — fail-soft poller `pg_stat_statements` i *Potential N+1*; Faza 2 — On-Demand `EXPLAIN`.
 
-1. **`attachPoolQueryObserver` (`B2`).** Instalowany w `mikro.ts:513-517` obok `countPoolStatementsPerRequest`, **przed** `configureDatabasePool` — omija zamrożoną fasadę RLS i odrzucanie `'submit' in query`. Obsługuje `Promise`, `callback` i `Submittable` bez modyfikacji przekazywanych obiektów. Wyklucza z Key Queries i N+1 `BEGIN/COMMIT/ROLLBACK/SAVEPOINT` i `set_config` RLS. Zapisy samego APM idą dedykowaną pulą niepodpiętą pod observer (przy włączonym OTLP dodatkowo `suppressTracing()`). Pule `search`/`pgvector` — v1.1 (bez `events/bridge` `LISTEN/NOTIFY`). Zapytania spoza żądania (SSR, joby bez kontekstu) trafiają do *Query Metrics*, ale bez atrybucji do trasy; strony SSR (`(backend)/backend/[...slug]/page.tsx`, `(frontend)/[...slug]/page.tsx`) i `/api/auth/login` jako trasy oraz tabela *trasa × odcisk* (top-N na trasę) — v1.1. UI v1.0 informuje, czego APM nie obserwuje.
-2. **Fingerprinting.** `sanitizeSqlStatement` jest gotowy (§2.1); udostępnienie w `shared` przy drugim konsumencie (`A2`). (a) Limit **`2 000–5 000`** odcisków + `__other__` (Faza 0: 753 odciski w runie, max 622 na okno i instancję). (b) **Klucz = 64-bitowy hash** (obcięte SHA-256) zsanityzowanego tekstu; pełny tekst zapisywany osobno, raz na odcisk (limit ~64 KB), preview `1024 B`. Przycięcie klucza do 1024 znaków (PoC: 22 z 753 kluczy) może skleić różne zapytania; kolizja hasha przy 5 000 odcisków ~10⁻¹². Hash liczymy po sanityzacji, więc nie zmienia ryzyka PII. (c) Cache LRU `rawSql → fingerprint`: Faza 0 hit-rate **84,7–88,3%**, `queryFinished` 84,5 ns z cache vs 2 499,8 ns bez.
+1. **`attachPoolQueryObserver` (`B2`).** Instalowany w `mikro.ts:513-517` obok `countPoolStatementsPerRequest`, **przed** `configureDatabasePool` — omija zamrożoną fasadę RLS i odrzucanie `'submit' in query`. Obsługuje `Promise`, `callback` i `Submittable` bez modyfikacji przekazywanych obiektów. Wyklucza z Key Queries i N+1 `BEGIN/COMMIT/ROLLBACK/SAVEPOINT` i `set_config` RLS. Zapisy samego APM idą dedykowaną pulą niepodpiętą pod observer (przy włączonym OTLP dodatkowo `suppressTracing()`). Pule `search`/`pgvector` — v1.1 (bez `events/bridge` `LISTEN/NOTIFY`). Pule read-replica mają ten sam kontekst żądania co pula główna (`mikro.ts:480-483`). Zapytania spoza żądania trafiają do *Query Metrics*, ale bez atrybucji do trasy i tenanta; v1.0 pokazuje je jako kategorię *background / unattributed* procesu web (Faza 0: 4,4% SQL web — odświeżenie coverage po logowaniu ~63%, `/api/auth/login` ~13%, access log fire-and-forget 14–24%; SSR ~13,8 SQL/render); strony SSR (`(backend)/backend/[...slug]/page.tsx`, `(frontend)/[...slug]/page.tsx`) i `/api/auth/login` jako trasy oraz tabela *trasa × odcisk* (top-N na trasę) — v1.1. UI v1.0 pokazuje udział SQL bez przypisania i informuje, których ścieżek nie obserwuje.
+2. **Fingerprinting.** `sanitizeSqlStatement` jest gotowy (§2.1); udostępnienie w `shared` przy drugim konsumencie (`A2`). (a) Limit **`2 000–5 000`** odcisków + `__other__` (Faza 0: 753 odciski w runie, max 622 na okno i instancję). (b) **Klucz = 64-bitowy hash** (obcięte SHA-256) zsanityzowanego tekstu; pełny tekst zapisywany osobno, raz na odcisk (limit ~64 KB), preview `1024 B`. Przycięcie klucza do 1024 znaków (PoC: 22 z 753 kluczy) może skleić różne zapytania; kolizja hasha przy 5 000 odcisków ~10⁻¹². Hash liczymy po sanityzacji, więc nie zmienia ryzyka PII. (c) Cache LRU `rawSql → fingerprint`: Faza 0 hit-rate **84,7–88,3%**, `queryFinished` 84,5 ns z cache vs 2 499,8 ns bez; normalizacja przy realnym ruchu to ~0,04% rdzenia. Klif: gdy różnych tekstów jest więcej niż wpisów, hit-rate spada do 0%, a dla tekstów z literałami cache jest wolniejszy niż jego brak — spec: limit w bajtach, pomijanie tekstów z literałami, pamięć cache wliczona w budżet RAM. (d) Długie listy `IN` (5 000 UUID) kosztują 0,5–0,7 ms normalizacji — cięcie skanu wcześniej (8–16 KB) albo sam hash dla długich tekstów.
 3. **Brak błędu próbkowania *Total DB Time* (`R-02`).** Sampling `10%` dla szybkich zapytań zaniżał ranking (`10 000 × 10 ms = 100 s` wyglądało jak `~10 s`). Przyjęte: 4 osobne strumienie (*Query Metrics* ≠ *Query Samples* ≠ *Slow Query Events* `>= 50 ms` ≠ *DB Server Stats*) i **100% fingerprintingu bez samplingu** (`4,41 µs/SQL`, `0,26%` CPU; `341k–995k` SQL bez błędów w `V4`). Estymator Horvitza–Thompsona `1/p` zostaje tylko jako udokumentowana ścieżka awaryjna.
 4. **v1.1 — *Potential N+1 / Repeated Queries*:** powtórzenia `fingerprint` w jednym `ApmRequestTraceContext` (`repeatCount >= 5` i `>= 20 ms` lub `>= 15`; klasa `batch_opportunity` dla `INSERT/UPDATE`); nazwa ostrożna, bo importy legalnie powtarzają zapytania.
 5. **v1.1 — poller `pg_stat_statements`:** fail-soft, **nigdy `reset()`**; śledzi `pg_stat_statements_info.stats_reset` i spadki liczników (`curr < prev` → reset/nowy wpis, nigdy ujemna delta), bo `queryid` może być zdeallokowany po przekroczeniu `pg_stat_statements.max`.
@@ -241,17 +241,17 @@ Tenant Health nie ma warstwy `1m` (zapis co minutę dla 500 tenantów dałby kol
 
 Budżet `APM-only` vs `off` na harnessie `performance-testing`; wynik Fazy 0 (PoC z I/O, §11.6) w ostatniej kolumnie:
 
-| Kryterium | Cel | Faza 0 |
+| Kryterium | Cel | Faza 0 (7 bloków A/B V0/V5, §11.6) |
 |---|---|---|
-| CPU na operację | **`<= +3%`** (cel `+2%`) | `+3,0%` (ten sam tryb GC, n=2); 400 tenantów `+0,66%`; brak wzrostu z obciążeniem |
-| HTTP `p95` / `p99` | **`<= +3%`** (cel `+2%`) / `<= +5%` | `+3,06%` (bloki `+0,4` / `+0,0` / `+8,7%`) / `+2,3%` |
+| CPU na operację | **`<= +3%`** (cel `+2%`) | `+2,36%` [`+0,19`; `+4,57`] (korekta trybu GC); worker `+9,6%` [`−1,5`; `+20,7`]; brak wzrostu z obciążeniem i liczbą tenantów |
+| HTTP `p95` / `p99` | **`<= +3%`** (cel `+2%`) / `<= +5%` | **`+3,45%`** [`+0,08`; `+6,82`] — ponad budżet; p50 `+3,4%` / `+2,28%` |
 | Throughput przy stałych zasobach | `>= 98%` | 100% |
-| RAM procesu | `<= +32 MB` licznikiem bufora APM, nie RSS (bufor: `500` tras, `2 000–5 000` odcisków SQL, `200` metryk custom, `500–1000` tenantów → `__other__`/`__overflow__`) | max `0,51 MB`; `0,77 MB` w awarii |
+| RAM procesu | `<= +32 MB` licznikiem bufora APM, nie RSS (bufor: `500` tras, `2 000–5 000` odcisków SQL, `200` metryk custom, `500–1000` tenantów → `__other__`/`__overflow__`) | max `0,51 MB`, `0,96 MB` w awarii; przy 5 000 odcisków bufor 5 MB, heap `+26–63 MB` z cache LRU, którego licznik nie obejmuje |
 | Błędy HTTP przez APM | `0` | `0` |
-| Awaria storage APM | Fail-open: 3 błędy/timeouty `3000 ms` → breaker otwarty `30–300 s`, zwalnianie buforów bez OOM i bez HTTP 500 | OK dla 4 awarii; limit `300 s` nieprzetestowany |
+| Awaria storage APM | Fail-open: 3 błędy/timeouty `3000 ms` → breaker otwarty `30–300 s`, zwalnianie buforów bez OOM i bez HTTP 500 | OK: 4 krótkie awarie i 20 min w soaku 4 h; backoff do `300 s` potwierdzony; dziura w danych = awaria + 5 min |
 | APM wyłączony | Pomijalny narzut | potwierdzone `V4-off` (§11.2) |
 
-Budżet podniesiony do `+3%` (cel `+2%`), bo przy n=3 szum pomiaru (CI ±10–60 pp) przewyższa różnicę `2%`. **Bramka wydania v1.0** mierzona na implementacji (nie na PoC): narzut V0/APM n ≥ 6 bloków z dopasowanym trybem GC, soak z awarią bazy APM > 7,5 min (górny limit breakera), testy `IN (5000)`, masowych importów i burstu błędów.
+Budżet podniesiony do `+3%` (cel `+2%`), bo szum pomiaru przewyższa różnicę `2%`. Narzut PoC jest realny (dolne granice CI > 0), a jego źródło nieznane: normalizacja SQL to ~0,04% rdzenia; kandydaci to AsyncLocalStorage/timeline, wrapper puli i flush. Więcej bloków A/B nie pomoże, bo szum pochodzi z dwóch trybów pamięci V8 (tryb „compact” `+18,4%` CPU). **Decyzja (2026-12-15):** profil CPU (`--cpu-prof` V0 vs APM) w trakcie pisania specu; budżet `+3%` zostaje wymaganiem, a profil wskaże, co odchudzić. Budżet workera ustala spec. **Bramka wydania v1.0** mierzona na implementacji: narzut V0/APM z ustalonym trybem GC albo n ≥ 6 bloków z dopasowanym, soak z awarią bazy APM > 7,5 min, benchmark kolektora przy limicie odcisków.
 
 ---
 
@@ -260,7 +260,7 @@ Budżet podniesiony do `+3%` (cel `+2%`), bo przy n=3 szum pomiaru (CI ±10–60
 ### 9.1 Pakiety i bramki
 
 - **OSS — gotowe na `main`:** metryki z §2 oraz `metadata._tenant` (PR `#12314`).
-- **OSS — do zrobienia w specu:** ingestion adapter wariantu D (seamy w `shared` aktywne tylko przy włączonym APM, w tym seam obserwatora metryk z §2.2 pkt 1), `ApmRequestTraceContext` (na `requestScopeSlots`, zamykany przy wysłaniu odpowiedzi HTTP — praca w tle, np. niezawaitowany `query_index.coverage.warmup` po loginie, nie wlicza się do requestu; osobny kontekst per job/subscriber/tick schedulera), `attachPoolQueryObserver`, generyczne przyjmowanie metryk, kontrakt `lib/apm/driver.ts`. Generator CLI `apm-drivers.ts` (wzorzec `scheduler-providers` z PR `#12305`, walidacja zod) tylko jeśli spec uzna, że MVP z jednym driverem potrzebuje wymiennej powierzchni — to ok. 13 plików wiringu. **Zero zależności od `@open-mercato/enterprise` i od `@opentelemetry/*` w `shared`.**
+- **OSS — do zrobienia w specu:** ingestion adapter wariantu D (seamy w `shared` aktywne tylko przy włączonym APM, w tym seam obserwatora metryk z §2.2 pkt 1), `ApmRequestTraceContext` (na `requestScopeSlots`; w PoC zamyka się po zwróceniu `Response`, przed strumieniowaniem body, §11.6; zamykany przy wysłaniu odpowiedzi HTTP — praca w tle, np. niezawaitowany `query_index.coverage.warmup` po loginie, nie wlicza się do requestu; osobny kontekst per job/subscriber/tick schedulera), `attachPoolQueryObserver`, generyczne przyjmowanie metryk, kontrakt `lib/apm/driver.ts`. Generator CLI `apm-drivers.ts` (wzorzec `scheduler-providers` z PR `#12305`, walidacja zod) tylko jeśli spec uzna, że MVP z jednym driverem potrzebuje wymiennej powierzchni — to ok. 13 plików wiringu. **Zero zależności od `@open-mercato/enterprise` i od `@opentelemetry/*` w `shared`.**
 - **Enterprise (`@open-mercato/enterprise/modules/apm`, `@open-mercato/enterprise-apm-kit`, `@open-mercato/enterprise-apm-driver-postgres`):** pre-agregacja, SLO/baseline, `/api/apm/*`, UI; zero encji w głównej bazie.
 - **Włączanie:** `OM_ENABLE_ENTERPRISE_MODULES_APM=false` (opt-in w `apps/mercato/src/modules.ts` nawet przy `OM_ENABLE_ENTERPRISE_MODULES=true`), kill switch `OM_APM_ENABLED=false`, przełącznik `pauseCollection` w panelu.
 - **Bootstrap w 3 miejscach** (`apps/mercato/src/instrumentation.ts` + `create-app/template`, `packages/queue/src/worker/runner.ts`, `packages/cli/src/bin.ts`), niezależnie od `TELEMETRY_BACKEND`, bez synchronicznego `await probe()` w `register()`. Po PR `#12305` `register()` inicjalizuje providery kolejek i schedulera (`instrumentation.ts:48-56`), a `cli/bin.ts` zamyka je przed `flushBeforeExit()` (`bin.ts:159-166`); spec wskazuje miejsce APM w tej kolejności. Tryb `APM-only` nie ładuje `@opentelemetry/*`.
@@ -372,9 +372,9 @@ Gałąź testowa `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, przełączni
 | Tenant | Tenant tylko w APM, nigdy jako etykieta metryk OTel; w jobach pod `metadata._tenant` (PR `#12314`) |
 | Guard L2 | Blokada startu w produkcji z `OM_APM_ALLOW_SHARED_PG_CLUSTER=true` (§8.4) |
 | RUM | Browser RUM w Fazie 2 zapisuje do wspólnego `ApmStorageDriver`; kontrakt storage w MVP ma to umożliwiać |
-| Budżet | (2026-12-14) Narzut CPU/p95 `<= +3%`, cel `+2%`; bramka wydania na implementacji (§8.5) |
+| Budżet | (2026-12-14) Narzut CPU/p95 `<= +3%`, cel `+2%`; bramka wydania na implementacji. (2026-12-15) p95 `+3,45%` przy n=7 — profil CPU w trakcie specu, budżet bez zmian (§8.5) |
 | Klucz SQL | (2026-12-14) 64-bitowy hash zsanityzowanego tekstu, pełny tekst osobno (§6 pkt 2) |
-| Zakres v1.0 | (2026-12-14) `/api/[...slug]` i pula główna; SSR, `/api/auth/login`, pule `search`/`pgvector` i SQL per trasa w v1.1 (§6 pkt 1) |
+| Zakres v1.0 | (2026-12-14) `/api/[...slug]`, pula główna i read-repliki, SQL spoza żądania jako *background / unattributed*; SSR, `/api/auth/login`, pule `search`/`pgvector` i SQL per trasa w v1.1 (§6 pkt 1) |
 
 ### 11.4 Przygotowawcze PR-y (wszystkie MERGED)
 
@@ -414,30 +414,43 @@ Gałąź testowa `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, przełączni
 
 **Odrzucone:** wspólny kontrakt driverów w `shared` (zysk 25–40 LOC na kopię, różne kody błędów); wspólny guard Installation Superadmin w `enterprise` (APM importuje go z `core`, jak `database_usage`); rozszerzenia wykresów jako nowe issue (bug legendy naprawił PR `#11158`, linie referencyjne to `#11765`). Drobiazgi bez issue: `KpiCard` `trendPolarity`/`value: string`/i18n.
 
-### 11.6 Faza 0: PoC wariantu D z I/O (2026-12-13/14)
+### 11.6 Faza 0: PoC wariantu D z I/O (2026-12-13/15)
 
-PoC `poc/apm-phase0@e160d69322` (draft PR `#12432`): pre-agregator 1m, `attachPoolQueryObserver`, Tenant Health, flusher z breakerem do osobnego kontenera `apm-postgres` (`cpus: 1`, `1 GiB`). Ta sama topologia Tier M co §11.1. Warianty: `V0` off, `V1` OTLP 0,1, `V4` stub, `V5` APM-only, `V6` `V1` + `V5`. A/B: 3 bloki × 5 wariantów, 50 VU, hold 15 min, 0 błędów. Narzut vs budżet: §8.5.
+PoC `poc/apm-phase0@e160d69322` (draft PR `#12432`): pre-agregator 1m, `attachPoolQueryObserver`, Tenant Health, flusher z breakerem do osobnego kontenera `apm-postgres` (`cpus: 1`, `1 GiB`). Ta sama topologia Tier M co §11.1. Warianty: `V0` off, `V1` OTLP 0,1, `V4` stub, `V5` APM-only, `V6` `V1` + `V5`. A/B: 3 bloki × 5 wariantów, potem 4 bloki V0/V5 (razem 7), 50 VU, hold 15 min, 0 błędów; soak 4 h; benchmark kolektora w osobnym kontenerze. Narzut vs budżet: §8.5.
 
 | Obszar | Wynik |
 |---|---|
 | Poprawność zapisu | HTTP 99,78–99,79% vs Caddy (brak tylko ostatniego okna przy `SIGTERM`), tenant 100%, SQL 99,8–101,9% vs `pg_stat_statements`; 0 dropów i flush failures |
-| Fail-open (outage, `pause`, `ACCESS EXCLUSIVE`, restart) | 0 błędów i `5xx`, p95 bez zmian; breaker po 3 porażkach, backoff 30 → 60 s; dziura w danych = czas awarii (bez backfillu); restart 60 s bez utraty (retry) |
+| Fail-open (outage, `pause`, `ACCESS EXCLUSIVE`, restart) | 0 błędów i `5xx`, p95 bez zmian; breaker po 3 porażkach, restart 60 s bez utraty (retry). Soak 4 h z awarią 20 min: p95/p99 i RSS bez zmian, backoff 30 → 60 → 120 → 240 → 300 s; **dziura = awaria + 5 min** (probe tylko na tyknięciu flusha, bufor zwalniany przy otwarciu), bez backfillu |
 | 400 tenantów (`mt-mixed`) | Tenant Health dokładny (Σ = HTTP = Caddy, 400/400, 0 overflow); CPU `+0,66%`, p95 `−4,7%`; `rotate()` 12,2 ms przy 1000 tenantach (mikrobenchmark) |
 | 2 repliki | osobne `instance_id`, 0 kolizji PK, pokrycie 99,78%; CPU `+2,2%`, p95 `+3,8%` (n=1) |
-| Start / RSS | start app `+503 ms` średnio (mediana `+368 ms`, duży rozrzut), worker `+127 ms`; RSS po 60 s app `−3,7 MiB`, worker `+7,2 MiB` |
+| Start / RSS | brak kosztu: start app ~`+20 ms` (n=10), RSS app po 60 s `−0,2 MiB` (Tier M) i `−3,6 MiB` (403 tenanty) |
 | Step 10→200 VU | nasycenie w tym samym miejscu (100 VU, ~1 rdzeń), narzut CPU ~0% przy 50–100 VU |
 | Baza APM | ~658 wierszy/min, ~480 B/wiersz → **~0,59 GB/instancję/dobę** bez rollupów; zapis syntetyczny 200 instancji bez błędów, limitem jest storage, nie CPU (~1 000–1 400 instancji/vCPU przy jitterze flushy) |
 | OTLP w `OTel + APM` | 0 z 2 160 serii `om-app` z etykietą tenanta |
+| Atrybucja | Przypisany tylko SQL z `/api/[...slug]`; 4,4% SQL web bez trasy (§6 pkt 1). Kontekst zamyka się po zwróceniu `Response`: praca fire-and-forget liczy się w *Query Metrics*, ale nie w `db_time` trasy (trasy CRUD zaniżone o ~1–2%), a `wall_ms` nie obejmuje streamingu |
+| Próbki | Limit 100/okno wspólny dla żądań i zapytań, obsadzany w kolejności przyjścia: 96–100 próbek zapytań, 1–4 żądań — przy wolnej bazie próbki wolnych żądań znikają |
+| Kolektor przy 5 000 odcisków | `rotate()` 20–28 ms synchronicznie na event loopie, batch ~5 000 wierszy (3,3 MB); overflow do `__other__` ogranicza pamięć. Realny ruch daje ~750 odcisków |
+| Bulk i `interference` | Bulk 5 000 rekordów w workerze (~290 tys. SQL w 4,3 min): bufor 32 KB, bez overflow. Mieszane obciążenie bez zmiany zachowania |
 
 **Błędy PoC do naprawy w v1.0:**
-- **PoC-5 (cicha utrata minuty):** `setTimeout` potrafi odpalić kilka ms przed granicą minuty, więc `scheduleSwap()` uzbraja drugi timer i `rotate()` zamyka okno dwa razy. Prawie puste okno zapisuje się z tym samym `bucket_ts`, a właściwe odrzuca `ON CONFLICT DO NOTHING` bez logu. Wystąpiło w `V5` i `V6`. Naprawa: `bucket_ts` z zaplanowanej granicy, guard w `rotate()`, licznik wierszy odrzuconych przez `ON CONFLICT`.
+- **PoC-5 (cicha utrata minuty):** `setTimeout` potrafi odpalić kilka ms przed granicą minuty, więc `scheduleSwap()` uzbraja drugi timer i `rotate()` zamyka okno dwa razy. Prawie puste okno zapisuje się z tym samym `bucket_ts`, a właściwe odrzuca `ON CONFLICT DO NOTHING` bez logu. Wystąpiło w `V5` i `V6`, 3–4 razy na rolę w 4 h. Naprawa: `bucket_ts` z zaplanowanej granicy, guard w `rotate()`, licznik wierszy odrzuconych przez `ON CONFLICT`.
 - **PoC-6:** pojedyncze nieudane flushe nie są logowane (tylko open/close breakera).
-- **PoC-3:** `apm_flush_failures` jest kumulatywny i powtarzany w każdym oknie.
+- **PoC-3:** `apm_flush_failures` jest kumulatywny i powtarzany w każdym oknie; `overflowHits` w logu różni się od gauge’a w bazie.
 - **PoC-2:** końcowy flush schedulera nie trafia do bazy.
 - **PoC-1:** równoległy `CREATE TABLE IF NOT EXISTS` web/worker (`duplicate pg_type`) — DDL w migracjach drivera, nie przy zapisie.
 - **PoC-7 (v1.1):** przerwane przez klienta żądanie (`499`) nie trafia do `tenant.http.errors`.
 
-**Wnioski dla specu:** architektura bez zmian; obowiązkowe w v1.0: poprawki PoC-1, 2, 3, 5, 6, jitter flusha per instancja, retencja i rollupy od pierwszego wydania (§8.3). Niezmierzone i przeniesione do bramki wydania (§8.5) lub v1.1 (§6 pkt 1): ścieżki poza `/api/[...slug]`, pule wtórne, `IN (5000)`, importy, burst błędów, wielogodzinny soak.
+**Wymagania do specu (v1.0):** architektura bez zmian, a do tego:
+- poprawki PoC-1, 2, 3, 5, 6 i spójne liczniki completeness;
+- jitter flusha per instancja, retencja i rollupy od pierwszego wydania (§8.3);
+- osobne limity próbek żądań i zapytań, w każdym wybór najwolniejszych (top-N lub reservoir);
+- kategoria *background / unattributed* w procesie web (§6 pkt 1);
+- `rotate()` i budowa batcha przyrostowo, bez jednego synchronicznego kroku;
+- probe breakera niezależny od tyknięcia flusha, z jitterem, i trzymanie ostatnich okien w limicie bufora zamiast zwalniania przy otwarciu;
+- cache odcisków wliczony w budżet RAM (§6 pkt 2).
+
+Niezmierzone: pule `search`/`pgvector` (v1.1). Aplikacja nie generuje `IN (5000)` (koszt z benchmarku, §6 pkt 2), a burstu `5xx` nie da się wywołać bez wstrzykiwania awarii.
 
 ---
 
@@ -447,9 +460,9 @@ PoC `poc/apm-phase0@e160d69322` (draft PR `#12432`): pre-agregator 1m, `attachPo
 
 | Obszar | **Faza 0: PoC wariantu D (zakończona, §11.6)** | **MVP v1.0** | **MVP v1.1** | **Faza 2** |
 |---|---|---|---|---|
-| **Fundament** | PoC `#12432`: adapter D, `attachPoolQueryObserver`, bufor 1m, flusher z breakerem; fail-open ×4, 2 repliki | Adapter D, `ApmRequestTraceContext`, 10s sampler, bootstrap w 3 miejscach + `create-app`, RBAC superadmina, audyt próbek, telemetry completeness, poprawki PoC-1, 2, 3, 5, 6, jitter flusha | — | Synergia z `#9347`, spany per subskrybent (`#12100`), `apm.automation` (API/MCP) |
+| **Fundament** | PoC `#12432`: adapter D, `attachPoolQueryObserver`, bufor 1m, flusher z breakerem; fail-open ×4, soak 4 h z awarią 20 min, 2 repliki | Adapter D, `ApmRequestTraceContext`, 10s sampler, bootstrap w 3 miejscach + `create-app`, RBAC superadmina, audyt próbek, telemetry completeness, poprawki PoC-1, 2, 3, 5, 6, jitter flusha, osobne limity próbek (top-N), przyrostowy `rotate()`, probe breakera niezależny od flusha | — | Synergia z `#9347`, spany per subskrybent (`#12100`), `apm.automation` (API/MCP) |
 | **Storage** | Zapis `1m` na osobnym PG, ~480 B/wiersz, ~0,59 GB/instancję/dobę | Driver `postgres`: `1m → 5m → 1h` z retencją od pierwszego wydania, `raw_5m` → Tenant Health, `deleteTenantSamples`, guard L1 + L2, DDL w migracjach | TimescaleDB (auto-detekcja), dev-SQLite | ClickHouse, Prometheus/VictoriaMetrics + Tempo |
-| **Instrumentacja i kwerendy** | Narzut z I/O (§8.5), hit-rate LRU 84,7–88,3%, poprawność zapisu vs Caddy/`pg_stat_statements` | Tylko `/api/[...slug]` i pula główna; konsumpcja gotowych sygnałów (§11.4; `om.encryption.*` po `#12402` lub fast-path); nowe: Wall-Clock vs Cumulative + interval union, Key Queries (100% fingerprintingu, `2 000–5 000` + `__other__`, klucz = hash) + Slow Samples, oba histogramy HTTP, SLO; bramka wydania (§8.5) | Pełne 8 warstw breakdownu, SSR i `/api/auth/login` jako trasy, SQL per trasa (top-N), pule `search`/`pgvector`, *Potential N+1*, poller `pg_stat_statements` | On-Demand `EXPLAIN`, Browser RUM Lane 1, Business Transaction Monitoring |
+| **Instrumentacja i kwerendy** | Narzut z I/O (§8.5), hit-rate LRU 84,7–88,3%, poprawność zapisu vs Caddy/`pg_stat_statements` | Tylko `/api/[...slug]`, pula główna i read-repliki, SQL spoza żądania jako *background / unattributed*; konsumpcja gotowych sygnałów (§11.4; `om.encryption.*` po `#12402` lub fast-path); nowe: Wall-Clock vs Cumulative + interval union, Key Queries (100% fingerprintingu, `2 000–5 000` + `__other__`, klucz = hash) + Slow Samples, oba histogramy HTTP, SLO; bramka wydania (§8.5) | Pełne 8 warstw breakdownu, SSR i `/api/auth/login` jako trasy, SQL per trasa (top-N), pule `search`/`pgvector`, *Potential N+1*, poller `pg_stat_statements` | On-Demand `EXPLAIN`, Browser RUM Lane 1, Business Transaction Monitoring |
 | **Baseline, tenanci, metryki custom, alerty** | Tenant Health dokładny przy 400 tenantach, 0 etykiet tenanta w OTLP | SLO + rolling median + stany + rekalibracja, `lowSampleSlowTags`, Tenant Health, metryki custom (1 etykieta × 16 wartości), adnotacje wersji | Double-MAD (168 slotów, `OM_APM_TIMEZONE`, `maintenance`, kotwica 90d), 2 etykiety / 32 kombinacje, Top-K Noisy Neighbors, `499` w Tenant Health (PoC-7), alerty (in-app + webhooki) | API dla klientów (§7.3), kalendarze biznesowe, `APM_PINNED_TENANT_IDS`, podgląd dla tenant-adminów |
 | **UI** | — | 4 zakładki (§10) | 8 zakładek: + Cache & Saturation, Slow Traces, Noisy Neighbors, Alerts (§10) | Browser RUM, eksport raportów, linki Tempo/Grafana |
 
@@ -457,10 +470,11 @@ PoC `poc/apm-phase0@e160d69322` (draft PR `#12432`): pre-agregator 1m, `attachPo
 
 ### 12.2 Otwarte decyzje przed `om-spec-writing`
 
-1. **Faza 0 i odchudzone v1.0** — przyjęte; Faza 0 zakończona (§11.6), Double-MAD w v1.1. Po Fazie 0 przyjęte (2026-12-14): budżet `+3%` (cel `+2%`) z bramką wydania na implementacji, hash jako klucz SQL, zakres obserwacji v1.0 (§11.3).
+1. **Faza 0 i odchudzone v1.0** — przyjęte; Faza 0 zakończona (§11.6), Double-MAD w v1.1. Po Fazie 0 przyjęte (2026-12-14/15): budżet `+3%` (cel `+2%`) z bramką wydania na implementacji i profilem CPU w trakcie specu, hash jako klucz SQL, zakres obserwacji v1.0 (§11.3).
 2. **Guard `same_pg_cluster`** — przyjęte: blokada startu w produkcji z jawnym opt-in (§8.4).
 3. **`OM_APM_TENANT_ATTRIBUTION`** — przyjęte: domyślnie `health`, `off` jako opt-out.
 4. **Limit cardinality metryk custom** — przyjęte (2026-12-12): v1.0 — 1 etykieta, maks. 16 wartości, nadmiar do `__other__` (usunięto niespójny „sufit 24 kombinacje”); budżet kombinacji dopiero w v1.1 (2 etykiety, 32 kombinacje).
 5. **Zakładki v1.1** — przyjęte (2026-12-12): 8 zakładek, alerty jako osobna zakładka *Alerts* (§10).
 6. **Issues `#12099`–`#12101`** — nie blokują v1.0.
-7. **Synchronizacja przed specem:** `@patzick` (wnioski z Module Telemetry `#3760`), `@andrzejewsky` (wzorzec `requestCost.ts` i cold import), `@pkarw` (granica Built-in APM vs Grafana Bundle `#9347`, brak styku z `#2502`), `@jtomaszewski` (`BrowserTelemetry.tsx` pod Fazę 2).
+7. **Do decyzji w specu (z Fazy 0):** (a) budżet narzutu workera (zmierzone `+9,6%`); (b) czy pracę fire-and-forget doliczać do trasy, która ją zleciła, i czy `wall_ms` obejmuje streaming body; (c) czy `/api/auth/login` (jeden plik route, uruchamia odświeżenie coverage) przenieść do v1.0.
+8. **Synchronizacja przed specem:** `@patzick` (wnioski z Module Telemetry `#3760`), `@andrzejewsky` (wzorzec `requestCost.ts` i cold import), `@pkarw` (granica Built-in APM vs Grafana Bundle `#9347`, brak styku z `#2502`), `@jtomaszewski` (`BrowserTelemetry.tsx` pod Fazę 2).
