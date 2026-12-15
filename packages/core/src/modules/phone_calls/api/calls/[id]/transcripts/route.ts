@@ -49,7 +49,7 @@ export async function DELETE(request: Request, context: { params?: Record<string
       input: {
         resourceKind: PHONE_CALL_RESOURCE_KIND,
         resourceId: call.id,
-        operation: 'delete',
+        operation: 'update',
         mutationPayload: { phoneCallId: call.id },
       },
     })

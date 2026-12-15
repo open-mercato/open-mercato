@@ -164,9 +164,14 @@ function pinExternalSubject(
 ): SubjectPinResult {
   const subjectArg = readExternalSubjectArg(tool)
   if (subjectArg === null) return { ok: true, input }
-  const subjectId = externalScope?.subject?.id
+  const subject = externalScope?.subject
+  const subjectId = subject?.id
   if (typeof subjectId !== 'string' || subjectId.length === 0) {
     return { ok: false, result: buildSubjectMismatchResult(tool.name, 'the call has no subject record in scope') }
+  }
+  const subjectEntityType = (tool as AiToolDefinition).external?.subjectEntityType
+  if (subjectEntityType !== undefined && subject?.entityType !== subjectEntityType) {
+    return { ok: false, result: buildSubjectMismatchResult(tool.name, 'the subject entity type does not match the tool') }
   }
   if (input !== undefined && input !== null && !isPlainRecord(input)) {
     return { ok: false, result: buildSubjectMismatchResult(tool.name, 'arguments must be an object') }

@@ -692,7 +692,7 @@ registered pull adapter is required) and then `phone_calls.transcript.record`.
 |-------|-------|-------|
 | `GET /api/phone_calls/calls/:id` | `phone_calls.view` | `{ call, participants, activeTranscript }`; `activeTranscript: { versionId, version, language, segmentCount, createdAt } \| null` arrives with 8b. No transcript content. `call` omits the recording link and raw payload and carries `hasRecording` instead (same reason the list omits `recording_url`) |
 | `GET /api/phone_calls/calls/:id/transcript` | `phone_calls.view` + `phone_calls.transcript.view` | `?version=` optional (default active); returns segments, text, language, `versions: [{ versionId, version, createdAt }]` |
-| `DELETE /api/phone_calls/calls/:id/transcripts` | `phone_calls.manage` + `phone_calls.transcript.view` | runs `phone_calls.transcript.erase` |
+| `DELETE /api/phone_calls/calls/:id/transcripts` | `phone_calls.manage` + `phone_calls.transcript.view` | Runs `phone_calls.transcript.erase` with an `update` mutation guard for the parent call whose active transcript changes. |
 
 All routes are organization-scoped, return 404 for another organization's call, and export `openApi`.
 
