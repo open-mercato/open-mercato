@@ -4,7 +4,13 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  attachTenantConfigBeforeSnapshot,
+  readTenantConfigBeforeSnapshot,
+  readTenantConfigRow,
+  undoTenantConfigAtomically,
+  writeTenantConfigAtomically,
+} from '../lib/settings/tenantConfigStore'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { TenantAutoApprovalPolicy } from '../lib/disposition/autoApprovalPolicy'
@@ -37,49 +43,7 @@ type AutoApprovalPolicyUndoPayload = {
   tenantId: string
   before: unknown
   after: TenantAutoApprovalPolicy | null
-}
-
-type ModuleConfigRecordLike = {
-  value: unknown
-  source?: string
-  updatedAt?: string
-}
-
-type ModuleConfigServiceLike = {
-  getRecord(
-    moduleId: string,
-    name: string,
-    scope?: { tenantId?: string | null },
-  ): Promise<ModuleConfigRecordLike | null>
-  setValue(
-    moduleId: string,
-    name: string,
-    value: unknown,
-    scope?: { tenantId?: string | null },
-  ): Promise<ModuleConfigRecordLike | null>
-  invalidate(moduleId: string, name?: string, scope?: { tenantId?: string | null }): Promise<void>
-}
-
-function resolveModuleConfig(container: AwilixContainer): ModuleConfigServiceLike {
-  try {
-    return container.resolve('moduleConfigService') as ModuleConfigServiceLike
-  } catch {
-    throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
-  }
-}
-
-/**
- * The tenant row read past the module-config cache, so the optimistic-lock
- * version and the undo snapshot always reflect the stored row.
- */
-async function readTenantRecord(
-  service: ModuleConfigServiceLike,
-  tenantId: string,
-): Promise<ModuleConfigRecordLike | null> {
-  await service.invalidate(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, { tenantId })
-  const record = await service.getRecord(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, { tenantId })
-  if (!record || record.source === 'instance') return null
-  return record
+  afterUpdatedAt?: string | null
 }
 
 /**
@@ -125,33 +89,39 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
   isUndoable: true,
   async prepare(rawInput, ctx) {
     const input = updateAutoApprovalPolicySchema.parse(rawInput)
-    const service = resolveModuleConfig(ctx.container)
-    const record = await readTenantRecord(service, input.tenantId)
+    const record = await readTenantConfigRow(ctx.container, {
+      moduleId: AUTO_APPROVAL_CONFIG_MODULE,
+      name: AUTO_APPROVAL_CONFIG_NAME,
+      tenantId: input.tenantId,
+    })
     return { before: record?.value ?? null }
   },
   async execute(rawInput, ctx) {
     const input = updateAutoApprovalPolicySchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
-    const service = resolveModuleConfig(ctx.container)
-    const current = await readTenantRecord(service, input.tenantId)
-    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+    const saved = await writeTenantConfigAtomically({
+      container: ctx.container,
+      moduleId: AUTO_APPROVAL_CONFIG_MODULE,
+      name: AUTO_APPROVAL_CONFIG_NAME,
+      tenantId: input.tenantId,
       resourceKind: AUTO_APPROVAL_POLICY_RESOURCE_KIND,
-      resourceId: input.tenantId,
-      current: current?.updatedAt ?? null,
+      value: input.policy,
       request: ctx.request ?? null,
     })
-    const saved = await service.setValue(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, input.policy, {
-      tenantId: input.tenantId,
-    })
-    return { policy: input.policy, source: 'tenant', updatedAt: saved?.updatedAt ?? null }
+    return attachTenantConfigBeforeSnapshot(
+      { policy: input.policy, source: 'tenant' as const, updatedAt: saved.updatedAt },
+      saved.before,
+    )
   },
   async buildLog({ input, result, snapshots, ctx }) {
     const parsed = updateAutoApprovalPolicySchema.parse(input)
     const { translate } = await resolveTranslations()
+    const atomicBefore = readTenantConfigBeforeSnapshot(result)
     const undo: AutoApprovalPolicyUndoPayload = {
       tenantId: parsed.tenantId,
-      before: snapshots.before ?? null,
+      before: atomicBefore.found ? atomicBefore.before : (snapshots.before ?? null),
       after: result.policy,
+      afterUpdatedAt: result.updatedAt,
     }
     return {
       actionLabel: translate('agent_orchestrator.audit.autoApprovalPolicy.update', 'Update auto-approval policy'),
@@ -182,9 +152,15 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
     const payload = extractUndoPayload<AutoApprovalPolicyUndoPayload>(logEntry)
     if (!payload?.tenantId) return
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const service = resolveModuleConfig(ctx.container)
-    await service.setValue(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, payload.before ?? null, {
+    await undoTenantConfigAtomically({
+      container: ctx.container,
+      moduleId: AUTO_APPROVAL_CONFIG_MODULE,
+      name: AUTO_APPROVAL_CONFIG_NAME,
       tenantId: payload.tenantId,
+      resourceKind: AUTO_APPROVAL_POLICY_RESOURCE_KIND,
+      before: payload.before ?? null,
+      after: payload.after,
+      afterUpdatedAt: payload.afterUpdatedAt ?? null,
     })
   },
 }

@@ -128,6 +128,17 @@ describe('agent_orchestrator encryption maps', () => {
     )
   })
 
+  it('encrypts frozen eval-set manifests and the suite-run mock summary', () => {
+    const byEntityId = new Map(defaultEncryptionMaps.map((map) => [map.entityId, map]))
+    const fieldsOf = (entityId: string) =>
+      (byEntityId.get(entityId)?.fields ?? []).map((field) =>
+        typeof field === 'string' ? field : field.field,
+      )
+
+    expect(fieldsOf('agent_orchestrator:agent_eval_set_snapshot')).toEqual(['manifest'])
+    expect(fieldsOf('agent_orchestrator:agent_eval_suite_run')).toEqual(['summary', 'mock_summary'])
+  })
+
   describe('real TenantDataEncryptionService round-trip for newly covered PII fields', () => {
     const TENANT_ID = '11111111-1111-4111-8111-111111111111'
     const ORG_ID = '22222222-2222-4222-8222-222222222222'

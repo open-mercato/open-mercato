@@ -68,7 +68,22 @@ function makeConfigStore(initial?: unknown) {
       return { value: row.value, source: 'tenant', updatedAt: row.updatedAt }
     },
   )
-  return { rows, cached, getRecord, setValue, invalidate }
+  const getScopedRecordFresh = jest.fn(async (_module: string, _name: string, scope: { tenantId: string }) =>
+    rows.get(scope.tenantId) ?? null,
+  )
+  const mutateScopedRecord = jest.fn(async (
+    moduleId: string,
+    name: string,
+    scope: { tenantId: string },
+    mutate: (row: StoredRow | null) => Promise<{ action: 'write'; value: unknown }>,
+  ) => {
+    const before = await getScopedRecordFresh(moduleId, name, scope)
+    const decision = await mutate(before)
+    const after = await setValue(moduleId, name, decision.value, scope)
+    await invalidate(moduleId, name, scope)
+    return { before, after }
+  })
+  return { rows, cached, getRecord, setValue, invalidate, getScopedRecordFresh, mutateScopedRecord }
 }
 
 function makeContainer(options: {
@@ -82,7 +97,7 @@ function makeContainer(options: {
   const container = {
     resolve: (token: string) => {
       if (token === 'moduleConfigService') {
-        return { getRecord: store.getRecord, setValue: store.setValue, invalidate: store.invalidate }
+        return store
       }
       if (token === 'rbacService') return { loadAcl }
       if (token === 'commandBus') return { execute }
@@ -300,6 +315,18 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
     })
   })
 
+  test('undo refuses a later save of the same policy with a newer version', async () => {
+    const { container, store } = makeContainer({ store: makeConfigStore(STRICT) })
+    const { ctx, input, logEntry } = await runUpdate(container, PERMISSIVE)
+    await runUpdate(container, PERMISSIVE)
+
+    await expect(updateAutoApprovalPolicyCommand.undo!({ input, ctx, logEntry })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(store.rows.get(TENANT)?.value).toEqual(PERMISSIVE)
+  })
+
   test('undo restores the previous value', async () => {
     const store = makeConfigStore(STRICT)
     const { container } = makeContainer({ store })
@@ -345,7 +372,7 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
     const failure = await runUpdate(container, STRICT, { request }).catch((error: unknown) => error)
 
     expect(failure).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
-    expect(store.invalidate).toHaveBeenCalledWith(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, {
+    expect(store.getScopedRecordFresh).toHaveBeenCalledWith(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, {
       tenantId: TENANT,
     })
     expect(store.setValue).not.toHaveBeenCalled()

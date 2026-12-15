@@ -3,8 +3,7 @@ import type { GuardrailKindInput, GuardrailPhaseInput } from '../../data/validat
 /**
  * Typed agent-run error classes, extracted from `agentRuntime.ts` so both the
  * dispatch service and the `NativeAgentRunner` can import them without a
- * circular module edge. `agentRuntime.ts` re-exports every class, so existing
- * `from './agentRuntime'` / package-index imports are unchanged (BC).
+ * circular module edge.
  */
 
 export class AgentNotFoundError extends Error {
