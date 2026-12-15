@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|
 | 1 | 1.1 | Add communication_channels OAuth fallback, lifecycle_generation, reauth helper, and events | inline | done | step 1.1 |
 | 1 | 1.2 | Make communication_channels push lifecycle provider-agnostic and add webhook/primary guards | inline | done | step 1.2 |
-| 1 | 1.3 | Add integrationLogService.count and Phase 1 unit tests | inline | todo | — |
+| 1 | 1.3 | Add integrationLogService.count and Phase 1 unit tests | inline | done | step 1.3 |
 | 2 | 2.1 | Add shared meetingEntryPoint helper and customers meeting fields, encryption, and guards | inline | todo | — |
 | 2 | 2.2 | Add customerPersonEmailMatcher, customerInteractionAccess, and includeLinked filter | inline | todo | — |
 | 2 | 2.3 | Add customers calendar item-source extension point, external rendering, and composer filters | inline | todo | — |

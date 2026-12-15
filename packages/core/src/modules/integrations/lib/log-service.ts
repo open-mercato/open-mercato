@@ -188,6 +188,30 @@ export function createIntegrationLogService(em: EntityManager) {
       return { items, total }
     },
 
+    async count(
+      filter: {
+        integrationId?: string
+        level?: 'info' | 'warn' | 'error'
+        scopeEntityType?: string
+        scopeEntityId?: string
+        code?: string
+        createdFrom?: Date | null
+      },
+      scope: IntegrationScope,
+    ): Promise<number> {
+      const where: FilterQuery<IntegrationLog> = {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+      }
+      if (filter.integrationId) where.integrationId = filter.integrationId
+      if (filter.level) where.level = filter.level
+      if (filter.scopeEntityType) where.scopeEntityType = filter.scopeEntityType
+      if (filter.scopeEntityId) where.scopeEntityId = filter.scopeEntityId
+      if (filter.code) where.code = filter.code
+      if (filter.createdFrom) where.createdAt = { $gte: filter.createdFrom }
+      return em.count(IntegrationLog, where)
+    },
+
     async pruneOlderThan(days: number, scope: IntegrationScope): Promise<number> {
       const threshold = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
       const deletedCount = await em.nativeDelete(IntegrationLog, {
