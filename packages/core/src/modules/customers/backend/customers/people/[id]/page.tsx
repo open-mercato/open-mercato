@@ -851,6 +851,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                 return (
                   <ActivitiesSection
                     entityId={personId}
+                    includeLinked
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}

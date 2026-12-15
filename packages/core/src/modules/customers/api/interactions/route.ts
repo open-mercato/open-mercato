@@ -61,6 +61,7 @@ export const listSchema = z
     limit: z.coerce.number().min(1).max(100).default(25),
     cursor: z.string().optional(),
     entityId: z.string().uuid().optional(),
+    includeLinked: z.enum(['true', 'false']).optional().describe('When true alongside entityId, also returns interactions referencing the person in linked_entities.'),
     dealId: z.string().uuid().optional(),
     organizationId: z.string().uuid().toLowerCase().optional().describe('Restricts results to one organization in the current read scope.'),
     actorUserId: z.string().uuid().optional().describe('Matches the interaction owner or an internal participant.'),
@@ -417,7 +418,14 @@ function applyInteractionListFilters(
   if (params.accessPredicate) q = q.where(params.accessPredicate)
   if (params.organizationIds !== undefined) q = q.where('organization_id', 'in', params.organizationIds)
   const { query } = params
-  if (query.entityId) q = q.where('entity_id', '=', query.entityId)
+  if (query.entityId) {
+    if (query.includeLinked === 'true') {
+      const linkedFilter = JSON.stringify([{ type: 'person', id: query.entityId }])
+      q = q.where(sql<boolean>`(entity_id = ${query.entityId} or linked_entities @> ${linkedFilter}::jsonb)`)
+    } else {
+      q = q.where('entity_id', '=', query.entityId)
+    }
+  }
   if (query.dealId) q = q.where('deal_id', '=', query.dealId)
   if (query.actorUserId) {
     const actorUserId = query.actorUserId.toLowerCase()
