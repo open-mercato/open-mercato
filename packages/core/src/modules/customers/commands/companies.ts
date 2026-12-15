@@ -86,7 +86,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { afterCompanyCommit } from './companyCommit'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -727,12 +727,6 @@ function companyTransaction<Result>(
   return ctx.transactionalEm ? run(ctx.transactionalEm) : em.transactional(run)
 }
 
-async function afterCompanyCommit(ctx: CommandRuntimeContext, notify: () => Promise<void>) {
-  const em = ctx.transactionalEm
-  if (em?.isInTransaction()) await deferAfterTransactionCommit(em, notify)
-  else await notify()
-}
-
 async function stageCompanyRestore(ctx: CommandRuntimeContext, em: EntityManager, saved: CompanySnapshot, identifiers?: IdentifierSnapshot[]) {
   const { translate } = await resolveTranslations()
   const scope = { tenantId: saved.entity.tenantId, organizationId: saved.entity.organizationId }
@@ -857,6 +851,7 @@ const createCompanyCommand: CommandHandler<
     let relationshipTypes: CompanyRelationshipTypeChange = { before: [], after: [], changed: false }
     await withAtomicFlush(em, [
       async () => {
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
         if (entries.length) await requireIdentifierWriteAccess(ctx, em, scope)
         if (parsed.relationshipType?.length) {
           tokens = await validateCompanyRelationshipTypes(em, ctx, scope, parsed.relationshipType, [])
@@ -878,10 +873,9 @@ const createCompanyCommand: CommandHandler<
       },
     ], { transaction: true })
 
-    await afterCompanyCommit(ctx, async () => {
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    await afterCompanyCommit(ctx, async (dataEngine) => {
       await emitCrudSideEffects({
-        dataEngine: de,
+        dataEngine,
         action: 'created',
         entity,
         identifiers: {
@@ -970,10 +964,9 @@ const createCompanyCommand: CommandHandler<
     if (!removed) return
     const { entity, profileId, indexDeletes } = removed
 
-    await afterCompanyCommit(ctx, async () => {
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    await afterCompanyCommit(ctx, async (dataEngine) => {
       await emitCrudUndoSideEffects({
-        dataEngine: de,
+        dataEngine,
         action: 'deleted',
         entity,
         identifiers: { id: profileId, organizationId: entity.organizationId, tenantId: entity.tenantId },
@@ -1026,10 +1019,9 @@ const createCompanyCommand: CommandHandler<
     ], { transaction: true })
 
     const identifiers = restoredIdentifiers.map(identifierSnapshot)
-    await afterCompanyCommit(ctx, async () => {
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    await afterCompanyCommit(ctx, async (dataEngine) => {
       await emitCrudSideEffects({
-        dataEngine: de,
+        dataEngine,
         action: 'created',
         entity: restoredEntity,
         identifiers: {
@@ -1107,6 +1099,7 @@ const updateCompanyCommand = {
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'customers.company', resourceId: record.id, current: record.updatedAt, request: ctx.request ?? null,
         })
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
         profile = assertFound(await findOneWithDecryption(em, CustomerCompanyProfile, {
           entity: record, ...scope,
         }, { refresh: true }, scope), 'Company profile not found')
@@ -1178,10 +1171,9 @@ const updateCompanyCommand = {
       () => setCompanyCustomFields(ctx, record.id, profile.id, record.organizationId, record.tenantId, custom, em),
     ], { transaction: true })
 
-    await afterCompanyCommit(ctx, async () => {
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    await afterCompanyCommit(ctx, async (dataEngine) => {
       await emitCrudSideEffects({
-        dataEngine: de,
+        dataEngine,
         action: 'updated',
         entity: record,
         identifiers: {
@@ -1411,10 +1403,9 @@ const updateCompanyCommand = {
       return { entity, profile, restoredTax }
     })
 
-    await afterCompanyCommit(ctx, async () => {
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    await afterCompanyCommit(ctx, async (dataEngine) => {
       await emitCrudUndoSideEffects({
-        dataEngine: de,
+        dataEngine,
         action: 'updated',
         entity,
         identifiers: {
@@ -1637,10 +1628,9 @@ const deleteCompanyCommand =
         }
       }
 
-      await afterCompanyCommit(ctx, async () => {
-        const de = (ctx.container.resolve('dataEngine') as DataEngine)
+      await afterCompanyCommit(ctx, async (dataEngine) => {
         await emitCrudSideEffects({
-          dataEngine: de,
+          dataEngine,
           action: 'deleted',
           entity: record,
           identifiers: {
@@ -1989,10 +1979,9 @@ const deleteCompanyCommand =
         }
       }
 
-      await afterCompanyCommit(ctx, async () => {
-        const de = ctx.container.resolve<DataEngine>('dataEngine')
+      await afterCompanyCommit(ctx, async (dataEngine) => {
         await emitCrudUndoSideEffects({
-          dataEngine: de,
+          dataEngine,
           action: 'created',
           entity,
           identifiers: {

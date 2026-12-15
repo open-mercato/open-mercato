@@ -9,7 +9,7 @@ import { assertFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CrudEventAction, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { afterCompanyCommit } from './companyCommit'
 import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -102,11 +102,10 @@ function replayTarget(write: Extract<Write, { original: Operation }>, change: Id
 }
 
 async function queueEffects(
-  ctx: CommandRuntimeContext, row: CustomerCompanyIdentifier, company: CustomerEntity, profile: CustomerCompanyProfile,
+  ctx: CommandRuntimeContext, dataEngine: DataEngine, row: CustomerCompanyIdentifier, company: CustomerEntity, profile: CustomerCompanyProfile,
   action: CrudEventAction, undo: boolean, mirrorChanged: boolean,
 ) {
   const emit = undo ? emitCrudUndoSideEffects : emitCrudSideEffects
-  const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
   const options = { dataEngine, syncOrigin: ctx.syncOrigin, actorUserId: ctx.auth?.sub }
   await emit({
@@ -214,9 +213,8 @@ async function writeIdentifier(write: Write, ctx: CommandRuntimeContext): Promis
   if (write.operation !== 'undo') {
     changes.set(result, { before: action === 'created' ? null : before, after })
   }
-  const notify = () => queueEffects(ctx, row, company, profile, action, write.operation === 'undo', mirrorChanged)
-  if (ctx.transactionalEm?.isInTransaction()) await deferAfterTransactionCommit(em, notify)
-  else await notify()
+  await afterCompanyCommit(ctx, (engine) =>
+    queueEffects(ctx, engine, row, company, profile, action, write.operation === 'undo', mirrorChanged))
   return result
 }
 

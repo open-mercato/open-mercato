@@ -3,7 +3,11 @@ import { MigrationRunner } from '@mikro-orm/migrations'
 import { MikroORM } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
-import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
+import * as customFields from '@open-mercato/shared/lib/commands/customFieldSnapshots'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -190,27 +194,32 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
 
   function companyCreation(scope: Scope) {
     jest.spyOn(customerCommands, 'ensureOrganizationBelongsToTenant').mockResolvedValue()
-    const changed = jest.fn()
+    jest.spyOn(customFields, 'loadCustomFieldSnapshot').mockResolvedValue({})
     const emitted = jest.fn().mockResolvedValue(undefined)
-    const container = createContainer().register({
-      em: asValue(orm.em.fork()),
+    const request = orm.em.fork()
+    const container = createContainer()
+    const engine = new DefaultDataEngine(request, container)
+    const audit = jest.fn().mockResolvedValue({ id: randomUUID() })
+    container.register({
+      em: asValue(request),
       tenantEncryptionService: asValue(encryptionService),
-      dataEngine: asValue({ markOrmEntityChange: changed, emitOrmEntityEvent: emitted }),
+      dataEngine: asValue(engine),
+      actionLogService: asValue({ log: audit }),
       eventBus: asValue({ emitEvent: emitted }),
     })
-    const ctx = { ...system, container, selectedOrganizationId: scope.organizationId }
+    const ctx = { ...system, container, tenantId: scope.tenantId, selectedOrganizationId: scope.organizationId }
     const input = {
       ...scope, displayName: 'Storage test',
       identifiers: [{ category: 'registration', type: 'de_hrb', country: 'DE', value: 'HRB 407' }],
     }
     const command = commandRegistry.get('customers.companies.create')!
-    return { command, input, ctx, changed, emitted }
+    return { command, input, ctx, audit, emitted, engine }
   }
 
   it('rolls back both parent rows when PostgreSQL rejects the identifier insert', async () => {
     await migrate('up')
     const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
-    const { command, input, ctx, changed, emitted } = companyCreation(scope)
+    const { command, input, ctx, audit, emitted, engine } = companyCreation(scope)
     const em = orm.em.fork()
     await em.execute("alter table customer_company_identifiers add constraint reject_identifier_fixture check (type <> 'de_hrb') not valid")
     try {
@@ -218,35 +227,56 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
       expect(await em.count(customers.CustomerEntity, scope)).toBe(0)
       expect(await em.count(customers.CustomerCompanyProfile, scope)).toBe(0)
       expect(await em.count(customers.CustomerCompanyIdentifier, scope)).toBe(0)
-      expect(changed).not.toHaveBeenCalled()
+      await engine.flushOrmEntityChanges()
+      expect(audit).not.toHaveBeenCalled()
       expect(emitted).not.toHaveBeenCalled()
     } finally {
       await em.execute('alter table customer_company_identifiers drop constraint reject_identifier_fixture')
     }
   })
 
-  it.each(['commit', 'rollback'] as const)('publishes company and identifier effects only after outer transaction %s', async (outcome) => {
+  it.each([
+    { outcome: 'commit', managed: false }, { outcome: 'rollback', managed: false },
+    { outcome: 'commit', managed: true }, { outcome: 'rollback', managed: true },
+  ] as const)('publishes effects only after outer transaction $outcome (managed=$managed)', async ({ outcome, managed }) => {
     await migrate('up')
     const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
-    const { command, input, ctx, changed, emitted } = companyCreation(scope)
+    const { command, input, ctx, audit, emitted, engine } = companyCreation(scope)
     const em = orm.em.fork()
-    await em.begin()
-    try {
-      await command.execute(input, { ...ctx, transactionalEm: em })
+    const write = async () => {
+      const transactionLifetime = managed ? getTransactionLifetime(em)! : undefined
+      await new CommandBus().execute(command.id, {
+        input, ctx: { ...ctx, transactionalEm: em, transactionLifetime },
+      })
       expect(await em.count(customers.CustomerCompanyIdentifier, scope)).toBe(1)
-      expect(changed).not.toHaveBeenCalled()
+      expect(audit.mock.calls[0][1]).toBe(em)
       expect(emitted).not.toHaveBeenCalled()
-      await em[outcome]()
-    } finally {
-      if (em.isInTransaction()) await em.rollback()
+    }
+    if (managed) {
+      const run = withAtomicFlush(em, [write, () => {
+        if (outcome === 'rollback') throw new Error('[internal] Test rollback')
+      }], { transaction: true })
+      if (outcome === 'rollback') await expect(run).rejects.toThrow('[internal] Test rollback')
+      else await run
+    } else {
+      await em.begin()
+      try {
+        await write()
+        await em[outcome]()
+      } finally {
+        if (em.isInTransaction()) await em.rollback()
+      }
     }
     const reader = orm.em.fork()
     const count = outcome === 'commit' ? 1 : 0
     expect(await reader.count(customers.CustomerEntity, scope)).toBe(count)
     expect(await reader.count(customers.CustomerCompanyProfile, scope)).toBe(count)
     expect(await reader.count(customers.CustomerCompanyIdentifier, scope)).toBe(count)
-    expect(changed).toHaveBeenCalledTimes(count)
+    expect(emitted.mock.calls.filter(([name]) => name === 'customers.company.created')).toHaveLength(count)
     expect(emitted.mock.calls.length > 0).toBe(outcome === 'commit')
+    const delivered = emitted.mock.calls.length
+    await engine.flushOrmEntityChanges()
+    expect(emitted).toHaveBeenCalledTimes(delivered)
   })
 
   it.each([false, true])('preserves verified and deleted rows across VAT writes and replay (keyed=%s)', async (keyed) => {

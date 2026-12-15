@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { LockMode, type TransactionEventArgs } from '@mikro-orm/core'
+import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer } from 'awilix'
 import type { AccessScopeFieldHook } from '@open-mercato/shared/lib/access/types'
 import { CommandBus, commandRegistry, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import * as crudCache from '@open-mercato/shared/lib/crud/cache'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { CrudEmitContext, CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
+import { companyTransactionFixture } from './companyTransactionFixture'
 import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
 import { legacyTaxIdentifier } from '../../lib/companyIdentifierValues'
 import '../companyIdentifiers'
@@ -391,23 +391,19 @@ describe('company identifier commands', () => {
     logEntry.contextJson = metadata.context
     effect.mockClear()
     let active = false
-    const transaction = {}
-    const subscribers = new Set([transactionCommitSubscriber])
+    const transaction = companyTransactionFixture()
     const tx = {
       ...em,
       begin: jest.fn(async () => { active = true }),
       isInTransaction: () => active,
-      getContext: () => ({
-        getTransactionContext: () => transaction,
-        getEventManager: () => ({ getSubscribers: () => subscribers }),
-      }),
+      getContext: transaction.getContext,
       commit: jest.fn(async () => {
         active = false
-        await transactionCommitSubscriber.afterTransactionCommit?.({ transaction } as TransactionEventArgs)
+        await transaction.complete('commit')
       }),
       rollback: jest.fn(async () => {
         active = false
-        await transactionCommitSubscriber.afterTransactionRollback?.({ transaction } as TransactionEventArgs)
+        await transaction.complete('rollback')
       }),
     }
     const markUndone = jest.fn(async () => {

@@ -9,6 +9,7 @@ import type { EnforceCommandOptimisticLockInput } from '@open-mercato/shared/lib
 import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerCompanyRelationshipType, CustomerDictionaryEntry, CustomerEntity } from '../../data/entities'
 import { legacyTaxIdentifier } from '../../lib/companyIdentifierValues'
 import type { CompanyRelationshipTypeRow } from '../../lib/companyRelationshipTypes'
+import { companyTransactionFixture } from './companyTransactionFixture'
 import '../companies'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -68,6 +69,8 @@ function history(before = snapshot()): CommandUndoLogEntry {
 }
 
 class CompanyStore {
+  private transaction = companyTransactionFixture()
+  getContext = this.transaction.getContext
   dictionaryWheres: object[] = []
   lockWheres: object[] = []
   entity: Row | null = null
@@ -101,12 +104,16 @@ class CompanyStore {
     }
     this.inTransaction = true
   }
-  commit = async () => { this.inTransaction = false }
+  commit = async () => {
+    this.inTransaction = false
+    await this.transaction.complete('commit')
+  }
   rollback = async () => {
     Object.assign(this, this.checkpoint)
     this.inserts = []
     this.deletes = []
     this.inTransaction = false
+    await this.transaction.complete('rollback')
   }
   transactional = async (run: (em: CompanyStore) => Promise<unknown>) => {
     await this.begin()
