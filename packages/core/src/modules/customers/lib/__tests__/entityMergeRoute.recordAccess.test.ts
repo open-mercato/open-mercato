@@ -331,4 +331,87 @@ describe('customerMergeRoute GET record-access guard', () => {
     expect(body.left.fields.companyEntityId).toBe(companyId)
     expect(body.left.fieldLabels.companyEntityId).toBe('Linked Corp')
   })
+
+  it('projects hidden nextInteractionName by setting fields.nextInteraction to null', async () => {
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CustomerEntity && where.kind === 'person') {
+        return [
+          personEntity(leftId, {
+            nextInteractionAt: new Date('2026-12-01T09:00:00.000Z'),
+            nextInteractionName: 'Secret Executive Call',
+            nextInteractionRefId: 'ref-secret-1',
+            nextInteractionIcon: 'phone',
+            nextInteractionColor: '#123456',
+          }),
+          personEntity(rightId),
+        ]
+      }
+      if (entity === CustomerPersonProfile) return [personProfile(leftId, companyId), personProfile(rightId)]
+      if (entity === CustomerAddress) return [personAddress(leftId)]
+      if (entity === CustomerEntity && where.kind === 'company') {
+        return [{ id: companyId, kind: 'company', tenantId, organizationId, displayName: 'Linked Corp' }]
+      }
+      return []
+    })
+    mockRecordAccessFixture = createRecordAccessFixture({
+      decisions: { 'customers:customer_entity': { kind: 'unrestricted' } },
+      fieldLevels: {
+        'customers:customer_entity': {
+          nextInteractionName: 'hidden',
+        },
+      },
+    })
+
+    const response = await GET(getRequest())
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.left.fields.nextInteraction).toBeNull()
+    expect(JSON.stringify(body)).not.toContain('Secret Executive Call')
+    expect(JSON.stringify(body)).not.toContain('ref-secret-1')
+  })
+
+  it('projects hidden nextInteractionRefId inside nextInteraction while keeping visible at and name', async () => {
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CustomerEntity && where.kind === 'person') {
+        return [
+          personEntity(leftId, {
+            nextInteractionAt: new Date('2026-12-01T09:00:00.000Z'),
+            nextInteractionName: 'Public Follow-up',
+            nextInteractionRefId: 'ref-hidden-2',
+            nextInteractionIcon: 'calendar',
+            nextInteractionColor: '#abcdef',
+          }),
+          personEntity(rightId),
+        ]
+      }
+      if (entity === CustomerPersonProfile) return [personProfile(leftId, companyId), personProfile(rightId)]
+      if (entity === CustomerAddress) return [personAddress(leftId)]
+      if (entity === CustomerEntity && where.kind === 'company') {
+        return [{ id: companyId, kind: 'company', tenantId, organizationId, displayName: 'Linked Corp' }]
+      }
+      return []
+    })
+    mockRecordAccessFixture = createRecordAccessFixture({
+      decisions: { 'customers:customer_entity': { kind: 'unrestricted' } },
+      fieldLevels: {
+        'customers:customer_entity': {
+          nextInteractionRefId: 'hidden',
+        },
+      },
+    })
+
+    const response = await GET(getRequest())
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.left.fields.nextInteraction).toEqual({
+      at: '2026-12-01T09:00:00.000Z',
+      name: 'Public Follow-up',
+      refId: null,
+      icon: 'calendar',
+      color: '#abcdef',
+    })
+    expect(JSON.stringify(body)).not.toContain('ref-hidden-2')
+  })
 })

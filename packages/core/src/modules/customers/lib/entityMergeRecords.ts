@@ -194,6 +194,25 @@ export async function loadCustomerMergePreviews(
 
   return Promise.all(records.map(async (record) => {
     const rawFields: Record<string, unknown> = { ...customerMergeFields(record) }
+    if (recordAccess?.isActive && record.entity.nextInteractionAt && record.entity.nextInteractionName) {
+      const projectedNext = await projectNonNullRecord(recordAccess, CUSTOMER_ENTITY_ID, {
+        nextInteractionAt: record.entity.nextInteractionAt.toISOString(),
+        nextInteractionName: record.entity.nextInteractionName,
+        nextInteractionRefId: record.entity.nextInteractionRefId ?? null,
+        nextInteractionIcon: record.entity.nextInteractionIcon ?? null,
+        nextInteractionColor: record.entity.nextInteractionColor ?? null,
+      })
+      rawFields.nextInteraction =
+        typeof projectedNext.nextInteractionAt === 'string' && typeof projectedNext.nextInteractionName === 'string'
+          ? {
+              at: projectedNext.nextInteractionAt,
+              name: projectedNext.nextInteractionName,
+              refId: typeof projectedNext.nextInteractionRefId === 'string' ? projectedNext.nextInteractionRefId : null,
+              icon: typeof projectedNext.nextInteractionIcon === 'string' ? projectedNext.nextInteractionIcon : null,
+              color: typeof projectedNext.nextInteractionColor === 'string' ? projectedNext.nextInteractionColor : null,
+            }
+          : null
+    }
     const linkedCompanyId = kind === 'person'
       ? (record.profile as CustomerPersonProfile).company?.id ?? null
       : null
