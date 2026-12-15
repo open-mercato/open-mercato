@@ -3,6 +3,7 @@
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
@@ -41,8 +42,10 @@ export function FormerEmployeesSection({ companyId, refreshKey, translate }: {
         const items = (data.items ?? []).filter((item) => typeof item.employmentEndedOn === 'string')
         setState({ status: 'loaded', data: { ...data, items } })
       }
-    }).catch(() => {
-      if (!request.signal.aborted) setState({ status: 'failed' })
+    }).catch((error: unknown) => {
+      if (request.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+      reportTelemetryError(error, { module: 'customers', code: 'customers.former_employees_load_failed' })
+      setState({ status: 'failed' })
     })
     return () => request.abort()
   }, [attempt, companyId, loadError, page, refreshKey])

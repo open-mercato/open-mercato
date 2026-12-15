@@ -54,6 +54,13 @@ export type RunExportRun = {
   latencyMs: number | null
   resultKind: string | null
   agentType: AgentType | null
+  invokerKind: string | null
+  invokerUserId: string | null
+  entryPoint: string | null
+  channel: string | null
+  correlationId: string | null
+  definitionHash: string | null
+  captureLevel: string | null
   createdAt: Date
   completedAt: Date | null
 }
@@ -274,6 +281,13 @@ export async function loadRunExportBundle(
         'latencyMs',
         'resultKind',
         'agentType',
+        'invokerKind',
+        'invokerUserId',
+        'entryPoint',
+        'channel',
+        'correlationId',
+        'definitionHash',
+        'captureLevel',
         'createdAt',
         'completedAt',
       ],
@@ -397,6 +411,13 @@ export async function loadRunExportBundle(
       latencyMs: run.latencyMs ?? null,
       resultKind: run.resultKind ?? null,
       agentType: run.agentType ?? null,
+      invokerKind: run.invokerKind ?? null,
+      invokerUserId: run.invokerUserId ?? null,
+      entryPoint: run.entryPoint ?? null,
+      channel: run.channel ?? null,
+      correlationId: run.correlationId ?? null,
+      definitionHash: run.definitionHash ?? null,
+      captureLevel: run.captureLevel ?? null,
       createdAt: run.createdAt,
       completedAt: run.completedAt ?? null,
     },

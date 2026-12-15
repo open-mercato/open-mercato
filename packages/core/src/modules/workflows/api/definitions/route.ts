@@ -48,10 +48,12 @@ export const metadata = {
   requireFeatures: ['workflows.definitions.view'],
 }
 
-// Post-versioning the unique constraint is (workflow_id, version, tenant_id);
-// the legacy name is still matched so the check survives a partially-migrated DB.
+// Post-versioning and org isolation, the unique constraint is
+// (workflow_id, version, tenant_id, organization_id); legacy names are still
+// matched so the check survives a partially-migrated DB.
 const WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT = 'workflow_definitions_workflow_id_tenant_id_unique'
 const WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT = 'workflow_definitions_workflow_id_version_tenant_id_unique'
+const WORKFLOW_VERSION_TENANT_ORG_UNIQUE_CONSTRAINT = 'workflow_definitions_workflow_version_tenant_org_unique'
 
 function isWorkflowIdUniqueConstraintError(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
@@ -64,15 +66,30 @@ function isWorkflowIdUniqueConstraintError(error: unknown): boolean {
   const message = typeof value.message === 'string' ? value.message : ''
   const detail = typeof value.detail === 'string' ? value.detail : ''
 
-  if (constraint === WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT || constraint === WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT) {
+  if (
+    constraint === WORKFLOW_VERSION_TENANT_ORG_UNIQUE_CONSTRAINT
+    || constraint === WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT
+    || constraint === WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT
+  ) {
     return true
   }
 
-  if (code === '23505' && (detail.includes('(workflow_id, tenant_id)') || detail.includes('(workflow_id, version, tenant_id)'))) {
+  if (
+    code === '23505'
+    && (
+      detail.includes('(workflow_id, version, tenant_id, organization_id)')
+      || detail.includes('(workflow_id, tenant_id)')
+      || detail.includes('(workflow_id, version, tenant_id)')
+    )
+  ) {
     return true
   }
 
-  return message.includes(WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT) || message.includes(WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT)
+  return (
+    message.includes(WORKFLOW_VERSION_TENANT_ORG_UNIQUE_CONSTRAINT)
+    || message.includes(WORKFLOW_ID_TENANT_UNIQUE_CONSTRAINT)
+    || message.includes(WORKFLOW_ID_VERSION_TENANT_UNIQUE_CONSTRAINT)
+  )
 }
 
 /**

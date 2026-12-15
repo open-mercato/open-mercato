@@ -38,7 +38,7 @@ describe('GlobalNoticeBars cookie notice', () => {
   })
 
   it('shows the short notice with settings, dismiss and accept actions', () => {
-    render(<GlobalNoticeBars demoModeEnabled={false} />)
+    render(<GlobalNoticeBars />)
 
     expect(screen.getByText('We use cookies.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cookie settings' })).toBeInTheDocument()
@@ -47,7 +47,7 @@ describe('GlobalNoticeBars cookie notice', () => {
   })
 
   it('stores the acknowledgement and hides the notice on accept', () => {
-    render(<GlobalNoticeBars demoModeEnabled={false} />)
+    render(<GlobalNoticeBars />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Accept cookies' }))
 
@@ -56,7 +56,7 @@ describe('GlobalNoticeBars cookie notice', () => {
   })
 
   it('stores the dismissal and hides the notice on dismiss', () => {
-    render(<GlobalNoticeBars demoModeEnabled={false} />)
+    render(<GlobalNoticeBars />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
 
@@ -65,7 +65,7 @@ describe('GlobalNoticeBars cookie notice', () => {
   })
 
   it('opens the settings panel with the essential category and the privacy link', () => {
-    render(<GlobalNoticeBars demoModeEnabled={false} />)
+    render(<GlobalNoticeBars />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Cookie settings' }))
 
@@ -81,7 +81,7 @@ describe('GlobalNoticeBars cookie notice', () => {
   it('stays hidden once the notice was acknowledged', () => {
     document.cookie = 'om_cookie_notice_ack=ack; path=/'
 
-    render(<GlobalNoticeBars demoModeEnabled={false} />)
+    render(<GlobalNoticeBars />)
 
     expect(screen.queryByText('We use cookies.')).not.toBeInTheDocument()
   })

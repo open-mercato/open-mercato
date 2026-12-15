@@ -8,6 +8,11 @@ const events = [
   { id: 'customer_groups.membership.removed', label: 'Customer Removed from Group', entity: 'membership', category: 'crud' },
   { id: 'customer_groups.membership.expired', label: 'Group Membership Expired', entity: 'membership', category: 'lifecycle' },
   { id: 'customer_groups.terms.updated', label: 'Customer Group Terms Updated', entity: 'terms', category: 'crud' },
+  { id: 'customer_groups.credit.reserved', label: 'Credit Reserved', entity: 'credit_account', category: 'lifecycle' },
+  { id: 'customer_groups.credit.released', label: 'Credit Released', entity: 'credit_account', category: 'lifecycle' },
+  { id: 'customer_groups.credit.settled', label: 'Credit Settled', entity: 'credit_account', category: 'lifecycle' },
+  { id: 'customer_groups.credit.adjusted', label: 'Credit Adjusted', entity: 'credit_account', category: 'lifecycle' },
+  { id: 'customer_groups.credit.limit_exceeded', label: 'Credit Limit Exceeded', entity: 'credit_account', category: 'lifecycle' },
 ] as const
 
 export const eventsConfig = createModuleEvents({

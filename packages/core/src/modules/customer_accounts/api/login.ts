@@ -40,7 +40,7 @@ export async function POST(req: Request) {
   } catch (error) {
     if (isPasswordHasherBusyError(error)) {
       const { translate } = await resolveTranslations()
-      return passwordHasherBusyResponse(translate('auth.login.errors.invalidCredentials', 'Invalid email or password'))
+      return passwordHasherBusyResponse(translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.'))
     }
     if (isEncryptionUnavailableError(error)) {
       const { translate } = await resolveTranslations()

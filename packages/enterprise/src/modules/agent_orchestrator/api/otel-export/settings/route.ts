@@ -6,6 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OTEL_EXPORT_CONTENT_MODES, OTEL_EXPORT_DESTINATIONS, otelExportSettingsSchema } from '../../../data/validators'
 import {
@@ -65,9 +66,13 @@ function deploymentView() {
   }
 }
 
-async function readHealth(container: AwilixContainer, tenantId: string | null): Promise<OtelExportHealth> {
-  if (!tenantId) return { ...EMPTY_OTEL_EXPORT_HEALTH }
-  return readOtelExportHealth(container, tenantId)
+async function readHealth(
+  container: AwilixContainer,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<OtelExportHealth> {
+  if (!tenantId || !organizationId) return { ...EMPTY_OTEL_EXPORT_HEALTH }
+  return readOtelExportHealth(container, { tenantId, organizationId })
 }
 
 async function readIntegration(
@@ -87,7 +92,7 @@ export async function GET(req: Request) {
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   const tenantId = auth.tenantId ?? null
   const { settings, source, updatedAt } = await readOtelExportSettings(container, tenantId)
-  const health = await readHealth(container, tenantId)
+  const health = await readHealth(container, tenantId, organizationId)
   const integration = await readIntegration(container, tenantId, organizationId)
   return NextResponse.json({ settings, source, updatedAt, deployment: deploymentView(), health, integration })
 }
@@ -153,11 +158,15 @@ export async function PUT(req: Request) {
       input: { tenantId: auth.tenantId, settings: parsed.data },
       ctx: commandCtx,
     })
-    const health = await readHealth(container, auth.tenantId)
+    const health = await readHealth(container, auth.tenantId, organizationId)
     const integration = await readIntegration(container, auth.tenantId, organizationId)
     return NextResponse.json({ ...result, deployment: deploymentView(), health, integration })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
     throw err
   }
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { deleteAgentRunsByIds, insertAgentRunFixtures } from './agentPerfFixtures'
+import { deleteAgentRunsByIds, insertAgentRunFixtures, stampAgentRunColumns } from './agentPerfFixtures'
 import { deleteAgentGuardrailChecksByIds, insertAgentGuardrailCheckFixtures } from './agentUxFixtures'
 
 /**
@@ -52,9 +52,9 @@ export type SeededIntegrityRun = SeededRun & {
 }
 
 /**
- * Seeds one `support.policy_check` run with an `evidence_quote` warn check whose
- * evidence references a raw-output artifact key — the shape the integrity
- * pipeline writes when it repairs an output. No artifact blob is stored.
+ * Seeds one `support.policy_check` run with an `evidence_quote` warn check and
+ * the run's `raw_output_key` — the shape the integrity pipeline writes when it
+ * repairs an output. No artifact blob is stored.
  */
 export async function seedIntegrityRun(scope: {
   tenantId: string
@@ -75,9 +75,13 @@ export async function seedIntegrityRun(scope: {
         result: 'warn',
         capability: POLICY_CHECK_AGENT_ID,
         guardrailSetVersion: INTEGRITY_SEED_VERSION,
-        evidence: { ruleId: 'quotes', dropped: 1, repaired: 0, rawOutput: { key: rawOutputKey } },
+        ruleId: 'quotes',
+        droppedCount: 1,
+        repairedCount: 0,
+        evidence: { rawOutput: { key: rawOutputKey, status: 'stored' } },
       },
     ])
+    await stampAgentRunColumns(runId, { integrityOutcome: 'repaired', rawOutputKey })
     return { runId, checkIds, rawOutputKey }
   } catch (error) {
     await deleteAgentRunsByIds([runId])
@@ -125,20 +129,21 @@ export async function seedReviewHoldRun(scope: {
         result: 'warn',
         capability: POLICY_CHECK_AGENT_ID,
         guardrailSetVersion: INTEGRITY_SEED_VERSION,
+        ruleId: REVIEW_RULE_ID,
+        outcome: 'needs_review',
+        holdsAutoApproval: true,
+        droppedCount: 0,
+        repairedCount: 0,
         evidence: {
-          ruleId: REVIEW_RULE_ID,
           items: 0,
           violations: [],
-          dropped: 0,
-          repaired: 0,
           ambiguous: 0,
-          outcome: 'needs_review',
           reasons: ['violations_at_least'],
           route: 'review',
-          holdsAutoApproval: true,
         },
       },
     ])
+    await stampAgentRunColumns(runId, { integrityOutcome: 'needs_review' })
     return { runId, checkIds }
   } catch (error) {
     await deleteAgentRunsByIds([runId])
@@ -173,18 +178,19 @@ export async function seedNotApplicableRun(
         result,
         capability: POLICY_CHECK_AGENT_ID,
         guardrailSetVersion: INTEGRITY_SEED_VERSION,
+        ruleId: NOT_APPLICABLE_RULE_ID,
+        outcome: 'not_applicable',
+        droppedCount: 0,
+        repairedCount: 0,
         evidence: {
-          ruleId: NOT_APPLICABLE_RULE_ID,
           items: 0,
           violations: [],
-          dropped: 0,
-          repaired: 0,
           ambiguous: 0,
-          outcome: 'not_applicable',
           ...(result === 'block' ? { detail: 'integrity_repair_invalid' } : { reasons: ['retrieval_empty'] }),
         },
       },
     ])
+    await stampAgentRunColumns(runId, { integrityOutcome: result === 'block' ? 'flagged' : 'not_applicable' })
     return { runId, checkIds }
   } catch (error) {
     await deleteAgentRunsByIds([runId])

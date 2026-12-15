@@ -120,12 +120,8 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'Exempt — delegation-grant revoke guards updated_at against the caller-supplied expectedUpdatedAt (re-revoke is idempotent, gone-record maps to structured 409); a one-shot revocation, not a collaborative edit surface. record_locks seam migration deferred.',
     issue: '#12237',
   },
-  'packages/enterprise/src/modules/agent_orchestrator/commands/traceCapture.ts': {
-    reason: 'Exempt — trace capture policy update writes one tenant-scoped module_configs row guarded on its updated_at; a single-admin settings form, not a collaborative merge-dialog target, so the sync floor covers the stale-form race. record_locks seam migration deferred.',
-    issue: '#12237',
-  },
-  'packages/enterprise/src/modules/agent_orchestrator/commands/otelExport.ts': {
-    reason: 'Exempt — OTel export settings update writes one tenant-scoped module_configs row guarded on its updated_at; a single-admin settings form, not a collaborative merge-dialog target, so the sync floor covers the stale-form race. record_locks seam migration deferred.',
+  'packages/enterprise/src/modules/agent_orchestrator/lib/pricing/discrepancies.ts': {
+    reason: 'Exempt — a per-organization accept/dismiss/reopen decision on a price-source discrepancy, guarded on the review row (or global row) updated_at; a single-admin triage action, not a collaborative merge-dialog target, so the sync floor covers the stale-drawer race. record_locks seam migration deferred.',
     issue: '#12237',
   },
   'packages/enterprise/src/modules/agent_orchestrator/api/agents/[id]/settings/route.ts': {
@@ -143,6 +139,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   'packages/customer-groups/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts': {
     reason: 'OSS-only — commercial terms is a strict 1:1 sub-resource of a group (customer_groups:customer_group_terms) with no list/pagination use case, so it is a hand-written PUT route (no makeCrudRoute decorator) rather than a CRUD-factory route; the synchronous OSS updated_at floor guards the concurrent edit race. Enterprise record_locks migration deferred.',
     issue: '#12237',
+  },
+  'packages/enterprise/src/modules/record_locks/api/settings/route.ts': {
+    reason: 'Exempt — record-lock settings write one tenant-scoped module_configs row guarded on its updated_at inside the per-tenant save transaction. The sync floor covers stale settings saves without invoking the record-lock guard on its own configuration.',
+    issue: '#3889',
   },
   // cart (Release 4) — every `/api/cart/current/*` mutating route locks the CART
   // aggregate (`resourceKind: 'cart.cart'`, §8.1), which a single buyer's own

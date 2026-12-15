@@ -61,7 +61,6 @@
     "R1:data_sync:progress",
     "R1:data_sync:query_index",
     "R1:data_sync:scheduler",
-    "R1:directory:attachments",
     "R1:directory:entities",
     "R1:documents:catalog",
     "R1:documents:customers",

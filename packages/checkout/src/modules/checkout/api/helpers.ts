@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -23,7 +24,8 @@ export async function requireAdminContext(req: Request): Promise<{
 }> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId || !auth.orgId) {
-    throw new CrudHttpError(401, { error: 'Unauthorized' })
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(401, { error: t('checkout.api.errors.unauthorized') })
   }
   const container = await createRequestContainer()
   return {

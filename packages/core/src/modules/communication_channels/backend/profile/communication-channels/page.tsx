@@ -33,6 +33,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { OAuthProviderSetupHint } from '../../../components/OAuthProviderSetupHint'
 import { ConnectChannelMenu } from './ConnectChannelMenu'
+import { InboundSourcesDialog } from './InboundSourcesDialog'
+import {
+  isInboundSourceIssueError,
+  parseInboundSourceIssueError,
+} from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
 
 type ChannelRow = {
   id: string
@@ -64,6 +69,12 @@ type ChannelRow = {
   supportsRealtimePush: boolean
   /** `true` when the adapter implements `registerPush` (Gmail-style subscriptions). */
   supportsPushRegistration: boolean
+  /** Selected IMAP folders / Gmail labels; `null` reads INBOX. */
+  inboundSources?: string[] | null
+  /** Version token of `inboundSources` for its optimistic-lock header. */
+  inboundSourcesVersion?: string | null
+  /** `true` when the adapter can read selected inbound sources. */
+  supportsInboundSources?: boolean
   createdAt: string | null
 }
 
@@ -94,6 +105,7 @@ export default function ProfileCommunicationChannelsPage() {
   const [automaticSyncEnabled, setAutomaticSyncEnabled] = React.useState(true)
   const [importChannel, setImportChannel] = React.useState<ChannelRow | null>(null)
   const [disconnectChannel, setDisconnectChannel] = React.useState<ChannelRow | null>(null)
+  const [sourcesChannel, setSourcesChannel] = React.useState<ChannelRow | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: PROFILE_CHANNELS_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -442,7 +454,24 @@ export default function ProfileCommunicationChannelsPage() {
       {
         header: t('communication_channels.columns.status', 'Status'),
         accessorKey: 'status',
-        cell: ({ row }) => statusTag(row.original.status, t),
+        cell: ({ row }) => {
+          const sourceIssues = isInboundSourceIssueError(row.original.lastError)
+            ? parseInboundSourceIssueError(row.original.lastError)
+            : []
+          if (sourceIssues.length === 0) return statusTag(row.original.status, t)
+          return (
+            <div className="flex flex-col items-start gap-1">
+              {statusTag(row.original.status, t)}
+              <Tag variant="warning" dot className="max-w-60">
+                {t(
+                  'communication_channels.profile.inboundSources.unavailable',
+                  'Source not found or unreadable: {sources}. Update the inbound sources.',
+                  { sources: sourceIssues.join(', ') },
+                )}
+              </Tag>
+            </div>
+          )
+        },
       },
       {
         id: 'pushStatus',
@@ -593,6 +622,20 @@ export default function ProfileCommunicationChannelsPage() {
         })
       }
 
+      if (
+        channel.supportsInboundSources &&
+        channel.isActive &&
+        (channel.status === 'connected' || channel.status === 'error')
+      ) {
+        items.push({
+          id: 'inbound-sources',
+          label: channel.providerKey === 'gmail'
+            ? t('communication_channels.profile.actions.inboundLabels', 'Inbound labels')
+            : t('communication_channels.profile.actions.inboundFolders', 'Inbound folders'),
+          onSelect: () => setSourcesChannel(channel),
+        })
+      }
+
       // Same eligibility the History column enforced.
       if (channel.isActive && channel.status === 'connected' && channel.channelType === 'email') {
         items.push({
@@ -717,6 +760,14 @@ export default function ProfileCommunicationChannelsPage() {
           onQueued={() => {
             setImportChannel(null)
             router.refresh()
+          }}
+        />
+        <InboundSourcesDialog
+          channel={sourcesChannel}
+          onClose={() => setSourcesChannel(null)}
+          onSaved={() => {
+            setSourcesChannel(null)
+            setReloadKey((k) => k + 1)
           }}
         />
         <DisconnectChannelDialog

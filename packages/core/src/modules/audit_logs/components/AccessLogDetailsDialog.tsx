@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { AccessLogItem } from './AccessLogsTable'
-import { CollapsibleJsonSection, formatDate, formatResourceKind } from '../lib/display-helpers'
+import { CollapsibleJsonSection, formatAccessContextValue, formatDate, formatResourceKind } from '../lib/display-helpers'
 import {
   ACCESS_LOG_OUTCOME_VARIANTS,
   collectAccessLogContextDetails,
@@ -61,7 +61,7 @@ export function AccessLogDetailsDialog({ item, onClose }: { item: AccessLogItem;
           </DetailRow>
           {contextDetails.map((row) => (
             <DetailRow key={row.key} label={t(`audit_logs.access.details.context_keys.${row.key}`)}>
-              <span className="font-mono text-xs">{row.value}</span>
+              <span className="font-mono text-xs">{formatAccessContextValue(item.resourceKind, row.key, row.value, t)}</span>
             </DetailRow>
           ))}
         </dl>
