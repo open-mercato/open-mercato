@@ -28,12 +28,14 @@ Deactivation must continue to work on plaintext and legacy lookup-hash rows. Set
 
 ## Progress
 
+PR: #12712
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Auth fix
 
-- [ ] 1.1 Resolve seeded demo users using both supported email storage formats.
-- [ ] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite.
+- [x] 1.1 Resolve seeded demo users using both supported email storage formats. — 35f702debd01c36428a65ce731761db9cb9ddbd8
+- [x] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite. — 35f702debd01c36428a65ce731761db9cb9ddbd8
 
 ### Phase 2: Verification
 
