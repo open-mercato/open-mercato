@@ -26,7 +26,6 @@ export const OTEL_EXPORT_CONTENT_WRITE_FEATURES = [
 
 export const OTEL_EXPORT_CONTENT_ERRORS = {
   notAllowed: 'content_export_not_allowed',
-  unavailable: 'content_export_unavailable',
 } as const
 
 export type OtelExportContentError = (typeof OTEL_EXPORT_CONTENT_ERRORS)[keyof typeof OTEL_EXPORT_CONTENT_ERRORS]
@@ -104,8 +103,7 @@ async function readTenantRecord(
  * Why the requested content mode cannot be saved, or `null` when it can.
  * `full` is refused only while the deployment denies content export
  * (`OM_AGENT_OTEL_EXPORT_CONTENT` is not `allow`). The caller must also hold
- * `OTEL_EXPORT_CONTENT_WRITE_FEATURES`. `OTEL_EXPORT_CONTENT_ERRORS.unavailable`
- * is no longer returned and stays exported for backward compatibility.
+ * `OTEL_EXPORT_CONTENT_WRITE_FEATURES`.
  */
 export function resolveOtelExportContentError(
   settings: Pick<OtelExportSettings, 'content'>,

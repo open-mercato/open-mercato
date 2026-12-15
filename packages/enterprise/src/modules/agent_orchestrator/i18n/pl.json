@@ -282,6 +282,7 @@
   "agent_orchestrator.artifacts.promoted": "Załączono",
   "agent_orchestrator.artifacts.title": "Pliki",
   "agent_orchestrator.audit.actions.chains": "Łańcuchy działań w imieniu",
+  "agent_orchestrator.audit.autoApprovalPolicy.update": "Aktualizacja zasad automatycznego zatwierdzania",
   "agent_orchestrator.audit.col.action": "Akcja",
   "agent_orchestrator.audit.col.agent": "Agent",
   "agent_orchestrator.audit.col.claim": "Sprawa",
