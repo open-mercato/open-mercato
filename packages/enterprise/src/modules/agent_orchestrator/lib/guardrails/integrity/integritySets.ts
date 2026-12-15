@@ -79,6 +79,7 @@ export function resolveIntegritySet(entry: IntegritySetSource): ResolvedIntegrit
 
 async function ensureRow(em: EntityManager, scope: SyncScope, resolved: ResolvedIntegritySet): Promise<boolean> {
   const existing = await em.findOne(AgentGuardrailSet, {
+    tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     kind: 'integrity',
     capability: resolved.body.capability,

@@ -25,6 +25,7 @@ export async function syncGroundingSets(
   for (const body of listGroundingSets()) {
     const version = guardrailSetVersionFor(body)
     const existing = await em.findOne(AgentGuardrailSet, {
+      tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       kind: 'grounding',
       capability: body.capability,
@@ -63,6 +64,7 @@ export async function resolveCurrentGroundingSet(
   if (!declared || !declared.factual) return null
   const version = guardrailSetVersionFor(declared)
   const row = await em.findOne(AgentGuardrailSet, {
+    tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     kind: 'grounding',
     capability,

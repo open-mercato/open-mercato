@@ -244,9 +244,17 @@ describe('syncIntegritySets', () => {
     expect(resolved?.body).toMatchObject({ kind: 'grounding' })
   })
 
+  it('does not resolve a grounding set for a mismatched tenant', async () => {
+    const { em } = createFakeEm()
+    await syncGroundingSets(em, SCOPE)
+    const mismatchedScope = { ...SCOPE, tenantId: 'tenant-2' }
+    expect(await resolveCurrentGroundingSet(em, mismatchedScope, GROUNDING_CAPABILITY)).toBeNull()
+  })
+
   it('ignores a non-grounding body stored under the grounding kind and version', async () => {
     const { em, rows } = createFakeEm()
     rows.push({
+      tenantId: SCOPE.tenantId,
       organizationId: SCOPE.organizationId,
       kind: 'grounding',
       capability: GROUNDING_CAPABILITY,
