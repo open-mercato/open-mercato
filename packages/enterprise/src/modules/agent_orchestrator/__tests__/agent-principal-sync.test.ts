@@ -32,7 +32,6 @@ jest.mock('@open-mercato/core/modules/auth/lib/executionPrincipal', () => {
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { AgentPrincipal } from '../data/entities'
 import { z } from 'zod'
-import { asValue, createContainer as createAwilixContainer } from 'awilix'
 import { defineAgent, getAgentEntry, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import {
   agentPrincipalKey,
@@ -98,7 +97,12 @@ function createFakeEm() {
 }
 
 function createContainer(em: ReturnType<typeof createFakeEm>) {
-  return createAwilixContainer().register({ em: asValue(em) })
+  return {
+    resolve(name: string) {
+      if (name === 'em') return em
+      throw new Error(`[test] unexpected resolve(${name})`)
+    },
+  } as unknown as import('awilix').AwilixContainer
 }
 
 const SCOPE = { tenantId: 'tenant-A', organizationId: 'org-A' }
@@ -137,6 +141,7 @@ describe('syncAgentPrincipals', () => {
       namePrefix: 'agent',
       mergeFeatures: false,
       features: ['customers.deals.view'],
+      transactionalEm: em,
     })
     const principals = em.rows(AgentPrincipal)
     expect(principals).toHaveLength(1)

@@ -158,7 +158,7 @@ export async function syncAgentPrincipals(
     if (!declaration) continue
     declaredAgentIds.add(agent.id)
 
-    const provisioned = await inAgentPrincipalProvisioningTransaction(container, scope, agent.id, async (em, transactionContainer) => {
+    const provisioned = await inAgentPrincipalProvisioningTransaction(container, scope, agent.id, async (em) => {
       const existing = await findOneWithDecryption(
         em,
         AgentPrincipal,
@@ -180,13 +180,14 @@ export async function syncAgentPrincipals(
         })
       }
 
-      const provisioned = await provisionExecutionPrincipal(transactionContainer, scope, {
+      const provisioned = await provisionExecutionPrincipal(container, scope, {
         principalKey: agentPrincipalKey(agent.id, organizationId),
         displayName: declaration.displayName ?? agent.label,
         features: granted,
         kind: 'agent',
         namePrefix: AGENT_PRINCIPAL_NAME_PREFIX,
         mergeFeatures: false,
+        transactionalEm: em,
       })
 
       if (existing) {

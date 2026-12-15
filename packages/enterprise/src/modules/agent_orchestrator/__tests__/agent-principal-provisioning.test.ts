@@ -2,7 +2,6 @@ import { provisionAgentPrincipal } from '../lib/identity/agentPrincipalService'
 import { AgentPrincipal } from '../data/entities'
 import { User, Role, RoleAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
-import { asValue, createContainer as createAwilixContainer } from 'awilix'
 import { syncAgentPrincipals } from '../lib/identity/syncAgentPrincipals'
 import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
 
@@ -103,9 +102,11 @@ function createFakeEm() {
           locks.set(key, new Promise<void>((resolve) => { releaseLock = resolve }))
           await previous
         },
-        fork(options?: { keepTransactionContext?: boolean }) {
-          expect(options?.keepTransactionContext).toBe(true)
-          return transaction
+        fork(): never {
+          throw new Error('[test] transaction EM should not be forked')
+        },
+        async transactional(): Promise<never> {
+          throw new Error('[test] nested transaction should not be opened')
         },
       }
       try {
@@ -122,7 +123,16 @@ function createFakeEm() {
 }
 
 function createContainer(em: ReturnType<typeof createFakeEm>) {
-  return createAwilixContainer().register({ em: asValue(em) })
+  return {
+    resolve(name: string) {
+      if (name === 'em') {
+        // The service forks the resolved em; return one whose .fork() yields the
+        // same fake instance so all reads/writes share one in-memory store.
+        return { ...em, fork: () => em }
+      }
+      throw new Error(`[test] unexpected resolve(${name})`)
+    },
+  } as unknown as import('awilix').AwilixContainer
 }
 
 const SCOPE = { tenantId: 'tenant-A', organizationId: 'org-A' }

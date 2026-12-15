@@ -66,7 +66,7 @@ export async function provisionAgentPrincipal(
   const { tenantId, organizationId } = scope
   const legacyRoleName = executionPrincipalRoleName(parsed.agentDefinitionId, AGENT_PRINCIPAL_NAME_PREFIX)
 
-  return inAgentPrincipalProvisioningTransaction(container, scope, parsed.agentDefinitionId, async (em, transactionContainer) => {
+  return inAgentPrincipalProvisioningTransaction(container, scope, parsed.agentDefinitionId, async (em) => {
     const existing = await findOneWithDecryption(
       em,
       AgentPrincipal,
@@ -81,13 +81,14 @@ export async function provisionAgentPrincipal(
 
     const provisioned = ownedElsewhere
       ? null
-      : await provisionExecutionPrincipal(transactionContainer, scope, {
+      : await provisionExecutionPrincipal(container, scope, {
           principalKey: parsed.agentDefinitionId,
           displayName: parsed.displayName ?? parsed.agentDefinitionId,
           features: parsed.roleFeatures,
           kind: 'agent',
           namePrefix: AGENT_PRINCIPAL_NAME_PREFIX,
           mergeFeatures: true,
+          transactionalEm: em,
         })
 
     const userId = existing?.userId ?? provisioned?.userId
