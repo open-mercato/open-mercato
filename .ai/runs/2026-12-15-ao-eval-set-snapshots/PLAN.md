@@ -19,7 +19,7 @@
 | 2 | 2.1 | Content-addressed snapshot store in manifest.ts | inline | done | 1060abfbb70 |
 | 2 | 2.2 | Write snapshot id, manifest hash and call settings on suite start | inline | done | 9bafef655d2 |
 | 2 | 2.3 | Persist tool, mock and model mode on dedicated columns during replay | inline | done | 7c969ae6cd6 |
-| 2 | 2.4 | Stamp agent_version on completion and retire the read-time join | inline | done | (this commit) |
+| 2 | 2.4 | Stamp agent_version on completion and retire the read-time join | inline | done | aaa93ce5854 |
 | 3 | 3.1 | Read eval-run list and detail APIs from columns | inline | todo | — |
 | 3 | 3.2 | Trend and compare read manifest hash and agent version from columns | inline | todo | — |
 | 3 | 3.3 | Report, CLI and gate read run settings from columns | inline | todo | — |

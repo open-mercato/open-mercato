@@ -11,3 +11,7 @@
 - agentVersions API arrays kept (derived from the single agent_version column) to preserve UI/report contracts.
 - mock_summary encrypted (tool names, mock ids, unmatched-call keys); tool_summary/call_settings plaintext (counts / temperature+seed).
 - No upgrade-notes fragment: the brief explicitly forbids it (Pre-GA), overriding the module AGENTS.md line for this PR.
+
+## 2026-12-15T12:44:33Z — checkpoint 1
+- Steps 1.1–2.4 done; typecheck green; 3 expected report-test failures until 3.3.
+- Decision: agent_version is resolved at completion from the newest versioned agent run of the suite (two plain-column queries, once per suite).
