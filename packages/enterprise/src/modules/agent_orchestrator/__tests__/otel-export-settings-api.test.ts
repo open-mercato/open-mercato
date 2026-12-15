@@ -1,7 +1,11 @@
 /** @jest-environment node */
+import { LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  OPTIMISTIC_LOCK_HEADER_NAME,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { GET, PUT, metadata, openApi } from '../api/otel-export/settings/route'
 import {
   POST as postTestSpan,
@@ -72,18 +76,37 @@ const OTEL_ENV_KEYS = [
 
 type StoredRow = { value: unknown; updatedAt: string }
 
+type TableRow = {
+  moduleId: string
+  name: string
+  tenantId: string | null
+  organizationId: string | null
+  valueJson: unknown
+  createdAt: Date
+  updatedAt: Date
+}
+
+const yieldToOtherRequests = () => new Promise<void>((resolve) => setImmediate(resolve))
+
 function rowKey(name: string, tenantId: string | null | undefined) {
   return `${name}:${tenantId ?? ''}`
 }
 
 function makeConfigStore(initial?: unknown) {
   const rows = new Map<string, StoredRow>()
-  let tick = 0
-  const nextStamp = () => new Date(Date.UTC(2026, 9, 27, 10, 0, tick++)).toISOString()
+  const advisoryLocks = new Map<string, Promise<void>>()
+  const lockModes: Array<unknown> = []
+  let clock = Date.UTC(2026, 9, 27, 10, 0, 0)
+  const nextDate = () => {
+    clock += 1000
+    return new Date(clock)
+  }
   if (initial !== undefined) {
-    rows.set(rowKey(OTEL_EXPORT_CONFIG_NAME, TENANT), { value: initial, updatedAt: nextStamp() })
+    rows.set(rowKey(OTEL_EXPORT_CONFIG_NAME, TENANT), { value: initial, updatedAt: nextDate().toISOString() })
   }
   const cached = new Map<string, StoredRow>()
+  let flushCount = 0
+
   const getRecord = jest.fn(async (_module: string, name: string, scope?: { tenantId?: string | null }) => {
     const row = cached.get(rowKey(name, scope?.tenantId)) ?? rows.get(rowKey(name, scope?.tenantId))
     return row ? { value: row.value, source: 'tenant', updatedAt: row.updatedAt } : null
@@ -93,14 +116,112 @@ function makeConfigStore(initial?: unknown) {
   })
   const setValue = jest.fn(
     async (_module: string, name: string, value: unknown, scope?: { tenantId?: string | null }) => {
-      const row = { value: value ?? null, updatedAt: nextStamp() }
+      const row = { value: value ?? null, updatedAt: nextDate().toISOString() }
       rows.set(rowKey(name, scope?.tenantId), row)
       return { value: row.value, source: 'tenant', updatedAt: row.updatedAt }
     },
   )
+
+  const readEntity = (where: Partial<TableRow>): TableRow | null => {
+    const key = rowKey(where.name ?? '', where.tenantId)
+    const stored = rows.get(key)
+    if (!stored) return null
+    const stamp = new Date(stored.updatedAt)
+    return {
+      moduleId: where.moduleId ?? OTEL_EXPORT_CONFIG_MODULE,
+      name: where.name ?? OTEL_EXPORT_CONFIG_NAME,
+      tenantId: where.tenantId ?? null,
+      organizationId: null,
+      valueJson: stored.value,
+      createdAt: stamp,
+      updatedAt: stamp,
+    }
+  }
+
+  const makeEmHandle = () => {
+    const findOne = async (_entity: unknown, where: Partial<TableRow>, options?: { lockMode?: unknown }) => {
+      if (options?.lockMode !== undefined) lockModes.push(options.lockMode)
+      await yieldToOtherRequests()
+      return readEntity(where)
+    }
+    const transactional = async <T>(work: (tx: unknown) => Promise<T>): Promise<T> => {
+      const releases: Array<() => void> = []
+      const tracked = new Map<TableRow, { key: string; existed: boolean }>()
+      const tx = {
+        execute: async (_query: string, params: string[]) => {
+          const key = params[0]
+          const previous = advisoryLocks.get(key) ?? Promise.resolve()
+          let release!: () => void
+          const held = new Promise<void>((resolve) => {
+            release = resolve
+          })
+          advisoryLocks.set(key, previous.then(() => held))
+          releases.push(release)
+          await previous
+          return []
+        },
+        findOne: async (_entity: unknown, where: Partial<TableRow>, options?: { lockMode?: unknown }) => {
+          if (options?.lockMode !== undefined) lockModes.push(options.lockMode)
+          await yieldToOtherRequests()
+          const entity = readEntity(where)
+          if (!entity) return null
+          tracked.set(entity, { key: rowKey(entity.name, entity.tenantId), existed: true })
+          return entity
+        },
+        create: (_entity: unknown, data: TableRow) => ({ ...data }),
+        persist: (entity: TableRow) => {
+          tracked.set(entity, { key: rowKey(entity.name, entity.tenantId), existed: false })
+        },
+        flush: async () => {
+          await yieldToOtherRequests()
+          for (const [entity, meta] of tracked) {
+            flushCount += 1
+            const existing = rows.get(meta.key)
+            if (!meta.existed && existing) {
+              throw Object.assign(new Error('duplicate key value violates unique constraint "module_configs_scoped_unique"'), {
+                code: '23505',
+                constraint: 'module_configs_scoped_unique',
+              })
+            }
+            const next = nextDate()
+            const persistedAt = existing
+              ? new Date(Math.max(next.getTime(), Date.parse(existing.updatedAt) + 1))
+              : next
+            entity.updatedAt = persistedAt
+            rows.set(meta.key, { value: entity.valueJson ?? null, updatedAt: persistedAt.toISOString() })
+          }
+        },
+      }
+      try {
+        return await work(tx)
+      } finally {
+        releases.forEach((release) => release())
+      }
+    }
+    return {
+      fork: () => makeEmHandle(),
+      find: async () => [{ id: ORG, parentId: null, isActive: true }],
+      findOne,
+      transactional,
+    }
+  }
+
   const settingsRow = () => rows.get(rowKey(OTEL_EXPORT_CONFIG_NAME, TENANT))
   const healthRow = () => rows.get(rowKey(OTEL_EXPORT_HEALTH_CONFIG_NAME, TENANT))
-  return { rows, cached, getRecord, setValue, invalidate, settingsRow, healthRow }
+  return {
+    rows,
+    cached,
+    lockModes,
+    get flushCount() {
+      return flushCount
+    },
+    em: makeEmHandle(),
+    getRecord,
+    setValue,
+    invalidate,
+    settingsRow,
+    healthRow,
+  }
 }
 
 function makeContainer(options: {
@@ -124,6 +245,7 @@ function makeContainer(options: {
   const container = {
     hasRegistration: (token: string) => token === 'rateLimiterService',
     resolve: (token: string) => {
+      if (token === 'em') return store.em
       if (token === 'moduleConfigService') {
         return { getRecord: store.getRecord, setValue: store.setValue, invalidate: store.invalidate }
       }
@@ -528,23 +650,22 @@ describe('PUT /otel-export/settings', () => {
       code: 'optimistic_lock_conflict',
       expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
     })
-    expect(store.setValue).not.toHaveBeenCalled()
+    expect(store.flushCount).toBe(0)
   })
 })
 
 describe('agent_orchestrator.otelExportSettings.update', () => {
-  test('writes the tenant row and logs before/after', async () => {
+  test('writes the tenant row atomically with a row lock, invalidates cache, and logs before/after', async () => {
     const store = makeConfigStore({ enabled: false })
     const { container } = makeContainer({ store })
 
     const { result, log } = await runUpdate(container, { enabled: true })
 
-    expect(store.setValue).toHaveBeenCalledWith(
-      OTEL_EXPORT_CONFIG_MODULE,
-      OTEL_EXPORT_CONFIG_NAME,
-      expect.objectContaining({ enabled: true }),
-      { tenantId: TENANT },
-    )
+    expect(store.settingsRow()?.value).toEqual(expect.objectContaining({ enabled: true }))
+    expect(store.lockModes).toContain(LockMode.PESSIMISTIC_WRITE)
+    expect(store.invalidate).toHaveBeenCalledWith(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME, {
+      tenantId: TENANT,
+    })
     expect(result).toMatchObject({ source: 'tenant', updatedAt: store.settingsRow()?.updatedAt })
     expect(log).toMatchObject({
       actionLabel: 'Update OTel export settings',
@@ -553,6 +674,11 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
       tenantId: TENANT,
       snapshotBefore: { enabled: false },
       snapshotAfter: expect.objectContaining({ enabled: true }),
+      payload: {
+        undo: expect.objectContaining({
+          afterUpdatedAt: result.updatedAt,
+        }),
+      },
     })
   })
 
@@ -585,7 +711,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
 
     expect(isCrudHttpError(failure)).toBe(true)
     expect(failure).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
-    expect(store.setValue).not.toHaveBeenCalled()
+    expect(store.flushCount).toBe(0)
   })
 
   test('a stale cached version does not pass the lock and the undo snapshot is the stored row', async () => {
@@ -599,12 +725,119 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
     const failure = await runUpdate(container, { enabled: false }, { request }).catch((error: unknown) => error)
 
     expect(failure).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
-    expect(store.invalidate).toHaveBeenCalledWith(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME, { tenantId: TENANT })
-    expect(store.setValue).not.toHaveBeenCalled()
+    expect(store.flushCount).toBe(0)
 
     store.cached.set(settingsKey, { value: { enabled: false }, updatedAt: staleStamp })
     const { log } = await runUpdate(container, { enabled: false })
     expect(log?.snapshotBefore).toEqual({ enabled: true })
+    expect(store.invalidate).toHaveBeenCalledWith(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME, {
+      tenantId: TENANT,
+    })
+  })
+
+  test('exactly one of two concurrent saves with the same version succeeds', async () => {
+    const store = makeConfigStore({ enabled: false })
+    const { container } = makeContainer({ store })
+    const version = store.settingsRow()!.updatedAt
+
+    const outcomes = await Promise.allSettled([
+      runUpdate(container, { enabled: true }, { request: putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: version }) }),
+      runUpdate(
+        container,
+        { enabled: true, exportUserIds: true },
+        { request: putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: version }) },
+      ),
+    ])
+
+    const fulfilled = outcomes.filter((o): o is PromiseFulfilledResult<Awaited<ReturnType<typeof runUpdate>>> => o.status === 'fulfilled')
+    const rejected = outcomes.filter((o): o is PromiseRejectedResult => o.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect(rejected[0].reason).toMatchObject({
+      status: 409,
+      body: {
+        code: 'optimistic_lock_conflict',
+        expectedUpdatedAt: version,
+        currentUpdatedAt: fulfilled[0].value.result.updatedAt,
+      },
+    })
+    expect(store.settingsRow()?.value).toEqual(fulfilled[0].value.result.settings)
+  })
+
+  test('exactly one of two concurrent first saves with the not-yet-saved version succeeds', async () => {
+    const store = makeConfigStore()
+    const { container } = makeContainer({ store })
+
+    const outcomes = await Promise.allSettled([
+      runUpdate(
+        container,
+        { enabled: true },
+        { request: putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }) },
+      ),
+      runUpdate(
+        container,
+        { enabled: true, exportUserIds: true },
+        { request: putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }) },
+      ),
+    ])
+
+    const fulfilled = outcomes.filter((o): o is PromiseFulfilledResult<Awaited<ReturnType<typeof runUpdate>>> => o.status === 'fulfilled')
+    const rejected = outcomes.filter((o): o is PromiseRejectedResult => o.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect(rejected[0].reason).toMatchObject({
+      status: 409,
+      body: {
+        code: 'optimistic_lock_conflict',
+        expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+        currentUpdatedAt: fulfilled[0].value.result.updatedAt,
+      },
+    })
+  })
+
+  test('undo refuses with 409 when a later save overwrote the row', async () => {
+    const store = makeConfigStore({ enabled: false })
+    const { container } = makeContainer({ store })
+    const first = await runUpdate(container, { enabled: true })
+    const second = await runUpdate(container, { enabled: true, exportUserIds: true })
+
+    const failure = await updateOtelExportSettingsCommand
+      .undo!({ input: first.input, ctx: first.ctx, logEntry: first.logEntry })
+      .catch((error: unknown) => error)
+
+    expect(isCrudHttpError(failure)).toBe(true)
+    expect(failure).toMatchObject({
+      status: 409,
+      body: {
+        code: 'optimistic_lock_conflict',
+        expectedUpdatedAt: first.result.updatedAt,
+        currentUpdatedAt: second.result.updatedAt,
+      },
+    })
+    expect(store.settingsRow()?.value).toEqual(expect.objectContaining({ enabled: true, exportUserIds: true }))
+  })
+
+  test('undo of a legacy log entry without afterUpdatedAt checks the stored value', async () => {
+    const store = makeConfigStore({ enabled: false })
+    const { container } = makeContainer({ store })
+    const first = await runUpdate(container, { enabled: true })
+    const legacyEntry: CommandUndoLogEntry = {
+      ...first.logEntry,
+      commandPayload: {
+        undo: {
+          tenantId: TENANT,
+          before: { enabled: false },
+          after: first.result.settings,
+        },
+      },
+    }
+
+    await runUpdate(container, { enabled: true, exportUserIds: true })
+    const conflict = await updateOtelExportSettingsCommand
+      .undo!({ input: first.input, ctx: first.ctx, logEntry: legacyEntry })
+      .catch((error: unknown) => error)
+    expect(conflict).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(store.settingsRow()?.value).toEqual(expect.objectContaining({ exportUserIds: true }))
   })
 
   test('the command refuses content export while the deployment denies it', async () => {
@@ -618,7 +851,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
         commandCtx(container),
       ),
     ).rejects.toMatchObject({ status: 422, body: { error: 'content_export_not_allowed' } })
-    expect(store.setValue).not.toHaveBeenCalled()
+    expect(store.flushCount).toBe(0)
   })
 
   test('the command refuses content export without trace.view_content even when called directly', async () => {
@@ -632,7 +865,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
         commandCtx(container),
       ),
     ).rejects.toMatchObject({ status: 403 })
-    expect(store.setValue).not.toHaveBeenCalled()
+    expect(store.flushCount).toBe(0)
   })
 
   test('the command saves content export with all write locks and undo restores the prior value', async () => {
@@ -684,7 +917,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
         commandCtx(container),
       ),
     ).rejects.toMatchObject({ status: 422, body: { error: 'tenant_endpoints_not_allowed' } })
-    expect(store.setValue).not.toHaveBeenCalled()
+    expect(store.flushCount).toBe(0)
   })
 
   test('replaying a restore of an integration destination is refused once tenant endpoints are denied', async () => {
