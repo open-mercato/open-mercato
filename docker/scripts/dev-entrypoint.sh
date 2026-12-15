@@ -31,6 +31,7 @@ seed_prebuilt() {
     assisted-selling availability cart customer-groups ecommerce promotions \
     cache-provider-jsonfile cache-provider-kit cache-provider-memory cache-provider-redis-legacy cache-provider-sqlite kms-driver-vault fulltext-meilisearch search-token-provider-postgres scheduler-provider-bullmq scheduler-provider-local scheduler-provider-postgres scheduler-trigger-bullmq scheduler-trigger-postgres \
     queue-provider-bullmq queue-provider-kit queue-provider-local \
+    event-transport-provider-postgres \
     rate-limit-provider-memory rate-limit-provider-redis; do
     src="$PREBUILT/dist/$pkg"
     dst="/app/packages/$pkg/dist"

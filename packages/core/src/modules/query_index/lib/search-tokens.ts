@@ -43,6 +43,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { AGGREGATE_SEARCH_FIELD } from './document'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
@@ -73,7 +74,9 @@ export async function runReadCommittedTransaction<T>(
 }
 
 export function isTokenExcludedEntityType(entityType: string): boolean {
-  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType) || isReservedSystemEntityType(entityType)
+  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType)
+    || isReservedSystemEntityType(entityType)
+    || isQueryIndexEntityExcluded(entityType)
 }
 
 const warnedNonUuidEntityTypes = new Set<string>()
