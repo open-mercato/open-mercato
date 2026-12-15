@@ -111,9 +111,9 @@ surfaces abused `module_configs`:
 
 ### Phase 4: Auto-approval command
 
-- [ ] 4.1 Audited auto-approval command and route
-- [ ] 4.2 Auto-approval page optimistic locking
+- [x] 4.1 Audited auto-approval command and route — 361c46aa285
+- [x] 4.2 Auto-approval page optimistic locking — bb335e33161
 
 ### Phase 5: Docs
 
-- [ ] 5.1 Module docs for the new tables and command
+- [x] 5.1 Module docs for the new tables and command — 84fa94005da
