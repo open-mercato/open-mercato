@@ -23,8 +23,8 @@
 | 3 | 3.3 | Replace the artifact.capture span with run columns | inline | done | 98ddd47afab |
 | 3 | 3.4 | Stamp promoted run columns from trace ingest | inline | done | fda49aedd3c |
 | 4 | 4.1 | Slim the run manifest and read run columns in the run detail API and manifest card | inline | todo | — |
-| 4 | 4.2 | Read promoted run columns in OTel export | dispatch | done | pending |
-| 4 | 4.3 | Read promoted run columns in run compare | dispatch | todo | — |
+| 4 | 4.2 | Read promoted run columns in OTel export | dispatch | done | 9cc155924c2 |
+| 4 | 4.3 | Read promoted run columns in run compare | dispatch | done | pending |
 | 4 | 4.4 | Authorize raw_output artifacts via run.rawOutputKey | inline | todo | — |
 | 5 | 5.1 | Filter GET /runs by promoted columns and drop the review-id cap | inline | todo | — |
 | 6 | 6.1 | Update agent orchestrator docs for the promoted columns | dispatch:cheap | todo | — |
