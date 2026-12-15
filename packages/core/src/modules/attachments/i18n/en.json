@@ -5,6 +5,7 @@
   "attachments.access.unauthorized": "Unauthorized",
   "attachments.errors.activeContentBlocked": "Active content uploads are not allowed.",
   "attachments.errors.dangerousExecutable": "Executable file types are not allowed as attachments.",
+  "attachments.errors.imageDecodeFailed": "Image could not be rendered",
   "attachments.errors.maxUploadSize": "Attachment exceeds the maximum upload size.",
   "attachments.errors.partitionUnavailable": "Attachment partition is not available for this scope.",
   "attachments.errors.persistenceFailed": "Failed to persist attachment.",

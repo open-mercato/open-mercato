@@ -13,8 +13,10 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
 | Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/local`, `open-mercato/bullmq`, or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
 | Rate limiting | `src/providers/rate-limit.ts` | `rateLimitProviders` | Default MIT OSS providers `@open-mercato/rate-limit-provider-memory` (`open-mercato/memory`) and `@open-mercato/rate-limit-provider-redis` (`open-mercato/redis`) are registered and enabled by default (via `RATE_LIMIT_STRATEGY` when `OM_RATE_LIMIT_PROVIDER` is unset, or directly via `OM_RATE_LIMIT_PROVIDER` + `OM_RATE_LIMIT_NAMESPACE`). Commercial Enterprise cloud providers (`@open-mercato/enterprise-rate-limit-*`) additionally require `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_RATE_LIMIT_PROVIDERS=true`. |
+| Rate-limit admission | `src/providers/rate-limit-admission.ts` | `rateLimitAdmissionProviders` | `OM_RATE_LIMIT_ADMISSION_PROVIDER` selects an optional regional/edge admission provider (e.g. Enterprise `open-mercato/vercel-firewall` via `@open-mercato/enterprise-rate-limit-vercel-firewall`); unset disables admission with zero overhead while `RateLimiterService` continues owning full counter stores. |
+| Browser event transport | `src/providers/event-transport.ts` | `eventTransportProviders` | Default MIT OSS provider `@open-mercato/event-transport-provider-postgres` (`open-mercato/postgres`) is registered and enabled by default when `OM_BROWSER_EVENT_TRANSPORT` is unset or set to `open-mercato/postgres`. Optional OSS `@open-mercato/event-transport-provider-nats` (`open-mercato/nats`) and Enterprise `@open-mercato/enterprise-event-transport-kafka` can be registered and selected via `OM_BROWSER_EVENT_TRANSPORT` + `OM_EVENT_TRANSPORT_NAMESPACE`. Private coordination (`crossProcessBroadcast`) always remains on PostgreSQL. |
 
-The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token, scheduler trigger, and rate-limit registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token, scheduler trigger, rate-limit, rate-limit admission, and browser event transport registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -43,7 +45,7 @@ Three MIT OSS trigger providers are registered in `src/providers/scheduler.ts`:
 
 - `open-mercato/local` (`@open-mercato/scheduler-provider-local`) — Single-process local database polling trigger provider for development. Requires `QUEUE_STRATEGY=local` (or unset).
 - `open-mercato/bullmq` (`@open-mercato/scheduler-provider-bullmq`) — Push-backed BullMQ job schedulers on Redis. Requires `QUEUE_STRATEGY=async` (or an async queue baseline).
-- `open-mercato/postgres` (`@open-mercato/scheduler-provider-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims, worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Requires `QUEUE_STRATEGY=async` (or an async queue baseline) and at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
+- `open-mercato/postgres` (`@open-mercato/scheduler-provider-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims (including durable manual triggers from HTTP and CLI), worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Supports both stock `QUEUE_STRATEGY=async` and externally routed `scheduler-execution` queues (such as Apache Kafka) with zero Redis dependency, and requires at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
 
 #### Cutover and rollback
 
@@ -58,4 +60,18 @@ Switching `OM_SCHEDULER_TRIGGER_PROVIDER` is an explicit quiesced cutover:
 
 - `scheduled_job_occurrences` (`mixed`, `tenantNullable: true`): settled rows (`completed`, `failed`, `skipped`) are automatically pruned in bounded materialized-PK batches after `OM_SCHEDULER_PG_SETTLED_RETENTION_MS` (default 7 days). Rows in `attention_required` are retained until resolved by an operator.
 - `scheduler_trigger_heartbeats` (`global`): expired controller instances are automatically pruned in bounded batches after `OM_SCHEDULER_PG_HEARTBEAT_EXPIRY_MS` (default 1 hour).
+
+### Browser event transport providers
+
+Two MIT OSS providers implement `@open-mercato/events/transport` contract version `1`:
+
+- `open-mercato/postgres` (`@open-mercato/event-transport-provider-postgres`) — Default PostgreSQL `LISTEN/NOTIFY` provider (`om_event_bridge`), installed and registered in `src/providers/event-transport.ts` by default. Handles both browser SSE fan-out (when `OM_BROWSER_EVENT_TRANSPORT` is unset or `open-mercato/postgres`) and private cross-process coordination (`crossProcessBroadcast`, including the Documents collaboration sidecar).
+- `open-mercato/nats` (`@open-mercato/event-transport-provider-nats`) — Optional Core NATS browser-lane provider for multi-replica deployments. Maps one validated deployment namespace (`OM_EVENT_TRANSPORT_NAMESPACE`) to one exact NATS subject (`om.events.browser.<namespace>`), enforces TLS for non-loopback brokers, avoids queue groups so every web replica receives every broadcast, bounds disconnected buffering, and never silently falls back to PostgreSQL.
+
+#### Cutover and rollback
+
+1. Deploy the build with the provider registered in `src/providers/event-transport.ts` to all web, worker, scheduler, and CLI processes before enabling `OM_BROWSER_EVENT_TRANSPORT`.
+2. Verify broker readiness and sanitized lane diagnostics via `yarn mercato events transport-status --json`.
+3. Switch `OM_BROWSER_EVENT_TRANSPORT` (and `OM_EVENT_TRANSPORT_NAMESPACE`) across all participating processes as a coordinated rollout — processes on an alternate browser transport ignore browser envelopes from PostgreSQL.
+4. Roll back by unsetting `OM_BROWSER_EVENT_TRANSPORT` (or setting `open-mercato/postgres`) across all processes; browser `EventSource` hooks automatically reconnect and trigger their scoped refetch handlers. Private coordination (`crossProcessBroadcast`) and durable `events` queues remain independent on PostgreSQL / the configured queue baseline.
 
