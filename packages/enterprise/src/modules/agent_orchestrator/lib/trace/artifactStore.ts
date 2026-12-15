@@ -100,10 +100,7 @@ type MinimalContainer = {
   hasRegistration?: (name: string) => boolean
 }
 
-/** An offload fn bound to a container + scope, injected into `ingestTrace`. */
-export type ArtifactOffloader = (ref: ArtifactEncryptionRef, value: unknown) => Promise<string | null>
-
-/** Like `ArtifactOffloader`, but reports why a payload was not stored. */
+/** An offload fn bound to a container + scope, injected into `ingestTrace`; reports why a payload was not stored. */
 export type ArtifactResultOffloader = (ref: ArtifactEncryptionRef, value: unknown) => Promise<ArtifactPutResult>
 
 function tryResolve<T>(container: MinimalContainer, name: string): T | null {
@@ -288,11 +285,6 @@ export async function deleteArtifact(
     if (isMissingObjectError(error)) return { status: 'deleted' }
     throw error
   }
-}
-
-/** Build an offloader bound to a container + scope for `ingestTrace`. */
-export function createArtifactOffloader(container: MinimalContainer, scope: ArtifactScope): ArtifactOffloader {
-  return (ref, value) => putArtifact(container, scope, ref, value)
 }
 
 /** Build an outcome-reporting offloader bound to a container + scope for `ingestTrace`. */

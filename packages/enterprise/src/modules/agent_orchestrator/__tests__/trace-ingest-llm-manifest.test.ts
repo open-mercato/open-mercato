@@ -11,7 +11,7 @@ import { ingestTrace, SUMMARY_CHAR_LIMIT, type IngestTraceOptions } from '../lib
 import { fitIngestLlmAttributes } from '../lib/trace/ingestLlmAttributes'
 import { ingestPayloadNeedsCapture, resolveIngestContentCapture } from '../lib/trace/ingestContentCapture'
 import { AGENT_TRACE_CONTENT_NAMESPACE } from '../lib/trace/artifactStore'
-import { GEN_AI_ATTRIBUTES, LEGACY_LLM_ATTRIBUTES, OM_LLM_ATTRIBUTES } from '../lib/trace/genAiAttributes'
+import { GEN_AI_ATTRIBUTES, OM_LLM_ATTRIBUTES } from '../lib/trace/genAiAttributes'
 import { LLM_REQUEST_ARTIFACT_SCHEMA } from '../lib/trace/contentCapture'
 import type { RunManifestCapture } from '../lib/trace/runManifest'
 import type { NativeModelCallContent } from '../lib/runtime/nativeModelCallRecorder'
@@ -113,18 +113,18 @@ function storedOutcome(requestKey: string, responseKey: string) {
   return { status: 'stored' as const, requestKey, responseKey, redactions: [{ rule: 'email', count: 1 }] }
 }
 
-describe('trace ingest — legacy payloads', () => {
+describe('trace ingest — payloads without an llm block', () => {
   it('stores spans byte-identically whether or not capture options are supplied', async () => {
-    const legacy = payloadWith({ attributes: { inputTokens: 3, outputTokens: 1, finishReason: 'stop' } })
+    const plainPayload = payloadWith({ attributes: { custom: 'kept', count: 3 } })
     const plain = createFakeEm()
-    await ingestTrace(plain.em, SCOPE, legacy)
+    await ingestTrace(plain.em, SCOPE, plainPayload)
     const offloadLlmContent = jest.fn()
     const withOptions = createFakeEm()
-    await ingestTrace(withOptions.em, SCOPE, legacy, { capture: FULL_CAPTURE, offloadLlmContent })
+    await ingestTrace(withOptions.em, SCOPE, plainPayload, { capture: FULL_CAPTURE, offloadLlmContent })
 
     expect(offloadLlmContent).not.toHaveBeenCalled()
     expect(stripEntity(withOptions.storeFor(AgentSpan))).toEqual(stripEntity(plain.storeFor(AgentSpan)))
-    expect(spanAttributes(plain.storeFor, 'llm-1')).toEqual({ inputTokens: 3, outputTokens: 1, finishReason: 'stop' })
+    expect(spanAttributes(plain.storeFor, 'llm-1')).toEqual({ custom: 'kept', count: 3 })
     expect(plain.storeFor(AgentSpan)).toHaveLength(2)
   })
 
@@ -133,10 +133,10 @@ describe('trace ingest — legacy payloads', () => {
       throw new Error('[internal] unexpected resolve')
     })
     const container = { resolve } as unknown as AwilixContainer
-    const legacy = traceIngestSchema.parse(payloadWith())
+    const plainPayload = traceIngestSchema.parse(payloadWith())
 
-    expect(ingestPayloadNeedsCapture(legacy)).toBe(false)
-    await expect(resolveIngestContentCapture(container, SCOPE, legacy)).resolves.toEqual({})
+    expect(ingestPayloadNeedsCapture(plainPayload)).toBe(false)
+    await expect(resolveIngestContentCapture(container, SCOPE, plainPayload)).resolves.toEqual({})
     expect(resolve).not.toHaveBeenCalled()
   })
 })
@@ -161,12 +161,11 @@ describe('trace ingest — llm field mapping', () => {
       [GEN_AI_ATTRIBUTES.usageOutputTokens]: 40,
       [GEN_AI_ATTRIBUTES.usageCacheReadInputTokens]: 10,
       [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
-      [LEGACY_LLM_ATTRIBUTES.inputTokens]: 120,
-      [LEGACY_LLM_ATTRIBUTES.outputTokens]: 40,
-      [LEGACY_LLM_ATTRIBUTES.finishReason]: 'stop',
       [OM_LLM_ATTRIBUTES.captureFidelity]: 'reported',
       [OM_LLM_ATTRIBUTES.contentStatus]: 'disabled',
     })
+    expect(attributes).not.toHaveProperty('inputTokens')
+    expect(attributes).not.toHaveProperty('finishReason')
     expect(attributes[OM_LLM_ATTRIBUTES.costPricingSource]).toBeDefined()
     expect(attributes[OM_LLM_ATTRIBUTES.contentRequestSha256]).toMatch(/^sha256:[0-9a-f]{64}$/)
     expect(attributes[OM_LLM_ATTRIBUTES.contentRequestBytes]).toBeGreaterThan(0)
@@ -469,7 +468,7 @@ describe('trace ingest — size bounds', () => {
 
   it('keeps the content references when llm attributes exceed the inline cap', () => {
     const attributes = {
-      [LEGACY_LLM_ATTRIBUTES.inputTokens]: 1,
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 1,
       [OM_LLM_ATTRIBUTES.contentRequestKey]: 'agent-trace-content/req',
       [OM_LLM_ATTRIBUTES.contentResponseKey]: 'agent-trace-content/res',
       [OM_LLM_ATTRIBUTES.contentStatus]: 'stored',
@@ -477,7 +476,7 @@ describe('trace ingest — size bounds', () => {
       bulky: 'y'.repeat(SUMMARY_CHAR_LIMIT),
     }
     expect(fitIngestLlmAttributes(attributes, SUMMARY_CHAR_LIMIT)).toEqual({
-      [LEGACY_LLM_ATTRIBUTES.inputTokens]: 1,
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 1,
       [OM_LLM_ATTRIBUTES.contentRequestKey]: 'agent-trace-content/req',
       [OM_LLM_ATTRIBUTES.contentResponseKey]: 'agent-trace-content/res',
       [OM_LLM_ATTRIBUTES.contentStatus]: 'stored',

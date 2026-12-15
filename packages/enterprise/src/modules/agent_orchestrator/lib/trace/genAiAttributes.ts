@@ -93,11 +93,26 @@ export const IGNORABLE_CALL_SETTINGS = [
 ] as const
 export type IgnorableCallSetting = (typeof IGNORABLE_CALL_SETTINGS)[number]
 
-export const LEGACY_LLM_ATTRIBUTES = {
-  inputTokens: 'inputTokens',
-  outputTokens: 'outputTokens',
-  finishReason: 'finishReason',
-} as const
+/**
+ * The usage subset of the vocabulary: what an `llm` span carries even when metadata
+ * capture is `off`, and what survives when the attribute cap forces metadata out.
+ */
+export const LLM_USAGE_ATTRIBUTE_KEYS: readonly string[] = [
+  GEN_AI_ATTRIBUTES.usageInputTokens,
+  GEN_AI_ATTRIBUTES.usageOutputTokens,
+  GEN_AI_ATTRIBUTES.responseFinishReasons,
+]
+
+export function buildLlmUsageAttributes(
+  usage: { inputTokens?: number | null; outputTokens?: number | null } | null | undefined,
+  finishReason?: string | null,
+): Record<string, unknown> {
+  const attributes: Record<string, unknown> = {}
+  if (typeof usage?.inputTokens === 'number') attributes[GEN_AI_ATTRIBUTES.usageInputTokens] = usage.inputTokens
+  if (typeof usage?.outputTokens === 'number') attributes[GEN_AI_ATTRIBUTES.usageOutputTokens] = usage.outputTokens
+  if (finishReason) attributes[GEN_AI_ATTRIBUTES.responseFinishReasons] = [finishReason]
+  return attributes
+}
 
 export const CAPTURE_FIDELITIES = ['exact', 'reconstructed', 'reported'] as const
 export type CaptureFidelity = (typeof CAPTURE_FIDELITIES)[number]
@@ -206,9 +221,6 @@ const TYPED_ATTRIBUTE_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   [OM_LLM_ATTRIBUTES.paramsIgnored]: z.preprocess(toStringList, z.array(z.enum(IGNORABLE_CALL_SETTINGS)).min(1)),
 }
 
-const LEGACY_COUNT_SCHEMA = countSchema
-const LEGACY_FINISH_REASON_SCHEMA = textSchema
-
 export type LlmRequestParameters = {
   temperature?: number
   topP?: number
@@ -227,7 +239,11 @@ export type LlmUsage = {
   reasoningTokens?: number
 }
 
-export type LlmSpanMetadataSource = 'gen_ai' | 'legacy' | 'none'
+/**
+ * `gen_ai` — call metadata was recorded; `usage` — only token usage and finish
+ * reasons (capture level `off`); `none` — neither.
+ */
+export type LlmSpanMetadataSource = 'gen_ai' | 'usage' | 'none'
 
 export type LlmSpanMetadata = {
   source: LlmSpanMetadataSource
@@ -296,17 +312,13 @@ function compact<T extends Record<string, unknown>>(record: T): T {
   return result as T
 }
 
-function hasTypedVocabularyValue(attributes: Record<string, unknown>): boolean {
-  return Object.keys(TYPED_ATTRIBUTE_SCHEMAS).some((key) => readTyped<unknown>(attributes, key) !== undefined)
+function hasTypedValue(attributes: Record<string, unknown>, keys: readonly string[]): boolean {
+  return keys.some((key) => readTyped<unknown>(attributes, key) !== undefined)
 }
 
-function readLegacyCount(attributes: Record<string, unknown>, key: string): number | undefined {
-  return parseWith(LEGACY_COUNT_SCHEMA, attributes[key])
-}
-
-function readLegacyFinishReason(attributes: Record<string, unknown>): string | undefined {
-  return parseWith(LEGACY_FINISH_REASON_SCHEMA, attributes[LEGACY_LLM_ATTRIBUTES.finishReason])
-}
+const METADATA_ATTRIBUTE_KEYS = Object.keys(TYPED_ATTRIBUTE_SCHEMAS).filter(
+  (key) => !LLM_USAGE_ATTRIBUTE_KEYS.includes(key),
+)
 
 function emptyMetadata(): LlmSpanMetadata {
   return { source: 'none', params: {}, usage: {} }
@@ -315,16 +327,13 @@ function emptyMetadata(): LlmSpanMetadata {
 export function readLlmSpanMetadata(attributes: unknown): LlmSpanMetadata {
   if (!isPlainRecord(attributes)) return emptyMetadata()
   try {
-    const legacyInput = readLegacyCount(attributes, LEGACY_LLM_ATTRIBUTES.inputTokens)
-    const legacyOutput = readLegacyCount(attributes, LEGACY_LLM_ATTRIBUTES.outputTokens)
-    const legacyFinishReason = readLegacyFinishReason(attributes)
-    const hasGenAi = hasTypedVocabularyValue(attributes)
-    const hasLegacy = legacyInput !== undefined || legacyOutput !== undefined || legacyFinishReason !== undefined
-    const finishReasons =
-      readTypedStringList(attributes, GEN_AI_ATTRIBUTES.responseFinishReasons) ??
-      (legacyFinishReason !== undefined ? [legacyFinishReason] : undefined)
+    const source: LlmSpanMetadataSource = hasTypedValue(attributes, METADATA_ATTRIBUTE_KEYS)
+      ? 'gen_ai'
+      : hasTypedValue(attributes, LLM_USAGE_ATTRIBUTE_KEYS)
+        ? 'usage'
+        : 'none'
     const metadata: LlmSpanMetadata = {
-      source: hasGenAi ? 'gen_ai' : hasLegacy ? 'legacy' : 'none',
+      source,
       operationName: readTypedString(attributes, GEN_AI_ATTRIBUTES.operationName),
       providerName: readTypedString(attributes, GEN_AI_ATTRIBUTES.providerName),
       requestModel: readTypedString(attributes, GEN_AI_ATTRIBUTES.requestModel),
@@ -344,12 +353,12 @@ export function readLlmSpanMetadata(attributes: unknown): LlmSpanMetadata {
       paramsDefaults: readTyped<boolean>(attributes, OM_LLM_ATTRIBUTES.paramsDefaults),
       paramsIgnored: readTyped<IgnorableCallSetting[]>(attributes, OM_LLM_ATTRIBUTES.paramsIgnored),
       usage: compact({
-        inputTokens: readTypedNumber(attributes, GEN_AI_ATTRIBUTES.usageInputTokens) ?? legacyInput,
-        outputTokens: readTypedNumber(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens) ?? legacyOutput,
+        inputTokens: readTypedNumber(attributes, GEN_AI_ATTRIBUTES.usageInputTokens),
+        outputTokens: readTypedNumber(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens),
         cachedInputTokens: readTypedNumber(attributes, GEN_AI_ATTRIBUTES.usageCacheReadInputTokens),
         reasoningTokens: readTypedNumber(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens),
       }),
-      finishReasons,
+      finishReasons: readTypedStringList(attributes, GEN_AI_ATTRIBUTES.responseFinishReasons),
       latencyMs: readTypedNumber(attributes, OM_LLM_ATTRIBUTES.latencyMs),
       costMicros: readTypedNumber(attributes, OM_LLM_ATTRIBUTES.costMicros),
       costCurrency: readTypedString(attributes, OM_LLM_ATTRIBUTES.costCurrency),
@@ -370,28 +379,6 @@ export function readLlmSpanMetadata(attributes: unknown): LlmSpanMetadata {
     return compact(metadata)
   } catch {
     return emptyMetadata()
-  }
-}
-
-function backfillCount(
-  normalized: Record<string, unknown>,
-  genAiKey: string,
-  legacyKey: string,
-): void {
-  const genAiValue = readTypedNumber(normalized, genAiKey)
-  const legacyValue = readLegacyCount(normalized, legacyKey)
-  if (genAiValue !== undefined && legacyValue === undefined) normalized[legacyKey] = genAiValue
-  if (genAiValue === undefined && legacyValue !== undefined) normalized[genAiKey] = legacyValue
-}
-
-function backfillFinishReason(normalized: Record<string, unknown>): void {
-  const finishReasons = readTypedStringList(normalized, GEN_AI_ATTRIBUTES.responseFinishReasons)
-  const legacyValue = readLegacyFinishReason(normalized)
-  if (finishReasons !== undefined && legacyValue === undefined) {
-    normalized[LEGACY_LLM_ATTRIBUTES.finishReason] = finishReasons[0]
-  }
-  if (finishReasons === undefined && legacyValue !== undefined) {
-    normalized[GEN_AI_ATTRIBUTES.responseFinishReasons] = [legacyValue]
   }
 }
 
@@ -420,9 +407,6 @@ export function normalizeGenAiAttributes(attributes: unknown): unknown {
       if (parsed === undefined) continue
       normalized[key] = key === GEN_AI_ATTRIBUTES.requestStopSequences ? capStopSequences(parsed as string[]) : parsed
     }
-    backfillCount(normalized, GEN_AI_ATTRIBUTES.usageInputTokens, LEGACY_LLM_ATTRIBUTES.inputTokens)
-    backfillCount(normalized, GEN_AI_ATTRIBUTES.usageOutputTokens, LEGACY_LLM_ATTRIBUTES.outputTokens)
-    backfillFinishReason(normalized)
     return normalized
   } catch {
     return attributes

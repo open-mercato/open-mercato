@@ -554,7 +554,7 @@ describe('mapAgentRunToOtlp', () => {
     expect(attr(cancelledSpan, 'error.type')).toBe('cancelled')
   })
 
-  test('toolless run maps legacy llm attributes and falls back to the run model for the span name', () => {
+  test('toolless run maps usage-only llm attributes and falls back to the run model for the span name', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
         run: buildRun({ completedAt: null, latencyMs: 2500 }),
@@ -565,7 +565,11 @@ describe('mapAgentRunToOtlp', () => {
             name: 'llm',
             endedAt: null,
             durationMs: 700,
-            attributes: { inputTokens: 11, outputTokens: 7, finishReason: 'stop' },
+            attributes: {
+              'gen_ai.usage.input_tokens': 11,
+              'gen_ai.usage.output_tokens': 7,
+              'gen_ai.response.finish_reasons': ['stop'],
+            },
           }),
         ],
       }),

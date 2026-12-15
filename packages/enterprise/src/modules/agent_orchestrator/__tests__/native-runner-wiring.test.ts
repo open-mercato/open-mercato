@@ -803,7 +803,11 @@ describe('post-run trace capture', () => {
     expect(traceInput.captureLevel).toBe('off')
     expect(traceInput.steps[0].call).toBeUndefined()
     const llmSpan = (buildNativeTracePayload(traceInput).spans ?? []).find((span) => span.kind === 'llm')
-    expect(Object.keys(llmSpan?.attributes ?? {}).sort()).toEqual(['finishReason', 'inputTokens', 'outputTokens'])
+    expect(Object.keys(llmSpan?.attributes ?? {}).sort()).toEqual([
+      'gen_ai.response.finish_reasons',
+      'gen_ai.usage.input_tokens',
+      'gen_ai.usage.output_tokens',
+    ])
   })
 
   it('a malformed tenant policy falls back to metadata capture without failing the run', async () => {
