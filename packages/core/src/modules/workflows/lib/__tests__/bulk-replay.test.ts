@@ -223,7 +223,7 @@ describe('runBulkReplay', () => {
   test('a parked run another caller resumed first is skipped, not replayed or announced twice (#7186)', async () => {
     const busEmit = jest.fn(async () => {})
     setGlobalEventBus({ emit: busEmit as never })
-    const parked = makeInstance('a', 'PAUSED')
+    const parked = makeInstance('a', 'PAUSED', { attention: { reason: 'failureQueue', at: 'x' } })
     const harness = makeHarness([parked])
     harness.nativeUpdate.mockResolvedValueOnce(0 as never)
 
@@ -244,7 +244,10 @@ describe('runBulkReplay', () => {
   test('a parked run whose resume write wins publishes resumed once; a FAILED one publishes nothing (#7186)', async () => {
     const busEmit = jest.fn(async () => {})
     setGlobalEventBus({ emit: busEmit as never })
-    const harness = makeHarness([makeInstance('a', 'PAUSED'), makeInstance('b', 'FAILED')])
+    const harness = makeHarness([
+      makeInstance('a', 'PAUSED', { attention: { reason: 'failureQueue', at: 'x' } }),
+      makeInstance('b', 'FAILED'),
+    ])
 
     const summary = await runBulkReplay({
       container: harness.container as never,
