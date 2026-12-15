@@ -8,6 +8,7 @@ import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@ope
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import AutoApprovalSettingsPage from '../backend/settings/auto-approval/page'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -78,6 +79,26 @@ describe('auto-approval settings page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(readApiResultMock).toHaveBeenCalledTimes(2))
     expect(withHeadersMock.mock.calls[1][0]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': nextVersion })
+  })
+
+  it('sends the not-yet-saved version when the tenant has no saved policy yet', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { ...SETTINGS, source: 'default', updatedAt: null },
+      response: {},
+      cacheStatus: null,
+    })
+    readApiResultMock.mockResolvedValue({ ...SETTINGS, policy: { enabled: false, maxAutoApproveRisk: 'medium' } })
+    renderWithProviders(<AutoApprovalSettingsPage />)
+
+    fireEvent.click(await screen.findByRole('switch'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(readApiResultMock).toHaveBeenCalledTimes(1))
+    expect(withHeadersMock.mock.calls[0][0]).toEqual({
+      'x-om-ext-optimistic-lock-expected-updated-at': OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+    })
   })
 
   it('hands a save conflict to the shared conflict surface instead of the generic error', async () => {

@@ -1,7 +1,10 @@
 /** @jest-environment node */
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  OPTIMISTIC_LOCK_HEADER_NAME,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { GET, PUT, metadata, openApi } from '../api/auto-approval/settings/route'
 import {
   UPDATE_AUTO_APPROVAL_POLICY_COMMAND_ID,
@@ -345,6 +348,27 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
     expect(store.invalidate).toHaveBeenCalledWith(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, {
       tenantId: TENANT,
     })
+    expect(store.setValue).not.toHaveBeenCalled()
+  })
+
+  test('the not-yet-saved version saves the first tenant policy', async () => {
+    const store = makeConfigStore()
+    const { container } = makeContainer({ store })
+    const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION })
+
+    await runUpdate(container, PERMISSIVE, { request })
+
+    expect(store.rows.get(TENANT)?.value).toEqual(PERMISSIVE)
+  })
+
+  test('the not-yet-saved version conflicts once another admin saved first', async () => {
+    const store = makeConfigStore(STRICT)
+    const { container } = makeContainer({ store })
+    const request = putRequest({}, { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION })
+
+    const failure = await runUpdate(container, PERMISSIVE, { request }).catch((error: unknown) => error)
+
+    expect(failure).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
     expect(store.setValue).not.toHaveBeenCalled()
   })
 

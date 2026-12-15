@@ -14,8 +14,9 @@
  * "confidence is the rule" is the person who later files the bug that it did not
  * fire.
  *
- * Saves are optimistic-locked on the config row's `updatedAt` returned by GET,
- * so two admins editing at once get a conflict instead of a silent overwrite.
+ * Saves are optimistic-locked on the config row's `updatedAt` returned by GET
+ * (the reserved not-yet-saved version before the tenant's first save), so two
+ * admins editing at once get a conflict instead of a silent overwrite.
  */
 
 import * as React from 'react'
@@ -31,7 +32,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -163,7 +164,7 @@ export default function AutoApprovalSettingsPage() {
         context: { retryLastMutation },
         mutationPayload: policy,
         operation: () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+          withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(updatedAt), () =>
             readApiResultOrThrow<unknown>(SETTINGS_URL, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
