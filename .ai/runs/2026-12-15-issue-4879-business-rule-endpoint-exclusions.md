@@ -44,4 +44,4 @@ Stored rules with newly excluded actions fail closed. Authors can use the existi
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Integrate current main and validate the endpoint policy and remediation flows
+- [x] 2.1 Integrate current main and validate the endpoint policy and remediation flows — 477ae37442
