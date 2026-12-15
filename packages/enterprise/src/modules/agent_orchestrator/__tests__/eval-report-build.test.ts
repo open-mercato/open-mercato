@@ -164,17 +164,13 @@ describe('buildEvalReport', () => {
     const seed = baseSeed()
     seed.set(AgentEvalSuiteRun, [
       suiteRun('suite-1', {
-        summary: {
-          __evalRun: {
-            tools: {
-              mode: 'mixed',
-              requested: 'replay',
-              onMiss: 'live',
-              cases: { live: 0, replay: 1, record: 0, mixed: 1, unsupported_runtime: 0 },
-              misses: 1,
-              summaryFidelityCases: 0,
-            },
-          },
+        toolSummary: {
+          mode: 'mixed',
+          requested: 'replay',
+          onMiss: 'live',
+          cases: { live: 0, replay: 1, record: 0, mixed: 1, unsupported_runtime: 0 },
+          misses: 1,
+          summaryFidelityCases: 0,
         },
       }),
     ])
@@ -194,11 +190,7 @@ describe('buildEvalReport', () => {
     const seed = baseSeed()
     seed.set(AgentEvalSuiteRun, [
       suiteRun('suite-1', {
-        summary: {
-          __evalRun: {
-            mocks: { byCaseRun: { 'cr-2': usage }, totals: { cases: 1, used: 1, unused: 1, requiredUnused: 1, unmatched: 0 } },
-          },
-        },
+        mockSummary: { byCaseRun: { 'cr-2': usage }, totals: { cases: 1, used: 1, unused: 1, requiredUnused: 1, unmatched: 0 } },
       }),
     ])
     const report = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
@@ -214,7 +206,7 @@ describe('buildEvalReport', () => {
     const seed = baseSeed()
     seed.set(AgentEvalSuiteRun, [
       suiteRun('suite-1', {
-        summary: { __evalRun: { mocks: { totals: { cases: 3, used: 0, unused: 0, requiredUnused: 0, unmatched: 0 }, truncated: true } } },
+        mockSummary: { totals: { cases: 3, used: 0, unused: 0, requiredUnused: 0, unmatched: 0 }, truncated: true },
       }),
     ])
     const report = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { now: FIXED_NOW, env: {} })
@@ -634,7 +626,7 @@ describe('buildEvalReport', () => {
     })
     expect(report?.environment).toMatchObject({ gitSha: 'abc123', cliVersion: '1.2.3', modelMode: 'live' })
     const seed = baseSeed()
-    ;(seed.get(AgentEvalSuiteRun) as Row[])[0].summary = { __evalRun: { modelMode: 'scripted' } }
+    ;(seed.get(AgentEvalSuiteRun) as Row[])[0].modelMode = 'scripted'
     const offline = await buildEvalReport(createFakeEm(seed).em, SCOPE, 'suite-1', { env: {} })
     expect(offline?.environment.modelMode).toBe('scripted')
   })

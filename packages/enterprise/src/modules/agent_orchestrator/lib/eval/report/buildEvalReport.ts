@@ -232,7 +232,7 @@ export async function buildEvalReport(
     }
   }
 
-  const mockSummary = readEvalRunMockSummary(suiteRun.summary)
+  const mockSummary = readEvalRunMockSummary(suiteRun.mockSummary)
   const buildTrial = (caseRun: AgentEvalCaseRun): EvalReportTrial => {
     const agentRunId = caseRun.agentRunId ?? null
     const trial: EvalReportTrial = {
@@ -313,13 +313,13 @@ export async function buildEvalReport(
   ).sort((left, right) => left.localeCompare(right))
   const effectiveModelSettings = resolveEffectiveModelSettings(
     getAgentEntry(suiteRun.agentDefinitionId)?.modelSettings,
-    readEvalRunCallSettings(suiteRun.summary),
+    readEvalRunCallSettings(suiteRun.callSettings),
   )
   const recordedLlmCalls: RecordedLlmCall[] = runIds.length
     ? await loadRecordedLlmCalls(em, scope, await collectRunTreeIds(em, scope, runIds))
     : []
   const providers = providersOf(recordedLlmCalls)
-  const toolSummary = readEvalRunToolSummary(suiteRun.summary)
+  const toolSummary = readEvalRunToolSummary(suiteRun.toolSummary)
   const environmentWarnings = buildEnvironmentWarnings(toolSummary)
   if (mockSummary?.truncated) environmentWarnings.push(MOCK_USAGE_TRUNCATED)
   const countStatus = (target: AgentEvalCaseRun['status']) =>
@@ -372,8 +372,8 @@ export async function buildEvalReport(
       models,
       modelSettings: buildReportModelSettings(effectiveModelSettings, recordedLlmCalls),
       ...(providers.length ? { providers } : {}),
-      toolMode: readEvalRunToolMode(suiteRun.summary),
-      modelMode: readEvalRunModelMode(suiteRun.summary),
+      toolMode: readEvalRunToolMode(suiteRun.toolSummary),
+      modelMode: readEvalRunModelMode(suiteRun.modelMode),
       gitSha: readString(env.GITHUB_SHA) ?? readString(env.OM_EVAL_GIT_SHA),
       cliVersion: options.cliVersion ?? null,
       ...(environmentWarnings.length ? { warnings: environmentWarnings } : {}),

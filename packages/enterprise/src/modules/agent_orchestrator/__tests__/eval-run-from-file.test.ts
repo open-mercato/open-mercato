@@ -5,6 +5,7 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentEvalSuiteRun,
   AgentRun,
 } from '../data/entities'
@@ -133,18 +134,18 @@ describe('evalRuns.start with an eval-set file', () => {
     expect(queried).not.toContain(AgentEvalCase)
     const [suite] = storeFor(AgentEvalSuiteRun)
     expect(suite.evalSetVersion).toBe(expected.version)
-    const pointer = readEvalSetPointer(suite.summary)
-    expect(pointer).toEqual(
+    const [snapshot] = storeFor(AgentEvalSetSnapshot)
+    expect(snapshot).toEqual(
       expect.objectContaining({
         version: expected.version,
         source: 'file',
         label: 'regression-set',
         caseCount: 2,
         assertionCount: 1,
-        carrierSuiteRunId: result.suiteRunId,
+        manifest: expected.manifest,
       }),
     )
-    expect(pointer?.body).toEqual(expected.manifest)
+    expect(suite).toMatchObject({ evalSetSnapshotId: snapshot.id, manifestHash: expected.version })
     const caseIds = storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId)
     expect(new Set(caseIds)).toEqual(
       new Set([deterministicCaseId(AGENT, 'case-a'), deterministicCaseId(AGENT, 'case-b')]),
@@ -165,7 +166,7 @@ describe('evalRuns.start with an eval-set file', () => {
     expect(storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId)).toEqual([caseA])
   })
 
-  it('reuses an earlier carrier of the same file hash instead of storing the body again', async () => {
+  it('reuses the snapshot of the same file hash instead of storing the body again', async () => {
     const { em, storeFor } = createFakeEm()
     const first = await startEvalRunCommand.execute(
       { ...SCOPE, agentDefinitionId: AGENT, evalSet: sampleFile() },
@@ -173,11 +174,11 @@ describe('evalRuns.start with an eval-set file', () => {
     )
     await startEvalRunCommand.execute({ ...SCOPE, agentDefinitionId: AGENT, evalSet: sampleFile() }, ctxFor(em))
 
+    const firstRun = storeFor(AgentEvalSuiteRun).find((row) => row.id === first.suiteRunId) as Row
     const second = storeFor(AgentEvalSuiteRun).find((row) => row.id !== first.suiteRunId) as Row
-    const pointer = readEvalSetPointer(second.summary)
-    expect(pointer?.carrierSuiteRunId).toBe(first.suiteRunId)
-    expect(pointer?.body).toBeUndefined()
-    expect(pointer?.source).toBe('file')
+    expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(1)
+    expect(second.evalSetSnapshotId).toBe(firstRun.evalSetSnapshotId)
+    expect(storeFor(AgentEvalSetSnapshot)[0].source).toBe('file')
   })
 
   it('rejects an invalid file with a 422 carrying the validation issues', async () => {
@@ -256,7 +257,7 @@ describe('evalRuns.start with an eval-set file', () => {
 
     const [suite] = storeFor(AgentEvalSuiteRun)
     expect(suite.evalSetVersion).toBeNull()
-    expect(readEvalSetPointer(suite.summary)?.source).toBe('db')
+    expect(storeFor(AgentEvalSetSnapshot).find((row) => row.id === suite.evalSetSnapshotId)?.source).toBe('db')
     expect(storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId)).toEqual([DB_CASE])
   })
 })

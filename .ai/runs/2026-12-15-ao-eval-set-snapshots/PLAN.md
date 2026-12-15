@@ -17,8 +17,8 @@
 | 1 | 1.2 | Stacked migration and snapshot JSON for eval-set snapshots | inline | done | 7a5aeeaa083 |
 | 1 | 1.3 | Encrypt snapshot manifest and suite-run mock summary | inline | done | 9d4cbfc94fc |
 | 2 | 2.1 | Content-addressed snapshot store in manifest.ts | inline | done | 1060abfbb70 |
-| 2 | 2.2 | Write snapshot id, manifest hash and call settings on suite start | inline | done | (this commit) |
-| 2 | 2.3 | Persist tool, mock and model mode on dedicated columns during replay | inline | todo | — |
+| 2 | 2.2 | Write snapshot id, manifest hash and call settings on suite start | inline | done | 9bafef655d2 |
+| 2 | 2.3 | Persist tool, mock and model mode on dedicated columns during replay | inline | done | (this commit) |
 | 2 | 2.4 | Stamp agent_version on completion and retire the read-time join | inline | todo | — |
 | 3 | 3.1 | Read eval-run list and detail APIs from columns | inline | todo | — |
 | 3 | 3.2 | Trend and compare read manifest hash and agent version from columns | inline | todo | — |

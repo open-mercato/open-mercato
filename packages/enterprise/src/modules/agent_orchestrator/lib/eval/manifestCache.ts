@@ -12,8 +12,8 @@ export type EvalSetManifestCache = {
   size: () => number
 }
 
-export function evalSetManifestCacheKey(scope: ManifestScope, version: string): string {
-  return `${scope.tenantId}:${scope.organizationId}:${version}`
+export function evalSetManifestCacheKey(scope: ManifestScope, snapshotId: string): string {
+  return `${scope.tenantId}:${scope.organizationId}:${snapshotId}`
 }
 
 export function approximateManifestBytes(manifest: EvalSetManifest): number {

@@ -10,6 +10,7 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentEvalSuiteRun,
   AgentRun,
 } from '../data/entities'
@@ -21,12 +22,7 @@ import {
   resetEvalSetManifestCache,
 } from '../lib/eval/evalReplayService'
 import * as manifestModule from '../lib/eval/manifest'
-import {
-  EVAL_SET_SUMMARY_KEY,
-  buildEvalSetPointer,
-  findEvalSetCarrier,
-  freezeManifest,
-} from '../lib/eval/manifest'
+import { freezeManifest, type EvalSetManifest } from '../lib/eval/manifest'
 
 const mockModelJudge = jest.fn<ReturnType<JudgeFn>, Parameters<JudgeFn>>()
 
@@ -44,6 +40,7 @@ const REGEX_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const JUDGE_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const CARRIER_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const FOLLOWER_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+const SNAPSHOT_ID = '99999999-9999-4999-8999-999999999999'
 
 type Row = Record<string, unknown>
 
@@ -156,15 +153,30 @@ function editLiveRows(storeFor: (entity: unknown) => Row[]): void {
   judge.config = { rubric: 'edited rubric' }
 }
 
-function suiteRun(id: string, summary: Row | null, status = 'running'): Row {
+function suiteRun(id: string, evalSetSnapshotId: string | null, status = 'running'): Row {
   return {
     id,
     ...SCOPE,
     agentDefinitionId: AGENT,
     status,
     judgeMayGate: false,
-    summary,
+    evalSetSnapshotId,
+    summary: null,
     createdAt: new Date('2026-10-01T00:00:00Z'),
+  }
+}
+
+function snapshotRow(manifest: EvalSetManifest, version: string): Row {
+  return {
+    id: SNAPSHOT_ID,
+    ...SCOPE,
+    agentDefinitionId: AGENT,
+    version,
+    label: null,
+    source: 'db',
+    caseCount: manifest.cases.length,
+    assertionCount: manifest.assertions.length,
+    manifest,
   }
 }
 
@@ -196,8 +208,8 @@ describe('replay from the frozen eval-set manifest', () => {
     const seed = liveSeed()
     const { em, storeFor } = createFakeEm(seed)
     const { manifest, version } = await freezeManifest(em, SCOPE, { agentId: AGENT })
-    const pointer = buildEvalSetPointer({ manifest, version, suiteRunId: CARRIER_ID, carrierSuiteRunId: null })
-    storeFor(AgentEvalSuiteRun).push(suiteRun(CARRIER_ID, { [EVAL_SET_SUMMARY_KEY]: pointer }))
+    storeFor(AgentEvalSetSnapshot).push(snapshotRow(manifest, version))
+    storeFor(AgentEvalSuiteRun).push(suiteRun(CARRIER_ID, SNAPSHOT_ID))
     storeFor(AgentEvalCaseRun).push(pendingCaseRun('cr-1', CARRIER_ID))
     editLiveRows(storeFor)
     const { runtime, container } = harness(em)
@@ -268,17 +280,9 @@ describe('replay from the frozen eval-set manifest', () => {
     expect(judgeArgs.expected).toEqual({ answer: 'edited expected' })
   })
 
-  it('errors the case with eval_set_unresolved when the pointer cannot be resolved', async () => {
+  it('errors the case with eval_set_unresolved when the snapshot cannot be loaded', async () => {
     const { em, storeFor } = createFakeEm(liveSeed())
-    const dangling = {
-      version: 'sha256:missing',
-      label: null,
-      source: 'db',
-      caseCount: 1,
-      assertionCount: 2,
-      carrierSuiteRunId: CARRIER_ID,
-    }
-    storeFor(AgentEvalSuiteRun).push(suiteRun(FOLLOWER_ID, { [EVAL_SET_SUMMARY_KEY]: dangling }))
+    storeFor(AgentEvalSuiteRun).push(suiteRun(FOLLOWER_ID, SNAPSHOT_ID))
     storeFor(AgentEvalCaseRun).push(pendingCaseRun('cr-1', FOLLOWER_ID))
     const { runtime, container } = harness(em)
 
@@ -290,24 +294,16 @@ describe('replay from the frozen eval-set manifest', () => {
     expect(storeFor(AgentEvalResult)).toHaveLength(0)
   })
 
-  it('runs the resolution scan once per suite run when the pointer cannot be resolved', async () => {
+  it('looks the snapshot up once per suite run when it cannot be loaded', async () => {
     const { em, storeFor } = createFakeEm(liveSeed())
-    const dangling = {
-      version: 'sha256:missing',
-      label: null,
-      source: 'db',
-      caseCount: 3,
-      assertionCount: 2,
-      carrierSuiteRunId: CARRIER_ID,
-    }
-    storeFor(AgentEvalSuiteRun).push(suiteRun(FOLLOWER_ID, { [EVAL_SET_SUMMARY_KEY]: dangling }))
+    storeFor(AgentEvalSuiteRun).push(suiteRun(FOLLOWER_ID, SNAPSHOT_ID))
     storeFor(AgentEvalCaseRun).push(
       pendingCaseRun('cr-1', FOLLOWER_ID),
       pendingCaseRun('cr-2', FOLLOWER_ID),
       pendingCaseRun('cr-3', FOLLOWER_ID),
     )
     const { runtime, container } = harness(em)
-    const resolveSpy = jest.spyOn(manifestModule, 'resolveManifest')
+    const resolveSpy = jest.spyOn(manifestModule, 'loadSnapshotManifest')
 
     try {
       await replaySuiteRun(container, FOLLOWER_ID, SCOPE, 'user-1')
@@ -325,23 +321,25 @@ describe('replay from the frozen eval-set manifest', () => {
     }
   })
 
-  it('resolves the body from a carrier that ended failed', async () => {
+  it('shares one snapshot load across suite runs that reference the same snapshot', async () => {
     const { em, storeFor } = createFakeEm(liveSeed())
     const { manifest, version } = await freezeManifest(em, SCOPE, { agentId: AGENT })
-    const carrierPointer = buildEvalSetPointer({ manifest, version, suiteRunId: CARRIER_ID, carrierSuiteRunId: null })
-    const followerPointer = buildEvalSetPointer({ manifest, version, suiteRunId: FOLLOWER_ID, carrierSuiteRunId: CARRIER_ID })
-    storeFor(AgentEvalSuiteRun).push(
-      suiteRun(CARRIER_ID, { [EVAL_SET_SUMMARY_KEY]: carrierPointer }, 'failed'),
-      suiteRun(FOLLOWER_ID, { [EVAL_SET_SUMMARY_KEY]: followerPointer }),
-    )
-    storeFor(AgentEvalCaseRun).push(pendingCaseRun('cr-1', FOLLOWER_ID))
+    storeFor(AgentEvalSetSnapshot).push(snapshotRow(manifest, version))
+    storeFor(AgentEvalSuiteRun).push(suiteRun(CARRIER_ID, SNAPSHOT_ID, 'failed'), suiteRun(FOLLOWER_ID, SNAPSHOT_ID))
+    storeFor(AgentEvalCaseRun).push(pendingCaseRun('cr-1', CARRIER_ID), pendingCaseRun('cr-2', FOLLOWER_ID))
     editLiveRows(storeFor)
     const { runtime, container } = harness(em)
+    const loadSpy = jest.spyOn(manifestModule, 'loadSnapshotManifest')
 
-    expect(await findEvalSetCarrier(em, SCOPE, AGENT, version)).toBe(CARRIER_ID)
-    const outcome = await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+    try {
+      await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+      const outcome = await executeCaseRun(container, 'cr-2', SCOPE, 'user-1')
 
-    expect(runtime.run).toHaveBeenCalledWith(AGENT, { question: 'frozen question' }, expect.anything())
-    expect(outcome.status).toBe('passed')
+      expect(loadSpy).toHaveBeenCalledTimes(1)
+      expect(runtime.run).toHaveBeenLastCalledWith(AGENT, { question: 'frozen question' }, expect.anything())
+      expect(outcome.status).toBe('passed')
+    } finally {
+      loadSpy.mockRestore()
+    }
   })
 })
