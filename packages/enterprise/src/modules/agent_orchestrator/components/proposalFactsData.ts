@@ -80,29 +80,25 @@ type ProposalShapedPayload = {
 /**
  * A nested value that looks like a persisted agent proposal payload.
  *
- * Accepts the option envelope (`{ options: [...] }`, flattened onto the option the
- * operator picked — or, absent a pick, the leading one) and the pre-envelope
- * `{ actions }` shape, which still reaches here through workflow input mapping
- * carrying an upstream agent's raw findings. An encrypted payload arrives as a
- * decrypted JSON string, so the value is resolved through `proposalPayloadSource`.
+ * Accepts only the option envelope (`{ options: [...] }`), flattened onto the
+ * option the operator picked — or, absent a pick, the leading one. An encrypted
+ * payload arrives as a decrypted JSON string, so the value is resolved through
+ * `proposalPayloadSource`.
  */
 function asProposalShaped(value: unknown, selectedOptionId?: string | null): ProposalShapedPayload | null {
   const source = proposalPayloadSource(value)
   if (source.kind !== 'record') return null
   const candidate = source.record
-  if (Array.isArray(candidate.options)) {
-    const option = selectedOptionId
-      ? findProposalOption(candidate, selectedOptionId)
-      : leadProposalOption(candidate)
-    if (!option) return null
-    return {
-      actions: option.actions,
-      confidence: option.confidence,
-      rationale: option.rationale ?? candidate.rationale,
-    }
+  if (!Array.isArray(candidate.options)) return null
+  const option = selectedOptionId
+    ? findProposalOption(candidate, selectedOptionId)
+    : leadProposalOption(candidate)
+  if (!option) return null
+  return {
+    actions: option.actions,
+    confidence: option.confidence,
+    rationale: option.rationale ?? candidate.rationale,
   }
-  if (!Array.isArray(candidate.actions)) return null
-  return candidate as ProposalShapedPayload
 }
 
 export function humanizeKey(key: string): string {

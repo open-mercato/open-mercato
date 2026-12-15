@@ -23,7 +23,7 @@ import {
  * Source: spec .ai/specs/enterprise/agent-orchestrator/2026-07-12-ux-caseload-operator-throughput.md
  * (Phase 4 — content correctness).
  *
- * A canonical `{actions:[{type:'set_stage',…}]}` payload renders "Set stage"
+ * A canonical `{options:[{actions:[{type:'set_stage',…}]}]}` payload renders "Set stage"
  * (the humanized action type) in the inbox headline, the list "Proposes"
  * column, and the decisions filter options — the rationale sentence must
  * never leak into any of them (the pre-spec-4 failure mode).
@@ -33,11 +33,17 @@ const AGENT_ID = 'deals.health_check'
 const RATIONALE_SENTINEL = 'RATIONALE-SENTINEL prose that must never render as a summary.'
 
 const CANONICAL_PAYLOAD = {
-  actions: [
-    { type: 'set_stage', payload: { stage: 'negotiation', dealId: 'D-1' } },
-    { type: 'notify_owner', payload: { channel: 'email' } },
+  options: [
+    {
+      id: 'primary',
+      label: 'Move to negotiation',
+      actions: [
+        { type: 'set_stage', payload: { stage: 'negotiation', dealId: 'D-1' } },
+        { type: 'notify_owner', payload: { channel: 'email' } },
+      ],
+      confidence: 0.82,
+    },
   ],
-  confidence: 0.82,
   rationale: RATIONALE_SENTINEL,
 }
 
