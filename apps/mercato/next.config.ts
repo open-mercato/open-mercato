@@ -35,18 +35,19 @@ function buildSecurityHeaders(allowLoopbackFraming: boolean) {
         ...globalFrameOptionsHeaders,
       ],
     },
-    {
-      // Attachment file downloads set their own restrictive CSP (sandbox)
-      // in the route handler — override the global app CSP so it is not
-      // replaced at the Next.js config layer.
-      source: '/api/attachments/file/:path*',
+    ...[
+      '/api/attachments/file/:path*',
+      '/api/forms/submissions/:submissionId/attachments/:attachmentId',
+      '/api/forms/public/submissions/:submissionId/attachments/:attachmentId',
+    ].map((source) => ({
+      source,
       headers: [
         { key: 'Content-Security-Policy', value: "default-src 'none'; sandbox" },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
       ],
-    },
+    })),
     {
       // The Autopay launch page auto-submits a signed form to Autopay's hosted
       // gateway, which the global form-action 'self' would block. Keep this value
