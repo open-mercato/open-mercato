@@ -3,10 +3,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const dockerfile = fs.readFileSync(path.join(repositoryRoot, 'Dockerfile'), 'utf8')
 const runnerStage = dockerfile.slice(dockerfile.lastIndexOf('FROM recovery-tools AS runner'))
+
+test('CI Docker app build uses the same Node heap setting as the direct app build', () => {
+  const workflow = parse(fs.readFileSync(path.join(repositoryRoot, '.github/workflows/ci.yml'), 'utf8'))
+  const buildApp = workflow.jobs['docker-build'].steps.find((step) => step.with?.file === 'Dockerfile')
+
+  assert.ok(workflow.env.OM_BUILD_NODE_OPTIONS)
+  assert.equal(buildApp?.with['build-args'], 'OM_BUILD_NODE_OPTIONS=${{ env.OM_BUILD_NODE_OPTIONS }}')
+})
 
 test('production runner includes the app runtime CLI launcher', () => {
   const launcherPath = path.join(repositoryRoot, 'apps/mercato/scripts/mercato-cli.mjs')
