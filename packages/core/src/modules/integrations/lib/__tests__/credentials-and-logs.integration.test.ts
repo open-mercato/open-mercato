@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { upsertCanonicalEncryptionMap } from '../../../entities/lib/encryption-maps'
-import { createTestKms, startPgTestOrm, type PgTestOrm } from '../../__tests__/support/pgTestOrm'
+import { createOutageKms, createTestKms, startPgTestOrm, type PgTestOrm } from '../../__tests__/support/pgTestOrm'
 import {
   createCredentialsService,
   eraseIntegrationCredentials,
@@ -249,7 +249,8 @@ describeWithPostgres('integrations credentials and logs against real PostgreSQL'
       const scope = createScope()
       await createCredentialsService(fork()).save(INTEGRATION_ID, { secret: 'sealed' }, scope)
       setKms(createNoDekKms())
-      await expect(createCredentialsService(fork()).getRaw(INTEGRATION_ID, scope)).resolves.toEqual({})
+      await expect(createCredentialsService(fork()).getRaw(INTEGRATION_ID, scope))
+        .rejects.toMatchObject({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' })
 
       await expect(eraseIntegrationCredentials(fork(), INTEGRATION_ID, scope)).resolves.toBe(true)
 
@@ -294,7 +295,8 @@ describeWithPostgres('integrations credentials and logs against real PostgreSQL'
       expect(optionKms.deks.has(scope.tenantId)).toBe(true)
       await expect(createCredentialsService(fork(), null, { kms: optionKms }).getRaw(INTEGRATION_ID, scope))
         .resolves.toEqual({ secret: 'option' })
-      await expect(createCredentialsService(fork()).getRaw(INTEGRATION_ID, scope)).resolves.toEqual({})
+      await expect(createCredentialsService(fork()).getRaw(INTEGRATION_ID, scope))
+        .rejects.toMatchObject({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'undecryptable' })
     }, CASE_TIMEOUT_MS)
 
     it('keeps one- and two-argument calls on the default KMS', async () => {
@@ -407,7 +409,10 @@ describeWithPostgres('integrations credentials and logs against real PostgreSQL'
       const [row] = await readStoredRows(INTEGRATION_ID, scope)
       setKms(createNoDekKms())
 
-      await expect(readLayered(scope, kms)).resolves.toEqual({ kind: 'field_ciphertext', rowId: row?.id })
+      await expect(readLayered(scope, createOutageKms())).resolves.toEqual({ kind: 'field_ciphertext', rowId: row?.id })
+      await expect(readLayered(scope, kms)).resolves.toEqual({ kind: 'ok', rowId: row?.id, value: { secret: 'layered' } })
+      await expect(readLayered(scope, createTestKms({ deks: new Map([[scope.tenantId, generateDek()]]) })))
+        .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: row?.id })
     }, CASE_TIMEOUT_MS)
 
     it('returns no_dek for a KMS without a key and for an envelope read with encryption disabled', async () => {

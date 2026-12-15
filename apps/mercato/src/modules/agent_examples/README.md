@@ -158,6 +158,8 @@ defineAgent({
       resolver: 'agent_examples.support_policy', version: { input: 'policySetVersion' }, onViolation: 'drop' },
     { id: 'policies-read', kind: 'tool_consulted', cites: 'data.findings[*].policyId',
       tools: ['agent_examples.get_support_policy'], returned: ['policy.id'], onViolation: 'flag' },
+    { id: 'confidence', kind: 'custom', checker: 'agent_examples.policy_finding_confidence',
+      config: { minConfidence: 0.5 }, onViolation: 'flag' },
   ],
 })
 ```
@@ -179,9 +181,26 @@ a startup error. The declaration lives in `lib/policyCheckIntegrity.ts`.
   `block`): an unverifiable reference is not a verified one.
 - **`tool_consulted`** — every cited `policyId` must equal a `policy.id` returned
   by a successful `agent_examples.get_support_policy` call in the same run. A
-  finding citing a policy the agent never read is kept but flagged: the flag is
-  recorded on the check row (`holdsAutoApproval`); auto-approval honours it once
-  Integrity Phase 3 lands — until then `flag` only records a `warn`.
+  finding citing a policy the agent never read is kept but flagged: the check
+  row records a `warn` with `holdsAutoApproval`, which holds auto-approval.
+- **`custom`** — a domain rule written in code. The rule names a checker id;
+  `lib/policyFindingConfidence.ts` implements it and registers it with
+  `registerIntegrityChecker` (from
+  `@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/integrityCheckers`).
+  `ai-agents.ts` calls the registration before `defineAgent`, so the checker is
+  loaded wherever the agent is. The checker gets private copies of the output and
+  input, the run's tool calls, its citable sources, the scope, the DI container
+  and the rule's `config`, and returns `{ violations: [{ itemPath, reason }] }`
+  (optionally a `repairedOutput`, which is re-validated against the result
+  schema). Here every finding with `confidence` below `config.minConfidence` is a
+  `low_confidence` violation; with `onViolation: 'flag'` the finding is kept and
+  auto-approval is held. Reasons must be codes (`^[a-z0-9_.:-]{1,64}$`), never
+  free text. A checker that is not registered when the agent runs blocks the run
+  (`checker_missing`); one that throws or returns a malformed result blocks it
+  too (`checker_error`). The example throws when `config` is malformed or the
+  output has no `data.findings[*].confidence`, so reusing its checker id on an
+  incompatible schema fails closed instead of passing every output. `registerIntegrityChecker` throws on a duplicate id, so
+  the example skips the call when the id is already registered.
 
 Every rule records an `AgentGuardrailCheck` (pass, or warn with the dropped and
 flagged counts) that shows in the run trace; item paths and reason codes are

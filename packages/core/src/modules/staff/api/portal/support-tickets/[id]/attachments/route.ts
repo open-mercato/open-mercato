@@ -1,3 +1,4 @@
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 /**
  * `GET|POST|DELETE /api/staff/portal/support-tickets/{id}/attachments`
  *
@@ -51,6 +52,30 @@ import {
 import { emitSupportAttachmentActivity } from '../../../../../lib/support/supportActivity'
 
 const logger = createLogger('staff').child({ component: 'api/portal/support-tickets/attachments' })
+const ATTACHMENT_STORAGE_CONFIG_ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
+
+type AttachmentStorageConfigErrorLike = Error & {
+  code: string
+  reason: string
+}
+
+function isStorageConfigurationError(err: unknown): err is AttachmentStorageConfigErrorLike {
+  return Boolean(err)
+    && typeof err === 'object'
+    && (err as Record<symbol, unknown>)[ATTACHMENT_STORAGE_CONFIG_ERROR_MARKER] === true
+}
+
+async function storageConfigurationErrorResponse(err: AttachmentStorageConfigErrorLike): Promise<Response> {
+  const { t } = await resolveTranslations()
+  return NextResponse.json(
+    {
+      error: t('attachments.errors.storageConfigurationInvalid', 'Attachment storage configuration is unavailable.'),
+      code: err.code,
+      reason: err.reason,
+    },
+    { status: 503 },
+  )
+}
 
 export const metadata = {
   GET: { requireAuth: false },
@@ -81,6 +106,25 @@ async function resolveDriverFactory(api: PortalAttachmentsApi, scope: SupportPor
   }
 }
 
+async function resolveDriverForAttachment(
+  api: PortalAttachmentsApi,
+  scope: SupportPortalScope,
+  attachment: Pick<AttachmentEntity, 'partitionCode' | 'storageDriver' | 'tenantId' | 'organizationId'>,
+) {
+  const factory = await resolveDriverFactory(api, scope)
+  const driverScope = {
+    tenantId: attachment.tenantId ?? scope.tenantId,
+    organizationId: attachment.organizationId ?? scope.organizationId,
+  }
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+      driverScope,
+    )
+  }
+  return factory.resolveForPartition(attachment.partitionCode, driverScope)
+}
+
 async function loadVisibleAttachment(
   api: PortalAttachmentsApi,
   scope: SupportPortalScope,
@@ -108,42 +152,43 @@ export async function GET(req: Request) {
   try {
     const scope = await resolveSupportPortalScope(req, PORTAL_SUPPORT_TICKETS_VIEW_FEATURE)
     if (scope instanceof Response) return scope
-    const taskId = readPathId(req, /\/support-tickets\/([^/]+)\/attachments/)
-    const owned = taskId ? await loadPortalOwnedTicket(scope, taskId) : null
-    if (!owned) return notFound()
-    const api = await loadPortalAttachmentsApi()
-    if (!api) return unavailable()
-    const attachmentId = new URL(req.url).searchParams.get('attachmentId')
-    if (attachmentId) {
-      if (!z.string().uuid().safeParse(attachmentId).success) return notFound()
-      const attachment = await loadVisibleAttachment(api, scope, owned.task.id, attachmentId)
-      if (!attachment) return notFound()
-      const partition = await api.resolveAttachmentPartition(scope.em, attachment.partitionCode, attachment)
-      if (!partition) return notFound()
-      if (!api.checkAttachmentAccess(portalAttachmentAuth(scope), attachment, partition, { requireAuthForPublic: true }).ok) return notFound()
-      const driver = await (await resolveDriverFactory(api, scope)).resolveForPartition(attachment.partitionCode, {
-        tenantId: attachment.tenantId ?? scope.tenantId,
-        organizationId: attachment.organizationId ?? scope.organizationId,
-      })
-      let buffer: Buffer
-      try {
-        buffer = (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer
-      } catch {
-        return notFound()
+    return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: scope.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+      const taskId = readPathId(req, /\/support-tickets\/([^/]+)\/attachments/)
+      const owned = taskId ? await loadPortalOwnedTicket(scope, taskId) : null
+      if (!owned) return notFound()
+      const api = await loadPortalAttachmentsApi()
+      if (!api) return unavailable()
+      const attachmentId = new URL(req.url).searchParams.get('attachmentId')
+      if (attachmentId) {
+        if (!z.string().uuid().safeParse(attachmentId).success) return notFound()
+        const attachment = await loadVisibleAttachment(api, scope, owned.task.id, attachmentId)
+        if (!attachment) return notFound()
+        const partition = await api.resolveAttachmentPartition(scope.em, attachment.partitionCode, attachment)
+        if (!partition) return notFound()
+        if (!api.checkAttachmentAccess(portalAttachmentAuth(scope), attachment, partition, { requireAuthForPublic: true }).ok) return notFound()
+        const driver = await resolveDriverForAttachment(api, scope, attachment)
+        let buffer: Buffer
+        try {
+          buffer = (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer
+        } catch (err) {
+          if (isStorageConfigurationError(err)) throw err
+          return notFound()
+        }
+        const headers: Record<string, string> = {
+          'Cache-Control': 'private, max-age=60',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${api.slugifyAttachmentFileName(attachment.fileName)}"`,
+          'X-Content-Type-Options': 'nosniff',
+        }
+        if (attachment.fileSize > 0) headers['Content-Length'] = String(attachment.fileSize)
+        return new NextResponse(new Uint8Array(buffer), { status: 200, headers })
       }
-      const headers: Record<string, string> = {
-        'Cache-Control': 'private, max-age=60',
-        'Content-Security-Policy': "default-src 'none'; sandbox",
-        'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${api.slugifyAttachmentFileName(attachment.fileName)}"`,
-        'X-Content-Type-Options': 'nosniff',
-      }
-      if (attachment.fileSize > 0) headers['Content-Length'] = String(attachment.fileSize)
-      return new NextResponse(new Uint8Array(buffer), { status: 200, headers })
-    }
-    const canManage = await scope.hasFeature(PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE)
-    return NextResponse.json({ items: await listCustomerVisibleAttachments(api, scope, owned.task.id, canManage) })
+      const canManage = await scope.hasFeature(PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE)
+      return NextResponse.json({ items: await listCustomerVisibleAttachments(api, scope, owned.task.id, canManage) })
+    })
   } catch (err) {
+    if (isStorageConfigurationError(err)) return storageConfigurationErrorResponse(err)
     return portalErrorResponse(err, 'staff portal support attachments GET failed')
   }
 }
@@ -152,73 +197,76 @@ export async function POST(req: Request) {
   try {
     const scope = await resolveSupportPortalScope(req, PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE)
     if (scope instanceof Response) return scope
-    const taskId = readPathId(req, /\/support-tickets\/([^/]+)\/attachments/)
-    const owned = taskId ? await loadPortalOwnedTicket(scope, taskId) : null
-    if (!owned) return notFound()
-    const limited = await checkPortalRateLimit(scope, 'upload')
-    if (limited) return limited
-    const api = await loadPortalAttachmentsApi()
-    if (!api) return unavailable()
-    const { t } = await resolveTranslations()
-    if (!(req.headers.get('content-type') || '').toLowerCase().includes('multipart/form-data')) {
-      return NextResponse.json({ ok: false, error: t('staff.errors.invalid_request', 'Invalid request') }, { status: 400 })
-    }
-    if (!api.isMultipartRequestWithinUploadLimit(req.headers.get('content-length'))) {
-      return NextResponse.json({ ok: false, error: t('attachments.errors.maxUploadSize', 'Attachment exceeds the maximum upload size.') }, { status: 413 })
-    }
-    const form = await req.formData()
-    const file = form.get('file')
-    if (!(file instanceof File)) {
-      return NextResponse.json({ ok: false, error: t('staff.support.errors.fileRequired', 'Choose a file before uploading.') }, { status: 400 })
-    }
-    const uploadPayload = { fileName: file.name, fileSize: file.size, mimeType: file.type }
-    const guarded = await runRouteMutationGuards({
-      container: scope.container,
-      req,
-      auth: { userId: scope.auth.sub, tenantId: scope.tenantId, organizationId: scope.organizationId, userFeatures: [] },
-      input: {
-        resourceKind: SUPPORT_TICKET_RESOURCE_KIND,
-        resourceId: owned.task.id,
-        operation: 'update',
-        mutationPayload: uploadPayload,
-      },
-    })
-    if (!guarded.ok) return guarded.response
-    const effectiveUpload = guarded.modifiedPayload
-      ? uploadGuardPayloadSchema.parse({ ...uploadPayload, ...guarded.modifiedPayload, fileSize: file.size })
-      : uploadPayload
-    let uploadService: ScopedAttachmentUploadService | null = null
-    try {
-      uploadService = scope.container.resolve('attachmentScopedUploadService') as ScopedAttachmentUploadService
-    } catch {
-      uploadService = null
-    }
-    if (!uploadService) return unavailable()
-    let attachment: AttachmentEntity
-    try {
-      attachment = await uploadService.upload({
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        entityId: SUPPORT_TICKET_ATTACHMENT_ENTITY_ID,
-        recordId: owned.task.id,
-        fileName: effectiveUpload.fileName,
-        buffer: Buffer.from(await file.arrayBuffer()),
-        declaredMimeType: effectiveUpload.mimeType,
-        tags: [CUSTOMER_VISIBLE_ATTACHMENT_TAG, customerUploadTag(scope.auth.sub)],
-      })
-    } catch (error) {
-      if (api.isScopedAttachmentUploadError(error)) {
-        return NextResponse.json(
-          { ok: false, error: translateSupportUploadError(error.code, t), code: error.code },
-          { status: error.status },
-        )
+    return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: scope.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+      const taskId = readPathId(req, /\/support-tickets\/([^/]+)\/attachments/)
+      const owned = taskId ? await loadPortalOwnedTicket(scope, taskId) : null
+      if (!owned) return notFound()
+      const limited = await checkPortalRateLimit(scope, 'upload')
+      if (limited) return limited
+      const api = await loadPortalAttachmentsApi()
+      if (!api) return unavailable()
+      const { t } = await resolveTranslations()
+      if (!(req.headers.get('content-type') || '').toLowerCase().includes('multipart/form-data')) {
+        return NextResponse.json({ ok: false, error: t('staff.errors.invalid_request', 'Invalid request') }, { status: 400 })
       }
-      throw error
-    }
-    await guarded.runAfterSuccess()
-    emitSupportAttachmentActivity(owned.task, owned.ticket, 'attachment_added', attachment.id)
-    return NextResponse.json({ ok: true, item: serializePortalAttachment(api, attachment, owned.task.id, scope.auth.sub, true) }, { status: 201 })
+      if (!api.isMultipartRequestWithinUploadLimit(req.headers.get('content-length'))) {
+        return NextResponse.json({ ok: false, error: t('attachments.errors.maxUploadSize', 'Attachment exceeds the maximum upload size.') }, { status: 413 })
+      }
+      const form = await req.formData()
+      const file = form.get('file')
+      if (!(file instanceof File)) {
+        return NextResponse.json({ ok: false, error: t('staff.support.errors.fileRequired', 'Choose a file before uploading.') }, { status: 400 })
+      }
+      const uploadPayload = { fileName: file.name, fileSize: file.size, mimeType: file.type }
+      const guarded = await runRouteMutationGuards({
+        container: scope.container,
+        req,
+        auth: { userId: scope.auth.sub, tenantId: scope.tenantId, organizationId: scope.organizationId, userFeatures: [] },
+        input: {
+          resourceKind: SUPPORT_TICKET_RESOURCE_KIND,
+          resourceId: owned.task.id,
+          operation: 'update',
+          mutationPayload: uploadPayload,
+        },
+      })
+      if (!guarded.ok) return guarded.response
+      const effectiveUpload = guarded.modifiedPayload
+        ? uploadGuardPayloadSchema.parse({ ...uploadPayload, ...guarded.modifiedPayload, fileSize: file.size })
+        : uploadPayload
+      let uploadService: ScopedAttachmentUploadService | null = null
+      try {
+        uploadService = scope.container.resolve('attachmentScopedUploadService') as ScopedAttachmentUploadService
+      } catch {
+        uploadService = null
+      }
+      if (!uploadService) return unavailable()
+      let attachment: AttachmentEntity
+      try {
+        attachment = await uploadService.upload({
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          entityId: SUPPORT_TICKET_ATTACHMENT_ENTITY_ID,
+          recordId: owned.task.id,
+          fileName: effectiveUpload.fileName,
+          buffer: Buffer.from(await file.arrayBuffer()),
+          declaredMimeType: effectiveUpload.mimeType,
+          tags: [CUSTOMER_VISIBLE_ATTACHMENT_TAG, customerUploadTag(scope.auth.sub)],
+        })
+      } catch (error) {
+        if (api.isScopedAttachmentUploadError(error)) {
+          return NextResponse.json(
+            { ok: false, error: translateSupportUploadError(error.code, t), code: error.code },
+            { status: error.status },
+          )
+        }
+        throw error
+      }
+      await guarded.runAfterSuccess()
+      await emitSupportAttachmentActivity(owned.task, owned.ticket, 'attachment_added', attachment.id)
+      return NextResponse.json({ ok: true, item: serializePortalAttachment(api, attachment, owned.task.id, scope.auth.sub, true) }, { status: 201 })
+    })
   } catch (err) {
+    if (isStorageConfigurationError(err)) return storageConfigurationErrorResponse(err)
     return portalErrorResponse(err, 'staff portal support attachments POST failed')
   }
 }
@@ -227,62 +275,71 @@ export async function DELETE(req: Request) {
   try {
     const scope = await resolveSupportPortalScope(req, PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE)
     if (scope instanceof Response) return scope
-    const taskId = readPathId(req, /\/support-tickets\/([^/]+)\/attachments/)
-    const owned = taskId ? await loadPortalOwnedTicket(scope, taskId) : null
-    if (!owned) return notFound()
-    const api = await loadPortalAttachmentsApi()
-    if (!api) return unavailable()
-    const attachmentId = new URL(req.url).searchParams.get('attachmentId')
-    if (!attachmentId || !z.string().uuid().safeParse(attachmentId).success) return notFound()
-    const attachment = await loadVisibleAttachment(api, scope, owned.task.id, attachmentId)
-    if (!attachment) return notFound()
-    if (!readAttachmentTags(api, attachment).includes(customerUploadTag(scope.auth.sub))) {
-      return NextResponse.json({ ok: false, error: 'staff.support.errors.attachmentNotYours' }, { status: 403 })
-    }
-    const guarded = await runRouteMutationGuards({
-      container: scope.container,
-      req,
-      auth: { userId: scope.auth.sub, tenantId: scope.tenantId, organizationId: scope.organizationId, userFeatures: [] },
-      input: { resourceKind: SUPPORT_TICKET_RESOURCE_KIND, resourceId: owned.task.id, operation: 'delete', mutationPayload: { attachmentId } },
-    })
-    if (!guarded.ok) return guarded.response
-    const removal = await api.removeAttachmentRecord(scope.em, attachment)
-    if (!removal.removed) return notFound()
-    await api.clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((err) => {
-      logger.error('staff portal support attachment thumbnail cleanup failed', { err, attachmentId })
-      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_thumbnail_cleanup_failed' })
-    })
-    if (attachment.storagePath && removal.releaseStorage) {
-      try {
-        const driver = await (await resolveDriverFactory(api, scope)).resolveForPartition(attachment.partitionCode, {
-          tenantId: attachment.tenantId ?? scope.tenantId,
-          organizationId: attachment.organizationId ?? scope.organizationId,
-        })
-        await driver.delete(attachment.partitionCode, attachment.storagePath)
-      } catch (err) {
-        logger.error('staff portal support attachment storage cleanup failed', { err, attachmentId })
-        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
+    return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: scope.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+      const taskId = readPathId(req, /\/support-tickets\/([^/]+)\/attachments/)
+      const owned = taskId ? await loadPortalOwnedTicket(scope, taskId) : null
+      if (!owned) return notFound()
+      const api = await loadPortalAttachmentsApi()
+      if (!api) return unavailable()
+      const attachmentId = new URL(req.url).searchParams.get('attachmentId')
+      if (!attachmentId || !z.string().uuid().safeParse(attachmentId).success) return notFound()
+      const attachment = await loadVisibleAttachment(api, scope, owned.task.id, attachmentId)
+      if (!attachment) return notFound()
+      if (!readAttachmentTags(api, attachment).includes(customerUploadTag(scope.auth.sub))) {
+        return NextResponse.json({ ok: false, error: 'staff.support.errors.attachmentNotYours' }, { status: 403 })
       }
-    }
-    try {
-      const dataEngine = scope.container.resolve('dataEngine') as DataEngine
-      await emitCrudSideEffects({
-        dataEngine,
-        action: 'deleted',
-        entity: attachment,
-        identifiers: { id: attachment.id, organizationId: attachment.organizationId ?? null, tenantId: attachment.tenantId ?? null },
-        events: api.attachmentCrudEvents,
-        indexer: api.attachmentCrudIndexer,
+      const guarded = await runRouteMutationGuards({
+        container: scope.container,
+        req,
+        auth: { userId: scope.auth.sub, tenantId: scope.tenantId, organizationId: scope.organizationId, userFeatures: [] },
+        input: { resourceKind: SUPPORT_TICKET_RESOURCE_KIND, resourceId: owned.task.id, operation: 'delete', mutationPayload: { attachmentId } },
       })
-      await dataEngine.flushOrmEntityChanges()
-    } catch (err) {
-      logger.error('staff portal support attachment side effects failed', { err, attachmentId })
-      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_side_effects_failed' })
-    }
-    await guarded.runAfterSuccess()
-    emitSupportAttachmentActivity(owned.task, owned.ticket, 'attachment_removed', attachmentId)
-    return NextResponse.json({ ok: true })
+      if (!guarded.ok) return guarded.response
+      let resolvedDriver: Awaited<ReturnType<typeof resolveDriverForAttachment>> | null = null
+      if (attachment.storagePath) {
+        try {
+          resolvedDriver = await resolveDriverForAttachment(api, scope, attachment)
+        } catch (err) {
+          if (isStorageConfigurationError(err)) throw err
+          logger.error('staff portal support attachment storage resolution failed', { err, attachmentId })
+          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
+        }
+      }
+      const removal = await api.removeAttachmentRecord(scope.em, attachment)
+      if (!removal.removed) return notFound()
+      await api.clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((err) => {
+        logger.error('staff portal support attachment thumbnail cleanup failed', { err, attachmentId })
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_thumbnail_cleanup_failed' })
+      })
+      if (attachment.storagePath && removal.releaseStorage && resolvedDriver) {
+        try {
+          await resolvedDriver.delete(attachment.partitionCode, attachment.storagePath)
+        } catch (err) {
+          logger.error('staff portal support attachment storage cleanup failed', { err, attachmentId })
+          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
+        }
+      }
+      try {
+        const dataEngine = scope.container.resolve('dataEngine') as DataEngine
+        await emitCrudSideEffects({
+          dataEngine,
+          action: 'deleted',
+          entity: attachment,
+          identifiers: { id: attachment.id, organizationId: attachment.organizationId ?? null, tenantId: attachment.tenantId ?? null },
+          events: api.attachmentCrudEvents,
+          indexer: api.attachmentCrudIndexer,
+        })
+        await dataEngine.flushOrmEntityChanges()
+      } catch (err) {
+        logger.error('staff portal support attachment side effects failed', { err, attachmentId })
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_side_effects_failed' })
+      }
+      await guarded.runAfterSuccess()
+      await emitSupportAttachmentActivity(owned.task, owned.ticket, 'attachment_removed', attachmentId)
+      return NextResponse.json({ ok: true })
+    })
   } catch (err) {
+    if (isStorageConfigurationError(err)) return storageConfigurationErrorResponse(err)
     return portalErrorResponse(err, 'staff portal support attachments DELETE failed')
   }
 }

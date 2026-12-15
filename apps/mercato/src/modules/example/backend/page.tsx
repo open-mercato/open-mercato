@@ -12,9 +12,12 @@ export default function ExampleAdminIndex() {
       <PageBody>
         <div className="rounded-lg border p-4">
           <div className="text-sm mb-2">{t('example.admin.page.resources', 'Resources')}</div>
-          <ul className="list-disc list-inside text-sm">
+          <ul className="list-disc list-inside text-sm space-y-1">
             <li>
               <Link className="underline" href="/backend/todos">{t('example.admin.page.todosList', 'Todos list')}</Link>
+            </li>
+            <li>
+              <Link className="underline" href="/backend/storage-providers">{t('example.admin.page.storageDemo', 'Storage providers demo')}</Link>
             </li>
           </ul>
         </div>

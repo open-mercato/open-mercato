@@ -93,7 +93,7 @@ export async function createAttachmentFromBuffer(input: CreateAttachmentFromBuff
     mimeType: input.mimeType,
     fileSize: input.buffer.length,
     partitionCode: partition.code,
-    storageDriver: partition.storageDriver || 'local',
+    storageDriver: driver.key || partition.storageDriver || 'local',
     storagePath: stored.storagePath,
     url: buildAttachmentFileUrl(attachmentId),
     content: null,

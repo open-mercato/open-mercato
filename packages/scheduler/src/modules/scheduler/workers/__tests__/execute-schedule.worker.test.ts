@@ -1,9 +1,11 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { createQueue } from '@open-mercato/queue'
+import { getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
 import { ScheduledJob } from '../../data/entities'
 import { registerSchedulerSafeCommands } from '../../lib/scheduler-safe-commands'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { finishScheduleExecution } from '../../lib/executionHistory'
 import { readBullmqNextRun } from '../../lib/bullmqNextRun'
 import executeScheduleWorker from '../execute-schedule.worker'
 
@@ -25,6 +27,12 @@ registerModules([
 
 delete process.env.QUEUE_STRATEGY
 
+jest.mock('../../lib/executionHistory', () => ({
+  beginScheduleExecution: jest.fn(async () => ({ runId: 'schedule-run', token: 'history-write-token' })),
+  finishScheduleExecution: jest.fn(async () => undefined),
+  pruneScheduleExecutionHistory: jest.fn(async () => undefined),
+}))
+
 jest.mock('../../lib/bullmqNextRun', () => ({
   readBullmqNextRun: jest.fn(),
 }))
@@ -41,8 +49,9 @@ jest.mock('@open-mercato/queue', () => ({
   createQueue: jest.fn(),
 }), { virtual: true })
 
-jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
-  getRedisUrlOrThrow: jest.fn(() => 'redis://localhost:6379'),
+jest.mock('@open-mercato/queue/factory', () => ({
+  ...jest.requireActual('@open-mercato/queue/factory'),
+  getQueueRedisConnectionOptions: jest.fn(),
 }))
 
 const emitSchedulerEvent = jest.fn(async () => undefined)
@@ -197,6 +206,9 @@ describe('executeScheduleWorker command actor attribution', () => {
     // ...and the command context carries that same identity.
     const [, { ctx }] = mockCommandExecute.mock.calls[0]
     expect(ctx.auth).toMatchObject({ sub: 'user-b', userId: 'user-b' })
+    expect(finishScheduleExecution).toHaveBeenLastCalledWith(
+      expect.anything(), schedule, { runId: 'schedule-run', token: 'history-write-token' }, 'completed', {},
+    )
   })
 
   it('keeps running an unattended run as the schedule creator', async () => {
@@ -317,7 +329,8 @@ describe('executeScheduleWorker queue target payload contract', () => {
   beforeEach(() => {
     enqueue.mockClear()
     close.mockClear()
-    ;(createQueue as jest.Mock).mockReturnValue({ enqueue, close })
+    jest.mocked(getQueueRedisConnectionOptions).mockReset()
+    ;(createQueue as jest.Mock).mockClear().mockReturnValue({ enqueue, close })
   })
 
   it('advances the next run without dispatching a schedule whose source module is disabled (#8381)', async () => {
@@ -363,6 +376,8 @@ describe('executeScheduleWorker queue target payload contract', () => {
 
     await runWorker(schedule)
 
+    expect(createQueue).toHaveBeenCalledWith('example', 'local')
+    expect(getQueueRedisConnectionOptions).not.toHaveBeenCalled()
     expect(enqueue).toHaveBeenCalledWith({
       connectionId: 'connection-id',
       scope: { tenantId: 'tenant-a', organizationId: 'org-a' },
@@ -375,6 +390,25 @@ describe('executeScheduleWorker queue target payload contract', () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
+  it('uses the registered BullMQ connection for scheduled targets on the async baseline', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      QUEUE_STRATEGY: 'npm:@example/queue-provider',
+      QUEUE_ROUTES: JSON.stringify({ baseline: 'async', queues: { 'routed-example': {} } }),
+    })
+    const connection = { host: 'scheduler-redis', port: 6381, db: 3 }
+    jest.mocked(getQueueRedisConnectionOptions).mockReturnValue(connection)
+    try {
+      await runWorker(buildQueueSchedule())
+
+      expect(createQueue).toHaveBeenCalledWith('example', 'async', { connection })
+      expect(enqueue).toHaveBeenCalledTimes(1)
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      environment.restore()
+    }
+  })
+
   it('keeps one idempotency key across retries of the same logical firing', async () => {
     await runWorker(buildQueueSchedule(), 'worker-job-1', 1)
     await runWorker(buildQueueSchedule(), 'worker-job-1', 2)
@@ -383,5 +417,35 @@ describe('executeScheduleWorker queue target payload contract', () => {
     const secondKey = (enqueue.mock.calls[1][0] as Record<string, unknown>)._idempotencyKey
     expect(firstKey).toBe(`scheduler-${scheduleId}-worker-job-1`)
     expect(secondKey).toBe(firstKey)
+  })
+
+  it('records last_run_at via scoped SQL without mutating updated_at or calling em.flush()', async () => {
+    const schedule = buildQueueSchedule()
+    const originalUpdatedAt = schedule.updatedAt
+    const { context, em, execute } = buildWorkerContext(schedule)
+
+    await executeScheduleWorker(
+      {
+        id: 'worker-job-bookkeeping',
+        payload: {
+          scheduleId,
+          scopeType: 'organization',
+          tenantId: 'tenant-a',
+          organizationId: 'org-a',
+        },
+        createdAt: new Date().toISOString(),
+      },
+      context,
+    )
+
+    expect(schedule.lastRunAt).toBeInstanceOf(Date)
+    expect(schedule.updatedAt).toEqual(originalUpdatedAt)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('set last_run_at = ?'),
+      [schedule.lastRunAt, scheduleId, 'tenant-a', 'org-a'],
+      'run',
+    )
+    expect(String(execute.mock.calls[0][0])).not.toMatch(/updated_at/i)
   })
 })

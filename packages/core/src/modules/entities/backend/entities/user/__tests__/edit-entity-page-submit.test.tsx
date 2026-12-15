@@ -7,6 +7,7 @@ import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@ope
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
+let mockEmbedded = false
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
@@ -14,7 +15,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (key: string) => mockEmbedded && key === 'view' ? 'fieldset' : null }),
 }))
 
 jest.mock('@tanstack/react-query', () => ({
@@ -81,7 +82,7 @@ const withScopedApiRequestHeadersMock = withScopedApiRequestHeaders as jest.Mock
 function mockLoad(entityId: string, source: 'code' | 'custom', version?: string) {
   readApiResultOrThrowMock.mockImplementation((url: string) => {
     if (url.startsWith('/api/entities/entities')) {
-      return Promise.resolve({ items: [{ entityId, label: entityId, description: '', source }] })
+      return Promise.resolve({ items: [{ entityId, label: entityId, description: '', source, updatedAt: '2026-05-01T00:00:00.000Z' }] })
     }
     return Promise.resolve({ items: [], deletedKeys: [], fieldsets: [], settings: {}, version })
   })
@@ -99,6 +100,31 @@ function scopedHeaderSets(): Array<Record<string, string>> {
 describe('EditDefinitionsPage submit (#3115)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockEmbedded = false
+  })
+
+  it.each([false, true])('refuses editing after a definition load failure (embedded=%s)', async (embedded) => {
+    mockEmbedded = embedded
+    mockLoad('demo:thing', 'custom')
+    readApiResultOrThrowMock.mockImplementation((url: string) => url.startsWith('/api/entities/entities')
+      ? Promise.resolve({ items: [{ entityId: 'demo:thing', label: 'Selected label', description: 'Preserved description', source: 'custom' }] })
+      : Promise.reject(new Error('Definition load unavailable')))
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:thing' }} />)
+
+    await waitFor(() => expect(screen.getByText('Definition load unavailable')).toBeInTheDocument())
+    expect(screen.queryByTestId('crud-form-mock')).not.toBeInTheDocument()
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses editing when the requested entity metadata is missing', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [] })
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:missing' }} />)
+
+    await waitFor(() => expect(screen.getByText('Failed to load entity metadata')).toBeInTheDocument())
+    expect(screen.queryByTestId('crud-form-mock')).not.toBeInTheDocument()
+    expect(apiCallMock).not.toHaveBeenCalled()
   })
 
   it('skips entity registration for code-declared system entities and still saves definitions', async () => {
@@ -111,12 +137,26 @@ describe('EditDefinitionsPage submit (#3115)', () => {
     fireEvent.click(screen.getByTestId('submit-button'))
 
     await waitFor(() => expect(calledUrls()).toContain('/api/entities/definitions.batch'))
-    expect(calledUrls()).not.toContain('/api/entities/entities')
+    expect(calledUrls()).toEqual(['/api/entities/definitions.batch'])
     const [, definitionSave] = apiCallMock.mock.calls.find(([url]) => url === '/api/entities/definitions.batch') ?? []
     expect(JSON.parse(definitionSave.body)).toMatchObject({ preserveOrder: true })
+    expect(JSON.parse(definitionSave.body)).not.toHaveProperty('entityMetadata')
   })
 
-  it('still registers entity metadata for custom (user-defined) entities', async () => {
+  it('preserves the loaded description when saving custom entity metadata', async () => {
+    mockLoad('demo:thing', 'custom')
+    readApiResultOrThrowMock.mockImplementation((url: string) => url.startsWith('/api/entities/entities')
+      ? Promise.resolve({ items: [{ entityId: 'demo:thing', label: 'Selected label', description: 'Selected description', source: 'custom' }] })
+      : Promise.resolve({ items: [], deletedKeys: [], fieldsets: [], settings: {} }))
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:thing' }} />)
+    await waitFor(() => expect(screen.getByTestId('crud-form-loading')).toHaveTextContent('false'))
+    fireEvent.click(screen.getByTestId('submit-button'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalled())
+    expect(JSON.parse(apiCallMock.mock.calls[0][1].body).entityMetadata.description).toBe('Selected description')
+  })
+
+  it('submits custom entity metadata and definitions together', async () => {
     const entityId = 'demo:thing'
     mockLoad(entityId, 'custom')
 
@@ -126,7 +166,12 @@ describe('EditDefinitionsPage submit (#3115)', () => {
     fireEvent.click(screen.getByTestId('submit-button'))
 
     await waitFor(() => expect(calledUrls()).toContain('/api/entities/definitions.batch'))
-    expect(calledUrls()).toContain('/api/entities/entities')
+    expect(calledUrls()).toEqual(['/api/entities/definitions.batch'])
+    expect(JSON.parse(apiCallMock.mock.calls[0][1].body)).toMatchObject({
+      entityId,
+      entityMetadata: { label: entityId, expectedUpdatedAt: '2026-05-01T00:00:00.000Z' },
+      definitions: [],
+    })
   })
 
   it('sends the loaded schema version as the optimistic-lock header on the definitions batch (#3152)', async () => {
@@ -144,5 +189,23 @@ describe('EditDefinitionsPage submit (#3115)', () => {
     expect(scopedHeaderSets()).toContainEqual({
       [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-06-01T00:00:00.000Z',
     })
+  })
+
+  it('uses the committed metadata version for a second embedded save', async () => {
+    mockEmbedded = true
+    mockLoad('demo:thing', 'custom')
+    const metadataVersion = '2026-06-01T00:00:00.000Z'
+    apiCallMock.mockResolvedValue({ ok: true, response: {}, result: { ok: true, metadataVersion } })
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:thing' }} />)
+    await waitFor(() => expect(screen.getByTestId('crud-form-loading')).toHaveTextContent('false'))
+
+    fireEvent.click(screen.getByTestId('submit-button'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId('crud-form-loading')).toHaveTextContent('false'))
+
+    fireEvent.click(screen.getByTestId('submit-button'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(apiCallMock.mock.calls[1][1].body).entityMetadata.expectedUpdatedAt).toBe(metadataVersion)
   })
 })

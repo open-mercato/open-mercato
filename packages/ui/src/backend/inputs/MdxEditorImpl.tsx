@@ -5,6 +5,8 @@ import * as React from 'react'
 import {
   MDXEditor,
   type MDXEditorMethods,
+  type Translation,
+  translation$,
   headingsPlugin,
   listsPlugin,
   quotePlugin,
@@ -41,12 +43,16 @@ import { useContentSecurityPolicyNonce } from '../../theme/ContentSecurityPolicy
 import type { MarkdownFieldProps } from './MarkdownField'
 import { resolveMarkdownCodeBlockLanguages } from '../markdown/codeBlockLanguages'
 
-export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages }: MarkdownFieldProps) {
+export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange, readOnly, codeBlockLanguages }: MarkdownFieldProps) {
   const editorRef = React.useRef<MDXEditorMethods>(null)
   const [container, setContainer] = React.useState<HTMLDivElement | null>(null)
   const latestRef = React.useRef<string>(value)
   const { resolvedTheme } = useTheme()
   const t = useT()
+  const translateEditor = React.useCallback<Translation>(
+    (key, fallback, params) => t(`ui.forms.markdown.${key}`, fallback, params),
+    [t],
+  )
   const nonce = useContentSecurityPolicyNonce()
   const codeMirrorExtensions = React.useMemo(() => nonce ? [EditorView.cspNonce.of(nonce)] : [], [nonce])
 
@@ -56,6 +62,37 @@ export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages
       editorRef.current?.setMarkdown(value ?? '')
     }
   }, [value])
+
+  React.useEffect(() => {
+    if (!ariaLabelledBy || !container) return
+
+    const applyLabelAttributes = () => {
+      const contentEditable = container.querySelector<HTMLElement>('.om-mdx-prose[contenteditable]')
+      if (!contentEditable) return
+      if (id && contentEditable.getAttribute('id') !== id) {
+        contentEditable.setAttribute('id', id)
+      }
+      if (contentEditable.getAttribute('aria-labelledby') !== ariaLabelledBy) {
+        contentEditable.setAttribute('aria-labelledby', ariaLabelledBy)
+      }
+    }
+
+    applyLabelAttributes()
+    const observer = new MutationObserver(applyLabelAttributes)
+    observer.observe(container, { childList: true, subtree: true })
+
+    return () => {
+      observer.disconnect()
+      const contentEditable = container.querySelector<HTMLElement>('.om-mdx-prose[contenteditable]')
+      if (!contentEditable) return
+      if (id && contentEditable.getAttribute('id') === id) {
+        contentEditable.removeAttribute('id')
+      }
+      if (contentEditable.getAttribute('aria-labelledby') === ariaLabelledBy) {
+        contentEditable.removeAttribute('aria-labelledby')
+      }
+    }
+  }, [ariaLabelledBy, container, id])
 
   return (
     <div
@@ -67,8 +104,10 @@ export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages
         ref={editorRef}
         overlayContainer={container.closest<HTMLElement>('[role="dialog"]') ?? undefined}
         markdown={value ?? ''}
+        translation={translateEditor}
+        readOnly={readOnly}
         onChange={(markdown, initialMarkdownNormalize) => {
-          if (initialMarkdownNormalize || markdown === latestRef.current) return
+          if (readOnly || initialMarkdownNormalize || markdown === latestRef.current) return
           latestRef.current = markdown
           onChange(markdown)
         }}
@@ -78,6 +117,7 @@ export default function MdxEditorImpl({ value = '', onChange, codeBlockLanguages
         )}
         contentEditableClassName="om-mdx-prose"
         plugins={[
+          { update: (realm) => realm.pub(translation$, translateEditor) },
           headingsPlugin(),
           listsPlugin(),
           quotePlugin(),

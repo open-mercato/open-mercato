@@ -16,6 +16,21 @@ const {
 
 export { withScopedPayload, parseScopedCommandInput, requireRecordId, resolveCrudRecordId }
 
+export function buildFieldSearchFilter(
+  search: string | null | undefined,
+  fields: readonly string[],
+): Record<string, unknown> | null {
+  const term = typeof search === 'string' ? search.trim() : ''
+  if (!term || !fields.length) return null
+  const pattern = `%${escapeLikePattern(term)}%`
+  return {
+    $or: fields.map((field) => ({ [field]: { $ilike: pattern } })),
+  }
+}
+
+/**
+ * @deprecated earliest-removal=0.13.0 Use {@link buildFieldSearchFilter} with explicit entity columns instead of synthetic `search_text`.
+ */
 export function buildAggregateSearchFilter(search?: string | null): Record<string, unknown> | null {
   const term = typeof search === 'string' ? search.trim() : ''
   if (!term) return null

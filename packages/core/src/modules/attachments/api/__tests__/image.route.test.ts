@@ -58,11 +58,18 @@ const mockStorageRead = jest.fn(async () => ({
   buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
 }))
 const mockResolveForPartition = jest.fn(async () => ({ read: mockStorageRead }))
+const mockResolveForAttachmentRecord = jest.fn()
+let enableResolveForAttachmentRecord = false
 
 jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
   StorageDriverFactory: class {
-    resolveForPartition() {
-      return mockResolveForPartition()
+    resolveForPartition(...args: unknown[]) {
+      return mockResolveForPartition(...(args as []))
+    }
+    get resolveForAttachmentRecord() {
+      return enableResolveForAttachmentRecord
+        ? (...args: unknown[]) => mockResolveForAttachmentRecord(...args)
+        : undefined
     }
   },
 }))
@@ -77,7 +84,10 @@ const mockEm = {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : null,
+    resolve: (key: string) => key === 'em' ? mockEm : key === 'rbacService' ? {
+      loadAcl: async () => ({ isSuperAdmin: true, organizations: null }),
+      getEffectiveFeatures: async () => ['attachments.view'],
+    } : null,
   })),
 }))
 
@@ -102,6 +112,8 @@ describe('attachments image route', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    enableResolveForAttachmentRecord = false
+    mockResolveForAttachmentRecord.mockResolvedValue({ read: mockStorageRead })
     mockResolveAttachmentRequestScope.mockImplementation(
       async (_container: unknown, auth: AuthStub | null | undefined) => ({
         denied: false,
@@ -112,10 +124,10 @@ describe('attachments image route', () => {
 
   it.each([
     { name: 'scoped public', tenantId: 'tenant-1', organizationId: 'org-1', isPublic: true, anonymous: false, expected: 'private, max-age=60' },
-    { name: 'scoped private', tenantId: 'tenant-1', organizationId: 'org-1', isPublic: false, anonymous: false, expected: 'private, max-age=60' },
+    { name: 'scoped private', tenantId: 'tenant-1', organizationId: 'org-1', isPublic: false, anonymous: false, expected: 'private, no-store' },
     { name: 'global public anonymous', tenantId: null, organizationId: null, isPublic: true, anonymous: true, expected: 'public, max-age=3600' },
     { name: 'global public authenticated', tenantId: null, organizationId: null, isPublic: true, anonymous: false, expected: 'public, max-age=3600' },
-    { name: 'global private', tenantId: null, organizationId: null, isPublic: false, anonymous: false, expected: 'private, max-age=60' },
+    { name: 'global private', tenantId: null, organizationId: null, isPublic: false, anonymous: false, expected: 'private, no-store' },
     { name: 'tenant-only public', tenantId: 'tenant-1', organizationId: null, isPublic: true, anonymous: false, expected: 'private, max-age=60' },
     { name: 'organization-only public', tenantId: null, organizationId: 'org-1', isPublic: true, anonymous: false, expected: 'private, max-age=60' },
   ])('sets safe caching for $name bytes', async ({ tenantId, organizationId, isPublic, anonymous, expected }) => {
@@ -321,5 +333,39 @@ describe('attachments image route', () => {
       error: 'Image MIME type does not match file content',
     })
     expect(mockSharp).not.toHaveBeenCalled()
+  })
+
+  it('maps StorageDriverError("object_not_found") and Azure BlobNotFound to 404 STORAGE_FILE_MISSING', async () => {
+    const { StorageDriverError } = await import('@open-mercato/shared/lib/storage/storage-driver')
+    mockStorageRead.mockRejectedValueOnce(new StorageDriverError('object_not_found', 'missing'))
+    const r1 = await GET(
+      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+    expect(r1.status).toBe(404)
+    await expect(r1.json()).resolves.toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+
+    mockStorageRead.mockRejectedValueOnce(Object.assign(new Error('Blob missing'), { code: 'BlobNotFound' }))
+    const r2 = await GET(
+      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+    expect(r2.status).toBe(404)
+    await expect(r2.json()).resolves.toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+  })
+
+  it('uses resolveForAttachmentRecord when present on the factory', async () => {
+    enableResolveForAttachmentRecord = true
+    prepareValidImageRendering()
+    const response = await GET(
+      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+    expect(response.status).toBe(200)
+    expect(mockResolveForAttachmentRecord).toHaveBeenCalledWith(
+      { partitionCode: 'privateAttachments', storageDriver: 'local' },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockResolveForPartition).not.toHaveBeenCalled()
   })
 })

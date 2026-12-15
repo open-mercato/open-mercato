@@ -4,11 +4,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { AgentMetricRollup } from '../../../data/entities'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { agentMetricRollupMetricsSchema, agentMetricsBatchQuerySchema } from '../../../data/validators'
 import {
   ROLLUP_WINDOW_MS,
-  ROLLUP_BUCKET_MS,
+  readFreshRollupsByAgent,
   computeAgentMetrics,
   type MetricScope,
 } from '../../../lib/metrics/metricRollupService'
@@ -28,7 +28,6 @@ export const metadata = {
 }
 
 const MAX_IDS = 50
-const ROLLUP_FRESHNESS_MS = 2 * ROLLUP_BUCKET_MS
 
 const errorSchema = z.object({ error: z.string() })
 
@@ -40,16 +39,17 @@ export type AgentBatchMetricsItem = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency: Record<string, number>
   disposedProposals: number
-  currency: string
+  currency: string | null
   source: 'rollup' | 'live'
 }
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -78,24 +78,15 @@ export async function GET(req: Request) {
   const since = new Date(Date.now() - windowSpanMs)
 
   const container = await createRequestContainer()
-  const em = (container.resolve('em') as EntityManager).fork()
-  const scope: MetricScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-  const currency = resolveCostCurrency()
-
-  // One query for every requested agent's rollups; freshest matching row wins.
-  const rollups = await em.find(
-    AgentMetricRollup,
-    { tenantId: scope.tenantId, organizationId: scope.organizationId, agentId: { $in: ids } },
-    { orderBy: { computedAt: 'desc' } },
-  )
-  const freshByAgent = new Map<string, AgentMetricRollup>()
-  for (const rollup of rollups) {
-    const spanMatches =
-      Math.abs(rollup.windowEnd.getTime() - rollup.windowStart.getTime() - windowSpanMs) < ROLLUP_BUCKET_MS
-    const fresh = Date.now() - rollup.computedAt.getTime() <= ROLLUP_FRESHNESS_MS
-    if (!spanMatches || !fresh) continue
-    if (!freshByAgent.has(rollup.agentId)) freshByAgent.set(rollup.agentId, rollup)
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
+  const em = (container.resolve('em') as EntityManager).fork()
+  const scope: MetricScope = { tenantId: auth.tenantId, organizationId }
+  const fallbackCurrency = resolveCostCurrency()
+
+  const freshByAgent = await readFreshRollupsByAgent(em, scope, window, ids)
 
   const items: AgentBatchMetricsItem[] = []
   for (const agentId of ids) {
@@ -104,8 +95,9 @@ export async function GET(req: Request) {
       const rollupMetrics = agentMetricRollupMetricsSchema.safeParse(candidate.metrics)
       // Rows written before the additive keys existed fall back to live so the
       // item stays internally consistent (rollup key drift).
-      if (rollupMetrics.success && rollupMetrics.data.errorRate !== undefined) {
+      if (rollupMetrics.success && rollupMetrics.data.errorRate !== undefined && rollupMetrics.data.costMinorByCurrency !== undefined) {
         const m = rollupMetrics.data
+        const costCurrency = m.costMinorTotal === null ? null : (m.currency ?? fallbackCurrency)
         items.push({
           agentId,
           runsTotal: m.totalRuns,
@@ -113,16 +105,18 @@ export async function GET(req: Request) {
           overrideRate: m.overrideRate,
           evalPassRate: m.evalPassRate,
           avgLatencyMs: m.avgLatencyMs,
-          avgCostMinor: m.totalRuns > 0 ? m.costMinorTotal / m.totalRuns : null,
+          avgCostMinor: m.totalRuns > 0 && m.costMinorTotal != null ? m.costMinorTotal / m.totalRuns : null,
           costMinorTotal: m.costMinorTotal,
+          costMinorByCurrency: m.costMinorByCurrency ?? {},
           disposedProposals: m.disposedProposals,
-          currency,
+          currency: costCurrency,
           source: 'rollup',
         })
         continue
       }
     }
     const m = await computeAgentMetrics(em, scope, { agentId, since })
+    const costCurrency = m.costMinorTotal === null ? null : (m.currency ?? fallbackCurrency)
     items.push({
       agentId,
       runsTotal: m.totalRuns,
@@ -130,10 +124,11 @@ export async function GET(req: Request) {
       overrideRate: m.overrideRate,
       evalPassRate: m.evalPassRate,
       avgLatencyMs: m.avgLatencyMs,
-      avgCostMinor: m.totalRuns > 0 ? m.costMinorTotal / m.totalRuns : null,
+      avgCostMinor: m.totalRuns > 0 && m.costMinorTotal != null ? m.costMinorTotal / m.totalRuns : null,
       costMinorTotal: m.costMinorTotal,
+      costMinorByCurrency: m.costMinorByCurrency ?? {},
       disposedProposals: m.disposedProposals,
-      currency,
+      currency: costCurrency,
       source: 'live',
     })
   }

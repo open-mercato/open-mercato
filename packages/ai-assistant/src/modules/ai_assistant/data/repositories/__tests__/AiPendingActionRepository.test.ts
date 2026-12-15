@@ -262,6 +262,103 @@ describe('AiPendingActionRepository', () => {
     expect(em.__store).toHaveLength(1)
   })
 
+  it.each([
+    { recordVersion: 'v-2' },
+    { recordVersion: 'v-1', fieldDiff: [{ field: 'name', before: 'changed', after: 'new' }] },
+  ])('replaces a pending approval when its preview changes: %j', async (preview) => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
+    const { row: first } = await repo.create(baseInput(), ctx)
+
+    const { row: second, reused } = await repo.create(baseInput(preview), ctx)
+
+    expect(reused).toBe(false)
+    expect(second.id).not.toBe(first.id)
+    expect(second.idempotencyKey).toBe('idem-1')
+    expect(first.idempotencyKey).toBe(`idem-1:superseded:${first.id}`)
+    expect(await repo.getById(first.id, ctx)).toBe(first)
+    // The superseded card must not stay executable: it is terminal and a
+    // later confirm of its id is rejected by the state machine.
+    expect(first.status).toBe('cancelled')
+    expect(first.resolvedAt).not.toBeNull()
+    await expect(
+      repo.setStatus(first.id, 'confirmed', ctx, { expectedStatus: 'pending' }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+    expect((await repo.getById(first.id, ctx))?.status).toBe('cancelled')
+  })
+
+  it('supersedes a pending approval whose unchanged recordVersion hides a changed preview', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
+    const { row: first } = await repo.create(
+      baseInput({
+        idempotencyKey: 'idem-null-version',
+        recordVersion: null,
+        fieldDiff: [{ field: 'name', before: 'old', after: 'new' }],
+      }),
+      ctx,
+    )
+
+    const { row: second, reused } = await repo.create(
+      baseInput({
+        idempotencyKey: 'idem-null-version',
+        recordVersion: null,
+        fieldDiff: [{ field: 'name', before: 'newer', after: 'new' }],
+      }),
+      ctx,
+    )
+
+    expect(reused).toBe(false)
+    expect(second.id).not.toBe(first.id)
+    expect(first.status).toBe('cancelled')
+    await expect(
+      repo.setStatus(first.id, 'confirmed', ctx, { expectedStatus: 'pending' }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+  })
+
+  it('reuses the row when a confirm wins the race against a preview-changing create', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
+    const { row: first } = await repo.create(baseInput({ idempotencyKey: 'idem-race' }), ctx)
+    await repo.setStatus(first.id, 'confirmed', ctx, {
+      expectedStatus: 'pending',
+      resolvedByUserId: userOne,
+    })
+
+    const { row: second, reused } = await repo.create(
+      baseInput({
+        idempotencyKey: 'idem-race',
+        fieldDiff: [{ field: 'name', before: 'other', after: 'new' }],
+      }),
+      ctx,
+    )
+
+    expect(reused).toBe(true)
+    expect(second.id).toBe(first.id)
+    expect(second.status).toBe('confirmed')
+    expect(em.__store).toHaveLength(1)
+  })
+
+  it('reuses equivalent previews after JSON storage and nested object key reordering', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
+    const { row: first } = await repo.create(baseInput({
+      fieldDiff: [{ field: 'attributes', after: { color: 'red', size: 'large' } }],
+    }), ctx)
+
+    const { row: second, reused } = await repo.create(baseInput({
+      fieldDiff: [{ field: 'attributes', before: undefined, after: { size: 'large', color: 'red' } }],
+    }), ctx)
+
+    expect(reused).toBe(true)
+    expect(second.id).toBe(first.id)
+    expect(em.__store).toHaveLength(1)
+  })
+
   it('after a terminal status, same idempotencyKey mints a NEW row (new id) and re-keys the stale one', async () => {
     const em = mockEm()
     const repo = new AiPendingActionRepository(em)
@@ -361,7 +458,7 @@ describe('AiPendingActionRepository', () => {
       baseInput({ idempotencyKey: 'idem-stale-confirmed', now: createdAt, ttlSeconds: 900 }),
       ctx,
     )
-    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
+    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne, executionResult: { recordId: first.id } })
 
     const afterExpiry = new Date(first.expiresAt.getTime() + 1)
     const { row: second, reused } = await repo.create(
@@ -379,7 +476,7 @@ describe('AiPendingActionRepository', () => {
     expect(stale!.idempotencyKey).toBe(`idem-stale-confirmed:superseded:${first.id}`)
   })
 
-  it('an executing row past its dedupe window is re-keyed and a fresh pending row is minted', async () => {
+  it('an executing row past its dedupe window keeps its idempotency key and is NOT re-keyed (unknown outcome)', async () => {
     const em = mockEm()
     const repo = new AiPendingActionRepository(em)
     const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
@@ -392,22 +489,57 @@ describe('AiPendingActionRepository', () => {
     await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
     await repo.setStatus(first.id, 'executing', ctx)
 
-    // a process dying mid-execution leaves this row stuck in `executing`
-    // forever — the dedupe window is what lets a later retry proceed
-    // instead of being told to "wait for the result" indefinitely.
+    // An unresolved `executing` row has an unknown outcome — it may still be
+    // running or may have already committed its side effect before a crash.
+    // Retaining its idempotency key prevents silent replay until reconciled.
     const afterExpiry = new Date(first.expiresAt.getTime() + 1)
     const { row: second, reused } = await repo.create(
       baseInput({ idempotencyKey: 'idem-stale-executing', now: afterExpiry }),
       ctx,
     )
 
-    expect(reused).toBe(false)
-    expect(second.id).not.toBe(first.id)
-    expect(second.status).toBe('pending')
-    expect(em.__store).toHaveLength(2)
-    const stale = em.__store.find((candidate) => candidate.id === first.id)
-    expect(stale!.status).toBe('executing')
-    expect(stale!.idempotencyKey).toBe(`idem-stale-executing:superseded:${first.id}`)
+    expect(reused).toBe(true)
+    expect(second.id).toBe(first.id)
+    expect(second.status).toBe('executing')
+    expect(em.__store).toHaveLength(1)
+    expect(em.__store[0].idempotencyKey).toBe('idem-stale-executing')
+  })
+
+  it('a raw-tool executing row also keeps its idempotency key past expiry so unknown outcomes are never replayed', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
+    const createdAt = new Date('2026-04-18T12:00:00.000Z')
+
+    const { row: first } = await repo.create(
+      baseInput({
+        agentId: 'ai_assistant.raw_tool',
+        channel: 'mcp',
+        idempotencyKey: 'idem-raw-tool-executing',
+        now: createdAt,
+        ttlSeconds: 900,
+      }),
+      ctx,
+    )
+    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
+    await repo.setStatus(first.id, 'executing', ctx)
+
+    const afterExpiry = new Date(first.expiresAt.getTime() + 60_000)
+    const { row: second, reused } = await repo.create(
+      baseInput({
+        agentId: 'ai_assistant.raw_tool',
+        channel: 'mcp',
+        idempotencyKey: 'idem-raw-tool-executing',
+        now: afterExpiry,
+      }),
+      ctx,
+    )
+
+    expect(reused).toBe(true)
+    expect(second.id).toBe(first.id)
+    expect(second.status).toBe('executing')
+    expect(em.__store).toHaveLength(1)
+    expect(em.__store[0].idempotencyKey).toBe('idem-raw-tool-executing')
   })
 
   it('setStatus rejects illegal transitions (e.g. confirmed → pending) with AiPendingActionStateError', async () => {
@@ -652,12 +784,11 @@ describe('AiPendingActionRepository', () => {
   })
 
   it.each<[AiPendingActionStatus[]]>([
-    [['confirmed']],
-    [['confirmed', 'executing']],
+    [['confirmed', 'executing', 'confirmed']],
     [['confirmed', 'executing', 'failed']],
     [['cancelled']],
   ])(
-    'raw-tool rows reuse only pending rows: a repeat after %j mints a fresh pending row within the TTL',
+    'a repeat of a resolved raw tool after %j mints a fresh pending row within the TTL',
     async (transitions) => {
       const em = mockEm()
       const repo = new AiPendingActionRepository(em)
@@ -670,8 +801,11 @@ describe('AiPendingActionRepository', () => {
       })
 
       const { row: first } = await repo.create(rawInput, ctx)
-      for (const status of transitions) {
-        await repo.setStatus(first.id, status, ctx, { resolvedByUserId: userTwo })
+      for (const [index, status] of transitions.entries()) {
+        await repo.setStatus(first.id, status, ctx, {
+          resolvedByUserId: userTwo,
+          ...(status === 'confirmed' && transitions[index - 1] === 'executing' ? { executionResult: {} } : {}),
+        })
       }
 
       const { row: second, reused } = await repo.create(rawInput, ctx)

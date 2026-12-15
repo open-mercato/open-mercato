@@ -13,7 +13,9 @@ jest.mock('@open-mercato/shared/lib/data/engine', () => ({ DefaultDataEngine: cl
 jest.mock('@open-mercato/shared/lib/commands', () => ({ commandRegistry: {}, CommandBus: class {} }))
 jest.mock('@open-mercato/shared/modules/overrides', () => ({ ...jest.requireActual('@open-mercato/shared/modules/overrides'), composeDiOverrides: () => ({}) }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  attachTrustedAuthContext: jest.requireActual('@open-mercato/shared/lib/auth/server').attachTrustedAuthContext,
   resolveAuthFromRequestDetailed: async () => ({ auth: { sub: 'staff', tenantId: 'tenant' }, status: 'authenticated' }),
+  shareDispatcherAuthResolution: () => true,
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({ t: (_key: string, fallback: string) => fallback }) }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -268,3 +270,21 @@ it.each(['on', 'off'].flatMap((mode) => ['close', 'cancel', 'reject'].map((endin
     else expect(mockReportError).not.toHaveBeenCalled()
   },
 )
+
+it('retains request ownership when the memo alias enables the safe process root', async () => {
+  const memo = process.env.OM_REQUEST_CONTAINER_MEMO
+  delete process.env.OM_PROCESS_CONTAINER_ROOT
+  process.env.OM_REQUEST_CONTAINER_MEMO = 'on'
+  try {
+    const response = await request()
+    invalidateProcessContainer()
+    expect(mockCreateRootResource).toHaveBeenCalledTimes(1)
+    expect(mockRootDispose).not.toHaveBeenCalled()
+    expect(response.status).toBe(201)
+    expect(await response.text()).toBe('ok')
+    expect(mockRootDispose).toHaveBeenCalledTimes(1)
+  } finally {
+    if (memo === undefined) delete process.env.OM_REQUEST_CONTAINER_MEMO
+    else process.env.OM_REQUEST_CONTAINER_MEMO = memo
+  }
+})

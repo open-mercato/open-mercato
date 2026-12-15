@@ -1,8 +1,9 @@
 import * as esbuild from 'esbuild'
 import { glob } from 'glob'
-import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { basename, dirname, join, relative } from 'node:path'
-import { createAtomicWritePlugin } from './lib/add-js-extension.mjs'
+import { createHash } from 'node:crypto'
+import { lstatSync, readFileSync, rmSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { atomicWriteFileSync, createAtomicWritePlugin } from './lib/add-js-extension.mjs'
 
 // `*.typecheck.*` files exist only so `tsc --noEmit` can assert a type contract;
 // nothing imports them, so they are excluded here for the same reason tests are —
@@ -24,11 +25,39 @@ async function resolveEntryPoints(packageDir, entryPoints, extraIgnore) {
   })
 }
 
-function clearDirectory(dir) {
-  mkdirSync(dir, { recursive: true })
-  for (const entry of readdirSync(dir)) {
-    rmSync(join(dir, entry), { recursive: true, force: true })
+function ownedSourceMapDigest(sourceMapPath, outbase) {
+  try {
+    const contents = readFileSync(sourceMapPath, 'utf8')
+    const sourceMap = JSON.parse(contents)
+    if (!Array.isArray(sourceMap?.sources) || !sourceMap.sources.length) return null
+    if (sourceMap.sourceRoot !== undefined && typeof sourceMap.sourceRoot !== 'string') return null
+    const owned = sourceMap.sources.every((source) => {
+      if (typeof source !== 'string') return false
+      const sourcePath = resolve(dirname(sourceMapPath), sourceMap.sourceRoot ?? '', source)
+      const relativeSourcePath = relative(outbase, sourcePath)
+      return relativeSourcePath !== '..' && !relativeSourcePath.startsWith(`..${sep}`) && !isAbsolute(relativeSourcePath)
+    })
+    return owned ? createHash('sha256').update(contents).digest('hex') : null
+  } catch {
+    return null
   }
+}
+
+function outputIdentity(filePath) {
+  const stat = lstatSync(filePath, { bigint: true, throwIfNoEntry: false })
+  return stat?.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` : null
+}
+
+async function snapshotCompiledOutputs(outdir, outbase) {
+  const maps = await glob('**/*.map', { cwd: outdir, nodir: true, absolute: true, dot: true })
+  return maps.flatMap((mapPath) => {
+    const mapIdentity = outputIdentity(mapPath)
+    if (!mapIdentity) return []
+    const mapDigest = ownedSourceMapDigest(mapPath, outbase)
+    if (!mapDigest) return []
+    const outputPath = mapPath.slice(0, -4)
+    return [{ mapPath, mapIdentity, mapDigest, outputPath, fileIdentity: outputIdentity(outputPath) }]
+  })
 }
 
 async function copyJsonFiles(packageDir, outdir, ignore) {
@@ -40,8 +69,7 @@ async function copyJsonFiles(packageDir, outdir, ignore) {
   })
   for (const jsonFile of jsonFiles) {
     const destPath = join(outdir, relative(srcRoot, jsonFile))
-    mkdirSync(dirname(destPath), { recursive: true })
-    copyFileSync(jsonFile, destPath)
+    atomicWriteFileSync(destPath, readFileSync(jsonFile))
   }
 }
 
@@ -58,7 +86,7 @@ async function copyJsonFiles(packageDir, outdir, ignore) {
 //   esbuildOverrides     — raw esbuild options merged last (write is always forced off)
 //   extraPlugins         — esbuild plugins prepended before the atomic-write plugin
 //   rewriteOptions       — options for createAtomicWritePlugin (skipExtensions, skipTemplateLiterals, resolveGeneratedImport)
-//   clearDist            — wipe outdir before building (default: false)
+//   clearDist            — prune obsolete source-map-owned outputs after successful compilation (default: false)
 //   copyJson             — copy src/**/*.json to dist after build (default: false)
 //   copyJsonIgnore       — extra ignore patterns for JSON copy
 //   watch                — use esbuild.context().watch() instead of one-shot build (default: false)
@@ -91,9 +119,9 @@ export async function buildPackage(packageDir, userOptions = {}) {
   const resolvedOutdir = join(packageDir, outdir)
   const resolvedOutbase = join(packageDir, outbase)
 
-  if (clearDist) {
-    clearDirectory(resolvedOutdir)
-  }
+  let previousOutputs = clearDist
+    ? await snapshotCompiledOutputs(resolvedOutdir, resolvedOutbase)
+    : []
 
   if (typeof beforeBuild === 'function') {
     await beforeBuild({ packageDir, outdir: resolvedOutdir })
@@ -119,7 +147,27 @@ export async function buildPackage(packageDir, userOptions = {}) {
     bundle,
     ...esbuildOverrides,
     write: false,
-    plugins: [...extraPlugins, createAtomicWritePlugin(rewriteOptions)],
+    plugins: [
+      ...extraPlugins,
+      createAtomicWritePlugin(rewriteOptions),
+      {
+        name: 'prune-obsolete-outputs',
+        setup(build) {
+          build.onEnd((result) => {
+            if (result.errors.length || !result.outputFiles?.length) return
+            const currentOutputPaths = new Set(result.outputFiles.map((file) => file.path))
+            for (const { mapPath, mapIdentity, mapDigest, outputPath, fileIdentity } of previousOutputs) {
+              if (currentOutputPaths.has(mapPath) || outputIdentity(mapPath) !== mapIdentity) continue
+              if (currentOutputPaths.has(outputPath) || outputIdentity(outputPath) !== fileIdentity) continue
+              if (ownedSourceMapDigest(mapPath, resolvedOutbase) !== mapDigest) continue
+              rmSync(outputPath, { force: true })
+              rmSync(mapPath, { force: true })
+            }
+            previousOutputs = []
+          })
+        },
+      },
+    ],
   }
 
   if (watch) {

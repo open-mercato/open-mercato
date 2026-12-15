@@ -1,15 +1,23 @@
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import type { AwilixContainer } from 'awilix'
 import { createAttachmentAccessContext, type AttachmentAccessContext } from '../access-runner'
 import { registerAttachmentAccessResolvers } from '../access-registry'
 import type { AttachmentAccessDecision, AttachmentAccessInput } from '../access-types'
+import { QueryOrder } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import sharp from 'sharp'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { AttachmentStorageConfigurationError } from '../drivers/storageValidation'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { Attachment, AttachmentPartition } from '../../data/entities'
+import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../../data/entities'
 import { DefaultAttachmentService } from '../attachment-service'
 import { attachmentCrudEvents, attachmentCrudIndexer } from '../crud'
 import { clearAttachmentThumbnailCache } from '../thumbnailCache'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../documentStructure/purge'
+import type { DocumentSectionSearchEventBus } from '../documentStructure/sectionSearchSync'
 import type { StorageDriverFactory } from '../drivers'
 import type { AttachmentQuotaService } from '../quota-service'
 import { ScopedAttachmentUploadService } from '../scoped-upload-service'
@@ -45,7 +53,24 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 
 jest.mock('../ocrQueue', () => ({ requestOcrProcessing: jest.fn(async () => undefined) }))
 
-jest.mock('../thumbnailCache', () => ({ clearAttachmentThumbnailCache: jest.fn(async () => undefined) }))
+const mockRenderImageRendition = jest.fn()
+jest.mock('../imageRendition', () => ({
+  renderImageRendition: (...args: unknown[]) => mockRenderImageRendition(...args),
+}))
+
+jest.mock('../thumbnailCache', () => ({
+  ...jest.requireActual<typeof import('../thumbnailCache')>('../thumbnailCache'),
+  clearAttachmentThumbnailCache: jest.fn(async () => undefined),
+  readThumbnailCache: jest.fn(async () => null),
+  writeThumbnailCache: jest.fn(async () => undefined),
+}))
+
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('../documentStructure/purge', () => ({
   purgeDocumentStructure: jest.fn(async () => ({ extractionCount: 0, sectionCount: 0, indexedSectionIds: [] })),
@@ -106,6 +131,8 @@ function createHarness(options: {
   attachment?: Attachment | null
   storeError?: Error
   readError?: Error
+  /** Bytes the storage driver returns on read. */
+  readBuffer?: Buffer
   /**
    * Simulates a regression that drops the scope columns from the Attachment
    * lookup, so the authorization layer can be exercised on its own.
@@ -118,6 +145,7 @@ function createHarness(options: {
   /** Ids of the attachment rows the storage-reference lock finds for the stored object. */
   storageReferenceIds?: string[]
   dataEngine?: { markOrmEntityChange: jest.Mock; flushOrmEntityChanges: jest.Mock } | null
+  sectionSearchEventBus?: DocumentSectionSearchEventBus
   /** Rows a batched lookup can find; defaults to the single `attachment`. */
   attachments?: Attachment[]
 } = {}) {
@@ -132,7 +160,7 @@ function createHarness(options: {
     }),
     read: jest.fn(async () => {
       if (options.readError) throw options.readError
-      return { buffer: Buffer.from('file'), contentType: 'text/plain' }
+      return { buffer: options.readBuffer ?? Buffer.from('file'), contentType: 'text/plain' }
     }),
     delete: jest.fn(async () => undefined),
     toLocalPath: jest.fn(),
@@ -179,7 +207,10 @@ function createHarness(options: {
     isInTransaction: jest.fn(() => inTransaction),
   }
   em.transactional = jest.fn(async (callback: (tx: typeof em) => unknown) => callback(em))
-  const factory: any = { resolveForPartition: jest.fn(async () => driver) }
+  const factory = {
+    resolveForPartition: jest.fn(async () => driver),
+    resolveForAttachment: jest.fn(() => driver),
+  }
   // `createScoped` delegates the whole upload to the platform's scoped upload
   // service; the double records what it was handed and can fail with any of the
   // service's machine codes.
@@ -192,10 +223,11 @@ function createHarness(options: {
   }
   const service = new DefaultAttachmentService(
     em,
-    factory,
+    factory as unknown as StorageDriverFactory,
     () => (options.withoutScopedUpload ? null : scopedUpload),
     null,
     () => (options.dataEngine ?? null) as never,
+    () => options.sectionSearchEventBus ?? null,
   )
   return { service, em, driver, factory, scopedUpload, lockedStorageReferences, lockQuery: query.forUpdate }
 }
@@ -213,6 +245,7 @@ function createDelegatingHarness() {
     store: jest.fn(async () => ({ storagePath: 'tenant-1/org-1/upload.txt' })),
     deleteStrict: jest.fn(async () => undefined),
     delete: jest.fn(async () => undefined),
+    toLocalPath: jest.fn(),
   }
   const transactionEm = {
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => values),
@@ -242,8 +275,122 @@ function createDelegatingHarness() {
     attachmentQuotaRecoveryScheduler: jest.fn(async () => undefined),
   })
   const service = new DefaultAttachmentService(em, factory, () => uploadService)
-  return { service, driver, quota, em }
+  return { service, driver, quota, em, transactionEm, factory }
 }
+
+describe('scoped attachment storage', () => {
+  const uploadOwner = { entityId: 'sync_excel:upload', recordId: 'upload-1' }
+  const readInput = {
+    attachmentId: 'attachment-1',
+    expectedOwner: uploadOwner,
+    expectedPartitionCode: 'privateAttachments',
+    requirePrivatePartition: true,
+    auth: { ...scopedAuth, sub: 'user-1' },
+  }
+
+  it('stores a domain-named PDF through the scoped upload service', async () => {
+    const { service, driver } = createDelegatingHarness()
+
+    await expect(service.createScoped(createInput({
+      fileName: 'pitch.app.pdf',
+      declaredMimeType: 'application/octet-stream',
+      buffer: Buffer.from('%PDF-1.7\n'),
+    }))).resolves.toMatchObject({
+      fileName: 'pitch_app.pdf',
+      mimeType: 'application/pdf',
+    })
+    expect(driver.store).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'pitch_app.pdf' }))
+  })
+
+  it('stores the upload using its configured driver and commits its link in the attachment transaction', async () => {
+    const { service, driver, factory, transactionEm, em } = createDelegatingHarness()
+    const key = 'privateAttachments/org_org-1/tenant_tenant-1/leads.csv'
+    driver.key = 's3'
+    driver.prepareStoragePath.mockReturnValue(key)
+    driver.store.mockResolvedValue({ storagePath: key })
+    jest.mocked(em.findOne).mockResolvedValue(partition({ storageDriver: 's3', requiresOcr: true }))
+    const persistLink = jest.fn()
+
+    const created = await service.createScoped(createInput({
+      ...uploadOwner,
+      fileName: 'leads.csv',
+      declaredMimeType: 'text/csv',
+      buffer: Buffer.from('name\nAda\n'),
+      requireConfiguredDriver: true,
+      skipTextExtraction: true,
+      persistLink,
+    }))
+
+    expect(factory.resolveForPartition).toHaveBeenCalledWith('privateAttachments', {
+      tenantId: 'tenant-1', organizationId: 'org-1',
+    })
+    expect(driver.store).toHaveBeenCalledWith(expect.objectContaining({ storagePath: key }))
+    expect(driver.toLocalPath).not.toHaveBeenCalled()
+    expect(transactionEm.create).toHaveBeenCalledWith(Attachment, expect.objectContaining({
+      storageDriver: 's3', storagePath: key, content: null, ...uploadOwner,
+    }))
+    expect(persistLink).toHaveBeenCalledWith(transactionEm, created.id)
+  })
+
+  it('refuses to write locally when the configured driver could not be resolved', async () => {
+    const { service, driver, quota, em } = createDelegatingHarness()
+    jest.mocked(em.findOne).mockResolvedValue(partition({ storageDriver: 's3' }))
+
+    await expectStatus(service.createScoped(createInput({ ...uploadOwner, requireConfiguredDriver: true })), 503)
+    expect(driver.store).not.toHaveBeenCalled()
+    expect(quota.reserve).not.toHaveBeenCalled()
+  })
+
+  it('opens the exact scoped remote object once for both CSV parser passes', async () => {
+    const key = 'privateAttachments/org_org-1/tenant_tenant-1/leads.csv'
+    const { service, driver, factory } = createHarness({
+      attachment: attachment({ ...uploadOwner, storagePath: key, storageDriver: 's3' }),
+    })
+    const directory = await fs.mkdtemp(join(tmpdir(), 'scoped-csv-test-'))
+    const filePath = join(directory, 'leads.csv')
+    const cleanup = jest.fn(async () => undefined)
+    await fs.writeFile(filePath, 'name\nAda\n')
+    driver.key = 's3'
+    driver.toLocalPath.mockResolvedValue({ filePath, cleanup })
+    try {
+      const source = await service.openScoped(readInput)
+      await expect(text(source.openStream())).resolves.toBe('name\nAda\n')
+      await expect(text(source.openStream())).resolves.toBe('name\nAda\n')
+      await source.release()
+      expect(factory.resolveForPartition).toHaveBeenCalledWith('privateAttachments', {
+        tenantId: 'tenant-1', organizationId: 'org-1',
+      })
+      expect(driver.toLocalPath).toHaveBeenCalledTimes(1)
+      expect(driver.toLocalPath).toHaveBeenCalledWith('privateAttachments', key)
+      expect(cleanup).toHaveBeenCalledTimes(1)
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the recorded local path and legacy inline CSV only for the matching private upload', async () => {
+    const legacy = attachment({
+      ...uploadOwner,
+      storageDriver: 's3',
+      storagePath: 'org_org-1/tenant_tenant-1/1700000000000_123456abcdef_leads.csv',
+      storageMetadata: {
+        module: 'sync_excel', temporary: true, uploadId: 'upload-1',
+        inlineCsvBase64: Buffer.from('name\nAda\n').toString('base64'),
+      },
+    })
+    const { service, factory, driver } = createHarness({ attachment: legacy })
+    driver.toLocalPath.mockRejectedValue(new Error('[internal] Legacy file missing'))
+
+    await expectStatus(service.openScoped({ ...readInput, expectedOwner: { ...uploadOwner, recordId: 'other' } }), 404)
+    await expectStatus(service.openScoped({ ...readInput, auth: { ...readInput.auth, orgId: 'other' } }), 404)
+    expect(driver.toLocalPath).not.toHaveBeenCalled()
+
+    const source = await service.openScoped(readInput)
+    await expect(text(source.openStream())).resolves.toBe('name\nAda\n')
+    expect(factory.resolveForAttachment).toHaveBeenCalledWith('local')
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+})
 
 function createInput(overrides: Record<string, unknown> = {}) {
   return {
@@ -278,6 +425,32 @@ function purgeWithIndexedSections(sectionIds: string[]) {
 }
 
 describe('DefaultAttachmentService', () => {
+  it.each([['strict', 503], ['legacy', 500]] as const)('%s preserves its missing-partition response', async (policy, status) => {
+    const priorPolicy = process.env.OM_ATTACHMENT_STORAGE_POLICY
+    process.env.OM_ATTACHMENT_STORAGE_POLICY = policy
+    const { service, em, factory } = createHarness()
+    em.findOne.mockImplementation(async (entity: unknown) => entity === Attachment ? attachment() : null)
+    try {
+      await expectStatus(service.readScoped({
+        attachmentId: 'attachment-1', auth: scopedAuth,
+        expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      }), status)
+      expect(factory.resolveForPartition).not.toHaveBeenCalled()
+    } finally {
+      if (priorPolicy === undefined) delete process.env.OM_ATTACHMENT_STORAGE_POLICY
+      else process.env.OM_ATTACHMENT_STORAGE_POLICY = priorPolicy
+    }
+  })
+
+  it('preserves a typed storage error raised during a scoped provider read', async () => {
+    const error = new AttachmentStorageConfigurationError('invalid_config')
+    const { service } = createHarness({ readError: error })
+    await expect(service.readScoped({
+      attachmentId: 'attachment-1', auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+    })).rejects.toBe(error)
+  })
+
   afterEach(() => {
     delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
     delete process.env.OM_ATTACHMENT_TENANT_QUOTA_MB
@@ -1056,6 +1229,336 @@ describe('DefaultAttachmentService', () => {
   })
 })
 
+describe('DefaultAttachmentService.readScopedForOwner', () => {
+  const ATTACHMENT_ID = '7f1c2a9e-5b3d-4e8f-9a1b-2c3d4e5f6a7b'
+  const ownerInput = {
+    attachmentId: ATTACHMENT_ID,
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+    expectedPartitionCode: 'privateAttachments',
+  }
+  const ownedAttachment = (overrides: Record<string, unknown> = {}) => attachment({ id: ATTACHMENT_ID, ...overrides })
+
+  it('reads the owner\'s attachment without a principal, scoped at the database boundary', async () => {
+    const { service, em } = createHarness({ attachment: ownedAttachment() })
+
+    const result = await service.readScopedForOwner(ownerInput)
+
+    expect(result.buffer.toString('utf8')).toBe('file')
+    expect(result.contentDisposition).toMatch(/^attachment;/)
+    const attachmentLookup = em.findOne.mock.calls.find(([entity]: unknown[]) => entity === Attachment)
+    expect(attachmentLookup?.[1]).toEqual({ id: ATTACHMENT_ID, tenantId: 'tenant-1', organizationId: 'org-1' })
+  })
+
+  it('serves an inline-safe image inline, like readScoped', async () => {
+    const { service } = createHarness({
+      attachment: ownedAttachment({ fileName: 'logo.png', mimeType: 'image/png' }),
+    })
+
+    const result = await service.readScopedForOwner(ownerInput)
+
+    expect(result.contentDisposition).toMatch(/^inline;/)
+  })
+
+  it('returns an SVG row as a download, never inline, even one carrying a sanitised-vector record', async () => {
+    const { service } = createHarness({
+      attachment: ownedAttachment({
+        fileName: 'logo.svg',
+        mimeType: 'image/svg+xml',
+        storageMetadata: { vectorImage: { sanitizer: 'dompurify', sanitizerVersion: '3.4.11', policyVersion: 1, sha256: '0'.repeat(64), sanitizedAt: '2026-10-07T00:00:00.000Z' } },
+      }),
+    })
+
+    const result = await service.readScopedForOwner(ownerInput)
+
+    expect(result.contentType).toBe('application/octet-stream')
+    expect(result.contentDisposition).toMatch(/^attachment;/)
+  })
+
+  it.each([
+    ['a different owner entity', { expectedOwner: { entityId: 'catalog:catalog_product', recordId: 'document-1' } }],
+    ['a different owner record', { expectedOwner: { entityId: 'documents:document', recordId: 'document-2' } }],
+    ['a different tenant', { tenantId: 'tenant-2' }],
+    ['a different organization', { organizationId: 'org-2' }],
+    ['a different partition', { expectedPartitionCode: 'productsMedia' }],
+    ['an assignment the row does not carry', { expectedAssignment: { type: 'documents:document', id: 'document-2' } }],
+  ])('refuses %s', async (_label, overrides) => {
+    const { service, factory } = createHarness({ attachment: ownedAttachment() })
+
+    await expectStatus(service.readScopedForOwner({ ...ownerInput, ...overrides }), 404)
+
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('pins an omitted partition to the default partition of the owner entity', async () => {
+    const partitions = jest.requireMock('../partitions') as { resolveDefaultPartitionCode: jest.Mock }
+    partitions.resolveDefaultPartitionCode.mockClear()
+    const withoutPartition = {
+      attachmentId: ownerInput.attachmentId,
+      tenantId: ownerInput.tenantId,
+      organizationId: ownerInput.organizationId,
+      expectedOwner: ownerInput.expectedOwner,
+    }
+    const served = createHarness({ attachment: ownedAttachment() })
+
+    await expect(served.service.readScopedForOwner(withoutPartition)).resolves.toMatchObject({ fileName: expect.any(String) })
+    expect(partitions.resolveDefaultPartitionCode).toHaveBeenCalledWith('documents:document')
+
+    const elsewhere = createHarness({ attachment: ownedAttachment({ partitionCode: 'productsMedia' }) })
+    await expectStatus(elsewhere.service.readScopedForOwner(withoutPartition), 404)
+    expect(elsewhere.factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('refuses a foreign-scope row even if the scoped lookup filter regresses', async () => {
+    const { service, factory } = createHarness({
+      attachment: ownedAttachment({ tenantId: 'tenant-2', organizationId: 'org-2' }),
+      unscopedAttachmentLookup: true,
+    })
+
+    await expectStatus(service.readScopedForOwner(ownerInput), 404)
+
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('reports a configuration failure when the verified attachment has no visible partition', async () => {
+    const { service, em, factory } = createHarness()
+    em.findOne.mockResolvedValueOnce(ownedAttachment()).mockResolvedValueOnce(null)
+
+    await expect(service.readScopedForOwner(ownerInput)).rejects.toMatchObject({
+      status: 500,
+      body: { error: '[internal] Attachment partition is not configured' },
+    })
+    expect(em.findOne).toHaveBeenCalledTimes(2)
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('refuses a partition owned by another tenant', async () => {
+    const { service, factory } = createHarness({
+      attachment: ownedAttachment(),
+      partition: partition({ tenantId: 'tenant-2', organizationId: 'org-2' }),
+    })
+
+    await expectStatus(service.readScopedForOwner(ownerInput), 404)
+
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('serves a resized rendition of an inline-safe image through the image pipeline', async () => {
+    mockRenderImageRendition.mockResolvedValueOnce({ ok: true, buffer: Buffer.from('resized') })
+    const { service } = createHarness({
+      attachment: ownedAttachment({ fileName: 'logo.png', mimeType: 'image/png' }),
+    })
+
+    const result = await service.readScopedForOwner({
+      ...ownerInput,
+      rendition: { width: 640, height: 240, cropType: 'contain' },
+    })
+
+    expect(result.buffer.toString('utf8')).toBe('resized')
+    expect(result.contentType).toBe('image/png')
+    expect(result.contentDisposition).toMatch(/^inline;/)
+    expect(mockRenderImageRendition).toHaveBeenCalledWith(expect.objectContaining({
+      attachment: expect.objectContaining({ id: ATTACHMENT_ID, partitionCode: 'privateAttachments', mimeType: 'image/png' }),
+      size: { width: 640, height: 240, cropType: 'contain' },
+    }))
+  })
+
+  it('refuses a rendition of anything the image pipeline does not render', async () => {
+    mockRenderImageRendition.mockClear()
+    const { service, factory } = createHarness({ attachment: ownedAttachment({ mimeType: 'text/plain' }) })
+
+    await expectStatus(service.readScopedForOwner({ ...ownerInput, rendition: { width: 640 } }), 404)
+
+    expect(mockRenderImageRendition).not.toHaveBeenCalled()
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('passes on the image pipeline\'s refusal of a damaged image', async () => {
+    mockRenderImageRendition.mockResolvedValueOnce({ ok: false, status: 400, error: 'Image MIME type does not match file content' })
+    const { service } = createHarness({ attachment: ownedAttachment({ mimeType: 'image/png' }) })
+
+    await expectStatus(service.readScopedForOwner({ ...ownerInput, rendition: { width: 640 } }), 400)
+  })
+
+  it('refuses a corrupt image that passes the header checks but fails to decode, instead of failing with a 500', async () => {
+    const actualRendition = jest.requireActual('../imageRendition') as typeof import('../imageRendition')
+    mockRenderImageRendition.mockImplementationOnce(actualRendition.renderImageRendition)
+    const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 42, g: 157, b: 143 } } })
+      .png()
+      .toBuffer()
+    const pixelDataStart = png.indexOf(Buffer.from('IDAT')) + 4
+    const corruptPng = Buffer.concat([
+      png.subarray(0, pixelDataStart),
+      Buffer.alloc(png.length - pixelDataStart - 12, 0xff),
+      png.subarray(png.length - 12),
+    ])
+    const { service } = createHarness({
+      attachment: ownedAttachment({ fileName: 'logo.png', mimeType: 'image/png' }),
+      readBuffer: corruptPng,
+    })
+
+    await expectStatus(service.readScopedForOwner({
+      ...ownerInput,
+      rendition: { width: 640, height: 240, cropType: 'contain' },
+    }), 422)
+  })
+
+  it.each(['EACCES', 'EIO'])('reports a %s storage read error through the rendition pipeline', async (code) => {
+    const failure = Object.assign(new Error('Storage read failed'), { code })
+    const actualRendition = jest.requireActual<typeof import('../imageRendition')>('../imageRendition')
+    mockRenderImageRendition.mockImplementationOnce(actualRendition.renderImageRendition)
+    mockReportError.mockClear()
+    const { service, driver } = createHarness({
+      attachment: ownedAttachment({ fileName: 'logo.png', mimeType: 'image/png' }),
+      readError: failure,
+    })
+
+    await expect(service.readScopedForOwner({ ...ownerInput, rendition: { width: 640 } })).rejects.toBe(failure)
+    expect(driver.read).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'attachments', code: 'attachments.image_rendition_failed',
+    })
+  })
+
+  it.each([
+    Object.assign(new Error('File is missing'), { code: 'ENOENT' }),
+    Object.assign(new Error('Object is missing'), { name: 'NoSuchKey' }),
+  ])('returns 404 for a missing storage object without reporting an operational error', async (failure) => {
+    const actualRendition = jest.requireActual<typeof import('../imageRendition')>('../imageRendition')
+    mockRenderImageRendition.mockImplementationOnce(actualRendition.renderImageRendition)
+    mockReportError.mockClear()
+    const { service, driver } = createHarness({
+      attachment: ownedAttachment({ fileName: 'logo.png', mimeType: 'image/png' }),
+      readError: failure,
+    })
+
+    await expectStatus(service.readScopedForOwner({ ...ownerInput, rendition: { width: 640 } }), 404)
+    expect(driver.read).toHaveBeenCalledTimes(1)
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a non-UUID id', 'attachment-1'],
+    ['an empty id', ''],
+    ['a UUID followed by injected text', `${'7f1c2a9e-5b3d-4e8f-9a1b-2c3d4e5f6a7b'} or 1=1`],
+  ])('refuses %s before querying', async (_label, attachmentId) => {
+    const { service, em } = createHarness({ attachment: ownedAttachment() })
+
+    await expectStatus(service.readScopedForOwner({ ...ownerInput, attachmentId }), 404)
+
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a blank tenant', { tenantId: ' ' }],
+    ['a blank organization', { organizationId: '' }],
+    ['a blank partition', { expectedPartitionCode: '' }],
+    ['a missing owner record', { expectedOwner: { entityId: 'documents:document', recordId: '' } }],
+  ])('refuses %s with an internal error instead of widening the lookup', async (_label, overrides) => {
+    const { service, em } = createHarness({ attachment: ownedAttachment() })
+
+    await expect(service.readScopedForOwner({ ...ownerInput, ...overrides } as typeof ownerInput)).rejects.toMatchObject({
+      status: 500,
+      body: { error: expect.stringMatching(/^\[internal\] /) },
+    })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['owner', 'documents:document'],
+    ['assignment', 'catalog:catalog_product'],
+  ])('refuses a render-only resolver matching the %s before opening storage', async (_target, targetEntity) => {
+    const resolve = jest.fn(async (): Promise<AttachmentAccessDecision> => ({
+      ok: false, status: 404, reason: 'document_not_found',
+    }))
+    registerAttachmentAccessResolvers([{ moduleId: 'documents', resolvers: [{
+      id: 'documents.owner-rendition',
+      targetPartition: 'privateAttachments',
+      targetEntity,
+      actions: ['render'],
+      resolve,
+    }] }])
+    try {
+      const { service, factory, driver } = createHarness({
+        attachment: ownedAttachment({
+          fileName: 'logo.png',
+          mimeType: 'image/png',
+          storageMetadata: { assignments: [{ type: 'catalog:catalog_product', id: 'product-1' }] },
+        }),
+      })
+
+      await expectStatus(service.readScopedForOwner({ ...ownerInput, rendition: { width: 640 } }), 404)
+      expect(resolve).not.toHaveBeenCalled()
+      expect(factory.resolveForPartition).not.toHaveBeenCalled()
+      expect(driver.read).not.toHaveBeenCalled()
+    } finally {
+      registerAttachmentAccessResolvers([])
+    }
+  })
+
+  it('refuses a row whose partition carries a matching access-resolver requirement', async () => {
+    const { service, driver } = createHarness({
+      attachment: ownedAttachment(),
+      partition: partition({
+        accessResolverRequirements: [{ resolverId: 'documents.owner-test', targetEntity: 'documents:document' }],
+      }),
+    })
+
+    await expectStatus(service.readScopedForOwner(ownerInput), 404)
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('checks the owner policy of the most specific visible partition before reading storage', async () => {
+    const { service, em, driver } = createHarness({ attachment: ownedAttachment() })
+    const scope = { tenantId: ownerInput.tenantId, organizationId: ownerInput.organizationId }
+    const globalScope = { tenantId: null, organizationId: null }
+    const candidates = [
+      partition(globalScope),
+      partition({ ...scope, accessResolverRequirements: [{ resolverId: 'documents.owner-test', targetEntity: 'documents:document' }] }),
+    ]
+    em.findOne.mockResolvedValueOnce(ownedAttachment()).mockImplementationOnce((
+      _entity: unknown,
+      where: { $or?: (typeof globalScope | typeof scope)[] },
+      options?: { orderBy?: { organizationId?: string } },
+    ) => {
+      const visible = candidates.filter((row) => where.$or?.some((item) =>
+        item.tenantId === row.tenantId && item.organizationId === row.organizationId))
+      return options?.orderBy?.organizationId === QueryOrder.ASC_NULLS_LAST ? visible.at(-1) : visible[0]
+    })
+
+    await expectStatus(service.readScopedForOwner(ownerInput), 404)
+    expect(em.findOne).toHaveBeenCalledWith(AttachmentPartition, {
+      code: 'privateAttachments',
+      $or: [globalScope, { tenantId: scope.tenantId, organizationId: null }, scope],
+    }, { orderBy: { tenantId: QueryOrder.ASC_NULLS_LAST, organizationId: QueryOrder.ASC_NULLS_LAST } }, scope)
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('refuses a row whose partition carries unreadable access-resolver requirements', async () => {
+    const { service, driver } = createHarness({
+      attachment: ownedAttachment(),
+      partition: partition({ accessResolverRequirements: { resolverId: 'documents.owner-test' } }),
+    })
+
+    await expectStatus(service.readScopedForOwner(ownerInput), 404)
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('serves a row whose partition requirement targets a different owner entity', async () => {
+    const { service } = createHarness({
+      attachment: ownedAttachment(),
+      partition: partition({
+        accessResolverRequirements: [{ resolverId: 'sales.owner-test', targetEntity: 'sales:sales_order' }],
+      }),
+    })
+
+    await expect(service.readScopedForOwner(ownerInput)).resolves.toMatchObject({ buffer: Buffer.from('file') })
+  })
+
+})
+
 describe('DefaultAttachmentService owner policy boundary', () => {
   const resolverId = 'documents.service-test'
   const resolveOwner = jest.fn(async (_input: AttachmentAccessInput): Promise<AttachmentAccessDecision> => (
@@ -1096,6 +1599,42 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'read' }))
     expect(factory.resolveForPartition).not.toHaveBeenCalled()
     expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('checks metadata authorization for descriptions that include owner metadata', async () => {
+    const { service, driver } = harness()
+    resolveOwner.mockImplementation(async ({ action }) =>
+      action === 'read' ? { ok: true } : { ok: false, status: 403, reason: 'metadata_denied' },
+    )
+
+    await expectStatus(service.describeScoped({ ...readInput, access: 'metadata-and-read' }), 403)
+    expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'metadata' }))
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('evaluates and persists the destination assignments together with the new owner', async () => {
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const destination = { entityId: 'documents:document', recordId: 'document-2' }
+    resolveOwner.mockImplementation(async ({ attachment: candidate, targets }) => (
+      targets.every((target) => target.recordId === candidate.recordId)
+        ? { ok: true }
+        : { ok: false, status: 403, reason: 'unexpected_assignment' }
+    ))
+
+    await withAtomicFlush(em, [async () => {
+      await expect(service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination,
+        moveAssignments: true,
+      }, em)).resolves.toBe(true)
+    }], { transaction: true })
+    expect(row).toMatchObject({
+      ...destination,
+      storageMetadata: { assignments: [{ type: destination.entityId, id: destination.recordId }] },
+    })
   })
 
   it('loads a shared partition once when moving multiple attachments', async () => {
@@ -1139,6 +1678,38 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'reassign' }))
   })
 
+  it('uses the protected organization partition when another partition has the same code', async () => {
+    registerAttachmentAccessResolvers([])
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const organizationPartition = partition({
+      tenantId: row.tenantId,
+      organizationId: row.organizationId,
+      accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
+    })
+    const sharedPartition = partition({ tenantId: null, organizationId: null })
+    em.find.mockResolvedValueOnce([row]).mockResolvedValueOnce([organizationPartition, sharedPartition])
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination: { entityId: 'messages:message', recordId: 'sent-message' },
+      }, em)
+    }], { transaction: true }), 403)
+
+    expect(em.find).toHaveBeenCalledWith(AttachmentPartition, {
+      code: { $in: ['privateAttachments'] },
+      $or: [
+        { tenantId: null, organizationId: null },
+        { tenantId: row.tenantId, organizationId: null },
+        { tenantId: row.tenantId, organizationId: row.organizationId },
+      ],
+    }, undefined, { tenantId: row.tenantId, organizationId: row.organizationId })
+    expect(row).toMatchObject(readInput.expectedOwner)
+  })
+
   it.each(['missing-context', 'missing-provider'])('fails closed with %s for a protected read', async (failure) => {
     if (failure === 'missing-provider') registerAttachmentAccessResolvers([])
     const { service, factory, driver } = harness(failure !== 'missing-context')
@@ -1162,5 +1733,87 @@ describe('DefaultAttachmentService owner policy boundary', () => {
       expectedAssignment: { type: 'documents:document', id: 'another-document' },
     }), 404)
     expect(driver.read).not.toHaveBeenCalled()
+  })
+})
+
+describe('DefaultAttachmentService privacy deletion retries', () => {
+  it.each(['search', 'storage'])('retries the saved cleanup after the attachment row is gone and %s deletion fails', async (failure) => {
+    const row = attachment()
+    const rows = [row]
+    const emitEvent = jest.fn(async () => undefined)
+    const { service, em, driver, lockedStorageReferences } = createHarness({
+      attachments: rows,
+      sectionSearchEventBus: { emitEvent },
+    })
+    lockedStorageReferences.mockResolvedValueOnce([{ id: row.id }]).mockResolvedValue([])
+    const pending = new Map<string, AttachmentPrivacyCleanup>()
+    const attachmentFind = em.findOne.getMockImplementation()
+    em.findOne.mockImplementation(async (entity: unknown, where: { id: string }) => {
+      if (entity === AttachmentPrivacyCleanup) return pending.get(where.id) ?? null
+      if (entity === Attachment) return rows.find((entry) => entry.id === where.id) ?? null
+      return attachmentFind(entity, where)
+    })
+    em.fork = jest.fn(() => em)
+    em.persist.mockImplementation((receipt: AttachmentPrivacyCleanup) => pending.set(receipt.id, receipt))
+    em.remove.mockImplementation((entry: Attachment | AttachmentPrivacyCleanup) => {
+      if (entry === row) rows.pop()
+      else pending.delete(entry.id)
+    })
+    jest.mocked(purgeDocumentStructure).mockResolvedValueOnce({
+      extractionCount: 1,
+      sectionCount: 1,
+      indexedSectionIds: ['section-1'],
+    })
+    let rejectSearch!: (error: Error) => void
+    let startSearch!: () => void
+    const searchStarted = new Promise<void>((resolve) => { startSearch = resolve })
+    const searchAcknowledgement = new Promise<undefined>((_resolve, reject) => { rejectSearch = reject })
+    if (failure === 'search') {
+      emitEvent.mockImplementationOnce(() => {
+        startSearch()
+        return searchAcknowledgement
+      })
+    } else {
+      driver.delete.mockRejectedValueOnce(new Error('storage unavailable'))
+    }
+    const scope = { tenantId: 'tenant-1' }
+
+    const first = service.deleteByIds(scope, [row.id])
+    if (failure === 'search') {
+      await searchStarted
+      expect(pending.get(row.id)?.indexedSectionIds).toEqual(['section-1'])
+      expect(driver.delete).not.toHaveBeenCalled()
+      expect(enqueuePurgedSectionSearchDelete).not.toHaveBeenCalled()
+      rejectSearch(new Error('search unavailable'))
+    }
+    await expect(first).resolves.toEqual({
+      deleted: 0, skippedShared: [], failedIds: [row.id],
+    })
+    expect(rows).toHaveLength(0)
+    expect(pending.get(row.id)).toMatchObject({
+      storagePath: row.storagePath,
+      partitionCode: row.partitionCode,
+      indexedSectionIds: ['section-1'],
+    })
+
+    await expect(service.deleteByIds(scope, [row.id])).resolves.toEqual({
+      deleted: 1, skippedShared: [], failedIds: [],
+    })
+    expect(pending.size).toBe(0)
+    expect(driver.delete).toHaveBeenCalledTimes(failure === 'storage' ? 2 : 1)
+    expect(driver.delete).toHaveBeenLastCalledWith(row.partitionCode, row.storagePath)
+    expect(emitEvent).toHaveBeenCalledTimes(2)
+    expect(emitEvent).toHaveBeenLastCalledWith(
+      'query_index.delete_one',
+      {
+        entityType: 'attachments:attachment_document_section',
+        recordId: 'section-1',
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        propagateSearchDeleteFailure: true,
+        coverageBaseDelta: 0,
+      },
+      { rethrowHandlerErrors: true },
+    )
   })
 })

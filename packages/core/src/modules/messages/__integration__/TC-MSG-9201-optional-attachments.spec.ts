@@ -11,7 +11,7 @@ import {
   selectRecipientFromComposer,
 } from './helpers'
 
-export const integrationMeta = { dependsOnModules: ['messages'] }
+export const integrationMeta = { optionalModules: ['attachments'], dependsOnModules: ['messages'] }
 
 type ListItem = { id?: unknown; hasAttachments?: unknown; attachmentCount?: unknown }
 

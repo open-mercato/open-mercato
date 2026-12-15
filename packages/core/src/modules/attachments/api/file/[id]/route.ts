@@ -1,6 +1,10 @@
 import { resolveAttachmentPartition } from '../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
-import { assertAttachmentStoragePartitionExists } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import {
+  assertAttachmentStoragePartitionExists,
+  isAttachmentStorageConfigurationError,
+} from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../../../lib/access-runner'
 import { attachmentAccessErrorResponse } from '../../../lib/access-errors'
 import { NextRequest, NextResponse } from "next/server";
@@ -25,15 +29,32 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('attachments').child({ component: 'file' });
 
-const MISSING_STORAGE_OBJECT_CODES = new Set(['ENOENT', 'NoSuchKey', 'NotFound']);
+const MISSING_STORAGE_OBJECT_CODES = new Set([
+  'ENOENT',
+  'NoSuchKey',
+  'NotFound',
+  'BlobNotFound',
+  'object_not_found',
+]);
 
 function readStorageErrorCode(error: unknown): string | null {
+  if (isStorageDriverError(error)) return error.code;
   if (!error || typeof error !== 'object') return null;
-  const candidate = error as { code?: unknown; Code?: unknown; name?: unknown };
-  const values = [candidate.code, candidate.Code, candidate.name].filter(
+  const candidate = error as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    details?: { errorCode?: unknown };
+  };
+  const values = [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].filter(
     (value): value is string => typeof value === 'string' && value.length > 0,
   );
   return values.find((value) => MISSING_STORAGE_OBJECT_CODES.has(value)) ?? values[0] ?? null;
+}
+
+function isMissingStorageObjectError(error: unknown, errorCode: string | null): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true;
+  return Boolean(errorCode && MISSING_STORAGE_OBJECT_CODES.has(errorCode));
 }
 
 export const metadata = {
@@ -91,20 +112,27 @@ async function readAttachmentFile(
   const forceDownload = url.searchParams.get("download") === "1";
   const renderInline = !forceDownload && canRenderInlineAttachment(attachment.mimeType);
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, action: renderInline ? 'render' : 'read',
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, action: renderInline ? 'render' : 'read',
     context: createAttachmentAccessContext(container),
   });
   if (!access.ok) return attachmentAccessErrorResponse(access);
 
-  const driver = await storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+  const storageScope = {
     tenantId: attachment.tenantId ?? '',
     organizationId: attachment.organizationId ?? '',
-  });
+  };
+  const driver = typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+    ? await storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+        storageScope,
+      )
+    : await storageDriverFactory.resolveForPartition(attachment.partitionCode, storageScope);
   let buffer: Buffer;
   try {
     const result = await driver.read(attachment.partitionCode, attachment.storagePath);
     buffer = result.buffer;
   } catch (error) {
+    if (isAttachmentStorageConfigurationError(error)) throw error;
     const errorCode = readStorageErrorCode(error);
     const logContext = {
       attachmentId: attachment.id,
@@ -114,7 +142,7 @@ async function readAttachmentFile(
       errorCode,
       err: error,
     };
-    if (errorCode && MISSING_STORAGE_OBJECT_CODES.has(errorCode)) {
+    if (isMissingStorageObjectError(error, errorCode)) {
       logger.warn('Attachment file missing from storage', logContext);
       getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.storage_file_missing' });
       return NextResponse.json(
@@ -162,7 +190,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: "Download or serve attachment file",
       description:
-        "Returns the raw file content for an attachment. Path parameter: {id} - Attachment UUID. Query parameter: ?download=1 - Force file download with Content-Disposition header. Access control is enforced based on partition settings.",
+        "Returns the raw file content for an attachment. Path parameter: {id} - Attachment UUID. Query parameter: ?download=1 - Force file download with Content-Disposition header. Private partitions require current attachments.view permission in addition to scope and owner policies. Public partition behavior is preserved.",
       responses: [
         {
           status: 200,

@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { resolveExtensionPointPattern } from '@open-mercato/shared/modules/widgets/extension-points'
 import { extensionPoints } from '@open-mercato/core/modules/entities/extension-points'
 import { useSearchParams } from 'next/navigation'
@@ -7,8 +8,7 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { filterCustomFieldDefs, useCustomFieldDefs, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
-import type { PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
+import { DataTable, type DataTableExportConfig, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef } from '@open-mercato/ui/backend/FilterBar'
 import { ContextHelp } from '@open-mercato/ui/backend/ContextHelp'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -82,13 +82,16 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'id', desc: false }])
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(50)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<Record<string, any>>({})
   const [rawData, setRawData] = React.useState<any[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [loading, setLoading] = React.useState(false)
+  const [recordsLoadState, setRecordsLoadState] = React.useState<'loading' | 'loaded' | 'failed'>(
+    entityId ? 'loading' : 'loaded',
+  )
+  const [retryTick, setRetryTick] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const deleteMutationContextId = `entities.user.records.${entityId}:single-delete`
@@ -143,19 +146,21 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
 
   // Fetch records whenever paging/sorting/filters/search change. Search is applied
   // server-side (before pagination) so totals and exports stay consistent (#3229).
+  const trimmedSearch = search.trim()
+  const searchFields = trimmedSearch ? searchableFields.join(',') : ''
+  const loadErrorLabel = t('entities.userEntities.records.errors.load', 'Failed to load records')
   React.useEffect(() => {
     let cancelled = false
     const run = async () => {
-      setLoading(true)
+      setRecordsLoadState('loading')
       try {
         const params = new URLSearchParams()
         params.set('entityId', entityId)
         params.set('page', String(page))
         params.set('pageSize', String(pageSize))
-        const trimmedSearch = search.trim()
         if (trimmedSearch) {
           params.set('search', trimmedSearch)
-          if (searchableFields.length) params.set('searchFields', searchableFields.join(','))
+          if (searchFields) params.set('searchFields', searchFields)
         }
         const s = sorting?.[0]
         if (s?.id) {
@@ -177,14 +182,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
           `/api/entities/records?${params.toString()}`,
           undefined,
           {
-            errorMessage: 'Failed to load records',
-            fallback: {
-              items: [],
-              total: 0,
-              page,
-              pageSize,
-              totalPages: 1,
-            },
+            errorMessage: loadErrorLabel,
           },
         )
         if (!cancelled) {
@@ -192,40 +190,25 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
           setTotal(j.total)
           setTotalPages(j.totalPages)
           setTotalIsCapped(j?.totalIsCapped === true)
+          setRecordsLoadState('loaded')
         }
-      } catch (e) {
+      } catch {
         if (!cancelled) {
           setRawData([])
           setTotal(0)
           setTotalPages(1)
+          setTotalIsCapped(false)
+          setRecordsLoadState('failed')
         }
-      } finally {
-        if (!cancelled) setLoading(false)
       }
     }
     if (entityId) run()
     return () => { cancelled = true }
-  }, [entityId, page, pageSize, sorting, filterValues, scopeVersion, search, searchableFields])
+  }, [entityId, page, pageSize, sorting, filterValues, scopeVersion, trimmedSearch, searchFields, retryTick, loadErrorLabel])
 
   // Search is server-side (see fetch effect); render the fetched page as-is so
   // pagination totals and exports stay consistent with the active search (#3229).
   const data = rawData
-
-  const viewExportColumns = React.useMemo(() => {
-    return (columns || [])
-      .map((col) => {
-        const accessorKey = (col as any).accessorKey
-        if (!accessorKey || typeof accessorKey !== 'string') return null
-        if ((col as any).meta?.hidden) return null
-        const header = typeof col.header === 'string'
-          ? col.header
-          : accessorKey.startsWith('cf_')
-            ? accessorKey.slice(3)
-            : accessorKey
-        return { field: accessorKey, header }
-      })
-      .filter((col): col is { field: string; header: string } => !!col)
-  }, [columns])
 
   const buildFullExportUrl = React.useCallback((format: DataTableExportFormat) => {
     const qp = new URLSearchParams({
@@ -247,33 +230,20 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
     return `/api/entities/records?${qp.toString()}`
   }, [entityId, sorting, search, searchableFields])
 
-  const exportConfig = React.useMemo(() => {
+  const exportConfig = React.useMemo<DataTableExportConfig>(() => {
     const safeEntityId = entityId.replace(/[^a-z0-9_-]/gi, '_') || 'records'
     return {
       view: {
-        description: 'Exports the current list respecting filters and column visibility.',
-        prepare: async (): Promise<{ prepared: PreparedExport; filename: string }> => {
-          const rowsForExport = data.map((row) => {
-            const out: Record<string, unknown> = {}
-            for (const col of viewExportColumns) {
-              out[col.field] = (row as Record<string, unknown>)[col.field]
-            }
-            return out
-          })
-          const prepared: PreparedExport = {
-            columns: viewExportColumns.map((col) => ({ field: col.field, header: col.header })),
-            rows: rowsForExport,
-          }
-          return { prepared, filename: `${safeEntityId}_view` }
-        },
+        description: t('entities.userEntities.records.export.viewDescription'),
+        prepare: (_format, view) => view ? { prepared: view, filename: `${safeEntityId}_view` } : null,
       },
       full: {
-        description: 'Exports raw records with every field and custom field included.',
+        description: t('entities.userEntities.records.export.fullDescription'),
         getUrl: (format: DataTableExportFormat) => buildFullExportUrl(format),
         filename: () => `${safeEntityId}_full`,
       },
     }
-  }, [buildFullExportUrl, data, entityId, viewExportColumns])
+  }, [buildFullExportUrl, entityId, t])
 
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (
@@ -463,7 +433,17 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             onFiltersApply={(vals) => { setFilterValues(vals); setPage(1) }}
             onFiltersClear={() => { setFilterValues({}); setPage(1) }}
             pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage }}
-            isLoading={loading}
+            isLoading={recordsLoadState === 'loading'}
+            error={recordsLoadState === 'failed' ? (
+              <ErrorMessage
+                label={loadErrorLabel}
+                action={
+                  <Button type="button" variant="outline" size="sm" onClick={() => setRetryTick((currentRetryTick) => currentRetryTick + 1)}>
+                    {t('common.retry', 'Retry')}
+                  </Button>
+                }
+              />
+            ) : null}
           />
         </RelationDisplaysProvider>
       </PageBody>
