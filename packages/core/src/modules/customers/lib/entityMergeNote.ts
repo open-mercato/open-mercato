@@ -3,6 +3,12 @@ import type { EntityMergeParticipantResult } from '@open-mercato/shared/lib/enti
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
 
 export const CUSTOMER_MERGE_NOTE_MAX_LENGTH = 8000
+export const CUSTOMER_MERGE_NOTE_TITLE_MAX_LENGTH = 500
+
+export type CustomerMergeNote = {
+  title: string
+  body: string | null
+}
 
 export type CustomerMergeNoteSide = {
   fields: Record<string, unknown>
@@ -12,7 +18,7 @@ export type CustomerMergeNoteSide = {
 
 export type CustomerMergeNoteInput = {
   translate: TranslateWithFallbackFn
-  sourceName: string
+  sourceName: string | null
   sourceId: string
   survivorBefore: CustomerMergeNoteSide
   sourceBefore: CustomerMergeNoteSide
@@ -33,14 +39,12 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
-const MARKDOWN_SPECIAL_CHARACTERS = /[\\`*_{}[\]()#+!|<>~]/g
-
-export function escapeMarkdown(text: string): string {
-  return text.replace(MARKDOWN_SPECIAL_CHARACTERS, '\\$&')
+function truncateNoteText(value: string, maxLength: number): string {
+  return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value
 }
 
 function formatValue(value: unknown, label: string | null | undefined): string {
-  return escapeMarkdown(formatRawValue(value, label))
+  return formatRawValue(value, label)
 }
 
 function formatRawValue(value: unknown, label: string | null | undefined): string {
@@ -54,7 +58,7 @@ function formatRawValue(value: unknown, label: string | null | undefined): strin
   return String(value)
 }
 
-export function buildCustomerMergeNote(input: CustomerMergeNoteInput): string {
+export function buildCustomerMergeNote(input: CustomerMergeNoteInput): CustomerMergeNote {
   const { translate, survivorBefore, sourceBefore } = input
   const sideLabel = {
     survivor: translate('customers.merge.note.sideSurvivor', 'previous survivor value'),
@@ -85,12 +89,24 @@ export function buildCustomerMergeNote(input: CustomerMergeNoteInput): string {
       if (record.action === 'deleted') deleted.set(record.entityId, [...(deleted.get(record.entityId) ?? []), record.recordId])
     }
   }
-  const lines = [translate('customers.merge.note.header', 'Merged from {name} ({id})', { name: escapeMarkdown(input.sourceName), id: input.sourceId })]
-  if (discarded.length) lines.push('', translate('customers.merge.note.discarded', 'Values not kept:'), ...discarded)
-  if (deleted.size) {
-    lines.push('', translate('customers.merge.note.deleted', 'Deleted during merge:'))
-    for (const [entityId, ids] of deleted) lines.push(`- ${entityId}: ${ids.length} (${ids.join(', ')})`)
+  const title = truncateNoteText(
+    input.sourceName
+      ? translate('customers.merge.note.header', 'Merged from {name} ({id})', { name: input.sourceName, id: input.sourceId })
+      : translate('customers.merge.note.headerWithoutName', 'Merged from record {id}', { id: input.sourceId }),
+    CUSTOMER_MERGE_NOTE_TITLE_MAX_LENGTH,
+  )
+  const sections: string[] = []
+  if (discarded.length) {
+    sections.push([translate('customers.merge.note.discarded', 'Values not kept:'), ...discarded].join('\n'))
   }
-  const body = lines.join('\n')
-  return body.length > CUSTOMER_MERGE_NOTE_MAX_LENGTH ? `${body.slice(0, CUSTOMER_MERGE_NOTE_MAX_LENGTH - 1)}…` : body
+  if (deleted.size) {
+    const deletedLines = [translate('customers.merge.note.deleted', 'Deleted during merge:')]
+    for (const [entityId, ids] of deleted) deletedLines.push(`- ${entityId}: ${ids.length} (${ids.join(', ')})`)
+    sections.push(deletedLines.join('\n'))
+  }
+  const body = sections.join('\n\n')
+  return {
+    title,
+    body: body ? truncateNoteText(body, CUSTOMER_MERGE_NOTE_MAX_LENGTH) : null,
+  }
 }

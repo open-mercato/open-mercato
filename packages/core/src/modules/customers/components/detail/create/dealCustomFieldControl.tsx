@@ -69,34 +69,90 @@ function useResolvedOptions(field: CrudField): CrudFieldOption[] {
   return loadedOptions
 }
 
+const ACCESSIBLE_CONTROL_SELECTOR =
+  'input:not([type="radio"]):not([type="hidden"]), textarea, select, [role="combobox"], [role="textbox"], [data-slot="date-picker-trigger"]'
+
+function mergeAriaDescribedBy(existing: string | null, managedTokens: string[], activeTokens: string[]): string | null {
+  const kept = (existing ?? '')
+    .split(/\s+/)
+    .filter((token) => token.length > 0 && !managedTokens.includes(token))
+  const merged = Array.from(new Set([...kept, ...activeTokens]))
+  return merged.length > 0 ? merged.join(' ') : null
+}
+
+function useSyncControlAccessibility(
+  containerRef: React.RefObject<HTMLDivElement | null>,
+  options: {
+    enabled: boolean
+    required?: boolean
+    invalid?: boolean
+    descriptionToken: string
+    hasDescription: boolean
+    errorToken: string
+    skipInvalidAndDescribedBy?: boolean
+  },
+) {
+  const { enabled, required, invalid, descriptionToken, hasDescription, errorToken, skipInvalidAndDescribedBy } = options
+  React.useLayoutEffect(() => {
+    if (!enabled) return
+    const container = containerRef.current
+    if (!container) return
+    const control = container.querySelector<HTMLElement>(ACCESSIBLE_CONTROL_SELECTOR)
+    if (!control) return
+
+    if (required) control.setAttribute('aria-required', 'true')
+    else control.removeAttribute('aria-required')
+
+    if (!skipInvalidAndDescribedBy) {
+      if (invalid) control.setAttribute('aria-invalid', 'true')
+      else control.removeAttribute('aria-invalid')
+
+      const managedTokens = [descriptionToken, errorToken]
+      const activeTokens = [
+        hasDescription ? descriptionToken : null,
+        invalid ? errorToken : null,
+      ].filter((token): token is string => Boolean(token))
+      const nextDescribedBy = mergeAriaDescribedBy(control.getAttribute('aria-describedby'), managedTokens, activeTokens)
+      if (nextDescribedBy) control.setAttribute('aria-describedby', nextDescribedBy)
+      else control.removeAttribute('aria-describedby')
+    }
+  }, [containerRef, descriptionToken, enabled, errorToken, hasDescription, invalid, required, skipInvalidAndDescribedBy])
+}
+
 function FieldShell({
+  htmlFor,
+  labelId,
   label,
   required,
   description,
+  descriptionId,
   error,
+  errorId,
+  controlRef,
   children,
 }: {
+  htmlFor: string
+  labelId: string
   label: string
   required?: boolean
   description?: React.ReactNode
+  descriptionId?: string
   error?: string
+  errorId?: string
+  controlRef?: React.RefObject<HTMLDivElement | null>
   children: React.ReactNode
 }) {
-  const fieldId = React.useId()
-  const control = React.isValidElement(children)
-    ? React.cloneElement(children as React.ReactElement<{ id?: string }>, { id: fieldId })
-    : children
   return (
     <div className="space-y-1">
       {label.trim().length > 0 ? (
-        <Label htmlFor={fieldId}>
+        <Label id={labelId} htmlFor={htmlFor}>
           {label}
           {required ? <span className="text-destructive"> *</span> : null}
         </Label>
       ) : null}
-      {control}
-      {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
-      {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+      {controlRef ? <div ref={controlRef}>{children}</div> : children}
+      {description ? <p id={descriptionId} className="text-xs text-muted-foreground">{description}</p> : null}
+      {error ? <p id={errorId} className="text-xs text-status-error-text">{error}</p> : null}
     </div>
   )
 }
@@ -109,20 +165,51 @@ export function DealCustomFieldControl({
   disabled = false,
 }: DealCustomFieldControlProps) {
   const options = useResolvedOptions(field)
+  const fieldId = React.useId()
+  const labelId = `${fieldId}-label`
+  const descriptionToken = `${fieldId}-description`
+  const errorToken = `${fieldId}-error`
+  const hasDescription = Boolean(field.description)
+  const descriptionId = hasDescription ? descriptionToken : undefined
+  const errorId = error ? errorToken : undefined
+  const describedBy = [descriptionId, errorId].filter(Boolean).join(' ') || undefined
   const ariaInvalid = error ? true : undefined
+  const ariaRequired = field.required ? true : undefined
+  const controlRef = React.useRef<HTMLDivElement>(null)
+  const isCustomField = field.type === 'custom'
+  const syncDomControl = isCustomField
+    || field.type === 'date'
+    || field.type === 'datepicker'
+    || field.type === 'datetime'
+    || field.type === 'datetime-local'
+    || field.type === 'tags'
+  const rendersOwnError = isCustomField && Boolean(field.rendersOwnError)
+
+  useSyncControlAccessibility(controlRef, {
+    enabled: syncDomControl,
+    required: field.required,
+    invalid: Boolean(error),
+    descriptionToken,
+    hasDescription,
+    errorToken,
+    skipInvalidAndDescribedBy: rendersOwnError,
+  })
 
   if (field.type === 'checkbox') {
     return (
       <div className="space-y-1">
         <CheckboxField
+          id={fieldId}
           label={field.label}
           description={field.description}
           checked={value === true}
           onCheckedChange={(next) => onChange(next === true)}
           disabled={disabled}
+          aria-required={ariaRequired}
           aria-invalid={ariaInvalid}
+          aria-describedby={errorId}
         />
-        {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+        {error ? <p id={errorId} className="text-xs text-status-error-text">{error}</p> : null}
       </div>
     )
   }
@@ -130,13 +217,19 @@ export function DealCustomFieldControl({
   if (field.type === 'custom') {
     return (
       <FieldShell
+        htmlFor={field.id}
+        labelId={labelId}
         label={field.label}
         required={field.required}
         description={field.description}
+        descriptionId={descriptionId}
         error={field.rendersOwnError ? undefined : error}
+        errorId={field.rendersOwnError ? undefined : errorId}
+        controlRef={controlRef}
       >
         {field.component({
           id: field.id,
+          labelId: field.label.trim().length > 0 ? labelId : undefined,
           value,
           error,
           setValue: onChange,
@@ -153,12 +246,15 @@ export function DealCustomFieldControl({
     case 'number':
       control = (
         <Input
+          id={fieldId}
           type="number"
           inputMode="numeric"
           value={typeof value === 'number' || typeof value === 'string' ? String(value) : ''}
           placeholder={field.placeholder}
           disabled={disabled}
+          aria-required={ariaRequired}
           aria-invalid={ariaInvalid}
+          aria-describedby={describedBy}
           onChange={(event) => {
             const raw = event.target.value
             if (raw === '') {
@@ -175,10 +271,13 @@ export function DealCustomFieldControl({
     case 'datepicker':
       control = (
         <DatePicker
+          id={fieldId}
           value={toDate(value)}
           onChange={(date) => onChange(date ? format(date, 'yyyy-MM-dd') : undefined)}
           disabled={disabled}
           placeholder={field.placeholder}
+          required={field.required}
+          aria-describedby={describedBy}
           aria-invalid={ariaInvalid}
         />
       )
@@ -187,11 +286,14 @@ export function DealCustomFieldControl({
     case 'datetime-local':
       control = (
         <DatePicker
+          id={fieldId}
           withTime
           value={toDate(value)}
           onChange={(date) => onChange(date ? date.toISOString() : undefined)}
           disabled={disabled}
           placeholder={field.placeholder}
+          required={field.required}
+          aria-describedby={describedBy}
           aria-invalid={ariaInvalid}
         />
       )
@@ -199,6 +301,7 @@ export function DealCustomFieldControl({
     case 'tags':
       control = (
         <TagInput
+          id={fieldId}
           value={toStringArray(value)}
           onChange={(next) => onChange(next)}
           placeholder={field.placeholder}
@@ -210,10 +313,13 @@ export function DealCustomFieldControl({
     case 'richtext':
       control = (
         <Textarea
+          id={fieldId}
           value={value == null ? '' : String(value)}
           placeholder={field.placeholder}
           disabled={disabled}
+          aria-required={ariaRequired}
           aria-invalid={ariaInvalid}
+          aria-describedby={describedBy}
           onChange={(event) => onChange(event.target.value)}
         />
       )
@@ -222,7 +328,15 @@ export function DealCustomFieldControl({
       if (field.multiple) {
         const selected = toStringArray(value)
         control = (
-          <div className="flex flex-wrap gap-3">
+          <div
+            id={fieldId}
+            role="group"
+            aria-labelledby={field.label.trim().length > 0 ? labelId : undefined}
+            aria-required={ariaRequired}
+            aria-invalid={ariaInvalid}
+            aria-describedby={describedBy}
+            className="flex flex-wrap gap-3"
+          >
             {options.map((option) => {
               const checked = selected.includes(option.value)
               return (
@@ -261,7 +375,12 @@ export function DealCustomFieldControl({
               onChange(next)
             }}
           >
-            <SelectTrigger aria-invalid={ariaInvalid}>
+            <SelectTrigger
+              id={fieldId}
+              aria-required={ariaRequired}
+              aria-invalid={ariaInvalid}
+              aria-describedby={describedBy}
+            >
               <SelectValue placeholder={field.placeholder} />
             </SelectTrigger>
             <SelectContent>
@@ -285,10 +404,13 @@ export function DealCustomFieldControl({
     default:
       control = (
         <Input
+          id={fieldId}
           value={value == null ? '' : String(value)}
           placeholder={field.placeholder}
           disabled={disabled}
+          aria-required={ariaRequired}
           aria-invalid={ariaInvalid}
+          aria-describedby={describedBy}
           onChange={(event) => onChange(event.target.value)}
         />
       )
@@ -297,10 +419,15 @@ export function DealCustomFieldControl({
 
   return (
     <FieldShell
+      htmlFor={fieldId}
+      labelId={labelId}
       label={field.label}
       required={field.required}
       description={field.description}
+      descriptionId={descriptionId}
       error={error}
+      errorId={errorId}
+      controlRef={syncDomControl ? controlRef : undefined}
     >
       {control}
     </FieldShell>

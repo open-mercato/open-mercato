@@ -39,9 +39,11 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({ invalidateCrudCache: (
 jest.mock('../../events', () => ({ emitCustomersEvent: (...args: unknown[]) => events(...args) }))
 
 import type { CommandExecutionContext } from '@open-mercato/shared/lib/commands'
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { mergePeopleCommand } from '../entity-merge'
 import { customerMergeFields } from '../../lib/entityMergeRecords'
-import { CustomerComment, CustomerEntity, CustomerPersonProfile } from '../../data/entities'
+import { CustomerComment, CustomerEntity, CustomerInteraction, CustomerPersonProfile } from '../../data/entities'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../lib/interactionCompatibility'
 import { personMergeRequestSchema } from '../../data/validators'
 
 const survivorId = '11111111-1111-4111-8111-111111111111'
@@ -57,7 +59,7 @@ function harness() {
   }))
   const em = { begin: jest.fn(), flush: jest.fn(), commit: jest.fn(), rollback: jest.fn(), nativeDelete: jest.fn(), persist: jest.fn(),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: noteId, ...data })) }
-  const container = { resolve: jest.fn((name: string) => name === 'em' ? { fork: () => em } : {}), hasRegistration: () => false }
+  const container = { resolve: jest.fn((name: string): unknown => name === 'em' ? { fork: () => em } : {}), hasRegistration: jest.fn(() => false) }
   const ctx = { container, auth: { sub: survivorId, tenantId, orgId: organizationId }, selectedOrganizationId: organizationId } as unknown as CommandExecutionContext
   const input = personMergeRequestSchema.parse({ leftId: survivorId, rightId: sourceId, survivorId, sourceId,
     survivorUpdatedAt: version, sourceUpdatedAt: version, customFields: {}, primaryAddressId: null,
@@ -72,7 +74,7 @@ function harness() {
   effects.mockResolvedValue(undefined)
   participants.mockReturnValue([])
   references.mockResolvedValue({ moved: { activities: [], comments: [], interactions: [] }, changedAddresses: [], changedDeals: [], changedPeople: [] })
-  return { em, ctx, input, records }
+  return { em, ctx, input, records, container }
 }
 beforeEach(() => jest.clearAllMocks())
 
@@ -89,6 +91,19 @@ test('rejects changed customers before references or custom fields are written',
   expect(em.rollback).toHaveBeenCalledTimes(1)
   expect(references).not.toHaveBeenCalled()
   expect(setFields).not.toHaveBeenCalled()
+})
+test('rejects the merge before writes if record access denies the pair', async () => {
+  const { ctx, input, em, container } = harness()
+  const { queryHook } = createRecordAccessFixture({
+    decisions: { 'customers:customer_entity': { kind: 'deny', reason: 'not-shared' } },
+  })
+  container.hasRegistration.mockImplementation((...args: unknown[]) => args[0] === 'accessScopeQueryHook')
+  const resolve = container.resolve.getMockImplementation()
+  container.resolve.mockImplementation((name) => name === 'accessScopeQueryHook' ? queryHook : resolve?.(name))
+  await expect(mergePeopleCommand.execute(input, ctx)).rejects.toMatchObject({ status: 404 })
+  expect(previews).not.toHaveBeenCalled()
+  expect(references).not.toHaveBeenCalled()
+  expect(em.persist).not.toHaveBeenCalled()
 })
 test('rejects stale price membership before any merge mutation', async () => {
   const { ctx, input, em } = harness()
@@ -117,7 +132,7 @@ test('soft deletes source only after participants and commits before effects', a
   expect((records[1].profile as { company?: unknown }).company).toBeNull()
   expect(lock).toHaveBeenCalledWith(em, expect.arrayContaining([expect.objectContaining({ entityId: 'customers:customer_entity', recordId: sourceId })]))
 })
-test('writes one merge snapshot note on the survivor inside the transaction, without leaking values', async () => {
+test('writes one merge snapshot interaction note on the survivor inside the transaction, without leaking values', async () => {
   const { ctx, input, em, records } = harness()
   records[1].entity.primaryEmail = 'old-source@example.com'
   records[0].entity.primaryEmail = 'kept@example.com'
@@ -129,26 +144,72 @@ test('writes one merge snapshot note on the survivor inside the transaction, wit
   input.customFields = { cf_vip: 'silver' }
   em.persist.mockImplementation(() => expect(em.commit).not.toHaveBeenCalled())
   const result = await mergePeopleCommand.execute(input, ctx)
-  const notes = em.create.mock.calls.filter(([entity]) => entity === CustomerComment)
+  expect(em.create.mock.calls.filter(([entity]) => entity === CustomerComment)).toHaveLength(0)
+  const notes = em.create.mock.calls.filter(([entity]) => entity === CustomerInteraction)
   expect(notes).toHaveLength(1)
-  const data = notes[0][1] as { body: string; entity: CustomerEntity; authorUserId: string | null; tenantId: string; organizationId: string }
+  const data = notes[0][1] as {
+    title: string; body: string | null; bodyFormat: string; interactionType: string; status: string; occurredAt: Date
+    entity: CustomerEntity; dealId: string | null; pinned: boolean; authorUserId: string | null; tenantId: string; organizationId: string
+  }
   expect(data.entity).toBe(records[0].entity)
-  expect(data).toMatchObject({ authorUserId: survivorId, tenantId, organizationId })
-  expect(data.body).toContain(`customers.merge.note.header ${JSON.stringify({ name: sourceId, id: sourceId })}`)
+  expect(data).toMatchObject({
+    interactionType: 'note', status: 'done', bodyFormat: 'text', dealId: null, pinned: false,
+    authorUserId: survivorId, tenantId, organizationId,
+  })
+  expect(data.occurredAt).toBeInstanceOf(Date)
+  expect(data.title).toBe(`customers.merge.note.header ${JSON.stringify({ name: sourceId, id: sourceId })}`)
   expect(data.body).toContain('- customers.merge.fields.primaryEmail: old-source@example.com (customers.merge.note.sideSource)')
   expect(data.body).toContain('- vip: gold (customers.merge.note.sideSource)')
   expect(data.body).not.toContain('kept@example.com')
+  expect(data.body).not.toContain('customers.merge.note.header')
   expect(em.commit).toHaveBeenCalledTimes(1)
-  expect(effects).toHaveBeenCalledWith(expect.objectContaining({ action: 'created', identifiers: { id: noteId, tenantId, organizationId } }))
+  expect(effects).toHaveBeenCalledWith(expect.objectContaining({
+    action: 'created',
+    identifiers: { id: noteId, tenantId, organizationId },
+    indexer: { entityType: CUSTOMER_INTERACTION_ENTITY_ID },
+    events: expect.objectContaining({ module: 'customers', entity: 'interaction', persistent: true }),
+  }))
+  const interactionCall = effects.mock.calls.map(([call]) => call as { events?: { entity?: string; buildPayload?: () => unknown } })
+    .find((call) => call.events?.entity === 'interaction')!
+  expect(interactionCall.events!.buildPayload!()).toEqual({
+    id: noteId, tenantId, organizationId, entityId: survivorId, interactionType: 'note', status: 'done', source: null,
+  })
   const log = await mergePeopleCommand.buildLog!({ input, result, ctx } as Parameters<NonNullable<typeof mergePeopleCommand.buildLog>>[0])
   const leaked = JSON.stringify([log, result, events.mock.calls, effects.mock.calls.map(([call]) => (call as { events?: { buildPayload?: () => unknown } }).events?.buildPayload?.())])
   expect(leaked).not.toContain('old-source@example.com')
   expect(leaked).not.toContain('gold')
 })
+test('builds the interaction note from the access-projected snapshots', async () => {
+  const { ctx, input, em, records } = harness()
+  records[1].entity.displayName = 'Hidden name'
+  records[1].entity.primaryEmail = 'hidden@example.com'
+  records[1].profile.jobTitle = 'Visible title'
+  previews.mockImplementation(async (_em, _kind, loaded, _scope, guard) => {
+    expect(guard.projectRecord).toEqual(expect.any(Function))
+    return loaded.map((record: typeof records[number]) => ({
+      id: record.entity.id,
+      fields: record.entity.id === sourceId ? { jobTitle: record.profile.jobTitle } : customerMergeFields(record),
+      customFields: {},
+    }))
+  })
+  await mergePeopleCommand.execute(input, ctx)
+  const note = em.create.mock.calls.find(([entity]) => entity === CustomerInteraction)?.[1]
+  expect(note?.title).toBe(`customers.merge.note.headerWithoutName ${JSON.stringify({ id: sourceId })}`)
+  expect(note?.body).toContain('Visible title')
+  expect(note?.body).not.toContain('hidden@example.com')
+})
+test('merge snapshot note has a null body when no values were discarded or deleted', async () => {
+  const { ctx, input, em, records } = harness()
+  records[1].entity.displayName = records[0].entity.displayName
+  await mergePeopleCommand.execute(input, ctx)
+  const [, data] = em.create.mock.calls.find(([entity]) => entity === CustomerInteraction)!
+  expect(data).toMatchObject({ interactionType: 'note', bodyFormat: 'text', body: null })
+  expect((data as { title: string }).title).toContain('customers.merge.note.header')
+})
 test('merge snapshot note rolls back with a failing merge transaction', async () => {
   const { ctx, input, em } = harness()
   em.flush.mockImplementation(async () => {
-    if (em.create.mock.calls.some(([entity]) => entity === CustomerComment)) throw new Error('flush failure')
+    if (em.create.mock.calls.some(([entity]) => entity === CustomerInteraction)) throw new Error('flush failure')
   })
   await expect(mergePeopleCommand.execute(input, ctx)).rejects.toThrow('flush failure')
   expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ id: noteId }))

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, normalizeAuthorUserId } from '@open-mercato/shared/lib/commands/helpers'
@@ -16,8 +17,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
-import { E } from '#generated/entities.ids.generated'
-import { CustomerEntity, CustomerAddress, CustomerPersonProfile, CustomerCompanyProfile, CustomerCompanyBilling, CustomerComment } from '../data/entities'
+import { CustomerEntity, CustomerAddress, CustomerPersonProfile, CustomerCompanyProfile, CustomerCompanyBilling, CustomerInteraction } from '../data/entities'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from '../lib/interactionCompatibility'
+import { INTERACTION_STATUS_COMPLETED } from '../lib/interactionStatus'
 import { personMergeRequestSchema, companyMergeRequestSchema, type PersonMergeRequest, type CompanyMergeRequest } from '../data/validators'
 import { customerMergeFields, customerMergeProfileEntityId, loadCustomerMergePreviews, loadCustomerMergeRecords, type CustomerMergeKind, type CustomerMergeRecord } from '../lib/entityMergeRecords'
 import { buildCustomerMergeNote, type CustomerMergeNoteSide } from '../lib/entityMergeNote'
@@ -52,16 +54,20 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
       if (!tenantId || !organizationId) throw notFound(message('not_found'))
       const scope = { tenantId, organizationId }
       const callerHasFeatures = customerMergeFeatureCheck(ctx, organizationId)
-      if (!await callerHasFeatures([`customers.${collection}.manage`, `customers.${collection}.merge`])) {
+      const requiredFeatures = [`customers.${collection}.manage`, `customers.${collection}.merge`]
+      if (!await callerHasFeatures(requiredFeatures)) {
         throw new CrudHttpError(403, { error: message('forbidden') })
       }
+      const recordAccess = resolveRouteRecordReadGuard(ctx.container, {
+        request: ctx.request, auth: ctx.auth, requiredFeatures, effectiveOrganizationId: organizationId,
+      })
       const em = (ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()) as EntityManager
       let survivor!: CustomerMergeRecord
       let source!: CustomerMergeRecord
       let participantInput!: EntityMergeParticipantInput
       let survivorBefore!: CustomerMergeNoteSide
       let sourceBefore!: CustomerMergeNoteSide
-      let note!: CustomerComment
+      let note!: CustomerInteraction
       let moved: DealMergeMovedRecords = { activities: [], comments: [], interactions: [] }
       let movedVersion: string | null = null
       let childIndexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
@@ -75,6 +81,9 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
           const ids = [...new Set([input.survivorId, input.sourceId, ...(chosenCompanyId ? [chosenCompanyId] : [])])]
           await lockEntityReferences(em, ids.map((recordId) => ({ entityId: CUSTOMER_ENTITY_ID, recordId, ...scope })))
           const records = await loadCustomerMergeRecords(em, kind, [input.survivorId, input.sourceId], scope, true)
+          if ((await recordAccess.filterIds(CUSTOMER_ENTITY_ID, records.map(({ entity }) => entity.id))).length !== records.length) {
+            throw notFound(message('not_found'))
+          }
           for (const [id, expected] of [[input.survivorId, input.survivorUpdatedAt], [input.sourceId, input.sourceUpdatedAt]]) {
             const record = records.find((entry) => entry.entity.id === id)
             if (!record) {
@@ -88,7 +97,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
           }
           survivor = records.find((record) => record.entity.id === input.survivorId)!
           source = records.find((record) => record.entity.id === input.sourceId)!
-          const previews = await loadCustomerMergePreviews(em, kind, [survivor, source], scope)
+          const previews = await loadCustomerMergePreviews(em, kind, [survivor, source], scope, recordAccess)
           survivorBefore = previews.find((preview) => preview.id === survivor.entity.id)!
           sourceBefore = previews.find((preview) => preview.id === source.entity.id)!
           participantInput = { em, entityId: CUSTOMER_ENTITY_ID, survivorId: input.survivorId, sourceId: input.sourceId,
@@ -191,15 +200,38 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             await em.nativeDelete(CustomFieldValue, { entityId, recordId: sourceRecordId, ...scope })
           }
           for (const participant of listEntityMergeParticipants(CUSTOMER_ENTITY_ID)) participantResults[participant.id] = await participant.merge(participantInput)
-          if (kind === 'person') (source.profile as CustomerPersonProfile).company = null
+          if (kind === 'person') {
+            (source.profile as CustomerPersonProfile).company = null
+          } else {
+            (source.profile as CustomerCompanyProfile).parentCompanyId = null
+          }
           source.entity.deletedAt = new Date()
           source.entity.updatedAt = new Date()
-          note = em.create(CustomerComment, {
-            ...scope, entity: survivor.entity, deal: null,
-            body: buildCustomerMergeNote({ translate, sourceName: source.entity.displayName, sourceId: source.entity.id,
-              survivorBefore, sourceBefore, finalFields: customerMergeFields(survivor), requestedCustomFields: input.customFields, participantResults }),
-            authorUserId: normalizeAuthorUserId(null, ctx.auth), appearanceIcon: null, appearanceColor: null,
-            createdAt: new Date(), updatedAt: new Date(),
+          const now = new Date()
+          const mergeNote = buildCustomerMergeNote({
+            translate, sourceName: typeof sourceBefore.fields.displayName === 'string' ? sourceBefore.fields.displayName : null, sourceId: source.entity.id,
+            survivorBefore, sourceBefore, finalFields: customerMergeFields(survivor),
+            requestedCustomFields: input.customFields, participantResults,
+          })
+          note = em.create(CustomerInteraction, {
+            ...scope,
+            entity: survivor.entity,
+            dealId: null,
+            interactionType: 'note',
+            title: mergeNote.title,
+            body: mergeNote.body,
+            bodyFormat: 'text',
+            status: INTERACTION_STATUS_COMPLETED,
+            occurredAt: now,
+            scheduledAt: null,
+            authorUserId: normalizeAuthorUserId(null, ctx.auth),
+            ownerUserId: null,
+            appearanceIcon: null,
+            appearanceColor: null,
+            source: null,
+            pinned: false,
+            createdAt: now,
+            updatedAt: now,
           })
           em.persist(note)
         },
@@ -212,9 +244,25 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             buildPayload: () => ({ id: record.profile.id, entityId: record.entity.id, ...scope }) },
         })
       }
-      await emitCrudSideEffects({ dataEngine: engine, action: 'created', entity: note,
-        identifiers: { id: note.id, ...scope }, indexer: { entityType: E.customers.customer_comment },
-        events: { module: 'customers', entity: 'comment', persistent: true, buildPayload: () => ({ id: note.id, ...scope }) },
+      await emitCrudSideEffects({
+        dataEngine: engine,
+        action: 'created',
+        entity: note,
+        identifiers: { id: note.id, ...scope },
+        indexer: { entityType: CUSTOMER_INTERACTION_ENTITY_ID },
+        events: {
+          module: 'customers',
+          entity: 'interaction',
+          persistent: true,
+          buildPayload: () => ({
+            id: note.id,
+            ...scope,
+            entityId: survivor.entity.id,
+            interactionType: note.interactionType,
+            status: note.status,
+            source: note.source ?? null,
+          }),
+        },
       })
       for (const result of Object.values(participantResults)) {
         for (const affected of result.affectedRecords ?? []) {

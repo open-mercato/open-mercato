@@ -55,7 +55,7 @@ export function customerMergeRoute(kind: CustomerMergeKind) {
       tag: 'Customers', summary: `Preview or merge ${collection}`,
       methods: {
         GET: { summary: 'Preview scoped customer merge', query: entityMergeQuerySchema,
-          responses: [{ status: 200, description: 'Merge comparison and preflight', schema: z.object({ left: previewRecordSchema, right: previewRecordSchema, participants: z.array(z.unknown()), preflight: z.unknown() }) }],
+          responses: [{ status: 200, description: 'Merge comparison and preflight', schema: z.object({ left: previewRecordSchema, right: previewRecordSchema, survivorId: z.string().uuid(), participants: z.array(z.unknown()), preflight: z.unknown() }) }],
           errors: [400, 403, 404, 500].map((status) => ({ status, description: 'Merge preview rejected', schema: errorSchema })),
         },
         POST: { summary: 'Merge scoped customers atomically', requestBody: { contentType: 'application/json', schema },
@@ -68,7 +68,12 @@ export function customerMergeRoute(kind: CustomerMergeKind) {
       try {
         const { context, scope, callerHasFeatures, translate } = await resolve(request)
         const params = new URL(request.url).searchParams
-        const query = entityMergeQuerySchema.parse({ left: params.get('left'), right: params.get('right') })
+        const rawSurvivorId = params.get('survivorId')
+        const query = entityMergeQuerySchema.parse({
+          left: params.get('left'),
+          right: params.get('right'),
+          ...(rawSurvivorId ? { survivorId: rawSurvivorId } : {}),
+        })
         const records = await loadCustomerMergeRecords(context.em, kind, [query.left, query.right], scope)
         const left = records.find((record) => record.entity.id === query.left)
         const right = records.find((record) => record.entity.id === query.right)
@@ -76,15 +81,18 @@ export function customerMergeRoute(kind: CustomerMergeKind) {
         const recordAccess = resolveRouteRecordReadGuard(context.container, { request, auth: context.auth })
         const readableIds = await recordAccess.filterIds(CUSTOMER_ENTITY_ID, [left.entity.id, right.entity.id])
         if (readableIds.length !== 2) throw notFound(translate('customers.merge.errors.not_found'))
-        const participantInput = { em: context.em, ...scope, entityId: CUSTOMER_ENTITY_ID, survivorId: query.left, sourceId: query.right,
-          callerHasFeatures, decisionContext: { leftId: query.left, rightId: query.right, confirmations: [], choices: {} },
-          relatedRecords: [{ entityId: customerMergeProfileEntityId(kind), survivorId: left.profile.id, sourceId: right.profile.id }],
+        const keepRight = Boolean(query.survivorId && query.survivorId.toLowerCase() === right.entity.id.toLowerCase())
+        const survivor = keepRight ? right : left
+        const source = keepRight ? left : right
+        const participantInput = { em: context.em, ...scope, entityId: CUSTOMER_ENTITY_ID, survivorId: survivor.entity.id, sourceId: source.entity.id,
+          callerHasFeatures, decisionContext: { leftId: left.entity.id, rightId: right.entity.id, confirmations: [], choices: {} },
+          relatedRecords: [{ entityId: customerMergeProfileEntityId(kind), survivorId: survivor.profile.id, sourceId: source.profile.id }],
         }
         const [previews, participants, preflight] = await Promise.all([
           loadCustomerMergePreviews(context.em, kind, [left, right], scope, recordAccess),
           collectEntityMergeParticipantPreviews(participantInput), customerMergePreflight(participantInput, kind),
         ])
-        return NextResponse.json({ left: previews[0], right: previews[1], participants, preflight })
+        return NextResponse.json({ left: previews[0], right: previews[1], survivorId: survivor.entity.id, participants, preflight })
       } catch (error) { return errorResponse(error) }
     },
     async POST(request: Request): Promise<Response> {

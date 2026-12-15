@@ -132,7 +132,15 @@ test.describe('TC-CRM-PERSON-MERGE: merge two people', () => {
       const response = await postMerge(request, token, 'people', mergeBody(preview, { primaryAddressId: rightPrimary }))
       expect(response.status(), await response.text()).toBe(200)
 
-      expect(await count('select count(*) n from customer_comments where entity_id = $1', [leftId]), 'both comments plus the merge note').toBe(3)
+      expect(await count('select count(*) n from customer_comments where entity_id = $1', [leftId]), 'both moved comments; the merge note is an interaction, not a comment').toBe(2)
+      const mergeNotes = await listItems<{ title: string; bodyFormat: string; status: string }>(
+        request, token, `/api/customers/interactions?entityId=${leftId}&interactionType=note`,
+      )
+      expect(mergeNotes, 'exactly one merge snapshot note interaction on the survivor').toHaveLength(1)
+      expect(mergeNotes[0].title).toContain(`(${rightId})`)
+      expect(mergeNotes[0].bodyFormat).toBe('text')
+      expect(mergeNotes[0].status).toBe('done')
+      expect(await count(`select count(*) n from customer_interactions where entity_id = $1 and interaction_type = 'note'`, [rightId])).toBe(0)
       expect(await count('select count(*) n from customer_comments where entity_id = $1', [rightId])).toBe(0)
       expect(await listItems(request, token, `/api/customers/activities?entityId=${leftId}`), 'activities follow the survivor in either interaction mode').toHaveLength(2)
       expect(await listItems(request, token, `/api/customers/activities?entityId=${rightId}`)).toHaveLength(0)

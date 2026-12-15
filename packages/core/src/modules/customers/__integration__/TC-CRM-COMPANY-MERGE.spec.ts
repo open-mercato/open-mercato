@@ -254,8 +254,8 @@ test.describe('TC-CRM-COMPANY-MERGE: merge two companies', () => {
       await expect(page).toHaveURL(/\/backend\/customers\/companies\/merge\?/)
       await page.getByRole('button', { name: 'Merge companies' }).click()
       await page.getByRole('alertdialog').or(page.getByRole('dialog')).getByRole('button', { name: 'Merge records' }).click()
-      await expect(page).toHaveURL(/\/backend\/customers\/companies\/[0-9a-f-]{36}/)
-      const survivorId = page.url().match(/companies\/([0-9a-f-]{36})/)![1]
+      await expect(page).toHaveURL(/\/backend\/customers\/companies-v2\/[0-9a-f-]{36}/)
+      const survivorId = page.url().match(/companies-v2\/([0-9a-f-]{36})/)![1]
       expect([leftId, rightId]).toContain(survivorId)
       const mergedSource = survivorId === leftId ? rightId : leftId
       expect((await apiRequest(request, 'GET', `/api/customers/companies/${mergedSource}`, { token })).status()).toBe(404)

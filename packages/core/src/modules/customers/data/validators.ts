@@ -1147,7 +1147,21 @@ export const companyMergeValuesSchema = entityMergeCommonValuesSchema.extend({
   preferredCurrency: z.string().trim().length(3).nullable(),
 }).strict()
 
-export const entityMergeQuerySchema = dealMergeQuerySchema
+export const entityMergeQuerySchema = z.object({
+  left: uuid(),
+  right: uuid(),
+  survivorId: uuid().optional(),
+}).refine(({ left, right }) => left.toLowerCase() !== right.toLowerCase(), {
+  message: 'customers.deals.merge.errors.distinct_records',
+  path: ['right'],
+}).refine(({ left, right, survivorId }) => (
+  !survivorId
+  || survivorId.toLowerCase() === left.toLowerCase()
+  || survivorId.toLowerCase() === right.toLowerCase()
+), {
+  message: 'customers.merge.errors.invalid_pair',
+  path: ['survivorId'],
+})
 const entityMergePriceVersionSchema = z.object({
   id: uuid(),
   updatedAt: z.string().datetime({ offset: true }),

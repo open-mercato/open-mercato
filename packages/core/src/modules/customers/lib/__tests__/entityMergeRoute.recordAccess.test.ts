@@ -414,4 +414,64 @@ describe('customerMergeRoute GET record-access guard', () => {
     })
     expect(JSON.stringify(body)).not.toContain('ref-hidden-2')
   })
+
+  describe('survivorId directional preflight (#12461)', () => {
+    const thirdId = '66666666-6666-4666-8666-666666666666'
+    const withSurvivor = (survivorId?: string) =>
+      new Request(`http://localhost/api/customers/people/merge?left=${leftId}&right=${rightId}${survivorId ? `&survivorId=${survivorId}` : ''}`)
+    const lastParticipantInput = () => (collectEntityMergeParticipantPreviews.mock.calls as unknown[][]).at(-1)![0] as {
+      survivorId: string
+      sourceId: string
+      decisionContext: { leftId: string; rightId: string }
+      relatedRecords: Array<{ survivorId: string; sourceId: string }>
+    }
+
+    beforeEach(() => {
+      mockRecordAccessFixture = createRecordAccessFixture({
+        decisions: { 'customers:customer_entity': { kind: 'unrestricted' } },
+      })
+    })
+
+    it('defaults to the left record as survivor when survivorId is omitted', async () => {
+      const response = await GET(withSurvivor())
+      expect(response.status).toBe(200)
+      expect((await response.json()).survivorId).toBe(leftId)
+      const input = lastParticipantInput()
+      expect(input).toMatchObject({ survivorId: leftId, sourceId: rightId, decisionContext: { leftId, rightId } })
+      expect(input.relatedRecords[0]).toEqual({ entityId: 'customers:customer_person_profile', survivorId: `profile-${leftId}`, sourceId: `profile-${rightId}` })
+    })
+
+    it('swaps survivor and source for the participant input and preflight when survivorId is the right record', async () => {
+      const response = await GET(withSurvivor(rightId))
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.survivorId).toBe(rightId)
+      expect(body.left.id).toBe(leftId)
+      expect(body.right.id).toBe(rightId)
+      for (const input of [lastParticipantInput(), customerMergePreflight.mock.calls.at(-1)![0] as ReturnType<typeof lastParticipantInput>]) {
+        expect(input).toMatchObject({ survivorId: rightId, sourceId: leftId, decisionContext: { leftId, rightId } })
+        expect(input.relatedRecords[0]).toMatchObject({ survivorId: `profile-${rightId}`, sourceId: `profile-${leftId}` })
+      }
+    })
+
+    it('accepts an explicit left survivorId and keeps the comparison columns fixed', async () => {
+      const response = await GET(withSurvivor(leftId))
+      expect(response.status).toBe(200)
+      expect((await response.json()).survivorId).toBe(leftId)
+      expect(lastParticipantInput()).toMatchObject({ survivorId: leftId, sourceId: rightId, decisionContext: { leftId, rightId } })
+    })
+
+    it('rejects a third-record survivorId with 400 before loading previews', async () => {
+      const response = await GET(withSurvivor(thirdId))
+      expect(response.status).toBe(400)
+      expect(collectEntityMergeParticipantPreviews).not.toHaveBeenCalled()
+      expect(customerMergePreflight).not.toHaveBeenCalled()
+    })
+
+    it('rejects a malformed survivorId with 400', async () => {
+      const response = await GET(withSurvivor('not-a-uuid'))
+      expect(response.status).toBe(400)
+      expect(collectEntityMergeParticipantPreviews).not.toHaveBeenCalled()
+    })
+  })
 })

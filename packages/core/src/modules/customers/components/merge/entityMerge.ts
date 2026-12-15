@@ -33,6 +33,7 @@ export type EntityMergeRecord = {
 export type EntityMergePreview = {
   left: EntityMergeRecord
   right: EntityMergeRecord
+  survivorId?: string
   participants: EntityMergeParticipantPreview[]
   preflight: EntityMergeParticipantPreflight
 }
