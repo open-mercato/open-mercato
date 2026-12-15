@@ -52,23 +52,11 @@ export type AgentResultKind = 'proposal' | 'research' | 'artifact'
  * Where an agent runs. `'native'` agents execute via the Vercel AI SDK object mode
  * inside this process on the `NativeAgentRunner` (lightweight-agent-runtime spec
  * Phase 1) — every `defineAgent` agent and, since Phase 3, file-defined
- * `agents/<id>/` agents by default. `'in-process'` is the accepted legacy alias
- * for the same runner — the union stays ADDITIVE-ONLY per
- * BACKWARD_COMPATIBILITY.md, so entries registered with `'in-process'` dispatch
- * identically. `'opencode'` runs on the OpenCode container: file agents that need
+ * `agents/<id>/` agents by default. `'opencode'` runs on the OpenCode container: file agents that need
  * its sandbox (file plane, artifact outcomes) or the `OM_AGENT_FILE_AGENT_RUNTIME`
  * bridge (deprecated — see the spec's Phase 3/6).
  */
-export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
-
-/**
- * Runtime labels that execute on the native (in-process) runner. Persisted
- * `agent_runs.runtime` values from before the `'native'` flip carry
- * `'in-process'`; new runs stamp `'native'`. Filters, rollups, and dashboards
- * MUST treat the two labels as ONE cohort (Migration & BC section of the
- * lightweight-agent-runtime spec).
- */
-export const NATIVE_RUNTIME_VALUES = ['native', 'in-process'] as const
+export type AgentRuntime = 'native' | 'opencode' | 'external'
 
 /**
  * Tool id of the built-in delegation tool (declared in agent_orchestrator's
@@ -130,8 +118,6 @@ export interface DefineAgentInput {
    * Omitted keeps the permissive default.
    */
   allowRuntimeOverride?: boolean
-  /** @deprecated Use `allowRuntimeOverride`. Forwarded as-is; the canonical flag wins when both are set. */
-  allowRuntimeModelOverride?: boolean
   /**
    * Runtime the agent executes on. `defineAgent` only ever produces agents for
    * the native in-process runner (registered as `'native'`), so this is
@@ -272,7 +258,7 @@ export interface AgentRegistryEntry {
   modelSettings?: AiAgentCallSettings
   /** Object-safe loop subset (see DefineAgentInput). */
   loop?: { maxSteps?: number }
-  /** Runtime the agent executes on. Always set (`'native'` for `defineAgent` agents; `'in-process'` accepted as a legacy alias). */
+  /** Runtime the agent executes on. Always set (`'native'` for `defineAgent` agents). */
   runtime: AgentRuntime
   /** Optional Playground "Insert sample" input (see DefineAgentInput). */
   sampleInput?: unknown
@@ -432,9 +418,6 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     ...(modelSettings ? { modelSettings } : {}),
     loop: input.loop,
     ...(input.allowRuntimeOverride !== undefined ? { allowRuntimeOverride: input.allowRuntimeOverride } : {}),
-    ...(input.allowRuntimeModelOverride !== undefined
-      ? { allowRuntimeModelOverride: input.allowRuntimeModelOverride }
-      : {}),
     output: { schemaName: input.id.replace(/\W+/g, '_'), schema: input.result.schema },
     ...(requiredFeatures ? { requiredFeatures } : {}),
   })

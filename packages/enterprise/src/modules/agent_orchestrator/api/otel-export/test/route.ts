@@ -17,7 +17,7 @@ import {
   isOtelExportDestinationError,
   resolveOtelExportDestination,
 } from '../../../lib/trace/otel/exportDestination'
-import { recordOtelExportHealth } from '../../../lib/trace/otel/exportHealth'
+import { recordOtelExportOutcome, type OtelExportOutcome } from '../../../lib/trace/otel/exportHealth'
 import { sendOtelTestSpan } from '../../../lib/trace/otel/sendTestSpan'
 import { OTEL_EXPORT_WRITE_FEATURES, hasOtelExportFeatures } from '../../../commands/otelExport'
 import { agentOrchestratorTag } from '../../openapi'
@@ -25,7 +25,8 @@ import { agentOrchestratorTag } from '../../openapi'
 /**
  * Sends one synthetic `om.export.test` span to the tenant's export destination
  * (the deployment endpoint, or the caller organization's vetted integration
- * endpoint) and records the outcome as the tenant's export health. A backend
+ * endpoint) and records the outcome in the caller organization's export
+ * ledger (`agent_trace_exports`, no run id), which feeds its export health. A backend
  * rejection or an unavailable destination is a successful call (`ok: false`
  * with an error code); only a disabled deployment (409) or the per-tenant
  * ceiling (429) fail the request.
@@ -76,9 +77,21 @@ export async function POST(req: Request) {
   }
 
   const { settings } = await readOtelExportSettings(container, auth.tenantId)
+  const recordTestOutcome = async (
+    outcome: { outcome: 'success' } | { outcome: 'error'; errorCode: string },
+  ): Promise<void> => {
+    if (!organizationId) return
+    const record: OtelExportOutcome = {
+      ...outcome,
+      scope: { tenantId: auth.tenantId as string, organizationId },
+      agentRunId: null,
+      destinationId: settings.destination,
+    }
+    await recordOtelExportOutcome(container, record)
+  }
   const destination = await resolveOtelExportDestination(container, deployment, settings, scope)
   if (isOtelExportDestinationError(destination)) {
-    await recordOtelExportHealth(container, auth.tenantId, { outcome: 'error', errorCode: destination.error })
+    await recordTestOutcome({ outcome: 'error', errorCode: destination.error })
     return NextResponse.json({ ok: false, httpStatus: null, latencyMs: 0, errorCode: destination.error })
   }
 
@@ -92,11 +105,7 @@ export async function POST(req: Request) {
     },
     scope,
   )
-  await recordOtelExportHealth(
-    container,
-    auth.tenantId,
-    ok ? { outcome: 'success' } : { outcome: 'error', errorCode: errorCode ?? 'unknown' },
-  )
+  await recordTestOutcome(ok ? { outcome: 'success' } : { outcome: 'error', errorCode: errorCode ?? 'unknown' })
   return NextResponse.json({ ok, httpStatus, latencyMs, errorCode })
 }
 
@@ -116,7 +125,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Send a test span to the OTLP endpoint',
       description:
-        'Sends one synthetic om.export.test span for the caller’s tenant to its export destination (the deployment OTLP endpoint, or the caller organization’s agent_orchestrator_otel_export integration when the settings select it) and records the outcome as the tenant’s export health. Returns 200 with ok false when the backend rejects the span or the destination is unavailable (errorCode deployment_unconfigured, integration_unconfigured, integration_disabled, tenant_endpoints_denied or endpoint_blocked). Limited to one call per 10 seconds per tenant. Requires agent_orchestrator.agents.manage.',
+        'Sends one synthetic om.export.test span for the caller’s tenant to its export destination (the deployment OTLP endpoint, or the caller organization’s agent_orchestrator_otel_export integration when the settings select it) and records the outcome in the caller organization’s export ledger, which feeds its export health. Returns 200 with ok false when the backend rejects the span or the destination is unavailable (errorCode deployment_unconfigured, integration_unconfigured, integration_disabled, tenant_endpoints_denied or endpoint_blocked). Limited to one call per 10 seconds per tenant. Requires agent_orchestrator.agents.manage.',
       responses: [{ status: 200, description: 'Export attempt outcome', schema: testResponseSchema }],
       errors: [
         { status: 400, description: 'Missing tenant', schema: errorSchema },
