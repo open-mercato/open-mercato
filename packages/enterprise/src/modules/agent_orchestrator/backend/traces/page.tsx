@@ -139,10 +139,16 @@ export default function AgentTracesPage() {
   const [agentFilters, setAgentFilters] = React.useState<string[]>(urlFilters.agent ? [urlFilters.agent] : [])
   React.useEffect(() => {
     if (urlFilters.facet) setFacet(urlFilters.facet)
+  }, [urlFilters.facet])
+  React.useEffect(() => {
     if (urlFilters.agent) setAgentFilters([urlFilters.agent])
+  }, [urlFilters.agent])
+  React.useEffect(() => {
     if (urlFilters.source) setSourceFilter(urlFilters.source)
+  }, [urlFilters.source])
+  React.useEffect(() => {
     if (urlFilters.includeReviewed !== null) setIncludeReviewed(urlFilters.includeReviewed)
-  }, [urlFilters.facet, urlFilters.agent, urlFilters.source, urlFilters.includeReviewed])
+  }, [urlFilters.includeReviewed])
   const handleIncludeReviewedChange = React.useCallback((next: boolean) => {
     setIncludeReviewed(next)
     const query = buildTracesIncludeReviewedQuery(searchParams, next)
