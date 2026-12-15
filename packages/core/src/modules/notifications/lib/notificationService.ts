@@ -201,7 +201,7 @@ async function emitNotificationSseEvents(
 ): Promise<void> {
   // Live bell updates only for notifications actually delivered to the in-app channel; the others
   // exist as records but must not bump anyone's badge/inbox.
-  const visible = notifications.filter((notification) => isInAppVisible(notification.channels))
+  const visible = notifications.filter((notification) => isInAppVisible(notification.channels, notification.expiresAt))
   if (visible.length === 0) return
 
   const visibleRecipientUserIds = Array.from(new Set(visible.map((n) => n.recipientUserId)))
@@ -436,7 +436,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       // Always emit the domain event (drives the deliver subscriber → push/email/…). Only bump the
       // live in-app bell when this notification is actually visible in-app.
       await emitNotificationCreated(eventBus, notification, ctx)
-      if (isInAppVisible(notification.channels)) {
+      if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
