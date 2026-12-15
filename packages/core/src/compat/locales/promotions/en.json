@@ -278,6 +278,8 @@
   "promotions.operators.lt": "Less than",
   "promotions.operators.lte": "Less than or equal",
   "promotions.operators.neq": "Not equal",
+  "promotions.optionalRequires.notifications": "Promotion usage refusal notifications",
+  "promotions.optionalRequires.sales": "Sales order links for promotion usage refusals",
   "promotions.rules.delete": "Delete rule",
   "promotions.rules.typeLabel": "Rule type",
   "promotions.rules.typePlaceholder": "Select a rule type...",
