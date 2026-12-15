@@ -46,6 +46,7 @@ Consolidate all 12 manual `getTelemetryRuntime()?.recordHttpDuration(...)` call 
 - **3.2** Run full configured validation gate (`validation.commands`) and fix any issues.
 
 ## Progress
+PR: #12701
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
