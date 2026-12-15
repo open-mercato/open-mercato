@@ -22,6 +22,7 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentGuardrailCheck,
   AgentPrincipal,
   AgentProposal,
@@ -33,6 +34,7 @@ import {
   ProcessInstance,
   type ProcessInstanceStatus,
 } from '../data/entities'
+import { evictEvalSetManifests } from './eval/evalReplayService'
 
 const TERMINAL_PROCESS_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
 const TERMINAL_PROCESS_STATUS_LIST: ProcessInstanceStatus[] = ['completed', 'failed', 'cancelled']
@@ -71,12 +73,14 @@ export type ProcessTreeData = {
   evalCaseRuns: AgentEvalCaseRun[]
   evalResults: AgentEvalResult[]
   evalCases: AgentEvalCase[]
+  evalSetSnapshots: AgentEvalSetSnapshot[]
 }
 
 export async function loadProcessTree(
   em: EntityManager,
   scope: PrivacyScope,
   processes: ProcessInstance[],
+  options: { includeEvalSetSnapshots?: boolean } = {},
 ): Promise<ProcessTreeData> {
   if (processes.length === 0) {
     return {
@@ -93,6 +97,7 @@ export async function loadProcessTree(
       evalCaseRuns: [],
       evalResults: [],
       evalCases: [],
+      evalSetSnapshots: [],
     }
   }
 
@@ -178,6 +183,10 @@ export async function loadProcessTree(
         )
       : []
 
+  const evalSetSnapshots = options.includeEvalSetSnapshots
+    ? await loadSnapshotsFreezingCases(em, scope, evalCases)
+    : []
+
   return {
     processes,
     runs,
@@ -192,7 +201,30 @@ export async function loadProcessTree(
     evalCaseRuns,
     evalResults,
     evalCases,
+    evalSetSnapshots,
   }
+}
+
+/**
+ * Frozen eval-set manifests copy the input and expected output of every case they
+ * contain, so erasing a case must also erase each snapshot that froze it. A suite run
+ * pinned to an erased snapshot then reports `eval_set_unresolved` instead of replaying
+ * the erased content. Only erasure and retention load them: `case_ids` is plain, so
+ * the lookup decrypts nothing.
+ */
+async function loadSnapshotsFreezingCases(
+  em: EntityManager,
+  scope: PrivacyScope,
+  evalCases: AgentEvalCase[],
+): Promise<AgentEvalSetSnapshot[]> {
+  if (evalCases.length === 0) return []
+  return findWithDecryption(
+    em,
+    AgentEvalSetSnapshot,
+    { ...scopeWhere(scope), caseIds: { $overlap: evalCases.map((evalCase) => evalCase.id) } },
+    { fields: ['id', 'tenantId', 'organizationId'] },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
 }
 
 export async function deleteProcessTree(
@@ -211,6 +243,8 @@ export async function deleteProcessTree(
   await removeIds(AgentEvalResult, tree.evalResults)
   await removeIds(AgentEvalCaseRun, tree.evalCaseRuns)
   await removeIds(AgentEvalCase, tree.evalCases)
+  await removeIds(AgentEvalSetSnapshot, tree.evalSetSnapshots)
+  evictEvalSetManifests(tree.evalSetSnapshots)
   await removeIds(AgentRunArtifact, tree.artifacts)
   await removeIds(AgentRunSession, tree.sessions)
   await removeIds(AgentCorrection, tree.corrections)
@@ -413,7 +447,7 @@ export function createAgentOrchestratorPrivacyHandler(
         })
       }
 
-      const tree = await loadProcessTree(em, request.scope, terminalProcesses)
+      const tree = await loadProcessTree(em, request.scope, terminalProcesses, { includeEvalSetSnapshots: true })
       const deletedRefs: PrivacyRecordRef[] = [
         ...tree.processes.map((row) => ({ entityType: 'agent_orchestrator:process_instance', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.runs.map((row) => ({ entityType: 'agent_orchestrator:agent_run', recordId: row.id, organizationId: row.organizationId ?? null })),
@@ -428,6 +462,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...tree.evalCases.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCaseRuns.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case_run', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalResults.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_result', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.evalSetSnapshots.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_set_snapshot', recordId: row.id, organizationId: row.organizationId ?? null })),
       ]
 
       const filesToDelete = tree.artifacts
@@ -504,7 +539,7 @@ export function createAgentOrchestratorPrivacyHandler(
       if (expired.length === 0) {
         return { deleted: 0, anonymized: 0, done: true }
       }
-      const tree = await loadProcessTree(em, scope, expired)
+      const tree = await loadProcessTree(em, scope, expired, { includeEvalSetSnapshots: true })
       const count =
         tree.processes.length +
         tree.runs.length +
@@ -518,7 +553,8 @@ export function createAgentOrchestratorPrivacyHandler(
         tree.artifacts.length +
         tree.evalCases.length +
         tree.evalCaseRuns.length +
-        tree.evalResults.length
+        tree.evalResults.length +
+        tree.evalSetSnapshots.length
       if (!opts.dryRun) {
         if (tree.artifacts.length > 0) {
           await em.fork().transactional((tx) => prepareArtifactCleanup(tx, scope, tree.artifacts))
