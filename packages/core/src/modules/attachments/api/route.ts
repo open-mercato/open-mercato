@@ -70,8 +70,27 @@ import { checkRateLimit, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from 
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 
 const logger = createLogger('attachments')
+
+function isStorageObjectAlreadyExistsError(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_already_exists') return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    code?: unknown
+    Code?: unknown
+    name?: unknown
+    details?: { errorCode?: unknown }
+  }
+  return [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].some(
+    (value) =>
+      value === 'EEXIST' ||
+      value === 'PreconditionFailed' ||
+      value === 'BlobAlreadyExists' ||
+      value === 'object_already_exists',
+  )
+}
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['attachments.view'] },
@@ -575,11 +594,27 @@ async function uploadAttachment(req: Request) {
       await attachmentQuotaService!.markStored(quotaReservation.id, quotaReservation.leaseToken)
     }
   } catch (error) {
+    if (isStorageObjectAlreadyExistsError(error)) {
+      if (quotaReservation) {
+        await attachmentQuotaService!.release(quotaReservation.id, quotaReservation.leaseToken).catch(() => {})
+      }
+      return NextResponse.json({
+        error: t('attachments.errors.storagePathExists', 'The target storage path already exists.'),
+      }, { status: 409 })
+    }
     logger.error('Failed to persist file', { err: error })
     if (preparedStoragePath) {
       try {
-        await (uploadDriver.deleteStrict?.(partition.code, preparedStoragePath)
-          ?? uploadDriver.delete(partition.code, preparedStoragePath))
+        const driverWithPending = uploadDriver as {
+          deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void>
+        }
+        if (typeof driverWithPending.deletePendingUpload === 'function') {
+          await driverWithPending.deletePendingUpload(partition.code, preparedStoragePath)
+        } else if (typeof uploadDriver.deleteStrict === 'function') {
+          await uploadDriver.deleteStrict(partition.code, preparedStoragePath)
+        } else {
+          await uploadDriver.delete(partition.code, preparedStoragePath)
+        }
         if (quotaReservation) {
           await attachmentQuotaService!.release(quotaReservation.id, quotaReservation.leaseToken)
         }
@@ -624,7 +659,7 @@ async function uploadAttachment(req: Request) {
     mimeType: fileMimeType,
     fileSize: buf.length,
     partitionCode: partition.code,
-    storageDriver: partition.storageDriver || 'local',
+    storageDriver: uploadDriver.key || partition.storageDriver || 'local',
     storagePath: storedPath,
     url: buildAttachmentFileUrl(attachmentId),
     content: extractedContent,
@@ -783,9 +818,18 @@ async function deleteAttachment(req: Request) {
     if (customerReferenceKey(attachmentCustomerReferences(record)) !== expectedCustomerKey) return throwAttachmentAccessError(409)
     const guard = await prepareAttachmentMutation({ container, req, auth: scopedAuth, recordId: record.id, operation: 'delete' })
     await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'delete' })
-    const driver = record.storagePath ? await storageDriverFactory.resolveForPartition(record.partitionCode, {
-      tenantId: record.tenantId ?? auth.tenantId!, organizationId: record.organizationId ?? orgId ?? '',
-    }) : null
+    const storageScope = {
+      tenantId: record.tenantId ?? auth.tenantId!,
+      organizationId: record.organizationId ?? orgId ?? '',
+    }
+    const driver = record.storagePath
+      ? (typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+          ? await storageDriverFactory.resolveForAttachmentRecord(
+              { partitionCode: record.partitionCode, storageDriver: record.storageDriver },
+              storageScope,
+            )
+          : await storageDriverFactory.resolveForPartition(record.partitionCode, storageScope))
+      : null
     const purgeScope = { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null }
     const purge = await purgeDocumentStructure(tx, { attachmentId: record.id, ...purgeScope }, { flush: false })
     tx.remove(record)

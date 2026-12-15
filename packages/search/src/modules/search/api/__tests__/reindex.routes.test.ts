@@ -34,19 +34,27 @@ const mockGetReindexLockStatus = jest.fn().mockResolvedValue(null)
 const mockAcquireReindexLock = jest.fn().mockResolvedValue({ acquired: true })
 const mockClearReindexLock = jest.fn().mockResolvedValue(undefined)
 const mockSetReindexLockTotal = jest.fn()
+const mockUpdateReindexProgress = jest.fn().mockResolvedValue({ processedCount: 0, totalCount: null })
+const mockGetActiveFulltextReindexLock = jest.fn().mockResolvedValue('generation-1')
+const mockWithFulltextReindexTransaction = jest.fn()
 jest.mock('../../lib/reindex-lock', () => ({
+  ...jest.requireActual('../../lib/reindex-lock'),
+  getActiveFulltextReindexLock: (...args: unknown[]) => mockGetActiveFulltextReindexLock(...args),
   getReindexLockStatus: (...args: unknown[]) => mockGetReindexLockStatus(...args),
   acquireReindexLock: (...args: unknown[]) => mockAcquireReindexLock(...args),
   clearReindexLock: (...args: unknown[]) => mockClearReindexLock(...args),
   setReindexLockTotal: (...args: unknown[]) => mockSetReindexLockTotal(...args),
-  isReindexLockDrained: jest.requireActual('../../lib/reindex-lock').isReindexLockDrained,
+  updateReindexProgress: (...args: unknown[]) => mockUpdateReindexProgress(...args),
+  withFulltextReindexTransaction: (...args: unknown[]) => mockWithFulltextReindexTransaction(...args),
 }))
 
 const mockStartReindexProgressJob = jest.fn().mockResolvedValue('progress-1')
 const mockCompleteReindexProgress = jest.fn().mockResolvedValue(undefined)
 const mockFailReindexProgress = jest.fn().mockResolvedValue(undefined)
 const mockCancelReindexProgress = jest.fn().mockResolvedValue(undefined)
+const mockFindActiveReindexProgressJob = jest.fn().mockResolvedValue({ id: 'progress-1' })
 jest.mock('../../lib/reindex-progress', () => ({
+  findActiveReindexProgressJob: (...args: unknown[]) => mockFindActiveReindexProgressJob(...args),
   startReindexProgressJob: (...args: unknown[]) => mockStartReindexProgressJob(...args),
   completeReindexProgress: (...args: unknown[]) => mockCompleteReindexProgress(...args),
   failReindexProgress: (...args: unknown[]) => mockFailReindexProgress(...args),
@@ -61,6 +69,7 @@ import { SearchService } from '../../../../service'
 import { FullTextSearchStrategy } from '../../../../strategies/fulltext.strategy'
 import type { FullTextSearchDriver } from '../../../../fulltext/types'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import type { FulltextBatchIndexPayload } from '../../../../queue/fulltext-indexing'
 
 const mockProgressService = { updateProgress: jest.fn().mockResolvedValue(undefined) }
 
@@ -79,6 +88,24 @@ function makeRequest(body: Record<string, unknown> = {}) {
   })
 }
 
+function makeCancelEntityManager(db: unknown) {
+  return {
+    getKysely: () => db,
+    transactional: (callback: (em: { getKysely: () => unknown }) => Promise<unknown>) => callback({ getKysely: () => db }),
+  }
+}
+
+const managedGeneration = expect.stringMatching(/^reindexing:/)
+
+function mockManagedAcquisition() {
+  mockGetActiveFulltextReindexLock.mockResolvedValue('generation-1')
+  mockAcquireReindexLock.mockImplementation(async (_db: unknown, { fulltextGeneration }: { fulltextGeneration: string }) => {
+    mockGetActiveFulltextReindexLock.mockResolvedValue(fulltextGeneration)
+    return { acquired: true }
+  })
+  mockWithFulltextReindexTransaction.mockImplementation((em, _tenantId, write) => write(em))
+}
+
 describe('POST /api/search/reindex', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -88,7 +115,7 @@ describe('POST /api/search/reindex', () => {
       tenantId: 'tenant-123', selectedId: null, filterIds: null, allowedIds: null,
     })
     mockGetReindexLockStatus.mockResolvedValue(null)
-    mockAcquireReindexLock.mockResolvedValue({ acquired: true })
+    mockManagedAcquisition()
     mockClearReindexLock.mockResolvedValue(undefined)
     mockSetReindexLockTotal.mockImplementation(async (_db: unknown, _tenantId: string, _type: string, totalCount: number) => ({
       processedCount: 0,
@@ -252,7 +279,7 @@ describe('POST /api/search/reindex', () => {
 
     expect(res.status).toBe(503)
     expect(body.error).toBe('No indexable search strategy is configured')
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
     expect(mockContainer.dispose).toHaveBeenCalled()
   })
 
@@ -331,7 +358,7 @@ describe('POST /api/search/reindex', () => {
         }),
       }),
     )
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
     expect(mockContainer.dispose).toHaveBeenCalled()
   })
 
@@ -387,7 +414,7 @@ describe('POST /api/search/reindex', () => {
       errorMessage: expect.stringContaining('implement purge or listDocumentIds'),
     }))
     expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
     expect(driver.recreateIndex).not.toHaveBeenCalled()
     expect(driver.bulkIndex).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()
@@ -398,8 +425,9 @@ describe('POST /api/search/reindex', () => {
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
     let lockHeld = false
-    mockAcquireReindexLock.mockImplementation(async () => {
+    mockAcquireReindexLock.mockImplementation(async (_db, { fulltextGeneration }) => {
       lockHeld = true
+      mockGetActiveFulltextReindexLock.mockResolvedValue(fulltextGeneration)
       return { acquired: true }
     })
     mockClearReindexLock.mockImplementation(async () => {
@@ -460,7 +488,7 @@ describe('POST /api/search/reindex', () => {
     }))
     expect(mockStartReindexProgressJob.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0])
     expect(mockProgressService.updateProgress).toHaveBeenCalledWith('progress-1', { totalCount: 1 }, expect.anything())
-    expect(mockSetReindexLockTotal).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 1, 'org-456')
+    expect(mockSetReindexLockTotal).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 1, 'org-456', managedGeneration)
     expect(mockFailReindexProgress).not.toHaveBeenCalled()
     expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).not.toHaveBeenCalled()
@@ -524,7 +552,7 @@ describe('POST /api/search/reindex', () => {
     expect(body.ok).toBe(true)
     expect(enqueue).toHaveBeenCalledTimes(1)
     expect(mockStartReindexProgressJob.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0])
-    expect(mockSetReindexLockTotal).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 2, 'org-456')
+    expect(mockSetReindexLockTotal).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 2, 'org-456', managedGeneration)
     expect(mockCompleteReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
       type: 'fulltext',
       tenantId: 'tenant-123',
@@ -532,7 +560,162 @@ describe('POST /api/search/reindex', () => {
       resultSummary: expect.objectContaining({ recordsIndexed: 2, jobsEnqueued: 1 }),
     }))
     expect(mockFailReindexProgress).not.toHaveBeenCalled()
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
+  })
+
+  function makeProducerRace(queryEngine: QueryEngine) {
+    let activeGeneration: string | null = null
+    const queued: FulltextBatchIndexPayload[] = []
+    const enqueue = jest.fn(async (payload: FulltextBatchIndexPayload) => {
+      queued.push(payload)
+      return 'job-id'
+    })
+    const removeQueuedJobsByScope = jest.fn(async () => ({ removed: queued.splice(0).length }))
+    const queue = { enqueue, removeQueuedJobsByScope }
+    const strategy = new FullTextSearchStrategy({
+      id: 'meilisearch',
+      ensureReady: async () => {},
+      isHealthy: async () => true,
+      search: async () => [],
+      index: async () => {},
+      delete: async () => {},
+      bulkIndex: async () => {},
+      purge: async () => {},
+      recreateIndex: async () => {},
+    })
+    const searchIndexer = new SearchIndexer(
+      new SearchService({ strategies: [strategy] }),
+      [{ entities: [{ entityId: 'test:product', enabled: true }] }],
+      { queryEngine, fulltextQueue: queue as unknown as SearchIndexerOptions['fulltextQueue'] },
+    )
+    const services: Record<string, unknown> = {
+      em: makeCancelEntityManager({}), rbacService: {}, searchStrategies: [strategy], searchIndexer,
+      fulltextIndexQueue: queue, progressService: mockProgressService,
+    }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => services[name] })
+    mockGetActiveFulltextReindexLock.mockImplementation(async () => activeGeneration)
+    mockAcquireReindexLock.mockImplementation(async (_db, { fulltextGeneration }) => {
+      activeGeneration = fulltextGeneration
+      return { acquired: true }
+    })
+    mockClearReindexLock.mockImplementation(async (_db, _tenantId, _type, _orgId, generation) => {
+      if (activeGeneration === generation) activeGeneration = null
+    })
+    return {
+      start: () => fulltextReindexPost(makeRequest({ entityId: 'test:product' })),
+      cancel: () => fulltextReindexCancelPost(new Request('http://localhost/api/search/reindex/cancel', { method: 'POST' })),
+      queue,
+      queued,
+      generation: () => activeGeneration,
+    }
+  }
+
+  test('refreshes only the original fulltext generation while a producer waits on its first page', async () => {
+    jest.useFakeTimers()
+    const pageEntered = Promise.withResolvers<void>()
+    const releasePage = Promise.withResolvers<void>()
+    const query = jest.fn(async () => {
+      pageEntered.resolve()
+      await releasePage.promise
+      return { items: [{ id: 'slow-1' }], total: 1 }
+    })
+    const run = makeProducerRace({ query })
+    const response = run.start()
+    try {
+      await pageEntered.promise
+      const generation = run.generation()
+      await jest.advanceTimersByTimeAsync(31_000)
+      expect(mockUpdateReindexProgress).toHaveBeenCalledTimes(3)
+      expect(mockUpdateReindexProgress).toHaveBeenLastCalledWith(expect.anything(), 'tenant-123', 'fulltext', 0, 'org-456', generation)
+      releasePage.resolve()
+      await expect((await response).json()).resolves.toMatchObject({ result: { recordsIndexed: 1, jobsEnqueued: 1 } })
+      expect(run.queued).toEqual([expect.objectContaining({ reindexGeneration: generation })])
+      const heartbeatCalls = mockUpdateReindexProgress.mock.calls.length
+      await jest.advanceTimersByTimeAsync(31_000)
+      expect(mockUpdateReindexProgress).toHaveBeenCalledTimes(heartbeatCalls)
+    } finally {
+      releasePage.resolve()
+      await response
+      jest.useRealTimers()
+    }
+  })
+
+  test('a cancelled producer resuming its first page cannot publish or settle the replacement generation', async () => {
+    const pageEntered = Promise.withResolvers<void>()
+    const releasePage = Promise.withResolvers<void>()
+    const query = jest.fn().mockImplementationOnce(async () => {
+      pageEntered.resolve()
+      await releasePage.promise
+      return { items: [{ id: 'original-1' }, { id: 'original-2' }], total: 2 }
+    }).mockResolvedValueOnce({ items: [{ id: 'replacement-1' }], total: 1 })
+    const race = makeProducerRace({ query })
+    mockStartReindexProgressJob.mockResolvedValueOnce('original-progress').mockResolvedValueOnce('replacement-progress')
+    mockFindActiveReindexProgressJob.mockResolvedValueOnce({ id: 'original-progress' })
+
+    const original = race.start()
+    try {
+      await pageEntered.promise
+      const originalGeneration = race.generation()
+      const cancelled = await race.cancel()
+      await expect(cancelled.json()).resolves.toEqual({ ok: true, jobsRemoved: 0 })
+      expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ progressJobId: 'original-progress' }))
+
+      expect((await race.start()).status).toBe(200)
+      const replacementGeneration = race.generation()
+      expect(replacementGeneration).not.toBe(originalGeneration)
+      releasePage.resolve()
+      await expect((await original).json()).resolves.toMatchObject({ result: { recordsIndexed: 0, jobsEnqueued: 0 } })
+      expect(race.generation()).toBe(replacementGeneration)
+      expect(race.queued).toEqual([expect.objectContaining({
+        records: [{ entityId: 'test:product', recordId: 'replacement-1' }],
+        reindexGeneration: replacementGeneration,
+      })])
+      expect(mockSetReindexLockTotal).toHaveBeenCalledTimes(1)
+      expect(mockSetReindexLockTotal).toHaveBeenCalledWith(expect.anything(), 'tenant-123', 'fulltext', 1, 'org-456', replacementGeneration)
+      expect(mockProgressService.updateProgress).toHaveBeenCalledTimes(1)
+      expect(mockProgressService.updateProgress).toHaveBeenCalledWith('replacement-progress', { totalCount: 1 }, expect.anything())
+      expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
+      expect(mockFailReindexProgress).not.toHaveBeenCalled()
+    } finally {
+      releasePage.resolve()
+      await original
+    }
+  })
+
+  test('a first producer cannot acquire a never-used scope while cancellation is removing its waiting jobs', async () => {
+    const removalEntered = Promise.withResolvers<void>()
+    const releaseRemoval = Promise.withResolvers<void>()
+    const startWaiting = Promise.withResolvers<void>()
+    const query = jest.fn().mockResolvedValue({ items: [{ id: 'first-1' }], total: 1 })
+    const race = makeProducerRace({ query })
+    race.queue.removeQueuedJobsByScope.mockImplementationOnce(async () => {
+      removalEntered.resolve()
+      await releaseRemoval.promise
+      return { removed: race.queued.splice(0).length }
+    })
+
+    mockWithFulltextReindexTransaction.mockImplementationOnce(async (em, _tenantId, write) => write(em))
+    const cancelling = race.cancel()
+    await removalEntered.promise
+    mockWithFulltextReindexTransaction.mockImplementationOnce(async (em, _tenantId, write) => {
+      startWaiting.resolve()
+      await cancelling
+      return write(em)
+    })
+    const first = race.start()
+    try {
+      await startWaiting.promise
+      expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+      expect(query).not.toHaveBeenCalled()
+      releaseRemoval.resolve()
+      await expect((await cancelling).json()).resolves.toEqual({ ok: true, jobsRemoved: 0 })
+      expect((await first).status).toBe(200)
+      expect(race.queued).toEqual([expect.objectContaining({ reindexGeneration: race.generation() })])
+      expect(mockSetReindexLockTotal).toHaveBeenCalledWith(expect.anything(), 'tenant-123', 'fulltext', 1, 'org-456', race.generation())
+    } finally {
+      releaseRemoval.resolve()
+      await Promise.all([cancelling, first])
+    }
   })
 
   test('cancel uses the same selected organization as reindex instead of the home organization', async () => {
@@ -540,7 +723,7 @@ describe('POST /api/search/reindex', () => {
       tenantId: 'tenant-123', selectedId: 'org-457', filterIds: ['org-457'],
     })
     const mockDb = { db: true }
-    const mockEm = { getKysely: jest.fn(() => mockDb) }
+    const mockEm = makeCancelEntityManager(mockDb)
     const mockQueue = {
       getJobCounts: jest.fn().mockResolvedValue({ waiting: 3, active: 1, completed: 0, failed: 0 }),
       clear: jest.fn().mockResolvedValue({ removed: 4 }),
@@ -572,15 +755,18 @@ describe('POST /api/search/reindex', () => {
       jobTypes: ['batch-index'],
     })
     expect(mockQueue.clear).not.toHaveBeenCalled()
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-457')
+    expect(mockGetActiveFulltextReindexLock).toHaveBeenLastCalledWith(mockDb, 'tenant-123', 'org-457', { forUpdate: true })
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-457', 'generation-1')
     expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
-      em: mockEm,
       progressService: mockProgressService,
       type: 'fulltext',
       tenantId: 'tenant-123',
       organizationId: 'org-457',
       userId: 'user-789',
+      progressJobId: 'progress-1',
     }))
+    expect(mockFindActiveReindexProgressJob.mock.invocationCallOrder[0]).toBeLessThan(mockQueue.removeQueuedJobsByScope.mock.invocationCallOrder[0])
+    expect(mockCancelReindexProgress.mock.invocationCallOrder[0]).toBeLessThan(mockClearReindexLock.mock.invocationCallOrder[0])
     expect(mockRecordIndexerLog).toHaveBeenCalledWith(
       { em: mockEm },
       expect.objectContaining({
@@ -591,6 +777,39 @@ describe('POST /api/search/reindex', () => {
       }),
     )
     expect(mockContainer.dispose).toHaveBeenCalled()
+  })
+
+  test.each([null, 'replacement'])('cancel leaves the queue and progress alone when the observed generation changes to %s', async (generation) => {
+    mockGetActiveFulltextReindexLock.mockResolvedValueOnce('original').mockResolvedValueOnce(generation)
+    const removeQueuedJobsByScope = jest.fn()
+    const services: Record<string, unknown> = {
+      em: makeCancelEntityManager({}), rbacService: {}, progressService: {}, fulltextIndexQueue: { removeQueuedJobsByScope },
+    }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => services[name] })
+
+    const response = await fulltextReindexCancelPost(new Request('http://localhost/api/search/reindex/cancel', { method: 'POST' }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true, jobsRemoved: 0 })
+    expect(removeQueuedJobsByScope).not.toHaveBeenCalled()
+    expect(mockFindActiveReindexProgressJob).not.toHaveBeenCalled()
+    expect(mockCancelReindexProgress).not.toHaveBeenCalled()
+    expect(mockClearReindexLock).not.toHaveBeenCalled()
+  })
+
+  test('cancel leaves progress and the lock active when scoped removal fails', async () => {
+    const removeQueuedJobsByScope = jest.fn().mockRejectedValue(new Error('queue unavailable'))
+    const services: Record<string, unknown> = {
+      em: makeCancelEntityManager({}), rbacService: {}, progressService: {}, fulltextIndexQueue: { removeQueuedJobsByScope },
+    }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => services[name] })
+
+    const response = await fulltextReindexCancelPost(new Request('http://localhost/api/search/reindex/cancel', { method: 'POST' }))
+
+    expect(response.status).toBe(503)
+    expect(removeQueuedJobsByScope).toHaveBeenCalledTimes(1)
+    expect(mockCancelReindexProgress).not.toHaveBeenCalled()
+    expect(mockClearReindexLock).not.toHaveBeenCalled()
   })
 
   test('cancel refuses tenant-wide queue and lock changes for a restricted caller without an organization', async () => {
@@ -659,7 +878,7 @@ describe('fulltext reindex routes when the progress module is disabled', () => {
       totalCount,
     }))
     mockGetReindexLockStatus.mockResolvedValue(null)
-    mockAcquireReindexLock.mockResolvedValue({ acquired: true })
+    mockManagedAcquisition()
   })
 
   function makeSearchIndexer(jobsEnqueued: number) {
@@ -710,7 +929,7 @@ describe('fulltext reindex routes when the progress module is disabled', () => {
     expect(mockAcquireReindexLock).toHaveBeenCalled()
     expect(mockSearchIndexer.reindexEntityToFulltext).toHaveBeenCalled()
     expect(mockCompleteReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
     expect(mockContainer.dispose).toHaveBeenCalled()
   })
 
@@ -742,7 +961,7 @@ describe('fulltext reindex routes when the progress module is disabled', () => {
 
   test('cancel drains the scoped queue and clears the lock without a progress service', async () => {
     const mockDb = { db: true }
-    const mockEm = { getKysely: jest.fn(() => mockDb) }
+    const mockEm = makeCancelEntityManager(mockDb)
     const mockQueue = {
       clear: jest.fn(),
       removeQueuedJobsByScope: jest.fn().mockResolvedValue({ removed: 2 }),
@@ -762,7 +981,8 @@ describe('fulltext reindex routes when the progress module is disabled', () => {
       organizationId: 'org-456',
       jobTypes: ['batch-index'],
     })
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', 'generation-1')
+    expect(mockFindActiveReindexProgressJob).not.toHaveBeenCalled()
     expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
     expect(mockContainer.dispose).toHaveBeenCalled()
   })

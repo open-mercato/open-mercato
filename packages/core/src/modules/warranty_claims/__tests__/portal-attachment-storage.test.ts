@@ -30,6 +30,7 @@ const attachmentId = '123e4567-e89b-42d3-a456-426614174002'
 const attachment = {
   id: attachmentId, entityId: 'warranty_claims:warranty_claim', recordId: claimId,
   tenantId: 'tenant-1', organizationId: 'org-1', partitionCode: 'privateAttachments',
+  storageDriver: undefined as string | undefined,
   storagePath: 'private/file', storageMetadata: { tags: ['customer-visible'] }, fileName: 'file.txt', fileSize: 4,
 }
 let mockAuth: Record<string, unknown> | null
@@ -89,6 +90,7 @@ beforeEach(() => {
   mockOwned = true
   mockRetained = true
   mockReferenceIds = [attachmentId]
+  attachment.storageDriver = undefined
   mockPartition = { code: 'privateAttachments', storageDriver: driver.key, configJson: { bucket: 'valid' }, isPublic: false }
   process.env.OM_ATTACHMENT_STORAGE_POLICY = 'strict'
 })
@@ -161,7 +163,6 @@ it.each([['strict'], ['legacy']])('%s preserves shared bytes and commits before 
   expect((await DELETE(request('DELETE'))).status).toBe(200)
   expect(mockRetained).toBe(false)
   expect(driver.delete).not.toHaveBeenCalled()
-  if (policy === 'legacy') expect(construct).not.toHaveBeenCalled()
   mockReferenceIds = [attachmentId]
   expect((await DELETE(request('DELETE'))).status).toBe(200)
   expect(driver.delete).toHaveBeenCalledWith('privateAttachments', 'private/file')
@@ -222,4 +223,75 @@ it('denies a foreign tenant before resolving storage', async () => {
   mockAuth = { ...mockAuth, tenantId: 'foreign-tenant' }
   expect((await GET(request('GET'))).status).toBe(404)
   expect(mockEm.findOne).not.toHaveBeenCalled()
+})
+
+it('resolves historical local attachments via resolveForAttachmentRecord after partition switches to remote driver', async () => {
+  attachment.storageDriver = 'local'
+  const localReadSpy = jest.spyOn(LocalStorageDriver.prototype, 'read').mockResolvedValueOnce({ buffer: Buffer.from('legacy-local-bytes') })
+  const localDeleteSpy = jest.spyOn(LocalStorageDriver.prototype, 'delete').mockResolvedValueOnce(undefined)
+  try {
+    const getRes = await GET(request('GET'))
+    expect(getRes.status).toBe(200)
+    expect(await getRes.text()).toBe('legacy-local-bytes')
+    expect(localReadSpy).toHaveBeenCalledWith('privateAttachments', 'private/file')
+    expect(driver.read).not.toHaveBeenCalled()
+
+    const delRes = await DELETE(request('DELETE'))
+    expect(delRes.status).toBe(200)
+    expect(localDeleteSpy).toHaveBeenCalledWith('privateAttachments', 'private/file')
+    expect(driver.delete).not.toHaveBeenCalled()
+  } finally {
+    localReadSpy.mockRestore()
+    localDeleteSpy.mockRestore()
+  }
+})
+
+it('fails closed with 503 BEFORE DB removal under legacy policy when Enterprise storage is unavailable (#7941)', async () => {
+  process.env.OM_ATTACHMENT_STORAGE_POLICY = 'legacy'
+  const prevEnterprise = process.env.OM_ENABLE_ENTERPRISE_MODULES
+  process.env.OM_ENABLE_ENTERPRISE_MODULES = 'false'
+  const {
+    defineStorageProviderRegistration,
+    registerStorageProviderManifest,
+    resetStorageProviderManifestForTests,
+  } = await import('@open-mercato/shared/lib/storage/storage-driver')
+  const { resetStorageHostForTests } = await import('@open-mercato/shared/lib/storage/storage-host')
+  const loadSpy = jest.fn()
+  registerStorageProviderManifest([
+    defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-cloudflare-r2',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/cloudflare-r2',
+            driverKey: 'cloudflare-r2',
+            mode: 'remote',
+            edition: 'enterprise',
+          },
+        },
+      },
+      load: loadSpy,
+    }),
+  ])
+  attachment.storageDriver = 'cloudflare-r2'
+  mockPartition = { code: 'privateAttachments', storageDriver: 'cloudflare-r2', configJson: { bucket: 'r2' }, isPublic: false }
+  try {
+    const response = await DELETE(request('DELETE'))
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Localized storage unavailable',
+      code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID',
+      reason: 'edition_unavailable',
+    })
+    expect(mockRetained).toBe(true)
+    expect(mockEm.remove).not.toHaveBeenCalled()
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+    expect(loadSpy).not.toHaveBeenCalled()
+  } finally {
+    resetStorageProviderManifestForTests()
+    resetStorageHostForTests()
+    if (prevEnterprise === undefined) delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+    else process.env.OM_ENABLE_ENTERPRISE_MODULES = prevEnterprise
+  }
 })

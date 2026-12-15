@@ -10,6 +10,7 @@
   "cart.errors.quantity_invalid": "수량은 0보다 크고 999999999999.9999 이하여야 하며 소수점 이하 네 자리까지만 허용됩니다.",
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
+  "cart.optionalRequires.customer_accounts": "식별된 구매자 장바구니를 위한 고객 로그인",
   "cart.warnings.code_no_longer_valid": "A previously applied code is no longer valid",
   "cart.warnings.line_unavailable": "This line is no longer available for the buyer’s assortment scope",
   "cart.warnings.out_of_stock": "This line is out of stock",

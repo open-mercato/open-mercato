@@ -1,9 +1,11 @@
 import { CART_QUANTITY_ERROR_KEY } from './quantity'
 import { NextResponse } from 'next/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -12,10 +14,13 @@ import type { StorefrontResolutionError } from '@open-mercato/ecommerce/modules/
 
 import { getCartCommand } from '../commands/cart'
 import type { CartGetByTokenInput, CartSummary } from '../commands/cart'
+import { Cart } from '../data/entities'
 import type { CartPriceChange } from './reprice'
+import { resolveCustomerSessionUserId } from './customerSession'
 import { isCartLineMutationLockTimeoutError } from './lineMutationLock'
 import { isCartStoreContextUnavailableError, resolveCartRouteContext } from './routeContext'
 import type { ResolveCartRouteContextOptions, ResolvedCartRouteContext } from './routeContext'
+import { hashCartToken } from './token'
 
 // Step 4.7 — shared plumbing for the four `/api/cart/current/*` route files
 // (`current/route.ts`, `current/lines/route.ts`, `current/lines/[lineId]/route.ts`,
@@ -126,6 +131,29 @@ export type ResolvedCurrentCart = {
 }
 
 /**
+ * §8.4 (D-R5-21): the stored `customerUserId` of the basket the token names, read on a forked
+ * entity manager without dispatching any command. `cart.get` cannot be asked instead: its
+ * trigger 2 rewrites `customerUserId` to whoever presented the token (X1). `undefined` when the
+ * token resolves no `kind = 'basket'` cart in this tenant and organization.
+ */
+async function peekCartCustomerUserId(
+  container: AppContainer,
+  scope: { tenantId: string; organizationId: string },
+  token: string,
+): Promise<string | null | undefined> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const cart = await findOneWithDecryption(
+    em,
+    Cart,
+    { tokenHash: hashCartToken(token), tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'basket' as const },
+    { fields: ['id', 'customerUserId'] },
+    scope,
+  )
+  if (!cart) return undefined
+  return cart.customerUserId ?? null
+}
+
+/**
  * Resolves the "current" cart addressed by the presented `X-Cart-Token`, scoped to
  * the resolved store's tenant/organization (§8.3: `kind = 'basket'` only, via
  * `cart.get`). Returns `null` when the token does not resolve — a wrong token, a
@@ -137,6 +165,12 @@ export type ResolvedCurrentCart = {
  * route edge, so `cart.get` always has a fresh buyer context to compare against, not only
  * on the literal `GET /current` route: "per-request BuyerContext digest comparison (also
  * on GET)" (PLAN.md Step 5.1) is implemented once, here, for every caller.
+ *
+ * §8.4 (D-R5-21): an identified basket (`customerUserId` set) resolves only for the request
+ * that carries that buyer's own customer session; any other request gets `null`, the same
+ * outcome as an unknown token. The check reads the stored owner before `cart.get` runs, so a
+ * refused request re-prices, re-identifies and stamps nothing, and it runs before every
+ * route's idempotency lookup. A guest basket stays token-only.
  */
 export async function resolveCurrentCart(
   commandBus: CommandBus,
@@ -144,6 +178,14 @@ export async function resolveCurrentCart(
   routeContext: ResolvedCartRouteContext,
   token: string,
 ): Promise<ResolvedCurrentCart | null> {
+  const scope = { tenantId: routeContext.tenantId, organizationId: routeContext.organizationId }
+  const ownerCustomerUserId = await peekCartCustomerUserId(ctx.container, scope, token)
+  if (ownerCustomerUserId === undefined) return null
+  if (ownerCustomerUserId !== null) {
+    const sessionCustomerUserId = await resolveCustomerSessionUserId(ctx.request)
+    if (sessionCustomerUserId !== ownerCustomerUserId) return null
+  }
+
   const input: CartGetByTokenInput = {
     tenantId: routeContext.tenantId,
     organizationId: routeContext.organizationId,

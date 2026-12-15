@@ -7,7 +7,7 @@ export const metadata = {
   id: 'security',
   version: '0.1.0',
   enterprise: true,
-  optionalRequires: ['customer_accounts', 'portal'],
+  optionalRequires: ['customer_accounts', 'portal', 'scheduler'],
   title: 'Security',
 } satisfies ModuleInfo & { id: string; enterprise: boolean }
 
