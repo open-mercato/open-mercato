@@ -15,15 +15,8 @@ import { AgentEvalCaseRun, AgentEvalSuiteRun, AgentRun } from '../data/entities'
 import { startEvalRunCommand } from '../commands/evalRuns'
 import { aggregateSuiteRun, replaySuiteRun, resetEvalSetManifestCache } from '../lib/eval/evalReplayService'
 import { readEvalRunMockSummary } from '../lib/eval/toolMocks'
-import { EVAL_SET_FORMAT, mergeSuiteSummary } from '../lib/eval/manifest'
-import {
-  EVAL_RUN_SUMMARY_KEY,
-  buildEvalRunSettings,
-  readEvalRunCallSettings,
-  readEvalRunToolMode,
-  readEvalRunToolSummary,
-  withEvalRunToolSummary,
-} from '../lib/eval/evalRunSettings'
+import { EVAL_SET_FORMAT } from '../lib/eval/manifest'
+import { readEvalRunToolMode, readEvalRunToolSummary } from '../lib/eval/evalRunSettings'
 import {
   aggregateEvalToolMode,
   buildToolFixtureFile,
@@ -229,7 +222,7 @@ describe('eval tool record/replay', () => {
       ['catalog.search', 1],
     ])
     expect(recorded[0].output).toEqual({ live: true, args: { q: 'a' } })
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({ mode: 'record', requested: 'record', onMiss: null })
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({ mode: 'record', requested: 'record', onMiss: null })
   })
 
   it('replay answers tool calls from fixtures without calling the handler', async () => {
@@ -244,7 +237,7 @@ describe('eval tool record/replay', () => {
     expect(handler).not.toHaveBeenCalled()
     expect(observed['case-a']).toEqual([{ recorded: 1 }])
     expect(byKey('case-a').status).not.toBe('error')
-    expect(readEvalRunToolMode(suite.summary)).toBe('replay')
+    expect(readEvalRunToolMode(suite.toolSummary)).toBe('replay')
   })
 
   it('replay honors match="ordered" when recorded fixture arguments differ from live call arguments', async () => {
@@ -292,7 +285,7 @@ describe('eval tool record/replay', () => {
     expect(byKey('case-a').status).toBe('error')
     expect(byKey('case-a').errorMessage).toContain('tool_fixture_missing')
     expect(byKey('case-a').errorMessage).not.toContain('"q"')
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({ mode: 'replay', misses: 1 })
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({ mode: 'replay', misses: 1 })
   })
 
   it('falls back to the live tool with onMiss live and reports the suite as mixed', async () => {
@@ -304,7 +297,7 @@ describe('eval tool record/replay', () => {
     })
     expect(handler).toHaveBeenCalledTimes(1)
     expect(byKey('case-a').status).not.toBe('error')
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({
       mode: 'mixed',
       onMiss: 'live',
       cases: { mixed: 1, replay: 0 },
@@ -325,7 +318,7 @@ describe('eval tool record/replay', () => {
     expect(byKey('case-a').status).toBe('error')
     expect(byKey('case-a').errorMessage).toContain('tool_replay_forbidden')
     expect(byKey('case-a').errorMessage).not.toContain('private')
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({ mode: 'replay', misses: 1 })
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({ mode: 'replay', misses: 1 })
   })
 
   it('refuses mutation tools under replay and errors the case', async () => {
@@ -376,7 +369,7 @@ describe('eval tool record/replay', () => {
       toolFixtures: { mode: 'replay', store, onMiss: 'error' },
     })
     expect(handler).toHaveBeenCalledTimes(1)
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({
       mode: 'mixed',
       cases: { replay: 1, live: 1 },
       summaryFidelityCases: 1,
@@ -403,7 +396,7 @@ describe('eval tool record/replay', () => {
       toolFixtures: { mode: 'record', store },
     })
     expect(store.save).not.toHaveBeenCalled()
-    expect(readEvalRunToolMode(suite.summary)).toBe('unsupported_runtime')
+    expect(readEvalRunToolMode(suite.toolSummary)).toBe('unsupported_runtime')
   })
 
   it('stores nothing and leaves the tool mode live without fixture options', async () => {
@@ -412,25 +405,24 @@ describe('eval tool record/replay', () => {
       plan: { 'case-a': [{ toolName: 'catalog.search', args: { q: 'a' } }] },
     })
     expect(handler).toHaveBeenCalledTimes(1)
-    expect(readEvalRunToolSummary(suite.summary)).toBeNull()
-    expect(readEvalRunToolMode(suite.summary)).toBe('live')
+    expect(readEvalRunToolSummary(suite.toolSummary)).toBeNull()
+    expect(readEvalRunToolMode(suite.toolSummary)).toBe('live')
   })
 })
 
 describe('eval-run tool summary', () => {
-  it('keeps call settings next to the tool summary and survives suite completion', () => {
-    const start = { [EVAL_RUN_SUMMARY_KEY]: buildEvalRunSettings({ seed: 3 }) }
-    const withTools = withEvalRunToolSummary(start, {
+  it('reads the tool_summary column and treats a missing or malformed one as live', () => {
+    const toolSummary = {
       mode: 'replay',
       requested: 'replay',
       onMiss: 'error',
       cases: { live: 0, replay: 2, record: 0, mixed: 0, unsupported_runtime: 0 },
       misses: 0,
       summaryFidelityCases: 0,
-    })
-    const completed = mergeSuiteSummary(withTools, { some_assertion: { passed: 1 } })
-    expect(readEvalRunCallSettings(completed)).toEqual({ seed: 3 })
-    expect(readEvalRunToolMode(completed)).toBe('replay')
+    }
+    expect(readEvalRunToolMode(toolSummary)).toBe('replay')
+    expect(readEvalRunToolMode(null)).toBe('live')
+    expect(readEvalRunToolSummary({ mode: 'replay' })).toBeNull()
   })
 
   it('aggregates per-case modes', () => {
@@ -566,7 +558,7 @@ it('A-3 persists model mode from execution and refuses a programmatic live-tool 
     const { store } = memoryStore({ 'case-a': { ok: true, fidelity: 'full', fixtures: [] } })
     const replayed = await runSuite({ caseKeys: ['case-a'], plan: {}, modelFixtures: { mode: 'replay', directory }, toolFixtures: { mode: 'replay', onMiss: 'error', store } })
     expect(replayed.byKey('case-a').status).not.toBe('error')
-    expect(replayed.suite.summary).toMatchObject({ __evalRun: { modelMode: 'scripted' } })
+    expect(replayed.suite.modelMode).toBe('scripted')
     const fallback = await runSuite({ caseKeys: ['case-a'], plan: {}, modelFixtures: { mode: 'replay', directory }, toolFixtures: { mode: 'replay', onMiss: 'live', store } })
     expect(fallback.byKey('case-a').status).toBe('error')
     expect(fallback.runtime.run).not.toHaveBeenCalled()
@@ -590,7 +582,7 @@ it('A-3 replays only cases that declare fixtures.model, runs the rest live and r
     expect(mixed.byKey('case-a').status).not.toBe('error')
     expect(mixed.byKey('case-b').status).not.toBe('error')
     expect(mixed.runtime.run).toHaveBeenCalledTimes(2)
-    expect(mixed.suite.summary).toMatchObject({ __evalRun: { modelMode: 'mixed' } })
+    expect(mixed.suite.modelMode).toBe('mixed')
 
     const strict = await runSuite({
       caseKeys: ['case-a', 'case-b'],
@@ -646,8 +638,8 @@ describe('A-4 eval case tool mocks', () => {
     expect(handler).not.toHaveBeenCalled()
     expect(observed['case-a']).toEqual([[], { qty: 0 }, { qty: 0 }])
     expect(byKey('case-a').status).not.toBe('error')
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({ mode: 'replay', requested: 'replay', onMiss: 'error' })
-    const mocks = readEvalRunMockSummary(suite.summary)
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({ mode: 'replay', requested: 'replay', onMiss: 'error' })
+    const mocks = readEvalRunMockSummary(suite.mockSummary)
     expect(mocks?.totals).toEqual({ cases: 1, used: 2, unused: 0, requiredUnused: 0, unmatched: 0 })
     expect(mocks?.byCaseRun?.[byKey('case-a').id as string]?.used).toEqual([
       { id: 'customers.search_companies#0', tool: 'customers.search_companies', match: 'strict', calls: 1 },
@@ -664,7 +656,7 @@ describe('A-4 eval case tool mocks', () => {
     expect(handler).not.toHaveBeenCalled()
     expect(byKey('case-a').status).toBe('error')
     expect(byKey('case-a').errorMessage).toContain('tool_fixture_missing')
-    const usage = readEvalRunMockSummary(suite.summary)?.byCaseRun?.[byKey('case-a').id as string]
+    const usage = readEvalRunMockSummary(suite.mockSummary)?.byCaseRun?.[byKey('case-a').id as string]
     expect(usage?.unmatched).toEqual([expect.objectContaining({ tool: 'orders.list', resolution: 'error' })])
   })
 
@@ -684,7 +676,7 @@ describe('A-4 eval case tool mocks', () => {
     })
     expect(handler).toHaveBeenCalledTimes(1)
     expect(byKey('case-a').status).not.toBe('error')
-    expect(readEvalRunToolSummary(suite.summary)).toMatchObject({ mode: 'mixed', cases: { replay: 1, live: 1 } })
+    expect(readEvalRunToolSummary(suite.toolSummary)).toMatchObject({ mode: 'mixed', cases: { replay: 1, live: 1 } })
   })
 
   it('answers mocked calls inline and lets a recording answer the rest', async () => {
@@ -705,7 +697,7 @@ describe('A-4 eval case tool mocks', () => {
     expect(handler).not.toHaveBeenCalled()
     expect(observed['case-a']).toEqual([[], { recorded: true }])
     expect(byKey('case-a').status).not.toBe('error')
-    const usage = readEvalRunMockSummary(suite.summary)?.byCaseRun?.[byKey('case-a').id as string]
+    const usage = readEvalRunMockSummary(suite.mockSummary)?.byCaseRun?.[byKey('case-a').id as string]
     expect(usage?.unmatched).toEqual([
       { tool: 'orders.list', argsKey: computeToolArgsKey({}), occurrence: 0, toolCallId: null, resolution: 'fixture' },
     ])
@@ -728,7 +720,7 @@ describe('A-4 eval case tool mocks', () => {
     expect(handler).toHaveBeenCalledTimes(1)
     expect(observed['case-a'][0]).toEqual([])
     expect((saved.get('case-a') ?? []).map((entry) => entry.toolName)).toEqual(['orders.list'])
-    const usage = readEvalRunMockSummary(suite.summary)?.byCaseRun?.[byKey('case-a').id as string]
+    const usage = readEvalRunMockSummary(suite.mockSummary)?.byCaseRun?.[byKey('case-a').id as string]
     expect(usage?.unmatched).toEqual([expect.objectContaining({ tool: 'orders.list', resolution: 'live' })])
   })
 
@@ -749,7 +741,7 @@ describe('A-4 eval case tool mocks', () => {
     expect(trial.score).toBe(1)
     expect((await aggregateSuiteRun(consulted.em, consulted.suite.id as string, SCOPE)).passScore).toBe(1)
     expect((await aggregateSuiteRun(skipped.em, skipped.suite.id as string, SCOPE)).passScore).toBe(0)
-    expect(readEvalRunMockSummary(skipped.suite.summary)?.totals.requiredUnused).toBe(1)
+    expect(readEvalRunMockSummary(skipped.suite.mockSummary)?.totals.requiredUnused).toBe(1)
   })
 
   it('passes the offline check for mock-only cases and still rejects onMiss live', async () => {
