@@ -107,6 +107,7 @@ jobs:
           './packages/channel-resend'
           './packages/channel-ses'
           './packages/channel-smtp'
+          './packages/channel-mailkube'
           './packages/checkout'
           './packages/cli'
           './packages/content'

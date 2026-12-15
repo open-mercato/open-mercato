@@ -223,6 +223,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'channel_resend', from: '@open-mercato/channel-resend' },
   { id: 'channel_ses', from: '@open-mercato/channel-ses' },
   { id: 'channel_smtp', from: '@open-mercato/channel-smtp' },
+  { id: 'channel_mailkube', from: '@open-mercato/channel-mailkube' },
   { id: 'channel_imap', from: '@open-mercato/channel-imap' },
   { id: 'channel_gmail', from: '@open-mercato/channel-gmail' },
   { id: 'channel_ms365', from: '@open-mercato/channel-ms365' },
