@@ -159,6 +159,7 @@ jobs:
       # shard-plan sizes the matrix; it is skipped (and the integration-scope value, never
       # consumed, takes over) only when integration is skipped altogether.
       shard_matrix: ${{ steps.shard-plan.outputs.shard_matrix || steps.integration-scope.outputs.shard_matrix }}
+      shard_assignments_sha: ${{ steps.shard-plan.outputs.assignments_sha }}
       # Package-scoped jobs (.github/ci-scope.json `packageScopedJobs`). Anything other than
       # 'false' (push events, a base resolver that predates job scoping) runs the job in full.
       run_core_timezone: ${{ steps.job-scope.outputs.run_core_timezone }}
@@ -482,35 +483,91 @@ jobs:
             turbo-${{ runner.os }}-${{ github.ref_name }}-
             turbo-${{ runner.os }}-
 
-      - name: Plan integration shards
-        # Sizes the ephemeral-integration matrix. Full-suite runs keep the 15 shards chosen above.
-        # A module-scoped PR gets n = ceil(selected / ceil(total / 15)) shards, clamped to [1, 15]:
-        # `selected` is what the OM_INTEGRATION_MODULES filter in .ai/qa/tests/playwright.config.ts
-        # keeps, counted with the same discovery and filter (scripts/ci/plan-integration-shards.mts),
-        # so a module-scoped shard carries about as many specs as a full-suite shard. Every run is
-        # sharded `i/n` (a tiny selection gets ["1/1"]), so shard 1 always exists and merge-coverage
-        # always has per-shard coverage to merge. If the planner fails, prints output that is not
-        # JSON, or plans anything but exactly ["1/n", …, "n/n"] with 1 <= n <= 15, the run falls
-        # back to one shard — the pre-sharding behaviour — rather than failing prepare.
-        # The planner comes from the PR checkout, unlike the resolver: it only decides how the
-        # already-selected specs are split, never which specs run.
-        id: shard-plan
+      - name: Read integration scope for shard planning
         if: steps.integration-scope.outputs.skip != 'true'
         env:
           SCOPE_MODULES: ${{ steps.integration-scope.outputs.modules }}
           SCOPE_SPECS: ${{ steps.integration-scope.outputs.specs }}
           SCOPE_SHARD_MATRIX: ${{ steps.integration-scope.outputs.shard_matrix }}
         run: |
+          {
+            echo "SCOPE_MODULES=$SCOPE_MODULES"
+            echo "SCOPE_SPECS=$SCOPE_SPECS"
+            echo "SCOPE_SHARD_MATRIX=$SCOPE_SHARD_MATRIX"
+          } >> "$GITHUB_ENV"
+
+      - name: Plan integration shards
+        # Apply the same module and environment filters as Playwright. Full runs
+        # keep 15 shards; scoped runs use roughly the same number of specs per
+        # shard. Use Playwright's own selection if a weighted plan is unavailable.
+        id: shard-plan
+        if: steps.integration-scope.outputs.skip != 'true'
+        env: &integration-runtime
+          # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
+          # WORKFLOW level (top of this file), not here. They were job-level until
+          # the build/runtime split was found: `prepare` never saw them, so the app
+          # these shards boot was built without any enterprise module while this job
+          # still discovered the enterprise specs. Keeping a second copy here would
+          # re-create the two-sources-of-truth problem — read the workflow-level
+          # block before changing enterprise flags.
+          # SELF_SERVICE_ONBOARDING_ENABLED is workflow-level for the same reason.
+          OM_DISABLE_EMAIL_DELIVERY: '0'
+          OM_ENABLE_TEST_CHANNEL_SEEDING: 'true'
+          OM_ENABLE_TEST_OAUTH_GRANTS: 'true'
+          SYSTEM_EMAIL_PROVIDER: '__test_seed__'
+          EMAIL_FROM: 'system@test-seed.local'
+          NOTIFICATIONS_EMAIL_FROM: 'notifications@test-seed.local'
+          ADMIN_EMAIL: 'admin@test-seed.local'
+          # TC-DOCUMENTS-017 owns a disposable loopback collaboration sidecar on
+          # the same ephemeral database. The separate documents-multi-instance job
+          # proves the Redis-backed two-sidecar path.
+          # NEXT_PUBLIC_DOCUMENTS_COLLAB_URL is declared at workflow level so the
+          # reused `prepare` app build agrees with this runtime environment.
+          OM_DOCUMENTS_COLLAB_INTEGRATION: '1'
+          DOCUMENTS_COLLAB_JWT_SECRET_V2: 'ci-documents-collaboration-v2-secret-32-bytes'
+          JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
+          OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
+          OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true'
+          OM_WEBHOOKS_ALLOW_PRIVATE_URLS: '1'
+          # The mock inbound webhook adapter now requires a real HMAC-SHA256
+          # signature (#2707). The ephemeral harness spawns the app under
+          # NODE_ENV=production, which disables the adapter's dev-secret
+          # fallback, so the secret must be supplied explicitly here. Setting
+          # it at the job level reaches BOTH the spawned app process (which
+          # verifies the signature) and the Playwright runner (which signs the
+          # request) so TC-WEBHOOK-003 sees matching secrets. Mirrors the value
+          # used by snapshot.yml and the ephemeral harness default.
+          MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret'
+          # Enables the OSS opt-in optimistic-locking guard from PR #1981.
+          # `OM_OPTIMISTIC_LOCK=all` (workflow-level env) auto-registers a
+          # generic reader for every CRUD entity (Phase 13). Required by
+          # TC-LOCK-OSS-001..003 (hand-wired readers) and TC-LOCK-OSS-004
+          # (generic reader path on customers.deal). Other tests are
+          # unaffected because the guard SKIPS when the request omits the
+          # `x-om-ext-optimistic-lock-expected-updated-at` header.
+          # OM_OPTIMISTIC_LOCK and OM_OPTIMISTIC_LOCK_DEBUG are set at the
+          # workflow level so both the build and the run-time stack agree.
+          # These also default to '1' in the ephemeral CLI. Declare them here so the
+          # manifest includes the same provider specs that Playwright can collect.
+          OM_PUSH_FAKE_PROVIDERS: '1'
+          OM_SYNC_SHOPIFY_FAKE_API: '1'
+        run: |
+          ASSIGNMENTS_FILE="${RUNNER_TEMP:+$RUNNER_TEMP/shard-assignments.json}"
           if [ -n "$SCOPE_SPECS" ]; then
             echo 'shard_matrix=["1/1"]' >> "$GITHUB_OUTPUT"
             echo "Integration shards: 1 shard (scoped specs) · specs ${SCOPE_SPECS}" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [ -z "$SCOPE_MODULES" ]; then
+            if [ -n "$ASSIGNMENTS_FILE" ]; then
+              if node scripts/ci/plan-integration-shards.mts '' "$ASSIGNMENTS_FILE" >/dev/null && [ -s "$ASSIGNMENTS_FILE" ]; then
+                echo "assignments_sha=$(sha256sum "$ASSIGNMENTS_FILE" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+              fi
+            fi
             echo "shard_matrix=${SCOPE_SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if PLAN=$(node scripts/ci/plan-integration-shards.mts "$SCOPE_MODULES") \
+          if PLAN=$(node scripts/ci/plan-integration-shards.mts "$SCOPE_MODULES" "$ASSIGNMENTS_FILE") \
             && MATRIX=$(node -e '
                 const matrix = JSON.parse(process.argv[1])?.matrix
                 const count = Array.isArray(matrix) ? matrix.length : 0
@@ -523,7 +580,9 @@ jobs:
                 const shardCount = JSON.parse(process.argv[2]).length
                 process.stdout.write(`${Number(plan.selected)} of ${Number(plan.total)} specs · ${shardCount} shard(s) at ~${Number(plan.specsPerShard)} specs/shard`)
               ' "$PLAN" "$MATRIX"); then
-            :
+            if [ -n "$ASSIGNMENTS_FILE" ] && [ -s "$ASSIGNMENTS_FILE" ]; then
+              echo "assignments_sha=$(sha256sum "$ASSIGNMENTS_FILE" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+            fi
           else
             MATRIX='["1/1"]'
             SUMMARY="planner failed or returned an invalid plan, falling back to 1 shard"
@@ -531,6 +590,16 @@ jobs:
           fi
           echo "shard_matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
           echo "Integration shards: ${SUMMARY} · modules ${SCOPE_MODULES}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload integration shard assignments
+        if: steps.shard-plan.outputs.assignments_sha != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-shard-assignments
+          path: ${{ runner.temp }}/shard-assignments.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Build packages
         # Always builds all packages — no filter. Turbo cache handles the speedup:
@@ -1702,10 +1771,43 @@ jobs:
   #         If no module-level code changed the job is skipped entirely.
   # On pushes to main and release/v*: 15 parallel shards run the full suite, cutting
   #         wall time from ~45 min to ~6 min.
-  # Every run is sharded `i/n`; merge-coverage combines the per-shard coverage reports.
+  # Resolve the assignment once so every shard uses the same scheduling method.
+  integration-assignments:
+    runs-on: ubuntu-latest
+    needs: prepare
+    if: needs.prepare.outputs.shard_assignments_sha != ''
+    outputs:
+      matrix: ${{ steps.manifest.outputs.matrix }}
+    steps:
+      - name: Download integration shard assignments
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: integration-shard-assignments
+
+      - name: Read verified shard assignments
+        id: manifest
+        env:
+          EXPECTED_SHA: ${{ needs.prepare.outputs.shard_assignments_sha }}
+          FALLBACK_MATRIX: ${{ needs.prepare.outputs.shard_matrix }}
+        run: |
+          if [ -s shard-assignments.json ] &&
+             ACTUAL_SHA=$(sha256sum shard-assignments.json) &&
+             [ "${ACTUAL_SHA%% *}" = "$EXPECTED_SHA" ] &&
+             MATRIX=$(jq -ce --argjson shards "$FALLBACK_MATRIX" '
+               select((.include | map(.shard)) == $shards and
+                 (.include | all(.specs | (type == "string" and length > 0))))
+             ' shard-assignments.json); then
+            echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Integration shard assignments unavailable or invalid; falling back to Playwright --shard."
+          fi
+
+  # Every run uses an indexed matrix; merge-coverage combines the per-shard reports.
   ephemeral-integration:
+    name: ephemeral-integration (${{ matrix.shard }})
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    needs: [prepare, audit-scope, audit, lint]
+    needs: [prepare, audit-scope, audit, lint, integration-assignments]
     if: |
       always() &&
       !cancelled() &&
@@ -1716,53 +1818,8 @@ jobs:
       needs.prepare.outputs.skip_integration != 'true'
     strategy:
       fail-fast: false
-      matrix:
-        shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
-    env: &integration-runtime
-      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
-      # WORKFLOW level (top of this file), not here. They were job-level until
-      # the build/runtime split was found: `prepare` never saw them, so the app
-      # these shards boot was built without any enterprise module while this job
-      # still discovered the enterprise specs. Keeping a second copy here would
-      # re-create the two-sources-of-truth problem — read the workflow-level
-      # block before changing enterprise flags.
-      # SELF_SERVICE_ONBOARDING_ENABLED is workflow-level for the same reason.
-      OM_DISABLE_EMAIL_DELIVERY: '0'
-      OM_ENABLE_TEST_CHANNEL_SEEDING: 'true'
-      OM_ENABLE_TEST_OAUTH_GRANTS: 'true'
-      SYSTEM_EMAIL_PROVIDER: '__test_seed__'
-      EMAIL_FROM: 'system@test-seed.local'
-      NOTIFICATIONS_EMAIL_FROM: 'notifications@test-seed.local'
-      ADMIN_EMAIL: 'admin@test-seed.local'
-      # TC-DOCUMENTS-017 owns a disposable loopback collaboration sidecar on
-      # the same ephemeral database. The separate documents-multi-instance job
-      # proves the Redis-backed two-sidecar path.
-      # NEXT_PUBLIC_DOCUMENTS_COLLAB_URL is declared at workflow level so the
-      # reused `prepare` app build agrees with this runtime environment.
-      OM_DOCUMENTS_COLLAB_INTEGRATION: '1'
-      DOCUMENTS_COLLAB_JWT_SECRET_V2: 'ci-documents-collaboration-v2-secret-32-bytes'
-      JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
-      OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
-      OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true'
-      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: '1'
-      # The mock inbound webhook adapter now requires a real HMAC-SHA256
-      # signature (#2707). The ephemeral harness spawns the app under
-      # NODE_ENV=production, which disables the adapter's dev-secret
-      # fallback, so the secret must be supplied explicitly here. Setting
-      # it at the job level reaches BOTH the spawned app process (which
-      # verifies the signature) and the Playwright runner (which signs the
-      # request) so TC-WEBHOOK-003 sees matching secrets. Mirrors the value
-      # used by snapshot.yml and the ephemeral harness default.
-      MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret'
-      # Enables the OSS opt-in optimistic-locking guard from PR #1981.
-      # `OM_OPTIMISTIC_LOCK=all` (workflow-level env) auto-registers a
-      # generic reader for every CRUD entity (Phase 13). Required by
-      # TC-LOCK-OSS-001..003 (hand-wired readers) and TC-LOCK-OSS-004
-      # (generic reader path on customers.deal). Other tests are
-      # unaffected because the guard SKIPS when the request omits the
-      # `x-om-ext-optimistic-lock-expected-updated-at` header.
-      # OM_OPTIMISTIC_LOCK and OM_OPTIMISTIC_LOCK_DEBUG are set at the
-      # workflow level so both the build and the run-time stack agree.
+      matrix: ${{ fromJSON((needs.integration-assignments.result == 'success' && needs.integration-assignments.outputs.matrix) || format('{{"shard":{0}}}', needs.prepare.outputs.shard_matrix)) }}
+    env: *integration-runtime
     steps:
       - name: Generate test encryption key
         run: |
@@ -1829,12 +1886,17 @@ jobs:
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
           OM_INTEGRATION_SPECS: ${{ needs.prepare.outputs.integration_specs }}
+          SHARD_SPECS: ${{ matrix.specs }}
           SHARD: ${{ steps.shard-meta.outputs.shard }}
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
           echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"
           export OM_INIT_SUPERADMIN_PASSWORD
-          yarn test:integration:coverage --shard "$SHARD"
+          if [ -n "$SHARD_SPECS" ]; then
+            OM_INTEGRATION_SPECS="$SHARD_SPECS" yarn test:integration:coverage
+          else
+            yarn test:integration:coverage --shard "$SHARD"
+          fi
 
       - name: Stage coverage for shard merge
         # Copies the per-shard summary to a named subdirectory so merge-coverage

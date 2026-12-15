@@ -85,7 +85,7 @@ test('integration steps read the shard from env, never by interpolating it into 
 const profileChecks = workflow.jobs['integration-profile-checks']
 
 test('profile checks can start alongside the shard matrix', () => {
-  assert.deepEqual(profileChecks.needs, integrationJob.needs)
+  assert.deepEqual(profileChecks.needs, integrationJob.needs.filter((job) => job !== 'integration-assignments'))
   assert.equal(profileChecks.strategy, undefined)
   assert.match(profileChecks.if, /needs\.prepare\.outputs\.skip_integration != 'true'/)
   for (const [name, flag] of [
@@ -157,7 +157,7 @@ test('ordinary CI jobs reject unsuccessful dependencies unless handled by a gate
     for (const dependency of job.needs) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
         const auditGateRuns = auditGatedJobNames.includes(jobName) && dependency === 'audit' && result !== 'skipped'
-        const optionalDependency = dependency === 'audit' && result === 'skipped'
+        const optionalDependency = dependency === 'integration-assignments' || (dependency === 'audit' && result === 'skipped')
         const profileGateRuns = jobName === 'merge-coverage' && dependency === 'integration-profile-checks'
         assert.equal(
           evaluateJobCondition(job, { [dependency]: result }),
