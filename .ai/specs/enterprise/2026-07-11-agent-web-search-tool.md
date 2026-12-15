@@ -432,9 +432,10 @@ changes and rotate credentials that may have reached an untrusted destination.
 Named human maintainer approval of the emergency security exception is required
 before merge under `BACKWARD_COMPATIBILITY.md`; automated review cannot grant it.
 The top-level compatibility record and `UPGRADE_NOTES.md` include the required
-client and operator disclosures. Deprecation Protocol steps 1–3 were
-[waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)
-under the Emergency Security Exception.
+client and operator disclosures. The source change received an Emergency Security
+Exception waiver for Deprecation Protocol steps 1–3. The v0.9 backport requires
+named maintainer approval and personal security QA on the final head.
+[Source waiver by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)
 
 Regression coverage: `api/web-search/settings/__tests__/route.test.ts` exercises
 three adapters, every URL field form, multiple secrets, mixed-adapter atomic rejection,
@@ -449,8 +450,9 @@ fresh/omitted-secret retargeting.
 
 The Settings page submits edited policy fields, guardrail fields and adapter documents
 through the existing partial-update API. A stale screen therefore preserves another
-manager's untouched settings. Successful saves replace unchanged entered secrets with
-the returned masked values; edits made while the request is pending remain local.
+manager's untouched settings. Successful saves use the returned policy, guardrails,
+masked credentials, and encryption status. Edits made while the request is pending
+remain local.
 A later destination change requires credential re-entry and displays the server's
 localized refusal. Known provider readiness hints use the page locale. Page, handler,
 helper and API integration regressions cover these paths; personal current-head browser

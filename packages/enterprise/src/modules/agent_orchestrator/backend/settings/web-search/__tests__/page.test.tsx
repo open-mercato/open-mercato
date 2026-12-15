@@ -47,10 +47,12 @@ it('submits only the edited field and clears dirty state after a guarded save', 
     installed: [],
     source: 'tenant',
   }
-  mockApiCall.mockImplementation(async (url: string) => ({
-    ok: true,
-    result: url.includes('/health') ? { adapters: [] } : settings,
-  }))
+  mockApiCall.mockImplementation(async (url: string, options?: { method?: string }) => {
+    if (options?.method === 'PUT') {
+      return { ok: true, result: { ...settings, policy: { ...settings.policy, concurrency: 4 } } }
+    }
+    return { ok: true, result: url === '/api/agent_orchestrator/web-search/health' ? { adapters: [] } : settings }
+  })
   render(<WebSearchSettingsPage />)
   const label = await screen.findByText('Concurrent adapters')
   const input = label.parentElement?.querySelector('input')
@@ -62,8 +64,48 @@ it('submits only the edited field and clears dirty state after a guarded save', 
   expect(writes).toHaveLength(1)
   expect(JSON.parse(writes[0][1].body)).toEqual({ concurrency: 4 })
   await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true))
+  expect(input).toHaveProperty('value', '4')
 })
 
+it('shows saved timing and encryption status while keeping edits made during the save', async () => {
+  const settings = {
+    policy: { ...DEFAULT_POLICY, adapters: [] },
+    guardrails: { allowDomains: [], denyDomains: [], allowPrivateHosts: [], searchesPerRun: 20, fetchesPerRun: 40, callsPerTenantPerMinute: 120, maxFetchBytes: 65536 },
+    installed: [],
+    source: 'tenant',
+    secretsEncrypted: true,
+  }
+  const savedSettings = {
+    ...settings,
+    policy: { ...settings.policy, softDeadlineMs: 2500, hardDeadlineMs: 2500 },
+    secretsEncrypted: false,
+  }
+  const save = Promise.withResolvers<{ ok: boolean; result: typeof settings }>()
+  mockApiCall.mockImplementation(async (url: string, options?: { method?: string }) => {
+    if (options?.method === 'PUT') return save.promise
+    if (url === '/api/agent_orchestrator/web-search/health') return { ok: true, result: { adapters: [] } }
+    return { ok: true, result: settings }
+  })
+
+  render(<WebSearchSettingsPage />)
+  const hardDeadline = (await screen.findByText('Hard deadline (ms)')).parentElement?.querySelector('input')
+  const softDeadline = screen.getByText('Soft deadline (ms)').parentElement?.querySelector('input')
+  const concurrency = screen.getByText('Concurrent adapters').parentElement?.querySelector('input')
+  if (!hardDeadline || !softDeadline || !concurrency) throw new Error('[internal] Missing timing or concurrency input')
+
+  fireEvent.change(hardDeadline, { target: { value: '2500' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+  fireEvent.change(concurrency, { target: { value: '6' } })
+  save.resolve({ ok: true, result: savedSettings })
+
+  await waitFor(() => expect(softDeadline).toHaveProperty('value', '2500'))
+  expect(screen.getByText(/adapter API keys are stored unencrypted/i)).toBeTruthy()
+  expect(concurrency).toHaveProperty('value', '6')
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false)
+  fireEvent.change(concurrency, { target: { value: String(settings.policy.concurrency) } })
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true)
+})
 
 it('masks a just-saved key so a subsequent URL edit requires credential re-entry', async () => {
   const adapter = {

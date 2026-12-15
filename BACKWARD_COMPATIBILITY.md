@@ -639,4 +639,4 @@ history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-histo
 
 ## #9118 (2026-11-13)
 
-STABLE settings PUT rejects masked keys on URL change; bridges leak keys. [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md). Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661).
+The STABLE settings PUT rejects masked keys when an adapter URL changes. A compatibility bridge would retain the credential disclosure. The source change received a steps 1–3 waiver. The v0.9 backport requires named maintainer approval and personal security QA on the final head. [Migration](UPGRADE_NOTES.md#web-search-credentials-must-be-re-entered-when-urls-change-9118) · [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md#credential-retargeting-protection-9118) · [Source waiver by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)

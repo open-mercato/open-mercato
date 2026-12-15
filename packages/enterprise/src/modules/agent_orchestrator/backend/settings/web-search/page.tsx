@@ -440,22 +440,43 @@ export default function WebSearchSettingsPage() {
               )
               return
             }
-            setSource('tenant')
-            const refreshed = isSettings(call.result) && Array.isArray(call.result.installed) ? call.result.installed : []
-            const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
-            const savedOptions = Object.fromEntries(refreshed
-              .filter((adapter) => Object.hasOwn(submittedOptions, adapter.id))
-              .map((adapter) => [adapter.id, adapter.options]))
-            if (refreshed.length) {
-              setInstalled(refreshed)
-              setAdapterOptions((current) => reconcileSavedAdapterSecrets(current, submittedOptions, refreshed))
+            const saved = isSettings(call.result) ? call.result : null
+            const returnedAdapters = saved?.installed
+            const savedAdapters = Array.isArray(returnedAdapters) ? returnedAdapters : null
+            const savedPolicy = saved
+              ? { ...saved.policy, adapters: mergeAdapters(saved.policy, savedAdapters ?? installed) }
+              : null
+            const savedGuardrails = saved?.guardrails
+            const savedOptions = savedAdapters
+              ? Object.fromEntries(savedAdapters.map((adapter) => [adapter.id, adapter.options]))
+              : null
+            setSource(saved?.source ?? 'tenant')
+            if (typeof saved?.secretsEncrypted === 'boolean') setSecretsEncrypted(saved.secretsEncrypted)
+            if (savedPolicy) {
+              setPolicy((current) => current && { ...savedPolicy, ...buildWebSearchSettingsPatch(current, policy ?? {}) })
+            }
+            if (savedGuardrails) {
+              setGuardrails((current) => current && {
+                ...savedGuardrails,
+                ...buildWebSearchSettingsPatch(current, guardrails ?? {}),
+                allowPrivateHosts: savedGuardrails.allowPrivateHosts,
+              })
+            }
+            if (savedAdapters && savedOptions) {
+              setInstalled(savedAdapters)
+              const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
+              setAdapterOptions((current) => {
+                const inFlight = buildWebSearchSettingsPatch({ adapterOptions: current }, { adapterOptions })
+                const editedOptions = (inFlight.adapterOptions ?? {}) as AdapterOptions
+                return reconcileSavedAdapterSecrets({ ...savedOptions, ...editedOptions }, submittedOptions, savedAdapters)
+              })
             }
             setBaseline((current) => ({
               ...current,
               ...nextBaseline,
-              ...(Object.keys(savedOptions).length ? {
-                adapterOptions: { ...((nextBaseline.adapterOptions ?? current.adapterOptions ?? {}) as AdapterOptions), ...savedOptions },
-              } : {}),
+              ...savedPolicy,
+              ...(savedGuardrails ? { guardrails: savedGuardrails } : {}),
+              ...(savedOptions ? { adapterOptions: savedOptions } : {}),
             }))
             flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
           },
@@ -464,7 +485,7 @@ export default function WebSearchSettingsPage() {
         setSavingSection(null)
       }
     },
-    [runMutation, t],
+    [adapterOptions, guardrails, installed, policy, runMutation, t],
   )
 
   /** The fields a section owns, in the shape the PUT accepts. */
