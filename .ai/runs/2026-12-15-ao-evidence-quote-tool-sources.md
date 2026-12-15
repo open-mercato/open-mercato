@@ -60,23 +60,25 @@ Extend Agent Orchestrator's `evidence_quote` integrity rule in a backward-compat
 
 ## Progress
 
+PR: #12670
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Schema, registration, context, and native runner wiring
 
-- [ ] 1.1 Extend validators and registration path checks for fromToolResult and fromCitableSources
-- [ ] 1.2 Populate in-memory CitableSource text and native sub-run tool call collection
+- [x] 1.1 Extend validators and registration path checks for fromToolResult and fromCitableSources — 9d0fd151cb1
+- [x] 1.2 Populate in-memory CitableSource text and native sub-run tool call collection — 9d0fd151cb1
 
 ### Phase 2: `evidence_quote` evaluator for tool results and citable sources
 
-- [ ] 2.1 Implement fromToolResult and fromCitableSources evaluation with ambiguous_source fail-closed handling
+- [x] 2.1 Implement fromToolResult and fromCitableSources evaluation with ambiguous_source fail-closed handling — 9d0fd151cb1
 
 ### Phase 3: Agent detail UI, i18n, and documentation
 
-- [ ] 3.1 Surface evidence_quote sourceKind tag and bound tools in AgentIntegrityRulesSection and i18n
-- [ ] 3.2 Update output-integrity.mdx documentation
+- [x] 3.1 Surface evidence_quote sourceKind tag and bound tools in AgentIntegrityRulesSection and i18n — abcd803bb25
+- [x] 3.2 Update output-integrity.mdx documentation — abcd803bb25
 
 ### Phase 4: Tests and validation
 
-- [ ] 4.1 Add unit tests for schema, evaluator, context, runner, and UI surfaces
-- [ ] 4.2 Run targeted validation gate and verify green checks
+- [x] 4.1 Add unit tests for schema, evaluator, context, runner, and UI surfaces — dfb83a7e7c3
+- [x] 4.2 Run targeted validation gate and verify green checks — dfb83a7e7c3
