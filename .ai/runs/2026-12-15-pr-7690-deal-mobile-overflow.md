@@ -52,8 +52,8 @@ Supersede PR #7690 while preserving credit for original author `@pgaluszk`, veri
 
 ### Phase 1: Inspect live deal detail page and fix remaining QA issues
 
-- [ ] 1.1 Boot isolated ephemeral env and reproduce PR #7690 QA scenarios on main
-- [ ] 1.2 Fix any remaining mobile QA issues on deal detail page
+- [x] 1.1 Boot isolated ephemeral env and reproduce PR #7690 QA scenarios on main — verified on `main` (`d897da2158`): 390×844 EN/PL (Activities + Related documents), 640px, 1024px, 1280px, 1440px, and 1536px all render with 0px page overflow, 0 card overflow, and 0 overlap on ActivityTypeSelector buttons (Polish row-5 overlap from #7690 QA was resolved on `main` by #8536 and Related documents wrapping by #8848).
+- [x] 1.2 Fix any remaining mobile QA issues on deal detail page — no additional UI component defects remain on `main`; PR #7690's `TC-CRM-7206` test itself needs selector updates for current `main` (`Add activity`, `Schedule` location), review-nit hardening, and Polish 390px overlap coverage.
 
 ### Phase 2: Carry forward and strengthen TC-CRM-7206 integration coverage
 
