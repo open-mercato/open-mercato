@@ -36,7 +36,12 @@ import { setKmsDriverManifestLoader } from '@open-mercato/shared/lib/encryption/
 import { setOcrProviderManifestLoader } from '@open-mercato/shared/lib/ocr/provider'
 import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib/backups/storage-driver'
 import { setSearchTokenProviderManifestLoader } from '@open-mercato/shared/lib/search/tokenProvider'
+import { registerGuidedTourRegistryLoader } from '@open-mercato/shared/lib/guided-tours/registry-loader'
 import { setSchedulerTriggerProviderManifestLoader } from '@open-mercato/scheduler/trigger-provider'
+import { setRateLimitAdmissionProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/admission'
+import { setRateLimitProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/provider'
+import { setEventTransportManifestLoader } from '@open-mercato/events/transport'
+import { setVectorStoreProviderManifestLoader } from '@open-mercato/search/vector/provider'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -50,7 +55,18 @@ setOcrProviderManifestLoader(() => import('@/.mercato/generated/ocr-providers.ge
 setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
 setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
 setSearchTokenProviderManifestLoader(() => import('@/.mercato/generated/search-token-providers.generated'))
+registerGuidedTourRegistryLoader(async () => {
+  const [anchors, tours] = await Promise.all([
+    import('@/.mercato/generated/tour-anchors.generated'),
+    import('@/.mercato/generated/guided-tours.generated'),
+  ])
+  return { tourAnchorEntries: anchors.tourAnchorEntries, guidedTourEntries: tours.guidedTourEntries }
+})
 setSchedulerTriggerProviderManifestLoader(() => import('@/.mercato/generated/scheduler-providers.generated'))
+setRateLimitAdmissionProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-admission-providers.generated'))
+setRateLimitProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-providers.generated'))
+setEventTransportManifestLoader(() => import('@/.mercato/generated/event-transport-providers.generated'))
+setVectorStoreProviderManifestLoader(() => import('@/.mercato/generated/vector-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

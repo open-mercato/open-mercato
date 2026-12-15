@@ -81,6 +81,10 @@
       "types": "./src/lib/auth/readScopeUnsafe.ts",
       "default": "./dist/lib/auth/readScopeUnsafe.js"
     },
+    "./lib/auth/userDeletedEvent": {
+      "types": "./src/lib/auth/userDeletedEvent.ts",
+      "default": "./dist/lib/auth/userDeletedEvent.js"
+    },
     "./lib/testing/readScope": {
       "types": "./src/lib/testing/readScope.ts",
       "default": "./dist/lib/testing/readScope.js"
@@ -128,6 +132,18 @@
     "./lib/ocr/conformance": {
       "types": "./src/lib/ocr/conformance.ts",
       "default": "./dist/lib/ocr/conformance.js"
+    },
+    "./lib/ratelimit/admission": {
+      "types": "./src/lib/ratelimit/admission.ts",
+      "default": "./dist/lib/ratelimit/admission.js"
+    },
+    "./lib/ratelimit/provider": {
+      "types": "./src/lib/ratelimit/provider.ts",
+      "default": "./dist/lib/ratelimit/provider.js"
+    },
+    "./lib/ratelimit/conformance": {
+      "types": "./src/lib/ratelimit/conformance.ts",
+      "default": "./dist/lib/ratelimit/conformance.js"
     },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",
@@ -205,6 +221,8 @@
     "@node-rs/argon2": "^2.2.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/rate-limit-provider-memory": "workspace:*",
+    "@open-mercato/rate-limit-provider-redis": "workspace:*",
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",

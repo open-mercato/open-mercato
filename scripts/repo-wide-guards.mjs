@@ -208,6 +208,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'live packages/core/src/modules/customers sources — module-facts anti-drift fixture (#4534)',
       },
       {
+        path: 'src/lib/generators/__tests__/module-facts.privacy.test.ts',
+        scans: 'live customers and example module sources — module-facts privacy extraction',
+      },
+      {
         path: 'src/lib/generators/__tests__/module-facts.auth-source.test.ts',
         scans: 'live packages/core/src/modules sources — module-facts auth extraction (#4534)',
       },
@@ -303,6 +307,21 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/search/__tests__/global-search-acl.test.ts',
         scans: 'every packages/core and packages/checkout module search.ts — searchable entities declare the view feature the global-search route filters on (#5163)',
       },
+      {
+        path: 'src/vector/provider/__tests__/standalone-and-bundle-boundary.test.ts',
+        scans: 'the root Dockerfile — builder and dev-build stages copy both vector-store provider package manifests before `yarn install --immutable`',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/guided-tours',
+    workspaceDir: 'packages/guided-tours',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/guided_tours/__tests__/anchor-coverage.test.ts',
+        scans: 'every packages/*/src/modules and apps/mercato/src/modules — tour-anchors.ts / guided-tours.ts registries against module sources, backend routes, events and en locales (guided tours coverage gate)',
+      },
     ],
   },
   {
@@ -326,8 +345,23 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/mercato and packages/create-app/template globals.css — z-index scale',
       },
       {
+        path: 'src/primitives/__tests__/spacing-roles.test.ts',
+        scans: 'apps/mercato and packages/create-app/template globals.css — spacing role tokens, compact density and the page grid; also packages/shared/src/lib/utils.ts, which must teach tailwind-merge the role names',
+      },
+      {
         path: 'src/backend/icons/__tests__/lucideRegistryGenerator.test.ts',
         scans: 'git-tracked files repo-wide — importers of the deep lucideRegistry.generated path',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/cart',
+    workspaceDir: 'packages/cart',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/cart/__tests__/session-binding-callers.test.ts',
+        scans: 'every packages/* and apps/* source file — `cartService.unlock`/`markConverted` calls and `cart.unlock`/`cart.markConverted` dispatches that omit `checkoutSessionId` (TC-CART-LOCK-03, #12389)',
       },
     ],
   },
@@ -355,6 +389,28 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/enterprise-rate-limit-kit',
+    workspaceDir: 'packages/enterprise-rate-limit-kit',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'all six packages/enterprise-rate-limit-*/package.json, the stock rate-limit-provider-{memory,redis} manifests, and OSS/app/create-app template manifests — Enterprise rate-limit commercial packaging boundary and SDK isolation',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/enterprise-rate-limit-vercel-firewall',
+    workspaceDir: 'packages/enterprise-rate-limit-vercel-firewall',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'shared, core, CLI, Enterprise, app and template manifests — Vercel Firewall dependency isolation',
       },
     ],
   },

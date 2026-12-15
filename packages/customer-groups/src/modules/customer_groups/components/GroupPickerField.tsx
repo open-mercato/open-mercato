@@ -88,7 +88,7 @@ async function lookupGroup(id: string): Promise<RemoteGroup | null> {
  * it renders an explicit "Unknown group (<uuid>)" chip alongside the picker so
  * the gap stays visible (spec §7.3: "it is not hidden").
  */
-export function GroupPickerField({ value, onChange, disabled }: CustomFieldProps) {
+export function GroupPickerField({ value, onChange, disabled, clearable }: CustomFieldProps & { clearable?: boolean }) {
   const t = useT()
   const labelId = React.useId()
   const currentId = typeof value === 'string' ? value.trim() : ''
@@ -123,6 +123,7 @@ export function GroupPickerField({ value, onChange, disabled }: CustomFieldProps
         onChange={(next) => onChange(next || null)}
         disabled={disabled || isLoading}
         allowCustomValues={false}
+        clearable={clearable}
         placeholder={t('customer_groups.widgets.groupPicker.placeholder', 'Search customer groups…')}
         loadSuggestions={(query) => loadGroups(query, '20', t)}
         resolveLabel={async (id) => {
@@ -137,6 +138,10 @@ export function GroupPickerField({ value, onChange, disabled }: CustomFieldProps
       ) : null}
     </div>
   )
+}
+
+export function SalesTaxRateGroupPickerField(props: CustomFieldProps) {
+  return <GroupPickerField {...props} clearable />
 }
 
 export default GroupPickerField

@@ -1,5 +1,6 @@
 'use client'
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
@@ -10,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primi
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
-import { FlaskConical, Footprints } from 'lucide-react'
+import { FlaskConical, Footprints, Hourglass } from 'lucide-react'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
@@ -259,6 +260,14 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   const handleNodeClick = React.useCallback((_event: React.MouseEvent, node: Node) => {
     setSelectedStepId(node.id)
   }, [])
+
+  const waitingExternalAgent = React.useMemo(() => {
+    if (instance?.status !== 'PAUSED' || !instance.currentStepId) return null
+    const waiting = stepInstances.find(
+      (step) => step.stepId === instance.currentStepId && step.deferredAgent,
+    )
+    return waiting?.deferredAgent ?? null
+  }, [stepInstances, instance?.status, instance?.currentStepId])
 
   const execution = React.useMemo(
     () =>
@@ -719,6 +728,18 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
             </Alert>
           )}
 
+          {waitingExternalAgent && (
+            <Alert status="information" icon={<Hourglass aria-hidden="true" />}>
+              <AlertTitle>{t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}</AlertTitle>
+              {waitingExternalAgent.runId ? (
+                <AlertDescription>
+                  {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
+                  <span className="font-mono">{waitingExternalAgent.runId}</span>
+                </AlertDescription>
+              ) : null}
+            </Alert>
+          )}
+
           {isStepping && !isTerminalInstanceStatus(instance.status) && (
             <Alert status="warning" icon={<Footprints aria-hidden="true" />}>
               <AlertTitle>{t('workflows.stepThrough.title')}</AlertTitle>
@@ -878,7 +899,13 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   ) : (
                     <div className="space-y-2">
                       {[...milestoneEvents].reverse().map((event, index) => (
-                        <div key={event.id} className="flex items-start gap-3 rounded-lg border bg-muted p-3">
+                        <div
+                          key={event.id}
+                          className="flex items-start gap-3 rounded-lg border bg-muted p-3"
+                          {...(event.eventData?.toStepId
+                            ? tourAnchorProps('workflows.instance.step', { stepKey: event.eventData.toStepId })
+                            : {})}
+                        >
                           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full border-2 border-border bg-background text-xs font-medium">
                             {index + 1}
                           </div>

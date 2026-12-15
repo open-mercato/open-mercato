@@ -24,6 +24,7 @@ describe('resolveCliBootstrapMode', () => {
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate', '--help'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate', '-h'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'help'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'ui', 'add', 'kanban', '--module', 'crm'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'theme', 'init'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral', '--detach'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral:stop'])).toBe('none')
@@ -63,6 +64,7 @@ describe('CLI binary bootstrap', () => {
         export const isTelemetryBackendEnabled = () => false
         export const getTelemetryRuntime = () => undefined
         export const recordTelemetryMetric = () => false
+        export const reportTelemetryError = () => {}
       `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': `

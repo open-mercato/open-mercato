@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en" data-prototype-id="guided-tours">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Guided Tours — interactive backend prototype</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="components.css" />
+<link rel="stylesheet" href="screens.css" />
+<link rel="stylesheet" href="prototype.css" />
+</head>
+<body>
+
+<!-- Lucide icon sprite. Include only the paths the prototype uses. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="ic-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></symbol>
+<symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="ic-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="ic-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="ic-chevron-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="ic-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="ic-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+<symbol id="ic-more" viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></symbol>
+<symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></symbol>
+<symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="ic-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="ic-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></symbol>
+<symbol id="ic-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+<symbol id="ic-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7H7v7"/><path d="M7 3v5h8"/></symbol>
+<symbol id="ic-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+<symbol id="ic-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="ic-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+<symbol id="ic-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+<symbol id="ic-map" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/></symbol>
+<symbol id="ic-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+<symbol id="ic-rotate" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+<symbol id="ic-calendar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></symbol>
+<symbol id="ic-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+<symbol id="ic-branch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+<symbol id="ic-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></symbol>
+<symbol id="ic-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+<symbol id="ic-search-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m13.5 8.5-5 5"/><path d="m8.5 8.5 5 5"/><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="ic-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></symbol>
+<symbol id="ic-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+<symbol id="ic-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></symbol>
+<symbol id="ic-skip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></symbol>
+<symbol id="ic-toggle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="12" x="2" y="6" rx="6"/><circle cx="16" cy="12" r="2"/></symbol>
+<symbol id="ic-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+</defs></svg>
+
+<div class="doc-toolbar">
+  <strong style="font-size:0.875rem">Guided Tours — prototype</strong>
+  <nav class="screen-nav" aria-label="Screens">
+    <a href="#s1">1 Embedded: spotlight</a>
+    <a href="#s2">2 Click → navigate</a>
+    <a href="#s3">3 Errors</a>
+    <a href="#s4">4 Block all / Esc</a>
+    <a href="#s5">5 Help menu</a>
+    <a href="#s6">6 Tour list</a>
+    <a href="#s7">7 Empty</a>
+    <a href="#s8">8 Step: route</a>
+    <a href="#s9">9 Step: next</a>
+    <a href="#s10">10 Step: event</a>
+    <a href="#s11">11 Missing anchor</a>
+    <a href="#s12">12 Completed</a>
+    <a href="#s13">13 Tenant toggle</a>
+  </nav>
+  <button class="btn btn-outline btn-sm" id="theme-toggle" type="button"><svg aria-hidden="true"><use href="#ic-sun"/></svg> Theme</button>
+</div>
+
+<div class="doc">
+
+<header class="doc-head">
+  <h1>Guided Tours — screen inventory</h1>
+  <p class="muted" style="max-width:70ch;margin:0">
+    Interactive screens derived from <code class="t-mono">.ai/specs/2026-12-10-guided-tours-module.md</code>.
+    Screens 1–4 show <b>embedded</b> mode: a fictional same-site host page on the left drives OM in an iframe, and its postMessage log shows the protocol.
+    Screens 5–12 show <b>standalone</b> onboarding using the reference tour <i>Run your first workflow</i>. Screen 13 shows tenant enablement.
+    All people, companies and tenants are fictional.
+  </p>
+</header>
+
+<section class="screen" id="s1">
+  <div class="screen-meta">
+    <h2>1. Embedded — handshake and spotlight on a parametrised anchor</h2>
+    <p>The host (a fictional voice guide) embeds OM in a same-site iframe, completes the handshake, and asks OM to highlight the Monday 10:00 slot. Other slots stay untouched.</p>
+    <div class="screen-refs"><span class="ref">§Embedded protocol</span><span class="ref">US-E1</span><span class="ref">US-E4</span><span class="ref">GT-A3</span><span class="ref">GT-R1</span><span class="ref">GT-R3</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://demo.openmercato.com  ⟶  iframe: https://app.openmercato.com/backend/planner/availability-rulesets/rs-12</span></div>
+    <div class="gt-embed">
+      <div class="gt-host" aria-label="Demo host (fictional)">
+        <div class="gt-host-head"><svg aria-hidden="true"><use href="#ic-mic"/></svg> Demo voice guide <span class="badge badge-neutral">host</span></div>
+        <div class="gt-bubble">Let’s cancel the visit at ten on Monday. I’ve highlighted it for you.</div><div class="gt-bubble gt-bubble-user">Okay, where is it?</div>
+        <div class="t-overline muted">postMessage log</div>
+        <div class="gt-log" role="log"><div class="in">→ tour.hello { hostVersion: "1.4.0" }</div><div class="out">← tour.ready { route: "/backend/planner/availability-rulesets/:id", anchors: [planner.schedule.slot, planner.schedule.slot-remove, …] }</div><div class="in">→ tour.highlight { anchor: "planner.schedule.slot", params: { weekday: 1, time: "10:00" }, block: "outside", advanceOn: "click" }</div><div class="out">← tour.highlighted { anchor, params }</div></div>
+      </div>
+      <div class="gt-stage"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</span></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Availability</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Front desk</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="page-head">
+      <div><h1 class="t-page-title">Front desk — standard week</h1><p>Availability ruleset · Europe/Warsaw</p></div>
+      <div class="page-actions"><button class="btn btn-outline" type="button">Cancel</button><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-save"/></svg> Save</button></div>
+    </div>
+    <div class="card card-pad gt-relative">
+      <div class="gt-sched">
+        <span></span><span class="h">Mon</span><span class="h">Tue</span><span class="h">Wed</span><span class="h">Thu</span><span class="h">Fri</span>
+        <span class="t">09:00</span><div class="gt-slot">09:00–10:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">09:00–10:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot gt-slot-off">—</div><div class="gt-slot">09:00–10:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">09:00–10:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+        <span class="t">10:00</span><div class="gt-slot gt-spot" data-goto="s2" role="button" tabindex="0" data-tour="planner.schedule.slot" data-tour-params='{"weekday":1,"time":"10:00"}'>10:00–11:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">10:00–11:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">10:00–11:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">10:00–11:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot gt-slot-off">—</div>
+        <span class="t">11:00</span><div class="gt-slot">11:00–12:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot gt-slot-off">—</div><div class="gt-slot">11:00–12:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">11:00–12:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot">11:00–12:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+        <span class="t">12:00</span><div class="gt-slot gt-slot-off">—</div><div class="gt-slot gt-slot-off">—</div><div class="gt-slot">12:00–13:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div><div class="gt-slot gt-slot-off">—</div><div class="gt-slot">12:00–13:00<button type="button" aria-label="Remove slot"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+      </div>
+      <div class="gt-pop gt-pop-top" role="dialog" aria-labelledby="s1-pop-t" aria-describedby="s1-pop-b" style="left:5.5rem;top:9.5rem">
+        <div class="gt-pop-head"><p class="gt-pop-title" id="s1-pop-t">Monday, 10:00</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+        <p class="gt-pop-body">This is the slot the guest asked about. <b>Click it</b> to open its details.</p>
+      </div>
+    </div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Blocking mode <code>outside</code>: only the highlighted slot is clickable. Clicks elsewhere are swallowed. Click the slot to continue.</span></div>
+    <div class="note"><b>2</b><span>Params match as a subset: <code>{weekday:1,time:"10:00"}</code> selects exactly one of the twenty slots rendered with the same anchor id.</span></div>
+    <div class="note"><b>3</b><span>Focus is not moved into the popover. A screen reader hears the title via an <code>aria-live="polite"</code> region. Escape sends <code>tour.dismissed</code> to the host.</span></div>
+    <div class="note"><b>4</b><span>The prototype draws the spotlight with a box-shadow. Production uses a single SVG path with a cutout, the <code>Dialog</code> scrim colour and an <code>accent-indigo</code> ring.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s2">
+  <div class="screen-meta">
+    <h2>2. Embedded — click reported, host navigates, pulse on a DataTable row</h2>
+    <p>The slot click runs its normal action first, then OM reports it. The host navigates to an allowlisted route and points at a customer row with the subtle pulse variant.</p>
+    <div class="screen-refs"><span class="ref">US-E1</span><span class="ref">US-E2</span><span class="ref">US-A1</span><span class="ref">GT-E5</span><span class="ref">GT-E9</span><span class="ref">GT-R4</span><span class="ref">Q6</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">iframe: https://app.openmercato.com/backend/customers/people</span></div>
+    <div class="gt-embed">
+      <div class="gt-host" aria-label="Demo host (fictional)">
+        <div class="gt-host-head"><svg aria-hidden="true"><use href="#ic-mic"/></svg> Demo voice guide <span class="badge badge-neutral">host</span></div>
+        <div class="gt-bubble">Done. Now let’s look at Jonas from Alpine Tools — he’s the one who booked it.</div>
+        <div class="t-overline muted">postMessage log</div>
+        <div class="gt-log" role="log"><div class="out">← tour.anchorClicked { anchor: "planner.schedule.slot", params: { weekday: 1, time: "10:00" } }</div><div class="in">→ tour.navigate { route: "/backend/customers/people" }</div><div class="out">← tour.routeChanged { route: "/backend/customers/people", path: "/backend/customers/people" }</div><div class="in">→ tour.highlight { anchor: "customers.people.row", params: { id: "c-77b2" }, variant: "pulse", block: "none" }</div><div class="out">← tour.highlighted</div></div>
+      </div>
+      <div class="gt-stage"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</span></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">People</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="dt">
+      <div class="dt-head">
+        <div class="dt-head-row"><h2 class="t-table-title">People</h2>
+          <div class="dt-head-actions"><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-plus"/></svg> Create person</button></div>
+        </div>
+        <div class="dt-toolbar"><div class="dt-toolbar-row"><div class="input dt-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search people</div><button class="btn btn-outline btn-sm" type="button"><svg aria-hidden="true"><use href="#ic-filter"/></svg> Filters</button></div></div>
+      </div>
+      <div class="scroll-x"><table class="table">
+        <thead><tr><th class="w-8"></th><th>Name</th><th>Company</th><th>Status</th><th class="right"></th></tr></thead>
+        <tbody><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-1f3a"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Marta Zielińska</td><td>Northwind Bakery</td><td><span class="badge badge-info">Lead</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable gt-pulse" data-tour="customers.people.row" data-tour-params='{"id":"c-77b2"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Jonas Weber</td><td>Alpine Tools GmbH</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-91dd"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Lena Kowalska</td><td>Harbor Florists</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-0a4e"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Tomás Ortega</td><td>Sierra Coffee Co.</td><td><span class="badge badge-neutral">Prospect</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr></tbody>
+      </table></div>
+      <div class="dt-foot"><span class="muted num">Showing 1 to 4 of 4 results</span></div>
+    </div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>The row anchor comes from the new <code>DataTable</code> <code>tourAnchor</code> prop. Params default to the row id, so module code adds no per-row markup.</span></div>
+    <div class="note"><b>2</b><span>Variant <code>pulse</code> has no dim, and blocking <code>none</code> keeps the whole app usable. With <code>prefers-reduced-motion</code>, the pulse becomes a static ring.</span></div>
+    <div class="note"><b>3</b><span><code>path</code> never includes the query string or hash, because search terms could leak (GT-E4).</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s3">
+  <div class="screen-meta">
+    <h2>3. Embedded — errors: route not allowed, anchor missing, foreign origin</h2>
+    <p>Failure paths are reported to the host with stable codes. OM itself shows nothing unusual, because the host decides how to recover.</p>
+    <div class="screen-refs"><span class="ref">US-E2</span><span class="ref">US-E4</span><span class="ref">GT-E2</span><span class="ref">GT-E5</span><span class="ref">GT-A10</span><span class="ref">GT-A11</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">iframe: https://app.openmercato.com/backend/instances</span></div>
+    <div class="gt-embed">
+      <div class="gt-host" aria-label="Demo host (fictional)">
+        <div class="gt-host-head"><svg aria-hidden="true"><use href="#ic-mic"/></svg> Demo voice guide <span class="badge badge-neutral">host</span></div>
+        <div class="gt-bubble">Hmm, I can’t open that page from here. Let me show you the workflow runs instead.</div>
+        <div class="t-overline muted">postMessage log</div>
+        <div class="gt-log" role="log"><div class="in">→ tour.navigate { route: "/backend/settings/users" }</div><div class="err">← tour.error { code: "route_not_allowed", replyTo: "c2f1…" }</div><div class="dim">· message from https://evil.example ignored (warn in console)</div><div class="in">→ tour.highlight { anchor: "workflows.instance.step", params: { stepKey: "approve" } }</div><div class="dim">· waiting for anchor (MutationObserver, 5000 ms)…</div><div class="err">← tour.anchorMissing { anchor, params, route: "/backend/instances" }</div></div>
+      </div>
+      <div class="gt-stage"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</span></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Instances</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="dt"><div class="dt-head"><div class="dt-head-row"><h2 class="t-table-title">Workflow instances</h2></div></div>
+      <div class="scroll-x"><table class="table"><thead><tr><th>Definition</th><th>Status</th><th>Started</th></tr></thead><tbody>
+        <tr><td class="strong">Order approval</td><td><span class="badge badge-info">Running</span></td><td class="muted">10:04</td></tr>
+        <tr><td class="strong">Refund review</td><td><span class="badge badge-success">Completed</span></td><td class="muted">09:51</td></tr>
+      </tbody></table></div></div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Navigation is limited to <code>GUIDED_TOUR_NAV_ALLOWLIST</code> patterns. Anything else is refused before the router is touched.</span></div>
+    <div class="note"><b>2</b><span>Anchor <code>workflows.instance.step</code> exists only on the detail route, so on the list it times out and the host receives <code>anchorMissing</code>.</span></div>
+    <div class="note"><b>3</b><span>After the handshake, only the bound origin is accepted. Other origins are dropped and logged once at <code>warn</code>.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s4">
+  <div class="screen-meta">
+    <h2>4. Embedded — blocking “all” while the host speaks, then dismiss with Escape</h2>
+    <p>While the voice agent explains a step, the host freezes the UI. The user can still close the popover, and the host learns about it.</p>
+    <div class="screen-refs"><span class="ref">US-E3</span><span class="ref">GT-R3</span><span class="ref">GT-R6</span><span class="ref">GT-E6</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">iframe: https://app.openmercato.com/backend/definitions/wd-3</span></div>
+    <div class="gt-embed">
+      <div class="gt-host" aria-label="Demo host (fictional)">
+        <div class="gt-host-head"><svg aria-hidden="true"><use href="#ic-mic"/></svg> Demo voice guide <span class="badge badge-neutral">host</span></div>
+        <div class="gt-bubble">These are the three steps of an order approval. The second one waits for a manager…</div><div class="gt-bubble gt-bubble-user">(presses Esc)</div>
+        <div class="t-overline muted">postMessage log</div>
+        <div class="gt-log" role="log"><div class="in">→ tour.highlight { anchor: "workflows.definition.steps", block: "all", title: "How approval works" }</div><div class="out">← tour.highlighted</div><div class="out">← tour.dismissed { anchor: "workflows.definition.steps" }</div><div class="in">→ tour.setBlocking { block: "none" }</div></div>
+      </div>
+      <div class="gt-stage"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</span><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Definitions</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Order approval</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="page-head">
+      <div><a class="back-link" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-chevron-left"/></svg> Definitions</a><h1 class="t-page-title">Order approval</h1><p>Version 3 · Published</p></div>
+      <div class="page-actions"><button class="btn btn-outline" type="button"><svg aria-hidden="true"><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-play"/></svg> Start run</button></div>
+    </div>
+    <div class="card gt-relative gt-spot">
+      <div class="card-head"><span class="t-card-title">Steps</span></div>
+      <div class="card-body stack-2">
+        <div class="row-3"><span class="badge badge-neutral">1</span> Validate order total</div>
+        <div class="row-3"><span class="badge badge-neutral">2</span> Manager approval <span class="muted">(user task)</span></div>
+        <div class="row-3"><span class="badge badge-neutral">3</span> Notify warehouse</div>
+      </div>
+    </div>
+    <div class="gt-pop gt-pop-left" role="dialog" aria-labelledby="s4-t" style="right:1.5rem;top:12rem">
+        <div class="gt-pop-head"><p class="gt-pop-title" id="s4-t">How approval works</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+        <p class="gt-pop-body">Step <b>2</b> creates a task for the manager. Nothing happens until they approve.</p>
+        <div class="gt-pop-foot"><span class="gt-step">Press <span class="kbd">Esc</span> to close</span></div>
+      </div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Blocking <code>all</code> stops every click, including inside the cutout. If no host message arrives within 60 s, OM lifts it and sends <code>tour.error blocking_timeout</code>.</span></div>
+    <div class="note"><b>2</b><span>A new <code>tour.highlight</code> always replaces the previous one. At most one highlight is active (GT-E6).</span></div>
+    <div class="note"><b>3</b><span>Use the Theme toggle in the toolbar to review dark mode. The scrim and popover use theme-aware tokens.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s5">
+  <div class="screen-meta">
+    <h2>5. Standalone — “Guided tours” in the profile menu</h2>
+    <p>With the tenant toggle on, the module injects one menu item into the topbar profile dropdown.</p>
+    <div class="screen-refs"><span class="ref">§Standalone driver</span><span class="ref">US-S1</span><span class="ref">US-S2</span><span class="ref">GT-S4</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/customers/people</span></div>
+    <div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</span></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">People</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="dt">
+      <div class="dt-head">
+        <div class="dt-head-row"><h2 class="t-table-title">People</h2>
+          <div class="dt-head-actions"><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-plus"/></svg> Create person</button></div>
+        </div>
+        <div class="dt-toolbar"><div class="dt-toolbar-row"><div class="input dt-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search people</div><button class="btn btn-outline btn-sm" type="button"><svg aria-hidden="true"><use href="#ic-filter"/></svg> Filters</button></div></div>
+      </div>
+      <div class="scroll-x"><table class="table">
+        <thead><tr><th class="w-8"></th><th>Name</th><th>Company</th><th>Status</th><th class="right"></th></tr></thead>
+        <tbody><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-1f3a"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Marta Zielińska</td><td>Northwind Bakery</td><td><span class="badge badge-info">Lead</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-77b2"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Jonas Weber</td><td>Alpine Tools GmbH</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-91dd"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Lena Kowalska</td><td>Harbor Florists</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-0a4e"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Tomás Ortega</td><td>Sierra Coffee Co.</td><td><span class="badge badge-neutral">Prospect</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr></tbody>
+      </table></div>
+      <div class="dt-foot"><span class="muted num">Showing 1 to 4 of 4 results</span></div>
+    </div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      <div class="popover gt-dropdown" role="menu" aria-label="Profile menu">
+    <div class="hdr">anna.nowak@acme-retail.example</div>
+    <a class="menu-item" role="menuitem" href="#s6" data-goto="s6"><svg aria-hidden="true"><use href="#ic-map"/></svg> Guided tours</a>
+    <span class="menu-item" role="menuitem"><svg aria-hidden="true"><use href="#ic-user"/></svg> Profile</span>
+    <span class="menu-item" role="menuitem"><svg aria-hidden="true"><use href="#ic-settings"/></svg> Preferences</span>
+    <div class="sep"></div>
+    <span class="menu-item" role="menuitem"><svg aria-hidden="true"><use href="#ic-logout"/></svg> Sign out</span>
+  </div>
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>The item is declared in <code>menu:topbar:profile-dropdown</code>. When the toggle is off, it is not rendered at all.</span></div>
+    <div class="note"><b>2</b><span>The dialog code loads only when the item is opened, so it adds nothing to the shell bundle.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s6">
+  <div class="screen-meta">
+    <h2>6. Standalone — tour list with per-user status</h2>
+    <p>The user sees only the tours their features allow, each with its saved status. They can continue, start or restart.</p>
+    <div class="screen-refs"><span class="ref">US-S2</span><span class="ref">US-S4</span><span class="ref">GT-S3</span><span class="ref">GET /api/guided_tours/tours</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/customers/people</span></div>
+    <div class="modal-scrim"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</span></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">People</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="dt">
+      <div class="dt-head">
+        <div class="dt-head-row"><h2 class="t-table-title">People</h2>
+          <div class="dt-head-actions"><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-plus"/></svg> Create person</button></div>
+        </div>
+        <div class="dt-toolbar"><div class="dt-toolbar-row"><div class="input dt-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search people</div><button class="btn btn-outline btn-sm" type="button"><svg aria-hidden="true"><use href="#ic-filter"/></svg> Filters</button></div></div>
+      </div>
+      <div class="scroll-x"><table class="table">
+        <thead><tr><th class="w-8"></th><th>Name</th><th>Company</th><th>Status</th><th class="right"></th></tr></thead>
+        <tbody><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-1f3a"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Marta Zielińska</td><td>Northwind Bakery</td><td><span class="badge badge-info">Lead</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-77b2"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Jonas Weber</td><td>Alpine Tools GmbH</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-91dd"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Lena Kowalska</td><td>Harbor Florists</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-0a4e"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Tomás Ortega</td><td>Sierra Coffee Co.</td><td><span class="badge badge-neutral">Prospect</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr></tbody>
+      </table></div>
+      <div class="dt-foot"><span class="muted num">Showing 1 to 4 of 4 results</span></div>
+    </div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div><div class="modal" role="dialog" aria-labelledby="s6-t">
+    <div class="modal-head"><h3 class="t-section" id="s6-t">Guided tours</h3><p class="muted" style="margin:0.25rem 0 0">Short walkthroughs of the screens you use. You can leave at any time.</p></div>
+    <div class="modal-body">
+      <div class="gt-tour"><div class="gt-tour-icon"><svg aria-hidden="true"><use href="#ic-branch"/></svg></div><div class="gt-tour-main"><span class="gt-tour-title">Run your first workflow</span><span class="gt-tour-meta"><span class="badge badge-info">In progress</span> Step 2 of 4</span><div class="progress"><span style="width:50%"></span></div></div><button class="btn btn-primary btn-sm" type="button" data-goto="s9"><svg aria-hidden="true"><use href="#ic-play"/></svg> Continue</button></div>
+      <div class="gt-tour"><div class="gt-tour-icon"><svg aria-hidden="true"><use href="#ic-users"/></svg></div><div class="gt-tour-main"><span class="gt-tour-title">Add your first customer</span><span class="gt-tour-meta"><span class="badge badge-neutral">New</span> 3 steps</span></div><button class="btn btn-outline btn-sm" type="button" data-goto="s8"><svg aria-hidden="true"><use href="#ic-play"/></svg> Start</button></div>
+      <div class="gt-tour"><div class="gt-tour-icon"><svg aria-hidden="true"><use href="#ic-calendar"/></svg></div><div class="gt-tour-main"><span class="gt-tour-title">Set your weekly availability</span><span class="gt-tour-meta"><span class="badge badge-success"><svg aria-hidden="true"><use href="#ic-check"/></svg> Completed</span> 5 steps</span></div><button class="btn btn-ghost btn-sm" type="button" data-goto="s8"><svg aria-hidden="true"><use href="#ic-rotate"/></svg> Restart</button></div>
+    </div>
+    <div class="modal-foot"><span class="gt-step"><span class="kbd">Esc</span> close · <span class="kbd">⌘/Ctrl</span>+<span class="kbd">Enter</span> start the first tour</span><button class="btn btn-outline" type="button" data-goto="s5">Close</button></div>
+  </div></div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Status comes from <code>GuidedTourState</code>. A tour whose version is newer than the saved state shows as New again (progress reset, GT-S3).</span></div>
+    <div class="note"><b>2</b><span>Tours requiring features the user lacks are filtered server-side with the wildcard-aware matcher.</span></div>
+    <div class="note"><b>3</b><span>The tour names other than “Run your first workflow” are illustrative. The spec ships one reference tour.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s7">
+  <div class="screen-meta">
+    <h2>7. Standalone — no tours available</h2>
+    <p>Empty state when the tenant has the toggle on, but no tour matches the user’s permissions.</p>
+    <div class="screen-refs"><span class="ref">US-S2</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/customers/people</span></div>
+    <div class="modal-scrim"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</span></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">People</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="dt">
+      <div class="dt-head">
+        <div class="dt-head-row"><h2 class="t-table-title">People</h2>
+          <div class="dt-head-actions"><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-plus"/></svg> Create person</button></div>
+        </div>
+        <div class="dt-toolbar"><div class="dt-toolbar-row"><div class="input dt-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search people</div><button class="btn btn-outline btn-sm" type="button"><svg aria-hidden="true"><use href="#ic-filter"/></svg> Filters</button></div></div>
+      </div>
+      <div class="scroll-x"><table class="table">
+        <thead><tr><th class="w-8"></th><th>Name</th><th>Company</th><th>Status</th><th class="right"></th></tr></thead>
+        <tbody><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-1f3a"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Marta Zielińska</td><td>Northwind Bakery</td><td><span class="badge badge-info">Lead</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-77b2"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Jonas Weber</td><td>Alpine Tools GmbH</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-91dd"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Lena Kowalska</td><td>Harbor Florists</td><td><span class="badge badge-success">Customer</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable" data-tour="customers.people.row" data-tour-params='{"id":"c-0a4e"}'><td><span class="check" aria-hidden="true"></span></td><td class="strong">Tomás Ortega</td><td>Sierra Coffee Co.</td><td><span class="badge badge-neutral">Prospect</span></td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr></tbody>
+      </table></div>
+      <div class="dt-foot"><span class="muted num">Showing 1 to 4 of 4 results</span></div>
+    </div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div><div class="modal" role="dialog" aria-labelledby="s7-t">
+    <div class="modal-head"><h3 class="t-section" id="s7-t">Guided tours</h3></div>
+    <div class="modal-body"><div class="empty"><div class="empty-icon"><svg aria-hidden="true"><use href="#ic-map"/></svg></div><strong>No tours for your role yet</strong><span class="muted">Tours appear here when an administrator enables them for screens you can access.</span></div></div>
+    <div class="modal-foot"><span></span><button class="btn btn-outline" type="button" data-goto="s5">Close</button></div>
+  </div></div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Uses the shared <code>EmptyState</code> primitive. When the toggle is off, the menu item from screen 5 is not shown at all, so this state is never reached.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s8">
+  <div class="screen-meta">
+    <h2>8. Standalone — step 1 advances on route change</h2>
+    <p>The tour points at a definition row and waits until the user opens it. No Next button is shown, because the action itself advances the tour.</p>
+    <div class="screen-refs"><span class="ref">US-S3</span><span class="ref">GT-S1</span><span class="ref">advanceOn: route</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/definitions</span></div>
+    <div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</span><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Definitions</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="gt-relative"><div class="dt gt-relative">
+      <div class="dt-head"><div class="dt-head-row"><h2 class="t-table-title">Workflow definitions</h2><div class="dt-head-actions"><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-plus"/></svg> Create definition</button></div></div></div>
+      <div class="scroll-x"><table class="table"><thead><tr><th>Name</th><th>Version</th><th>Last change</th><th class="right"></th></tr></thead><tbody><tr class="clickable gt-spot" data-goto="s9" role="button" tabindex="0"><td class="strong">Order approval</td><td><span class="badge badge-success">v3 · Published</span></td><td class="muted">Updated 2 days ago</td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable"><td class="strong">Supplier onboarding</td><td><span class="badge badge-neutral">v1 · Draft</span></td><td class="muted">Updated 2 days ago</td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr><tr class="clickable"><td class="strong">Refund review</td><td><span class="badge badge-success">v2 · Published</span></td><td class="muted">Updated 2 days ago</td><td class="right"><svg aria-hidden="true"><use href="#ic-more"/></svg></td></tr></tbody></table></div>
+      <div class="dt-foot"><span class="muted num">Showing 1 to 3 of 3 results</span></div>
+    </div><div class="gt-pop gt-pop-top" role="dialog" aria-labelledby="s8-pop-t" aria-describedby="s8-pop-b" style="left:2rem;top:9.5rem">
+      <div class="gt-pop-head"><p class="gt-pop-title" id="s8-pop-t">Open a workflow definition</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="End tour"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+      <p class="gt-pop-body" id="s8-pop-b">A definition describes the steps of a business process. <b>Open “Order approval”</b> to see its steps.</p>
+      <div class="gt-pop-foot"><div class="row-3"><div class="gt-dots" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div><span class="gt-step">Step 1 of 4</span></div><span class="gt-wait"><svg aria-hidden="true"><use href="#ic-clock"/></svg> Waiting for you to open it</span></div>
+    </div></div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Progress is saved per step (<code>PUT /api/guided_tours/states/:tourId</code>, guarded mutation with an optimistic lock). A reload resumes here.</span></div>
+    <div class="note"><b>2</b><span>All texts are i18n keys from the module’s locale files (GT-S5). Literal strings are rejected by the definition schema.</span></div>
+    <div class="note"><b>3</b><span>Click the highlighted row to continue.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s9">
+  <div class="screen-meta">
+    <h2>9. Standalone — step 2 advances with Next</h2>
+    <p>An explanatory step. The user reads it and continues with Next or Cmd/Ctrl+Enter.</p>
+    <div class="screen-refs"><span class="ref">US-S3</span><span class="ref">advanceOn: next</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/definitions/wd-3</span></div>
+    <div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</span><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Definitions</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Order approval</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="gt-relative stack-4"><div class="page-head">
+      <div><a class="back-link" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-chevron-left"/></svg> Definitions</a><h1 class="t-page-title">Order approval</h1><p>Version 3 · Published</p></div>
+      <div class="page-actions"><button class="btn btn-outline" type="button"><svg aria-hidden="true"><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-play"/></svg> Start run</button></div>
+    </div>
+    <div class="card gt-relative gt-spot">
+      <div class="card-head"><span class="t-card-title">Steps</span></div>
+      <div class="card-body stack-2">
+        <div class="row-3"><span class="badge badge-neutral">1</span> Validate order total</div>
+        <div class="row-3"><span class="badge badge-neutral">2</span> Manager approval <span class="muted">(user task)</span></div>
+        <div class="row-3"><span class="badge badge-neutral">3</span> Notify warehouse</div>
+      </div>
+    </div>
+    <div class="gt-pop gt-pop-left" role="dialog" aria-labelledby="s9-pop-t" aria-describedby="s9-pop-b" style="right:1.5rem;top:7rem">
+      <div class="gt-pop-head"><p class="gt-pop-title" id="s9-pop-t">Every run follows these steps</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="End tour"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+      <p class="gt-pop-body" id="s9-pop-b">Step 2 waits for a manager. You will see it in their task inbox.</p>
+      <div class="gt-pop-foot"><div class="row-3"><div class="gt-dots" aria-hidden="true"><i class="on"></i><i class="on"></i><i></i><i></i></div><span class="gt-step">Step 2 of 4</span></div><div class="row-3"><button class="btn btn-ghost btn-sm" type="button" data-goto="s8">Back</button><button class="btn btn-primary btn-sm" type="button" data-goto="s10">Next</button></div></div>
+    </div></div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span><span class="kbd">⌘/Ctrl</span>+<span class="kbd">Enter</span> triggers Next. <span class="kbd">Esc</span> ends the tour as <code>dismissed</code>, which is persisted so auto-start never re-fires.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s10">
+  <div class="screen-meta">
+    <h2>10. Standalone — step 3 advances on a domain event</h2>
+    <p>The tour waits for the server to confirm that the run actually started, not merely that the button was clicked.</p>
+    <div class="screen-refs"><span class="ref">US-S3</span><span class="ref">GT-S2</span><span class="ref">advanceOn: event</span><span class="ref">DOM Event Bridge</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/definitions/wd-3</span></div>
+    <div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</span><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Definitions</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Order approval</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="gt-relative stack-4"><div class="page-head">
+      <div><a class="back-link" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-chevron-left"/></svg> Definitions</a><h1 class="t-page-title">Order approval</h1><p>Version 3 · Published</p></div>
+      <div class="page-actions"><button class="btn btn-outline" type="button"><svg aria-hidden="true"><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-primary gt-spot" type="button" data-goto="s12"><svg aria-hidden="true"><use href="#ic-play"/></svg> Start run</button></div>
+    </div>
+    <div class="card gt-relative">
+      <div class="card-head"><span class="t-card-title">Steps</span></div>
+      <div class="card-body stack-2">
+        <div class="row-3"><span class="badge badge-neutral">1</span> Validate order total</div>
+        <div class="row-3"><span class="badge badge-neutral">2</span> Manager approval <span class="muted">(user task)</span></div>
+        <div class="row-3"><span class="badge badge-neutral">3</span> Notify warehouse</div>
+      </div>
+    </div>
+    <div class="gt-pop gt-pop-top" role="dialog" aria-labelledby="s10-pop-t" aria-describedby="s10-pop-b" style="right:1.5rem;top:7.5rem">
+      <div class="gt-pop-head"><p class="gt-pop-title" id="s10-pop-t">Start a run</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="End tour"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+      <p class="gt-pop-body" id="s10-pop-b">Click <b>Start run</b>. We will continue as soon as the run is confirmed.</p>
+      <div class="gt-pop-foot"><div class="row-3"><div class="gt-dots" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div><span class="gt-step">Step 3 of 4</span></div><span class="gt-wait"><svg aria-hidden="true"><use href="#ic-clock"/></svg> Waiting for workflows.instance.started</span></div>
+    </div></div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>The event is delivered through the existing DOM Event Bridge (<code>useAppEvent</code>). The coverage test requires <code>clientBroadcast: true</code> on the referenced event.</span></div>
+    <div class="note"><b>2</b><span>If the start fails (validation, permissions), the tour stays on this step. The page shows its own error and the tour adds none.</span></div>
+    <div class="note"><b>3</b><span>Click Start run to finish the tour, or open screen 11 for the missing-anchor state.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s11">
+  <div class="screen-meta">
+    <h2>11. Standalone — the element cannot be found</h2>
+    <p>If the anchor does not appear within the timeout (e.g. hidden by permissions or a collapsed panel), the step is shown centred with recovery actions.</p>
+    <div class="screen-refs"><span class="ref">US-S3</span><span class="ref">GT-A10</span><span class="ref">GT-A11</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/definitions/wd-3</span></div>
+    <div class="gt-relative"><div class="app gt-dim gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</span><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Definitions</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Order approval</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="page-head">
+      <div><a class="back-link" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-chevron-left"/></svg> Definitions</a><h1 class="t-page-title">Order approval</h1><p>Version 3 · Published</p></div>
+      <div class="page-actions"><button class="btn btn-outline" type="button"><svg aria-hidden="true"><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-play"/></svg> Start run</button></div>
+    </div>
+    <div class="card gt-relative">
+      <div class="card-head"><span class="t-card-title">Steps</span></div>
+      <div class="card-body stack-2">
+        <div class="row-3"><span class="badge badge-neutral">1</span> Validate order total</div>
+        <div class="row-3"><span class="badge badge-neutral">2</span> Manager approval <span class="muted">(user task)</span></div>
+        <div class="row-3"><span class="badge badge-neutral">3</span> Notify warehouse</div>
+      </div>
+    </div>
+    </main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div><div class="gt-pop gt-pop-none gt-center-pop" role="dialog" aria-labelledby="s11-t">
+      <div class="gt-pop-head"><p class="gt-pop-title" id="s11-t">We can’t find this element</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="End tour"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+      <div class="alert alert-warning"><svg aria-hidden="true"><use href="#ic-warn"/></svg><span>The “Start run” button isn’t visible on this page. It may need a permission you don’t have.</span></div>
+      <div class="gt-pop-foot"><span class="gt-step">Step 3 of 4</span><div class="row-3"><button class="btn btn-ghost btn-sm" type="button" data-goto="s5">End tour</button><button class="btn btn-primary btn-sm" type="button" data-goto="s12"><svg aria-hidden="true"><use href="#ic-skip"/></svg> Skip step</button></div></div>
+    </div></div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Uses the shared <code>Alert</code> (warning status tokens). Skipping a step that waits on an event is allowed. The step is recorded as passed so the tour can finish.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s12">
+  <div class="screen-meta">
+    <h2>12. Standalone — tour completed</h2>
+    <p>The final step points at the new run in the navigation, and a completion message closes the tour.</p>
+    <div class="screen-refs"><span class="ref">US-S4</span><span class="ref">advanceOn: click</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/definitions/wd-3</span></div>
+    <div class="gt-relative"><div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</span><a class="nav-item gt-spot" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s13" data-goto="s13"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</a></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Definitions</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">Order approval</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="page-head">
+      <div><a class="back-link" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-chevron-left"/></svg> Definitions</a><h1 class="t-page-title">Order approval</h1><p>Version 3 · Published</p></div>
+      <div class="page-actions"><button class="btn btn-outline" type="button"><svg aria-hidden="true"><use href="#ic-pencil"/></svg> Edit</button><button class="btn btn-primary" type="button"><svg aria-hidden="true"><use href="#ic-play"/></svg> Start run</button></div>
+    </div>
+    <div class="card gt-relative">
+      <div class="card-head"><span class="t-card-title">Steps</span></div>
+      <div class="card-body stack-2">
+        <div class="row-3"><span class="badge badge-neutral">1</span> Validate order total</div>
+        <div class="row-3"><span class="badge badge-neutral">2</span> Manager approval <span class="muted">(user task)</span></div>
+        <div class="row-3"><span class="badge badge-neutral">3</span> Notify warehouse</div>
+      </div>
+    </div>
+    </main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div>
+    <div class="gt-pop gt-pop-none" role="dialog" aria-labelledby="s12-t" style="left:16rem;top:24rem">
+      <div class="gt-pop-head"><p class="gt-pop-title" id="s12-t">You did it!</p><button class="btn btn-ghost btn-icon btn-xs" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+      <p class="gt-pop-body">Your run is waiting for approval. Open <b>Instances</b> to follow it. You can replay this tour from <b>Profile → Guided tours</b>.</p>
+      <div class="gt-pop-foot"><div class="row-3"><div class="gt-dots" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="gt-step">Step 4 of 4</span></div><button class="btn btn-primary btn-sm" type="button" data-goto="s6"><svg aria-hidden="true"><use href="#ic-flag"/></svg> Finish</button></div>
+    </div>
+    <div class="toast" role="status"><svg aria-hidden="true"><use href="#ic-check"/></svg> Workflow run started</div></div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Finish persists <code>completed</code> and emits <code>guided_tours.tour.completed</code>. The toast is the page’s own flash message, not part of the tour.</span></div>
+  </div>
+</section>
+
+<section class="screen" id="s13">
+  <div class="screen-meta">
+    <h2>13. Admin — enable standalone tours for one tenant</h2>
+    <p>Tenant enablement reuses the existing Feature Toggles admin. The module only seeds the global toggle (default off).</p>
+    <div class="screen-refs"><span class="ref">US-S1</span><span class="ref">§Configuration</span><span class="ref">feature_toggles</span></div>
+  </div>
+  <div class="frame">
+    <div class="frame-bar"><div class="frame-dots"><i></i><i></i><i></i></div><span class="frame-url">https://app.openmercato.com/backend/feature-toggles</span></div>
+    <div class="app gt-relative">
+      <aside class="sidebar">
+        <div class="sidebar-brand"><span class="brand-mark">OM</span> <span class="ellipsis">Open Mercato</span></div>
+        <div class="sidebar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+        <nav class="sidebar-nav"><div class="nav-group"><span>Customers</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s5" data-goto="s5"><svg aria-hidden="true"><use href="#ic-users"/></svg> People</a></div><div class="nav-group"><span>Planner</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s1" data-goto="s1"><svg aria-hidden="true"><use href="#ic-calendar"/></svg> Availability</a></div><div class="nav-group"><span>Workflows</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><a class="nav-item" href="#s8" data-goto="s8"><svg aria-hidden="true"><use href="#ic-branch"/></svg> Definitions</a><a class="nav-item" href="#s3" data-goto="s3"><svg aria-hidden="true"><use href="#ic-play"/></svg> Instances</a></div><div class="nav-group"><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-down"/></svg></div><div class="nav-items"><span class="nav-item active" aria-current="page"><svg aria-hidden="true"><use href="#ic-toggle"/></svg> Feature toggles</span></div></nav>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left"><div class="crumbs"><svg aria-hidden="true"><use href="#ic-home"/></svg><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Settings</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span>Feature toggles</span><svg aria-hidden="true"><use href="#ic-chevron-right"/></svg><span class="here">guided_tours.standalone</span></div></div>
+          <div class="topbar-right">
+            <div class="topbar-search"><svg aria-hidden="true"><use href="#ic-search"/></svg> Search</div>
+            <button class="icon-btn" type="button" aria-label="Notifications"><svg aria-hidden="true"><use href="#ic-bell"/></svg></button>
+            <a class="avatar" href="#s5" data-goto="s5" aria-label="Profile menu">AN</a>
+          </div>
+        </header>
+        <main class="page"><div class="page-head"><div><h1 class="t-page-title">Guided tours (standalone)</h1><p><span class="gt-code">guided_tours.standalone</span> · boolean · default <b>off</b></p></div></div>
+    <div class="dt"><div class="dt-head"><div class="dt-head-row"><h2 class="t-table-title">Tenant overrides</h2><div class="dt-head-actions"><button class="btn btn-outline" type="button"><svg aria-hidden="true"><use href="#ic-plus"/></svg> Add override</button></div></div></div>
+      <div class="scroll-x"><table class="table"><thead><tr><th>Tenant</th><th>Value</th><th>Changed</th></tr></thead><tbody>
+        <tr><td class="strong">Acme Retail (pilot)</td><td><button class="switch" type="button" role="switch" aria-checked="true" aria-label="Enabled for Acme Retail"></button></td><td class="muted">Today</td></tr>
+        <tr><td class="strong">Harbor Logistics</td><td><button class="switch" type="button" role="switch" aria-checked="false" aria-label="Enabled for Harbor Logistics"></button></td><td class="muted">—</td></tr>
+      </tbody></table></div></div>
+    <div class="alert alert-info"><svg aria-hidden="true"><use href="#ic-info"/></svg><span>Embedded (iframe) mode is not a tenant setting. It is enabled per environment with <span class="gt-code">GUIDED_TOUR_EMBEDDED_ENABLED</span> and <span class="gt-code">GUIDED_TOUR_ALLOWED_ORIGINS</span>.</span></div></main>
+        <footer class="app-foot"><span>v1.0.0</span><nav class="row-3"><span>Terms</span><span>Privacy</span></nav></footer>
+      </div>
+      
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note"><b>1</b><span>Illustrative of the existing <code>feature_toggles</code> screens. No new admin UI is built by this module. The exact layout follows whatever that module renders today.</span></div>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function () {
+  var btn = document.getElementById('theme-toggle');
+  btn.addEventListener('click', function () {
+    document.documentElement.classList.toggle('dark');
+  });
+})();
+</script>
+<script src="comments.js"></script>
+<script src="prototype.js"></script>
+</body>
+</html>

@@ -14,6 +14,7 @@ import { agentAvatarIcon } from './agentChips'
 import { useAgentIconMap } from './useAgentIcons'
 import { mapProposal, mapRun, formatConfidence, type ProposalView, type RunView } from './types'
 import { dispositionLabelKey, dispositionVariant, ConfidenceFaceValue } from './cockpitStatus'
+import { IllustratedEmptyState } from './IllustratedEmptyState'
 
 type ProposalsResponse = { items?: Array<Record<string, unknown>> }
 type RunsResponse = { items?: Array<Record<string, unknown>> }
@@ -110,7 +111,7 @@ export function AgentTimeline({ workflowInstanceId }: AgentTimelineProps) {
       ) : error ? (
         <ErrorMessage label={error} />
       ) : proposals.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('agent_orchestrator.timeline.empty')}</p>
+        <IllustratedEmptyState compact kind="mercato-messages" title={t('agent_orchestrator.timeline.empty')} />
       ) : (
         <ul className="space-y-3">
           {proposals.map((proposal) => {
