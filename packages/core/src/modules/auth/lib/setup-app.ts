@@ -890,7 +890,7 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(em: EntityManag
       const user = await findOneWithDecryption(
         em,
         User,
-        { email },
+        { deletedAt: null, $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] },
         {},
         { tenantId: null, organizationId: null },
       )

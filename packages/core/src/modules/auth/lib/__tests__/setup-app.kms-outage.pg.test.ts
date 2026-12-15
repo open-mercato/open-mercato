@@ -125,6 +125,41 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     expect(row.email).not.toBe(setup.primaryUser.email)
   }, 60_000)
 
+  it('deactivates encrypted demo users while keeping the setup owner active', async () => {
+    const setup = options()
+    const adminEmail = `demo-admin-${run}@example.test`
+    const employeeEmail = `demo-employee-${run}@example.test`
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      OM_INIT_FLOW: 'false',
+      OM_INIT_ADMIN_EMAIL: adminEmail,
+      OM_INIT_EMPLOYEE_EMAIL: employeeEmail,
+      OM_INIT_ADMIN_PASSWORD: '',
+      OM_INIT_EMPLOYEE_PASSWORD: '',
+    }
+    try {
+      const { tenantId, organizationId } = await setupInitialTenant(orm!.em.fork(), {
+        ...setup,
+        includeDerivedUsers: true,
+        allowDemoDerivedPasswords: true,
+      })
+      const key = vault?.keyFor(tenantId)
+      expect(key).toEqual(expect.any(String))
+      const rows = await orm!.em.getConnection().execute(
+        'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+        [tenantId, organizationId],
+      )
+      const accounts = new Map(rows.map((row) => [decryptWithAesGcm(String(row.email), key!), row]))
+      expect(accounts.get(adminEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(accounts.get(employeeEmail)).toMatchObject({ password_hash: null, is_confirmed: false })
+      expect(accounts.get(setup.primaryUser.email)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+    } finally {
+      process.env = previousEnv
+    }
+  }, 60_000)
+
   it('with the env fallback key and Vault healthy, stores the key in Vault and seals the owner e-mail with it', async () => {
     process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'setup-fallback-secret'
     const setup = options()

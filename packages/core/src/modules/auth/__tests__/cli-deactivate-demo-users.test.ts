@@ -9,6 +9,7 @@ import {
   resolveDemoUserEmails,
 } from '@open-mercato/core/modules/auth/lib/setup-app'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -34,6 +35,7 @@ jest.setTimeout(30_000)
 
 type DemoUserRow = {
   email: string
+  emailHash?: string
   passwordHash: string | null
   isConfirmed: boolean
 }
@@ -51,15 +53,19 @@ function buildEm(initialRows: DemoUserRow[], options: { throwForEmails?: Set<str
   const throwForEmails = options.throwForEmails ?? new Set<string>()
   const rows = initialRows.map((row) => ({ ...row }))
   const queriedEmails: string[] = []
-  const findOne = jest.fn(async (Entity: any, where: any) => {
+  const findOne = jest.fn(async (Entity: typeof User, where: {
+    email?: string
+    $or?: [{ email: string }, { emailHash: { $in: string[] } }]
+  }) => {
     if (Entity !== User) return null
-    const email = where?.email
+    const email = where.email ?? where.$or?.[0].email
     if (typeof email !== 'string') return null
+    const emailHashes = where.$or?.[1].emailHash.$in ?? []
     queriedEmails.push(email)
     if (throwForEmails.has(email)) {
       throw new Error(`SIMULATED_DECRYPTION_FAILURE for ${email}`)
     }
-    return rows.find((row) => row.email === email) ?? null
+    return rows.find((row) => row.email === email || (row.emailHash && emailHashes.includes(row.emailHash))) ?? null
   })
   const flush = jest.fn(async () => undefined)
   const persist = jest.fn(function persist(this: any) {
@@ -253,6 +259,21 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
 
     // Nothing was dirty → no flush at all.
     expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('uses the lookup hash to deactivate a demo user whose stored email is encrypted', async () => {
+    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
+    const [emailHash] = emailHashLookupValues('admin@acme.com')
+    const { em, rows, flush } = buildEm([
+      { email: 'sealed-demo-email', emailHash, passwordHash: 'hash-admin', isConfirmed: true },
+      { email: 'sealed-operator-email', passwordHash: 'hash-operator', isConfirmed: true },
+    ])
+
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+
+    expect(rows[0]).toMatchObject({ passwordHash: null, isConfirmed: false })
+    expect(rows[1]).toMatchObject({ passwordHash: 'hash-operator', isConfirmed: true })
+    expect(flush).toHaveBeenCalledTimes(1)
   })
 })
 
