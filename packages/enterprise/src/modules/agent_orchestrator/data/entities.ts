@@ -2246,3 +2246,50 @@ export class AgentPricingDiscrepancyReview {
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 }
+
+export type AgentRunReviewDisposition = 'acknowledged' | 'escalated' | 'false_positive'
+
+/**
+ * Append-only human review acknowledgement for a trace run in the `needs-review`
+ * or `not-applicable` queues. Kept separate from `agent_runs` so terminal run
+ * telemetry stays immutable and encrypted reviewer notes (`note`) are isolated
+ * from high-volume run list reads. At most one acknowledgement per run within
+ * `(tenant_id, organization_id)`.
+ */
+@Entity({ tableName: 'agent_run_reviews' })
+@Index({ name: 'agent_run_reviews_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Unique({ name: 'agent_run_reviews_run_uq', properties: ['tenantId', 'organizationId', 'agentRunId'] })
+export class AgentRunReview {
+  [OptionalProps]?: 'note' | 'reviewedAt' | 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  /** FK id → agent_runs; NOT an ORM relation. */
+  @Property({ name: 'agent_run_id', type: 'uuid' })
+  agentRunId!: string
+
+  /** `acknowledged` | `escalated` | `false_positive`. */
+  @Property({ name: 'disposition', type: 'varchar', length: 30 })
+  disposition!: AgentRunReviewDisposition
+
+  /** Optional reviewer note; encrypted at rest via `encryption.ts`. */
+  @Property({ name: 'note', type: 'text', nullable: true })
+  note?: string | null
+
+  /** FK id → auth.users; the reviewer who acknowledged the run. */
+  @Property({ name: 'reviewed_by', type: 'uuid' })
+  reviewedBy!: string
+
+  @Property({ name: 'reviewed_at', type: Date, onCreate: () => new Date() })
+  reviewedAt: Date = new Date()
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
