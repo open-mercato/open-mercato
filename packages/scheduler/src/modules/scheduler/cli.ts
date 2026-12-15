@@ -164,6 +164,13 @@ const statusCommand: ModuleCli = {
     if (triggerStatus.attentionRequiredCount !== undefined) {
       writeLine(`  Attention Required: ${triggerStatus.attentionRequiredCount}`)
     }
+    const backlog = triggerStatus.status.executionBacklog
+    if (backlog) {
+      writeLine(`  Accepted, awaiting execution claim: ${backlog.count}`)
+      if (backlog.oldestAgeMs !== null) {
+        writeLine(`  Oldest unclaimed: ${Math.ceil(backlog.oldestAgeMs / 1000)}s${backlog.stalled ? ' (stalled)' : ''}`)
+      }
+    }
     writeLine('')
   },
 }

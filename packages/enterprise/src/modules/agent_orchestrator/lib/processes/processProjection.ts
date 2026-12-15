@@ -5,10 +5,9 @@ import {
   AgentRun,
   type ProcessInstanceStatus,
 } from '../../data/entities'
-import { processSubjectSchema, type ProcessSubject } from '../../data/validators'
+import { processSubjectSchema, type ProcessMilestoneReached, type ProcessSubject } from '../../data/validators'
 import { emitAgentOrchestratorEvent } from '../../events'
 import { declaredOutcomeOf, type ProcessOutcome } from '../tasks/outcome'
-import { appendMilestoneReached, parseMilestonesReached } from '../tasks/milestones'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { moneyFromColumns, moneyToColumns, type MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { addMoney, currenciesEqual, type Money } from '@open-mercato/shared/lib/money'
@@ -237,7 +236,14 @@ export async function recomputeProcessInstance(
         fields: ['id', 'agentId', 'costMinor', 'cost', 'currency', 'stepId', 'createdAt', 'updatedAt'],
       },
     ),
-    em.findOne(ProcessInstance, { ...where, workflowInstanceId, deletedAt: null }),
+    // Exclude `milestonesReached` so recompute's UPDATE never touches
+    // `milestones_reached` and cannot clobber milestones concurrently appended
+    // by `recordMilestoneReached`.
+    em.findOne(
+      ProcessInstance,
+      { ...where, workflowInstanceId, deletedAt: null },
+      { exclude: ['milestonesReached'] },
+    ),
   ])
 
   const hasActivity = proposals.length > 0 || runs.length > 0
@@ -262,9 +268,11 @@ export async function recomputeProcessInstance(
   const openedAt =
     existing?.openedAt ??
     (timestamps.length ? new Date(Math.min(...timestamps.map((row) => row.createdAt.getTime()))) : new Date())
-  const lastActivityAt = timestamps.length
-    ? new Date(Math.max(...timestamps.map((row) => (row.updatedAt ?? row.createdAt).getTime())))
-    : existing?.lastActivityAt ?? new Date()
+  const latestActivityMs = Math.max(
+    existing?.lastActivityAt?.getTime() ?? 0,
+    ...timestamps.map((row) => (row.updatedAt ?? row.createdAt).getTime()),
+  )
+  const lastActivityAt = latestActivityMs > 0 ? new Date(latestActivityMs) : new Date()
 
   // Latest known stage: an explicit lifecycle hint wins; otherwise the newest
   // agent-side stepId (proposals and runs both carry the workflow node id).
@@ -373,9 +381,10 @@ export async function recomputeProcessInstance(
 }
 
 /**
- * Records one business milestone a workflow emitted. Append-only and idempotent
- * per key — a retried step or a redelivered event must not make the business
- * narrative stutter.
+ * Records one business milestone a workflow emitted. Append-only, idempotent
+ * per key, and atomic under concurrent workflow branches: a single conditional
+ * PostgreSQL JSONB UPDATE acquires the row lock, checks key presence against
+ * the latest committed tuple, and appends in place without a JS read-modify-write.
  *
  * Deliberately NOT part of the recompute: a milestone is an event that HAPPENED,
  * not a value derivable from the current row, so it is the one field the
@@ -387,40 +396,70 @@ export async function recordMilestoneReached(
   workflowInstanceId: string,
   milestone: { key: string; at?: string; data?: Record<string, unknown> | null },
 ): Promise<RecomputeResult> {
-  const row = await em.findOne(ProcessInstance, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    workflowInstanceId,
-    deletedAt: null,
-  })
-  if (!row) return null
-
-  const reached = parseMilestonesReached(row.milestonesReached)
-  const next = appendMilestoneReached(reached, {
+  const entry: ProcessMilestoneReached = {
     key: milestone.key,
     at: milestone.at ?? new Date().toISOString(),
     data: milestone.data ?? null,
-  })
-  if (next === reached) return { executionId: row.id, status: row.status }
+  }
+  const now = new Date()
+  const connection = em.getConnection()
 
-  row.milestonesReached = next
-  row.lastActivityAt = new Date()
-  em.persist(row)
-  await em.flush()
+  const updated = (await connection.execute(
+    `update process_instances
+     set
+       milestones_reached = coalesce(milestones_reached, '[]'::jsonb) || ?::jsonb,
+       last_activity_at = greatest(last_activity_at, ?::timestamptz),
+       updated_at = ?::timestamptz
+     where tenant_id = ?
+       and organization_id = ?
+       and workflow_instance_id = ?
+       and deleted_at is null
+       and not exists (
+         select 1
+         from jsonb_array_elements(coalesce(milestones_reached, '[]'::jsonb)) as elem
+         where elem->>'key' = ?
+       )
+     returning id, status`,
+    [
+      JSON.stringify([entry]),
+      now,
+      now,
+      scope.tenantId,
+      scope.organizationId,
+      workflowInstanceId,
+      entry.key,
+    ],
+  )) as Array<{ id: string; status: ProcessInstanceStatus }>
 
-  try {
-    await emitAgentOrchestratorEvent('agent_orchestrator.process.updated', {
-      id: row.id,
-      workflowInstanceId: row.workflowInstanceId,
-      status: row.status,
-      tenantId: row.tenantId,
-      organizationId: row.organizationId,
-    })
-  } catch {
-    // ignore
+  if (Array.isArray(updated) && updated.length > 0) {
+    const row = updated[0]
+    try {
+      await emitAgentOrchestratorEvent('agent_orchestrator.process.updated', {
+        id: row.id,
+        workflowInstanceId,
+        status: row.status,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    } catch {
+      // ignore
+    }
+    return { executionId: row.id, status: row.status }
   }
 
-  return { executionId: row.id, status: row.status }
+  const existing = (await connection.execute(
+    `select id, status
+     from process_instances
+     where tenant_id = ?
+       and organization_id = ?
+       and workflow_instance_id = ?
+       and deleted_at is null
+     limit 1`,
+    [scope.tenantId, scope.organizationId, workflowInstanceId],
+  )) as Array<{ id: string; status: ProcessInstanceStatus }>
+
+  if (!Array.isArray(existing) || existing.length === 0) return null
+  return { executionId: existing[0].id, status: existing[0].status }
 }
 
 type ScopedEventPayload = {

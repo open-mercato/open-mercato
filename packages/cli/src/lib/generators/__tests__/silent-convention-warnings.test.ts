@@ -11,6 +11,7 @@ import path from 'node:path'
 import os from 'node:os'
 import {
   resetConventionWarnings,
+  warnIfConventionFileImportsCommands,
   warnIfPageMetaMissingMetadataExport,
   warnIfRegisterCommandNotAtImportTime,
 } from '../module-registry'
@@ -89,6 +90,43 @@ describe('registerCommand reachability', () => {
     const file = write('shared-helpers.ts', `export function ensureScope() { return null }\n`)
     warnIfRegisterCommandNotAtImportTime(file)
     expect(warnSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('convention files importing commands/', () => {
+  it.each([
+    ['named import', `import { createBookCommand } from './commands/books'\nexport function register() { void createBookCommand }\n`],
+    ['side-effect import', `import './commands/books'\nexport function register() {}\n`],
+    ['re-export', `export { createBookCommand } from './commands/books'\n`],
+    ['folder import', `import * as commands from './commands'\nexport function register() { void commands }\n`],
+    ['aliased import', `import { createBookCommand } from '@/modules/library/commands/books'\nexport function register() { void createBookCommand }\n`],
+  ])('warns for a %s and names the duplicated state', (_label, source) => {
+    const file = write('di.ts', source)
+    warnIfConventionFileImportsCommands(file, 'library')
+    expect(warnings()).toContain('Module "library" imports from commands/ in di.ts')
+    expect(warnings()).toContain('lib/')
+    expect(warnings()).toContain(file)
+  })
+
+  it.each([
+    ['type-only import', `import type { BookInput } from './commands/books'\nexport function register() {}\n`],
+    ['import from lib/', `import { bookScope } from './lib/books'\nexport function register() { void bookScope }\n`],
+    ['nested folder of the same name', `import { helper } from './lib/commands/helper'\nexport function register() { void helper }\n`],
+    ['mention in a string', `export const hint = 'see ./commands/books'\n`],
+    ['aliased import of another module', `import { helper } from '@/modules/catalog/commands/products'\nexport function register() { void helper }\n`],
+  ])('does not warn for a %s', (_label, source) => {
+    const file = write('cli.ts', source)
+    warnIfConventionFileImportsCommands(file, 'library')
+    expect(warnSpy).not.toHaveBeenCalled()
+  })
+
+  it('names each offending file once per run and stays silent when quiet is set', () => {
+    const file = write('setup.ts', `import './commands/books'\n`)
+    warnIfConventionFileImportsCommands(file, 'library', true)
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnIfConventionFileImportsCommands(file, 'library')
+    warnIfConventionFileImportsCommands(file, 'library')
+    expect(warnSpy).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -66,6 +66,12 @@ export interface BackupRunProgress {
  */
 @Entity({ tableName: 'backup_runs' })
 @Index({ name: 'backup_runs_status_created_idx', properties: ['status', 'createdAt'] })
+@Index({ name: 'backup_runs_destination_status_finished_idx', properties: ['storageDestinationId', 'status', 'finishedAt'] })
+@Index({
+  name: 'backup_runs_pending_enqueue_seq_idx',
+  expression:
+    `create index "backup_runs_pending_enqueue_seq_idx" on "backup_runs" ("enqueue_sequence", "created_at", "id") where "status" = 'pending'`,
+})
 @Unique({ name: 'backup_runs_schedule_delivery_key_unique', properties: ['scheduleDeliveryKey'] })
 @Index({
   name: 'backup_runs_retention_completed_idx',
@@ -91,6 +97,9 @@ export class BackupRun {
     | 'storagePrefix'
     | 'storageTargetFingerprint'
     | 'storageProviderId'
+    | 'storageDestinationId'
+    | 'executionContext'
+    | 'enqueueSequence'
     | 'progress'
     | 'lastHeartbeatAt'
     | 'resumable'
@@ -166,6 +175,15 @@ export class BackupRun {
 
   @Property({ name: 'storage_provider_id', type: 'text', nullable: true })
   storageProviderId?: string | null
+
+  @Property({ name: 'storage_destination_id', type: 'text', nullable: true })
+  storageDestinationId?: string | null
+
+  @Property({ name: 'execution_context', type: 'jsonb', nullable: true })
+  executionContext?: { tenantId: string | null; verifyAfter: boolean } | null
+
+  @Property({ name: 'enqueue_sequence', type: 'bigint', nullable: true })
+  enqueueSequence?: string | null
 
   @Property({ type: 'jsonb', nullable: true })
   progress?: BackupRunProgress | null

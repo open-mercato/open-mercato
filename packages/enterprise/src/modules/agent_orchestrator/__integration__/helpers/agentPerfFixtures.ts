@@ -30,6 +30,8 @@ export type AgentRunSeed = {
   createdAt: Date
   /** Forensic completion timestamp (TC-AGENT-HONESTY-001); null/absent = not stamped. */
   completedAt?: Date | null
+  costMinor?: number | null
+  currency?: string | null
 }
 
 export type AgentProposalSeed = {
@@ -83,7 +85,7 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
       chunk.forEach((row, index) => {
         const base = params.length
         tuples.push(
-          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10})`,
+          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12})`,
         )
         params.push(
           ids[start + index],
@@ -96,10 +98,12 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
           row.completedAt ?? null,
           row.source ?? 'runtime',
           row.latencyMs ?? null,
+          row.costMinor ?? null,
+          row.currency ?? null,
         )
       })
       await client.query(
-        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms)
+        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms, cost_minor, currency)
          values ${tuples.join(', ')}`,
         params,
       )

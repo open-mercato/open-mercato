@@ -3,10 +3,11 @@ pr: 7429
 spec: .ai/specs/implemented/SPEC-057-2026-03-04-webhooks-module.md
 ---
 
-## Bound outbound webhook response reads (#7429)
+## Outbound webhook delivery timeout now covers the response body (#7429, #7226)
 
-A webhook's `timeoutMs` now covers the receiver's response body as well as its headers. When the deadline expires after the headers arrive, the HTTP status still determines the outcome and the delivery log may contain a partial body. A connection error during the body read remains retryable and counts as one attempt.
+No database migration.
 
-The stored body is capped at 4096 UTF-8 bytes on a character boundary. The reader cancels the remaining body at the byte cap or deadline. Status and headers are recorded as soon as they arrive. A new attempt clears the previous attempt's response fields.
-
-Check any delivery-log consumers that expect a complete body from slow receivers or rely on more than 4096 bytes of diagnostics.
+- A webhook's `timeoutMs` used to stop at the response headers; it now also covers reading the receiver's response body. A receiver that sends its status and headers but does not finish the body in time is classified by its status, with the body received so far: a cut-off 2xx is recorded as `delivered` with no error message, so its `responseBody` may be incomplete.
+- The stored `responseBody` is now at most 4096 UTF-8 bytes (previously 4096 UTF-16 code units), cut on a character boundary, and the connection is closed once 4096 bytes have been read or the timeout fires.
+- `responseStatus` and `responseHeaders` are recorded as soon as the headers arrive, so a connection that fails mid-body keeps them. A connection error during the body read remains retryable and counts as one attempt. `responseStatus`, `responseHeaders` and `responseBody` are cleared when an attempt starts, so the previous attempt's response is no longer shown once a new attempt begins.
+- **Action for module/app authors:** none, unless you read `responseBody` from delivery logs and expect more than 4096 bytes or a complete body from slow receivers.

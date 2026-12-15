@@ -34,11 +34,45 @@ type ReindexLock = {
   elapsedMinutes: number
 }
 
+type VectorStoreCapabilities = {
+  indexDocFilter: boolean
+  accessTerms: boolean
+  list: boolean
+  count: boolean
+  purge: boolean
+  removeOrphans: boolean
+  tableDimension: boolean
+  deleteForPrivacy: boolean
+}
+
+type VectorStoreActiveDescriptor = {
+  id: string
+  label: string
+  status: 'checking' | 'ready' | 'unavailable'
+  reasonCode: string | null
+  capabilities: VectorStoreCapabilities
+}
+
+type VectorStoreRegisteredDescriptor = {
+  id: string
+  label: string
+  driverId: VectorDriverId
+  packageName: string
+  configured: boolean
+  qualified: boolean
+  status: 'checking' | 'ready' | 'unavailable'
+  reasonCode: string | null
+  capabilities: VectorStoreCapabilities
+  envVars: Array<{ name: string; set: boolean; hint: string; required?: boolean }>
+}
+
 type SearchSettings = {
   strategies: StrategyStatus[]
   fulltextConfigured: boolean
   fulltextStats: FulltextStats | null
   vectorConfigured: boolean
+  vectorAvailable?: boolean
+  vectorStoreStatus?: VectorStoreActiveDescriptor | null
   tokensEnabled: boolean
   defaultStrategies: string[]
   reindexLock: ReindexLock | null
@@ -129,6 +163,8 @@ type VectorStoreConfigResponse = {
   currentDriver: VectorDriverId
   configured: boolean
   drivers: VectorDriverStatus[]
+  activeStore?: VectorStoreActiveDescriptor
+  registeredStores?: VectorStoreRegisteredDescriptor[]
 }
 
 const normalizeErrorMessage = (error: unknown, fallback: string): string => {
@@ -426,6 +462,7 @@ export function SearchSettingsPageClient() {
         strategies={globalSearchStrategies}
         fulltextConfigured={settings?.fulltextConfigured ?? false}
         vectorConfigured={settings?.vectorConfigured ?? false}
+        vectorAvailable={settings?.vectorAvailable}
         onToggleStrategy={toggleGlobalSearchStrategy}
       />
 
