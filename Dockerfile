@@ -105,6 +105,8 @@ COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
+COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
 COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
@@ -314,6 +316,8 @@ COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
+COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
 COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
@@ -492,6 +496,8 @@ COPY --from=dev-build /app/packages/enterprise-ocr-provider-openrouter/dist /opt
 COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/prebuilt/dist/enterprise-ocr-provider-tesseract
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
+COPY --from=dev-build /app/packages/vector-store-pgvector/dist /opt/prebuilt/dist/vector-store-pgvector
+COPY --from=dev-build /app/packages/vector-store-qdrant/dist /opt/prebuilt/dist/vector-store-qdrant
 COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq
 COPY --from=dev-build /app/packages/scheduler-trigger-bullmq/dist /opt/prebuilt/dist/scheduler-trigger-bullmq
 COPY --from=dev-build /app/packages/scheduler-provider-local/dist /opt/prebuilt/dist/scheduler-provider-local
