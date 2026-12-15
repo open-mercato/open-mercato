@@ -69,9 +69,9 @@ async function readPreparationState(requestId: string): Promise<{
 }
 
 // Budget the wait from what the chain can actually take, not from a round number. Deferred
-// provisioning runs every module's `seedExamples` sequentially under its own
-// SEED_EXAMPLES_TIMEOUT_MS (15s) cap — a dozen such modules ship today, so one chain's
-// worst case is ~180s, and this test drives two of them concurrently on a shared CI runner
+// provisioning runs every module's `seedExamples` sequentially to completion (15s only logs a
+// slow-step warning) — a dozen such modules ship today, so one slow chain can take minutes,
+// and this test drives two of them concurrently on a shared CI runner
 // under V8 coverage. The old 60s deadline asserted a bound the implementation never offered
 // and expired mid-chain (the lease was still being renewed one second before it fired).
 const PREPARATION_DEADLINE_MS = 180_000;

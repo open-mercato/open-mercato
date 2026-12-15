@@ -28,6 +28,8 @@ import {
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { deleteMessageIfExists } from '@open-mercato/core/modules/messages/__integration__/helpers'
 
+export const integrationMeta = { dependsOnModules: ['attachments', 'customers', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-004 — composing from a connected mailbox (#6258).
  *

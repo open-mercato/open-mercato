@@ -1,7 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
-import { discoverIntegrationSpecFiles, isAppOwnedIntegrationSpecPath } from '../integration-discovery'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { discoverIntegrationSpecFiles, isAppOwnedIntegrationSpecPath, resolveModuleDependenciesForSpec } from '../integration-discovery'
 
 async function writeTestFile(projectRoot: string, relativePath: string, content = 'export {}\n'): Promise<void> {
   const absolutePath = path.join(projectRoot, relativePath)
@@ -19,6 +19,7 @@ describe('integration discovery', () => {
     'OM_TEST_APP_ROOT',
     'OM_INTEGRATION_APP_ONLY',
     'OM_INTEGRATION_SKIP_METADATA_FILTERS',
+    'OM_INTEGRATION_DISCOVERY_SELECTION_REPORT',
   ] as const
   const previousTestEnvValues = new Map<string, string | undefined>()
 
@@ -86,6 +87,16 @@ describe('integration discovery', () => {
       'apps/mercato/src/modules/sales/__integration__/payments/TC-SALES-001.spec.ts',
       'apps/mercato/src/modules/sales/__integration__/TC-SALES-002.spec.ts',
     ])
+  })
+
+  it('keeps optional module probes runnable when their peer is disabled', async () => {
+    const spec = 'apps/mercato/src/modules/sales/__integration__/TC-SALES-003.spec.ts'
+    await writeTestFile(tempRoot, spec, "export const integrationMeta = { optionalModules: ['currencies'] }")
+
+    expect(discoverIntegrationSpecFiles(tempRoot, path.join(tempRoot, '.ai', 'qa', 'tests'))).toEqual([
+      expect.objectContaining({ path: spec, requiredModules: [] }),
+    ])
+    expect(resolveModuleDependenciesForSpec(tempRoot, spec, { includeOptional: true })).toEqual(['currencies'])
   })
 
   it('loads enterprise integration tests only when enterprise modules are enabled', async () => {
@@ -160,6 +171,19 @@ describe('integration discovery', () => {
     expect(discovered.map((entry) => entry.path)).toEqual([
       'node_modules/@open-mercato/core/src/modules/customers/__integration__/TC-CRM-020.spec.ts',
     ])
+  })
+
+  it('writes the normal filtered test selection for preset verification', async () => {
+    const selected = 'packages/core/src/modules/catalog/__integration__/TC-CAT-001.spec.ts'
+    await writeTestFile(tempRoot, selected)
+    await writeTestFile(tempRoot, 'packages/core/src/modules/catalog/__integration__/TC-CAT-002.spec.ts',
+      "export const meta = { dependsOnModules: ['missing'] }")
+    const report = path.join(tempRoot, 'selection.json')
+    process.env.OM_INTEGRATION_DISCOVERY_SELECTION_REPORT = report
+
+    discoverIntegrationSpecFiles(tempRoot, path.join(tempRoot, '.ai', 'qa', 'tests'))
+
+    expect(JSON.parse(await readFile(report, 'utf8'))).toEqual({ projectRoot: tempRoot, paths: [selected] })
   })
 
   it('uses OM_TEST_APP_ROOT and its actual modules.ts for dependency filtering', async () => {

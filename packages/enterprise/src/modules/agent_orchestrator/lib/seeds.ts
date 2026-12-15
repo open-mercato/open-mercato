@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { WorkflowExampleAuthoring } from '@open-mercato/core/modules/workflows/lib/example-definition-authoring'
 import { AgentEvalAssertion, AgentEvalCase } from '../data/entities'
@@ -17,6 +18,13 @@ const __esmDirname = path.dirname(fileURLToPath(import.meta.url))
 const logger = createLogger('agent_orchestrator').child({ component: 'seeds' })
 
 export type AgentOrchestratorSeedScope = { tenantId: string; organizationId: string }
+
+type CustomersEntities = typeof import('@open-mercato/core/modules/customers/data/entities')
+
+function isCustomersModuleAvailable(em: EntityManager, customers: CustomersEntities): boolean {
+  if (hasEnabledModulesRegistry()) return isModuleEnabled('customers')
+  return Boolean(em.getMetadata().find(customers.CustomerDeal))
+}
 
 /**
  * The demo agent the workflow invokes. Code-defined in `ai-agents.ts` (area 01),
@@ -183,7 +191,7 @@ async function seedDemoDeals(
   const customers = (await import(
     '@open-mercato/core/modules/customers/data/entities'
   )) as typeof import('@open-mercato/core/modules/customers/data/entities')
-  if (!em.getMetadata().find(customers.CustomerDeal)) {
+  if (!isCustomersModuleAvailable(em, customers)) {
     logger.warn('customers module not enabled; skipping demo deals seed')
     return 0
   }
@@ -262,7 +270,7 @@ async function seedDealsHealthCheckEval(
   const customers = (await import(
     '@open-mercato/core/modules/customers/data/entities'
   )) as typeof import('@open-mercato/core/modules/customers/data/entities')
-  if (!em.getMetadata().find(customers.CustomerDeal)) {
+  if (!isCustomersModuleAvailable(em, customers)) {
     logger.warn('customers module not enabled; skipping demo golden eval case')
     return
   }

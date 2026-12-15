@@ -11,10 +11,7 @@ import {
   resolveWidgetAssignmentTargetAccess,
 } from '@open-mercato/core/modules/dashboards/lib/widgetAssignmentScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   dashboardsTag,
@@ -103,6 +100,10 @@ export async function GET(req: Request) {
   return NextResponse.json(response)
 }
 
+function invalidPayloadResponse(error: z.ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', issues: error.issues }, { status: 400 })
+}
+
 export async function PUT(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -114,9 +115,7 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
   const parsed = roleWidgetSettingsSchema.safeParse(payload)
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid payload', issues: parsed.error.issues }, { status: 400 })
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
   const container = await createRequestContainer()
   const { resolve } = container
@@ -132,7 +131,7 @@ export async function PUT(req: Request) {
 
   const widgets = await loadAllWidgets()
   const validWidgetIds = new Set(widgets.map((w) => w.metadata.id))
-  const widgetIds = parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
+  const allowedWidgetIds = parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
 
   const tenantId = auth.tenantId ?? null
   const organizationId = auth.orgId ?? null
@@ -150,20 +149,28 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Role not found' }, { status: 404 })
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: tenantId ?? '',
-    organizationId,
-    userId: String(auth.sub),
-    resourceKind: RESOURCE_KIND,
-    resourceId: parsed.data.roleId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { roleId: parsed.data.roleId, widgetIds },
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: tenantId ?? '', organizationId, userId: String(auth.sub) },
+    input: {
+      resourceKind: RESOURCE_KIND,
+      resourceId: parsed.data.roleId,
+      operation: 'update',
+      mutationPayload: { roleId: parsed.data.roleId, widgetIds: allowedWidgetIds },
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
+  if (guardResult.modifiedPayload) {
+    const updated = roleWidgetSettingsSchema.safeParse({ ...guardResult.modifiedPayload, roleId: parsed.data.roleId })
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
+  }
+  const widgetIds = guardResult.modifiedPayload
+    ? parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
+    : allowedWidgetIds
 
   let record = await em.findOne(DashboardRoleWidgets, {
     roleId: parsed.data.roleId,
@@ -176,19 +183,7 @@ export async function PUT(req: Request) {
     if (record) {
       await em.remove(record).flush()
     }
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: tenantId ?? '',
-        organizationId,
-        userId: String(auth.sub),
-        resourceKind: RESOURCE_KIND,
-        resourceId: parsed.data.roleId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return NextResponse.json({ ok: true, widgetIds: [] })
   }
 
@@ -205,19 +200,7 @@ export async function PUT(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: tenantId ?? '',
-      organizationId,
-      userId: String(auth.sub),
-      resourceKind: RESOURCE_KIND,
-      resourceId: parsed.data.roleId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true, widgetIds })
 }

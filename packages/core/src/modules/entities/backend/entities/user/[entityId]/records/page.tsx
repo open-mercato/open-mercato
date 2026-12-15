@@ -7,8 +7,7 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { filterCustomFieldDefs, useCustomFieldDefs, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
-import type { PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
+import { DataTable, type DataTableExportConfig, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef } from '@open-mercato/ui/backend/FilterBar'
 import { ContextHelp } from '@open-mercato/ui/backend/ContextHelp'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -211,22 +210,6 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   // pagination totals and exports stay consistent with the active search (#3229).
   const data = rawData
 
-  const viewExportColumns = React.useMemo(() => {
-    return (columns || [])
-      .map((col) => {
-        const accessorKey = (col as any).accessorKey
-        if (!accessorKey || typeof accessorKey !== 'string') return null
-        if ((col as any).meta?.hidden) return null
-        const header = typeof col.header === 'string'
-          ? col.header
-          : accessorKey.startsWith('cf_')
-            ? accessorKey.slice(3)
-            : accessorKey
-        return { field: accessorKey, header }
-      })
-      .filter((col): col is { field: string; header: string } => !!col)
-  }, [columns])
-
   const buildFullExportUrl = React.useCallback((format: DataTableExportFormat) => {
     const qp = new URLSearchParams({
       entityId,
@@ -247,25 +230,12 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
     return `/api/entities/records?${qp.toString()}`
   }, [entityId, sorting, search, searchableFields])
 
-  const exportConfig = React.useMemo(() => {
+  const exportConfig = React.useMemo<DataTableExportConfig>(() => {
     const safeEntityId = entityId.replace(/[^a-z0-9_-]/gi, '_') || 'records'
     return {
       view: {
         description: 'Exports the current list respecting filters and column visibility.',
-        prepare: async (): Promise<{ prepared: PreparedExport; filename: string }> => {
-          const rowsForExport = data.map((row) => {
-            const out: Record<string, unknown> = {}
-            for (const col of viewExportColumns) {
-              out[col.field] = (row as Record<string, unknown>)[col.field]
-            }
-            return out
-          })
-          const prepared: PreparedExport = {
-            columns: viewExportColumns.map((col) => ({ field: col.field, header: col.header })),
-            rows: rowsForExport,
-          }
-          return { prepared, filename: `${safeEntityId}_view` }
-        },
+        prepare: (_format, view) => view ? { prepared: view, filename: `${safeEntityId}_view` } : null,
       },
       full: {
         description: 'Exports raw records with every field and custom field included.',
@@ -273,7 +243,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
         filename: () => `${safeEntityId}_full`,
       },
     }
-  }, [buildFullExportUrl, data, entityId, viewExportColumns])
+  }, [buildFullExportUrl, entityId])
 
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (

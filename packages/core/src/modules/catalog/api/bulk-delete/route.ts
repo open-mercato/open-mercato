@@ -4,7 +4,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import type { ProgressService } from '../../../progress/lib/progressService'
+import {
+  CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
+  resolveCatalogProgressService,
+  resolveCatalogProgressUnavailableMessage,
+} from '../../lib/bulkProgress'
 import {
   CATALOG_PRODUCT_BULK_DELETE_QUEUE,
   getCatalogQueue,
@@ -52,7 +56,14 @@ export async function POST(req: Request) {
 
   const ids = Array.from(new Set(parsed.data.ids))
   const container = await createRequestContainer()
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = resolveCatalogProgressService(container)
+  if (!progressService) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: await resolveCatalogProgressUnavailableMessage(),
+    }), { status: CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS })
+  }
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   if (orgScope?.selectionRejected) {
     return NextResponse.json(responseSchema.parse({

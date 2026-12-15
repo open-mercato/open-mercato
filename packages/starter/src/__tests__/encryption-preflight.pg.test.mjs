@@ -69,6 +69,22 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     assert.equal((await run()).status, 'verified')
     await client.query('DROP TABLE audit_fixture')
 
+    await client.query('CREATE TABLE scalar_fixture (tenant_id uuid, value text)')
+    await client.query("INSERT INTO scalar_fixture SELECT $1::uuid, 'plain' FROM generate_series(1, 150000)", [tenant])
+    const scalarEnvelope = encryptWithAesGcm('incompatible-scalar-fixture', Buffer.alloc(32, 99).toString('base64')).raw
+    await client.query('INSERT INTO scalar_fixture VALUES ($1, $2)', [tenant, scalarEnvelope])
+    await assert.rejects(run(), /database writes are blocked/)
+    await client.query('UPDATE scalar_fixture SET value = $1 WHERE value = $2', [sealed, scalarEnvelope])
+    assert.equal((await run()).status, 'verified')
+    await client.query('BEGIN')
+    try {
+      await client.query('LOCK TABLE scalar_fixture IN ACCESS EXCLUSIVE MODE')
+      await assert.rejects(run(), /timed out or its database query was canceled/)
+    } finally {
+      await client.query('ROLLBACK')
+    }
+    await client.query('DROP TABLE scalar_fixture')
+
     for (const changes of [
       { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'wrong-fixture-key' },
       { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' },

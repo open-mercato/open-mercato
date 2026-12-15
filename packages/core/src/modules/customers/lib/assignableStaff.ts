@@ -1,4 +1,5 @@
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { FilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
 
 export type AssignableStaffMember = {
@@ -233,12 +234,22 @@ async function fetchAssignableUsersFallback(
   }
 }
 
+type AssignableStaffOptions = {
+  pageSize?: number
+  activeOrgId?: string | null
+  signal?: AbortSignal
+  staffEnabled?: boolean
+}
+
 export async function fetchAssignableStaffMembersPage(
   query: string,
-  options?: { page?: number; pageSize?: number; activeOrgId?: string | null; signal?: AbortSignal },
+  options?: AssignableStaffOptions & { page?: number },
 ): Promise<AssignableStaffMembersPage> {
   const page = options?.page ?? 1
   const pageSize = options?.pageSize ?? 24
+  if ((options?.staffEnabled ?? isClientModuleEnabled('staff')) === false) {
+    return fetchAssignableUsersFallback(query, { ...options, page, pageSize })
+  }
   const params = new URLSearchParams()
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
@@ -288,7 +299,7 @@ export async function fetchAssignableStaffMembersPage(
 
 export async function fetchAssignableStaffMembers(
   query: string,
-  options?: { pageSize?: number; activeOrgId?: string | null; signal?: AbortSignal },
+  options?: AssignableStaffOptions,
 ): Promise<AssignableStaffMember[]> {
   const result = await fetchAssignableStaffMembersPage(query, options)
   return result.items

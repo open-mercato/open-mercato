@@ -3,6 +3,7 @@ import * as React from 'react'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { BACKEND_MUTATION_ERROR_EVENT, dispatchBackendMutationError } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import RecordLockingWidget from '../widgets/injection/record-locking/widget.client'
 import recordLockWidget from '../widgets/injection/record-locking/widget'
@@ -27,9 +28,11 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('next/navigation', () => ({ useSearchParams: () => null }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => key === 'audit_logs.actions.details.before' ? 'Before' : fallback ?? key,
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/i18n/context')>('@open-mercato/shared/lib/i18n/context')
+  const fallbackTranslate = (key: string, fallback?: string) => key === 'audit_logs.actions.details.before' ? 'Before' : fallback ?? key
+  return { ...actual, useT: () => actual.useOptionalT() ?? fallbackTranslate }
+})
 
 const mockedApiCall = apiCall as jest.MockedFunction<typeof apiCall>
 const context = {
@@ -321,5 +324,83 @@ describe('record-lock conflict retries', () => {
 
     await waitFor(() => expect(submitDetails).toHaveBeenCalledTimes(1))
     expect(getRecordLockFormState(context.formId)?.pendingResolution).toBe('accept_mine')
+  })
+})
+
+describe('record-lock validate outage while the widget is mounted', () => {
+  beforeEach(() => {
+    clearRecordLockFormState(context.formId)
+    mockedApiCall.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(context.formId)
+  })
+
+  test('returns a translated message and keeps the conflict dialog closed', async () => {
+    await mountOwnedRecord()
+    mockedApiCall.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const result = await recordLockWidget.eventHandlers!.onBeforeSave!({}, context)
+
+    expect(result).toEqual({
+      ok: false,
+      message: 'Lock validation is temporarily unavailable. Try saving again in a moment.',
+      details: { code: 'record_lock_validation_unavailable' },
+    })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: result.details },
+      }))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(getRecordLockFormState(context.formId)?.conflict ?? null).toBeNull()
+  })
+
+  test('keeps the provider translation after a second widget unmounts during a guarded save flow', async () => {
+    const otherContext = { ...context, formId: 'record-lock:sales.quote:quote-2', resourceId: 'quote-2' }
+    const translatedMessage = 'Sprawdzanie blokady jest tymczasowo niedostępne.'
+    const dict = { 'record_locks.errors.validation_unavailable': translatedMessage }
+    const save = jest.fn(async () => 'saved')
+    mockedApiCall.mockImplementation(async (url, options) => {
+      if (url === '/api/record_locks/validate') return buildApiResult({}, 503)
+      const resourceId = JSON.parse(String(options?.body ?? '{}')).resourceId
+      return buildApiResult({ ok: true, acquired: true, lock: { ...lock, resourceId }, latestActionLogId: 'log-1' })
+    })
+    mockTriggerEvent.mockImplementation(async (event, payload, eventContext) => {
+      if (event === 'onBeforeSave') return recordLockWidget.eventHandlers?.onBeforeSave?.(payload, eventContext)
+      return { ok: true }
+    })
+
+    const renderWidgets = (showSecondWidget: boolean) => (
+      <I18nProvider locale="pl" dict={dict}>
+        <RecordLockingWidget context={context} data={{}} />
+        {showSecondWidget && <RecordLockingWidget context={otherContext} data={{}} />}
+      </I18nProvider>
+    )
+
+    try {
+      const mounted = render(renderWidgets(true))
+      await waitFor(() => {
+        expect(getRecordLockFormState(context.formId)?.lock?.token).toBe(lock.token)
+        expect(getRecordLockFormState(otherContext.formId)?.lock?.token).toBe(lock.token)
+      })
+      mounted.rerender(renderWidgets(false))
+
+      const { result } = renderHook(() => useGuardedMutation({ contextId: context.formId }))
+      await act(async () => {
+        await expect(result.current.runMutation({
+          operation: save,
+          context,
+          mutationPayload: { id: context.resourceId },
+        })).rejects.toThrow(translatedMessage)
+      })
+      expect(save).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      clearRecordLockFormState(otherContext.formId)
+      mockTriggerEvent.mockReset()
+    }
   })
 })

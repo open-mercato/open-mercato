@@ -17,6 +17,8 @@ import {
 import { withClient, type IntegrationDbClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type ReplayLogRow = {
   id: string
   undo_token: string

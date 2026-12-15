@@ -137,6 +137,9 @@ yarn test:create-app
 yarn test:create-app:integration
 ```
 
+The reduced preset boot suite runs with `yarn test:create-app:integration --preset <empty|crm|wms>`.
+It provisions an isolated Verdaccio registry and database, builds and starts the scaffold and runs its browser smoke tests. Use `--full` to run every eligible integration spec. For the initialization check alone, run `yarn test:create-app:presets`.
+
 ### Manual Verdaccio Workflow
 
 ```bash

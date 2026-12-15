@@ -6,10 +6,7 @@ import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib
 import { customerGroupReorderSchema, type CustomerGroupReorderInput } from '../../../data/validators'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -65,45 +62,41 @@ export async function POST(req: Request) {
 
     const body = (await readJsonSafe<Record<string, unknown>>(req, {})) ?? {}
     const parsedInput = reorderRequestSchema.safeParse({ ...body, tenantId })
-    if (!parsedInput.success) {
+    function invalidPayloadResponse() {
       return NextResponse.json(
         { error: translate('customer_groups.errors.invalid_input', 'Invalid input') },
         { status: 400 },
       )
     }
-    const input: CustomerGroupReorderInput = parsedInput.data
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: CUSTOMER_GROUP_RESOURCE_KIND,
-      resourceId: tenantId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    if (!parsedInput.success) return invalidPayloadResponse()
+    let input: CustomerGroupReorderInput = parsedInput.data
+
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: auth.sub },
+      input: {
+        resourceKind: CUSTOMER_GROUP_RESOURCE_KIND,
+        resourceId: tenantId,
+        operation: 'custom',
+        mutationPayload: input,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const updated = reorderRequestSchema.safeParse({ ...guardResult.modifiedPayload, tenantId })
+      if (!updated.success) return invalidPayloadResponse()
+      input = updated.data
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
     await commandBus.execute<CustomerGroupReorderInput, void>('customer_groups.groups.reorder', { input, ctx })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: auth.sub,
-        resourceKind: CUSTOMER_GROUP_RESOURCE_KIND,
-        resourceId: tenantId,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ ok: true })
   } catch (err) {

@@ -24,6 +24,7 @@ type RotationOptions = {
   tenantId: string | null
   organizationId: string | null
   dryRun: boolean
+  beforeBatch?: () => Promise<void>
   signal?: AbortSignal
   batchSize?: number
   resumeCursor?: RotationKeyProviders['resumeCursor']
@@ -98,6 +99,7 @@ export async function rotateCustomEntityDocuments(
   let cursor: string | null = resumedCursor?.[0] ?? null
   let updated = 0
   for (;;) {
+    if (options.beforeBatch) await options.beforeBatch()
     options.signal?.throwIfAborted()
     const predicates = ['true']
     const parameters: unknown[] = []

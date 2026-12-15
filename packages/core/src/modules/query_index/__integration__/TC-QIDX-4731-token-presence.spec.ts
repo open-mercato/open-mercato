@@ -14,6 +14,8 @@ import {
   uniqueEntityId,
 } from '../../entities/__integration__/helpers/entitiesApi'
 
+export const integrationMeta = { dependsOnModules: ['entities'] }
+
 /**
  * Search token availability routing (.ai/specs/2026-07-31-search-token-probe-index.md).
  *

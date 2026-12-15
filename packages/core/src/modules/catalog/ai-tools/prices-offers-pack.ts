@@ -20,25 +20,14 @@
  * the route's `id` filter (or post-filtered when more than one matches),
  * mirroring Phase 3a's `companyId` → `ids` trick for `customers.list_people`.
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
-import type {
-  AiApiOperationRequest,
-  AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CatalogProductPrice } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-import { listPriceKindsCore } from './_shared'
-
-function resolveEm(ctx: CatalogToolContext | AiToolExecutionContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CatalogToolContext | AiToolExecutionContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
+import { listPriceKindsCore, resolveEm } from './_shared'
 
 const listPricesInput = z
   .object({
@@ -205,11 +194,11 @@ const listPriceKindsTool: CatalogAiToolDefinition = {
   requiredFeatures: ['catalog.settings.manage'],
   tags: ['read', 'catalog'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listPriceKindsInput.parse(rawInput)
     // Shared helper; Step 3.11 `catalog.list_price_kinds` uses the same core
     // so both tools cannot drift.
-    return listPriceKindsCore(ctx, input, tenantId)
+    return listPriceKindsCore(ctx, input, scope)
   },
 }
 
@@ -262,24 +251,23 @@ type ListOffersOutput = {
 }
 
 async function resolveOfferIdsForVariant(
-  ctx: AiToolExecutionContext | CatalogToolContext,
-  tenantId: string,
+  ctx: CatalogToolContext,
   variantId: string,
 ): Promise<string[]> {
+  const scope = await resolveAiToolScope(ctx)
   const em = resolveEm(ctx)
-  const priceWhere: Record<string, unknown> = { tenantId, variant: variantId }
-  if (ctx.organizationId) priceWhere.organizationId = ctx.organizationId
   const prices = await findWithDecryption<CatalogProductPrice>(
     em,
     CatalogProductPrice,
-    priceWhere as any,
+    { ...scope.where, variant: variantId },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
   const offerIds = prices
-    .map((price) => (price as any).offer)
+    .filter((price) => isInAiToolScope(price, scope))
+    .map((price) => price.offer)
     .map((offer) => (offer && typeof offer === 'object' ? offer.id : offer))
-    .filter((value: string | null): value is string => typeof value === 'string' && value.length > 0)
+    .filter((value): value is string => typeof value === 'string' && value.length > 0)
   return Array.from(new Set(offerIds))
 }
 
@@ -299,7 +287,7 @@ const listOffersTool = defineApiBackedAiTool<
   // `catalog.products.view` stays for the variant→offer resolution path.
   requiredFeatures: ['catalog.products.view', 'sales.channels.manage'],
   toOperation: async (input, ctx) => {
-    const { tenantId } = assertTenantScope(ctx as unknown as CatalogToolContext)
+    assertTenantScope(ctx as unknown as CatalogToolContext)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const page = Math.floor(offset / limit) + 1
@@ -312,7 +300,7 @@ const listOffersTool = defineApiBackedAiTool<
     if (input.active === true) query.isActive = 'true'
 
     if (input.variantId) {
-      const offerIds = await resolveOfferIdsForVariant(ctx, tenantId, input.variantId)
+      const offerIds = await resolveOfferIdsForVariant(ctx, input.variantId)
       if (offerIds.length === 0) {
         // Empty match — feed a non-existent uuid so the route returns an
         // empty page without us bypassing the API.
@@ -339,8 +327,7 @@ const listOffersTool = defineApiBackedAiTool<
     let total = typeof data.total === 'number' ? data.total : 0
 
     if (input.variantId) {
-      const { tenantId } = assertTenantScope(ctx as unknown as CatalogToolContext)
-      const offerIds = await resolveOfferIdsForVariant(ctx, tenantId, input.variantId)
+      const offerIds = await resolveOfferIdsForVariant(ctx, input.variantId)
       const offerIdSet = new Set(offerIds)
       rawItems = rawItems.filter((row) => typeof row.id === 'string' && offerIdSet.has(row.id))
       total = rawItems.length

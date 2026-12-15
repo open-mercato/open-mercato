@@ -12,7 +12,9 @@
  *
  * Additive and idempotent: a feature is only ever added, never removed, and a role
  * or ACL row that does not exist is skipped rather than created — seeding roles is
- * `seedDefaultRoles`' job.
+ * `seedDefaultRoles`' job. When `CustomerRole` is not registered in the
+ * EntityManager (customer_accounts disabled) it is a no-op rather than a
+ * "Metadata for entity CustomerRole not found" crash.
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -21,6 +23,7 @@ import {
   CustomerRole,
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
 export type CustomerRoleAclSyncResult = {
   /** Role slugs whose ACL row gained at least one feature. */
@@ -49,6 +52,7 @@ export async function ensureDefaultCustomerRoleAcls(
   const result: CustomerRoleAclSyncResult = { updatedRoleSlugs: [], addedFeatures: [] }
   const roleSlugs = Object.keys(featuresByRole)
   if (!roleSlugs.length) return result
+  if (!isRegisteredModuleEntity(em, CustomerRole, 'customer_accounts.CustomerRole')) return result
 
   const added = new Set<string>()
   for (const roleSlug of roleSlugs) {

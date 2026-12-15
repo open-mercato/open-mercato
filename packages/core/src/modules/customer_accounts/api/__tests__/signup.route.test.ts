@@ -2,6 +2,7 @@ import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
 
 const mockCheckAuthRateLimit = jest.fn()
 const mockResolveTranslations = jest.fn()
+const mockRunDatabaseContext = jest.fn((_context: unknown, callback: () => unknown) => callback())
 const mockSendEmail = jest.fn()
 const mockFindByEmail = jest.fn()
 const mockCreateUser = jest.fn()
@@ -13,6 +14,13 @@ const mockFlush = jest.fn()
 const mockPersist = jest.fn()
 const mockCreate = jest.fn()
 const mockExecute = jest.fn()
+const mockPasswordHash = jest.fn()
+const mockEqualizeTiming = jest.fn()
+const mockPasswordHasher = {
+  algorithm: 'bcrypt' as 'bcrypt' | 'argon2id',
+  hash: mockPasswordHash,
+  equalizeTiming: mockEqualizeTiming,
+}
 const mockNativeUpdate = jest.fn()
 
 const mockCustomerUserService = {
@@ -37,6 +45,7 @@ const mockEm = {
 }
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return mockCustomerUserService
     if (token === 'customerTokenService') return mockCustomerTokenService
@@ -45,8 +54,16 @@ const mockContainer = {
   }),
 }
 
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  runWithDatabaseExecutionContext: (context: unknown, callback: () => unknown) => mockRunDatabaseContext(context, callback),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
+}))
+
+jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  getPasswordHasher: jest.fn(() => mockPasswordHasher),
 }))
 
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
@@ -119,31 +136,40 @@ describe('POST /api/customer_accounts/signup', () => {
       passwordHash: null,
       createdAt: new Date(),
     })
+    mockPasswordHash.mockResolvedValue('discarded-password-hash')
+    mockEqualizeTiming.mockResolvedValue(undefined)
   })
 
-  test('returns 202 for an existing email without creating another account', async () => {
-    mockFindByEmail.mockResolvedValueOnce({
-      id: existingUserId,
-      email: 'existing@example.com',
-      displayName: 'Existing User',
-    })
+  test.each(['bcrypt', 'argon2id'] as const)(
+    'returns 202 for an existing email and equalizes timing with the configured %s hasher',
+    async (algorithm) => {
+      mockPasswordHasher.algorithm = algorithm
+      mockFindByEmail.mockResolvedValueOnce({
+        id: existingUserId,
+        email: 'existing@example.com',
+        displayName: 'Existing User',
+      })
 
-    const res = await POST(makeRequest({
-      email: 'existing@example.com',
-      password: 'Secret123!',
-      displayName: 'Probe User',
-      tenantId,
-      organizationId,
-    }))
-    const body = await res.json()
+      const res = await POST(makeRequest({
+        email: 'existing@example.com',
+        password: 'Secret12345!',
+        displayName: 'Probe User',
+        tenantId,
+        organizationId,
+      }))
+      const body = await res.json()
 
-    expect(res.status).toBe(202)
-    expect(body).toEqual({ ok: true })
-    expect(mockCreateUser).not.toHaveBeenCalled()
-    expect(mockCreateEmailVerification).not.toHaveBeenCalled()
-    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
-    expect(mockSendEmail).toHaveBeenCalledTimes(1)
-  })
+      expect(res.status).toBe(202)
+      expect(body).toEqual({ ok: true })
+      expect(mockCreateUser).not.toHaveBeenCalled()
+      expect(mockCreateEmailVerification).not.toHaveBeenCalled()
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
+      expect(mockEqualizeTiming).toHaveBeenCalledWith('Secret12345!')
+      expect(mockPasswordHash).not.toHaveBeenCalled()
+    },
+  )
 
   test('returns 202 for a new email and creates the account flow', async () => {
     mockFindOneRole.mockResolvedValueOnce({
@@ -176,7 +202,35 @@ describe('POST /api/customer_accounts/signup', () => {
       organizationId,
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
+    expect(mockEqualizeTiming).toHaveBeenCalledTimes(1)
+    expect(mockPasswordHash).not.toHaveBeenCalled()
   })
+  test('does not create a tenant continuation for a mismatched persisted organization binding', async () => {
+    mockExecute.mockResolvedValue([])
+    const response = await POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId }))
+    expect(response.status).toBe(400)
+    expect(mockRunDatabaseContext).not.toHaveBeenCalled()
+    expect(mockCreateUser).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+
+  test('keeps the verified tenant continuation alive until signup subscribers finish', async () => {
+    let releaseEvent: () => void = () => undefined
+    let eventStarted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => { eventStarted = resolve })
+    mockEmitCustomerAccountsEvent.mockImplementation(() => {
+      eventStarted()
+      return new Promise<void>((resolve) => { releaseEvent = resolve })
+    })
+    let completed = false
+    const response = POST(makeRequest({ email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId })).then((value) => { completed = true; return value })
+    await started
+    expect(completed).toBe(false)
+    expect(mockRunDatabaseContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-signup' }, expect.any(Function))
+    releaseEvent()
+    expect((await response).status).toBe(202)
+  })
+
 
   test('releases the email from an expired same-organization pending registration', async () => {
     mockFindByEmail.mockResolvedValueOnce({
@@ -190,7 +244,7 @@ describe('POST /api/customer_accounts/signup', () => {
     mockNativeUpdate.mockResolvedValueOnce(1)
 
     const res = await POST(makeRequest({
-      email: 'new@example.com', password: 'Secret123!', displayName: 'New User', tenantId, organizationId,
+      email: 'new@example.com', password: 'Secret12345!', displayName: 'New User', tenantId, organizationId,
     }))
     expect(res.status).toBe(202)
     expect(mockNativeUpdate).toHaveBeenCalledWith(

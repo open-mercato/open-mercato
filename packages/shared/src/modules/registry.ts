@@ -181,6 +181,7 @@ export type ApiRouteManifestEntry = {
 }
 
 export type ModuleCli = {
+  databaseAccess?: 'tenant-or-maintenance' | 'maintenance'
   command: string
   run: (argv: string[]) => Promise<void> | void
   // Usage text printed by the `mercato` dispatcher when the command is invoked with --help/-h.
@@ -234,6 +235,8 @@ export type ModuleInfo = {
   copyright?: string
   // Optional hard dependencies: module IDs or canonical package/repository locators
   requires?: string[]
+  /** Module ids that add capabilities when enabled and are safe to omit. */
+  optionalRequires?: string[]
   // Whether this module can be ejected into the app's src/modules/ for customization
   ejectable?: boolean
 }
@@ -286,6 +289,8 @@ export type Module = {
   runtime?: import('./runtime').ModuleRuntime
   // Optional: default encryption maps owned by the module (from encryption.ts)
   defaultEncryptionMaps?: import('./encryption').ModuleEncryptionMap[]
+  // Optional: server-only upgrade actions owned by the module (from upgrades.ts)
+  upgradeActions?: import('./upgrade-actions').UpgradeActionDefinition[]
   // Optional: integration marketplace declarations discovered from integration.ts
   integrations?: IntegrationDefinition[]
   bundles?: IntegrationBundle[]

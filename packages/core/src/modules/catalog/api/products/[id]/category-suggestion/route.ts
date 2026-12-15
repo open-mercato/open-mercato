@@ -7,6 +7,7 @@ import { resolveActiveOrganizationId, organizationScopeRequiredResponse } from '
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveOptionalDecisionModel } from '@open-mercato/shared/lib/ai/decision-model'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { CatalogCategorizationService } from '../../../../lib/aiCategorization/categorizationService'
@@ -30,14 +31,6 @@ export const metadata = {
 type RouteContext = { params: Promise<{ id: string }> | { id: string } }
 
 const paramsSchema = z.object({ id: z.string().uuid() })
-
-function resolvePort(container: Awaited<ReturnType<typeof createRequestContainer>>): CatalogDecisionModelPort | null {
-  try {
-    return container.resolve('decisionModelService') as CatalogDecisionModelPort
-  } catch {
-    return null
-  }
-}
 
 export async function POST(req: Request, routeContext: RouteContext) {
   try {
@@ -104,7 +97,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
         .map(toTreeWalkCategory)
     }
 
-    const port = resolvePort(container)
+    const port = resolveOptionalDecisionModel<CatalogDecisionModelPort>(container)
     if (!port) {
       return NextResponse.json({ outcome: 'error', code: 'unavailable' }, { status: 200 })
     }

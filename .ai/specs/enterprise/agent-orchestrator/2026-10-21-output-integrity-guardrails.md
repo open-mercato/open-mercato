@@ -147,6 +147,7 @@ export type AgentReferenceResolver = {
     - `flag` — check `warn` that **holds auto-approval** for proposal agents (see Disposition) and marks the run for review in traces;
     - `review` — additionally emits `agent_orchestrator.run.review_requested` (Q3) with `{ agentRunId, agentId, reasons, workflowInstanceId? }` so a module subscriber or workflow can raise a `USER_TASK` / Caseload item. AO creates no task or proposal; for non-proposal runs it sends one in-app notification (see 2026-11-16).
 - Evaluated **after** grounding so it can react to every earlier verdict.
+- **Only `needsReview` is routed to a reviewer.** `notApplicable` has no `route`. It emits no event and sends no notification, and on its own it does not put the run in the Traces `needs-review` facet, which lists runs with an `abstain_or_review` `warn` check, a failed eval or low confidence. It stays visible in `integrity.outcome`, the trace `GuardrailsCard` and evals (`outcome:not_applicable`). To have a human look at "nothing found" runs, declare the signal (e.g. `output_empty`, `retrieval_empty`) under `needsReview` with `route: 'review'` instead. When both fire, `needsReview` wins.
 
 #### `custom`
 - `{ id, kind: 'custom', checker: '<checkerId>', config?: {...}, onViolation }` with `registerIntegrityChecker(checkerId, fn)` from module code (`lib/sdk/`), where `fn({ output, input, toolCalls, citableSources, scope, container }) → { violations: [{ itemPath, reason }], repairedOutput? }`. Lets app modules keep domain rules (e.g. triage's "required checks reported", "action recommended by the cited article") inside the pipeline so they gate disposition and produce check rows. Reasons are codes, not free text.
@@ -520,3 +521,6 @@ Approved for implementation once Q1–Q6 are answered.
 - The Traces `needs-review` facet now also matches runs with an `abstain_or_review` `warn` check (newest 500 run ids, scoped to the caller's tenant and organizations); the Traces page reads `facet` and `agent` from the URL.
 - `run.review_requested` is no longer `clientBroadcast`: no screen listened for it, and its payload (run id, rule id, reasons, now `invokedByUserId`) would otherwise reach every browser in the organization over the DOM Event Bridge. Server-side subscribers are unaffected.
 - Q3 stands: AO creates no task or Caseload item; consumers of the event still do that.
+
+### 2026-12-01
+- Product requirement "'Not applicable' and 'needs review' routed to a reviewer" (#9648 coverage matrix, feature row 34) is read as: both outcomes exist and are recorded, and only `needs_review` is routed. A `not_applicable` outcome is a correct answer (`pass`), not a request for a human. Reviewing abstentions is an authoring choice (declare the signal under `needsReview`, `route: 'review'`), documented in the `abstain_or_review` section. No code change. An opt-in `route` on `notApplicable` would be an additive follow-up if the requirement is later read literally.

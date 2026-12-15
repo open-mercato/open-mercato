@@ -944,6 +944,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   )
 
   React.useEffect(() => {
+    if (!persistKey && persisted?.conversationId !== effectiveConversationId) return
     let cancelled = false
     const localCandidate = readPersistedSession(agent, persistKey)
 
@@ -1009,7 +1010,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     return () => {
       cancelled = true
     }
-  }, [agent, effectiveConversationId, persistKey, persistSnapshot, updateMessages])
+  }, [agent, effectiveConversationId, persistKey, persisted, persistSnapshot, updateMessages])
 
   const setStatus = React.useCallback((next: 'idle' | 'submitting' | 'streaming') => {
     if (mountedRef.current) {

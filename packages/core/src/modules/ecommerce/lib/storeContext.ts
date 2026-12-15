@@ -1,9 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
+import { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { secretEqual } from '@open-mercato/core/modules/customer_accounts/lib/secretCompare'
 import {
   ECOMMERCE_STORE_SLUG_PATTERN,
   ecommercePriceSortFallbackSchema,

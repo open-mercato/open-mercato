@@ -29,6 +29,7 @@ const DISCOVERY_IGNORED_DIRS = new Set([
 ])
 const INTEGRATION_META_FILE_NAMES = ['meta.ts', 'index.ts'] as const
 const INTEGRATION_META_DEPENDENCY_KEYS = ['dependsOnModules', 'requiredModules', 'requiresModules'] as const
+const INTEGRATION_META_ALL_DEPENDENCY_KEYS = [...INTEGRATION_META_DEPENDENCY_KEYS, 'optionalModules'] as const
 const INTEGRATION_META_REQUIRED_ENV_KEYS = ['requiredEnvVars', 'requiresEnvVars'] as const
 const INTEGRATION_META_REQUIRED_ANY_ENV_KEYS = ['requiredAnyEnvVars', 'requiresAnyEnvVars'] as const
 const DEFAULT_OVERLAY_ROOT = 'packages/enterprise'
@@ -42,6 +43,22 @@ export function normalizePath(filePath: string): string {
 
 function normalizeModuleId(moduleId: string): string {
   return moduleId.trim().toLowerCase()
+}
+
+export function parseIntegrationModuleList(value: string | undefined): Set<string> {
+  return new Set((value ?? '').split(',').map(normalizeModuleId).filter(Boolean))
+}
+
+export function filterIntegrationSpecsForModules<T extends Pick<IntegrationSpecDiscoveryItem, 'moduleName' | 'requiredModules'>>(
+  specs: T[],
+  modules: Set<string>,
+): T[] {
+  if (modules.size === 0) return specs
+  return specs.filter((spec) => {
+    if (spec.moduleName === null) return true
+    if (modules.has(normalizeModuleId(spec.moduleName))) return true
+    return spec.requiredModules.some((moduleId) => modules.has(normalizeModuleId(moduleId)))
+  })
 }
 
 function isEnterpriseModulesEnabled(): boolean {
@@ -315,8 +332,9 @@ function extractStringArrayFromSource(source: string, keys: readonly string[]): 
   return Array.from(collected)
 }
 
-function extractDependencyListFromSource(source: string): string[] {
-  return extractStringArrayFromSource(source, INTEGRATION_META_DEPENDENCY_KEYS).map(normalizeModuleId)
+function extractDependencyListFromSource(source: string, includeOptional: boolean): string[] {
+  const keys = includeOptional ? INTEGRATION_META_ALL_DEPENDENCY_KEYS : INTEGRATION_META_DEPENDENCY_KEYS
+  return extractStringArrayFromSource(source, keys).map(normalizeModuleId)
 }
 
 function extractRequiredEnvVarsFromSource(source: string): string[] {
@@ -327,9 +345,9 @@ function extractRequiredAnyEnvVarsFromSource(source: string): string[] {
   return extractStringArrayFromSource(source, INTEGRATION_META_REQUIRED_ANY_ENV_KEYS)
 }
 
-function readDependenciesFromMetadataFile(absolutePath: string): string[] {
+function readDependenciesFromMetadataFile(absolutePath: string, includeOptional: boolean): string[] {
   try {
-    return extractDependencyListFromSource(readFileSync(absolutePath, 'utf8'))
+    return extractDependencyListFromSource(readFileSync(absolutePath, 'utf8'), includeOptional)
   } catch {
     return []
   }
@@ -360,7 +378,11 @@ function resolveIntegrationRootDirectory(relativeSpecPath: string): string | nul
   return segments.slice(0, integrationDirectoryIndex + 1).join('/')
 }
 
-function resolveRequiredModulesForSpec(projectRoot: string, relativeSpecPath: string): string[] {
+export function resolveModuleDependenciesForSpec(
+  projectRoot: string,
+  relativeSpecPath: string,
+  { includeOptional = false }: { includeOptional?: boolean } = {},
+): string[] {
   const requiredModules = new Set<string>()
   const normalizedSpecPath = normalizePath(relativeSpecPath)
   const absoluteSpecPath = path.join(projectRoot, normalizedSpecPath)
@@ -384,15 +406,15 @@ function resolveRequiredModulesForSpec(projectRoot: string, relativeSpecPath: st
     for (const directoryPath of traversal) {
       for (const metadataFileName of INTEGRATION_META_FILE_NAMES) {
         const metadataPath = path.join(directoryPath, metadataFileName)
-        readDependenciesFromMetadataFile(metadataPath).forEach((dependency) => requiredModules.add(dependency))
+        readDependenciesFromMetadataFile(metadataPath, includeOptional).forEach((dependency) => requiredModules.add(dependency))
       }
     }
   }
 
-  readDependenciesFromMetadataFile(absoluteSpecPath).forEach((dependency) => requiredModules.add(dependency))
+  readDependenciesFromMetadataFile(absoluteSpecPath, includeOptional).forEach((dependency) => requiredModules.add(dependency))
   const specFileName = path.basename(normalizedSpecPath, '.spec.ts')
   const perTestMetadataPath = path.join(path.dirname(absoluteSpecPath), `${specFileName}.meta.ts`)
-  readDependenciesFromMetadataFile(perTestMetadataPath).forEach((dependency) => requiredModules.add(dependency))
+  readDependenciesFromMetadataFile(perTestMetadataPath, includeOptional).forEach((dependency) => requiredModules.add(dependency))
 
   return Array.from(requiredModules)
 }
@@ -494,7 +516,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
       path: relativePath,
       moduleName: extractModuleNameFromIntegrationPath(relativePath),
       isOverlay: isOverlayIntegrationPath(relativePath, overlayRoot),
-      requiredModules: resolveRequiredModulesForSpec(projectRoot, relativePath),
+      requiredModules: resolveModuleDependenciesForSpec(projectRoot, relativePath),
       requiredEnvVars: resolveRequiredEnvVarsForSpec(projectRoot, relativePath),
       requiredAnyEnvVars: resolveRequiredAnyEnvVarsForSpec(projectRoot, relativePath),
     })
@@ -508,7 +530,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
           path: relativePath,
           moduleName: extractModuleNameFromIntegrationPath(relativePath),
           isOverlay: isOverlayIntegrationPath(relativePath, overlayRoot),
-          requiredModules: resolveRequiredModulesForSpec(projectRoot, relativePath),
+          requiredModules: resolveModuleDependenciesForSpec(projectRoot, relativePath),
           requiredEnvVars: resolveRequiredEnvVarsForSpec(projectRoot, relativePath),
           requiredAnyEnvVars: resolveRequiredAnyEnvVarsForSpec(projectRoot, relativePath),
         })
@@ -533,7 +555,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
     }
   }
 
-  return discovered
+  const selected = discovered
     .filter((file) => {
       if (file.requiredModules.some((moduleId) => !enabledModules.has(normalizeModuleId(moduleId)))) {
         return false
@@ -568,4 +590,6 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
       return enabledModules.has(normalizeModuleId(file.moduleName))
     })
     .sort((left, right) => left.path.localeCompare(right.path))
+  writeDiscoverySelectionReport(projectRoot, selected)
+  return selected
 }

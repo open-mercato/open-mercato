@@ -79,6 +79,7 @@ export type BackendChromePayload = {
   profileSections: BackendChromeSectionGroup[]
   profilePathPrefixes: string[]
   grantedFeatures: string[]
+  enabledModuleIds?: string[]
   roles: string[]
   brand?: BackendChromeBrand | null
   currentOrganization?: BackendChromeCurrentOrganization | null

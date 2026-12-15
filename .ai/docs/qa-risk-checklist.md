@@ -30,6 +30,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - A new role feature reaches existing tenants only after sync.
 - A security fix needs a test that failed before the fix, not a random token.
 - Compare organization list views with the switcher for a restricted role, and verify that partition codes can be reused by independent owners.
+- For tenant RLS, follow the documented migration command in a database with no pending migrations. Confirm the canary policy is enabled and forced, then complete self-service company onboarding as a restricted runtime user.
 
 ## Encryption
 
@@ -84,6 +85,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Long operations need polling while active, plus a manual refresh.
 - Persistent events run with a delay. Wait before reporting that a trigger did not fire.
 - An async workflow step must resume in a separate worker process.
+- With tenant RLS on, force a deterministic built-in schedule due and wait for both timestamps to advance. After order creation, verify the workflow, access log, and query-index coverage persist after the request ends.
 - For external form delivery, test an organization that predates integration setup. Verify that a credential-free integration saves and syncs without stored credentials and provisions its recovery schedule.
 
 ## Optional modules

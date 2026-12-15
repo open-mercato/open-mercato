@@ -9,10 +9,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
@@ -170,18 +167,18 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     return NextResponse.json({ error: 'Person not found' }, { status: 404 })
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId,
-    organizationId,
-    userId: viewerUserId,
-    resourceKind: 'customers.email_conversation_share',
-    resourceId: personId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId, organizationId, userId: viewerUserId },
+    input: {
+      resourceKind: 'customers.email_conversation_share',
+      resourceId: personId,
+      operation: 'update',
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   // Version token for optimistic locking, taken only from the request. An absent
@@ -225,19 +222,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     throw err
   }
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId,
-      organizationId,
-      userId: viewerUserId,
-      resourceKind: 'customers.email_conversation_share',
-      resourceId: personId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   // The person-detail cache is tagged on customers resources only, and this write
   // lands in a different table, so the interaction collection tags are invalidated

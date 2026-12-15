@@ -12,6 +12,8 @@ import {
 import { deleteEntityByBody } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 for (const { keyKind, floating } of [
   { keyKind: 'mcp', floating: false },
   { keyKind: 'session', floating: false },

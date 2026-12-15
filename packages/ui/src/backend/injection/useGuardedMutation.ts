@@ -18,6 +18,7 @@ type GuardedMutationRunInput<TResult, TContext extends GuardedMutationContext> =
   headerMode?: 'request-local'
   context: TContext
   mutationPayload?: Record<string, unknown>
+  isCurrent?: () => boolean
   onSuccess?: () => void | Promise<void>
 }
 
@@ -75,13 +76,20 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
     mutationPayload,
     headerMode,
     onSuccess,
+    isCurrent,
   }: GuardedMutationRunInput<TResult, TContext>, retryFormId?: string): Promise<TResult> => {
+    const assertCurrent = () => {
+      if (isCurrent?.() === false) {
+        throw new DOMException('[internal] The mutation context changed.', 'AbortError')
+      }
+    }
+    assertCurrent()
     const payload = mutationPayload ?? {}
     const retryMutation = async (formId?: string): Promise<boolean> => {
       const execute = executeMutationRef.current
       if (!execute) return false
       try {
-        await execute({ operation, context, mutationPayload: payload, headerMode, onSuccess }, formId)
+        await execute({ operation, context, mutationPayload: payload, headerMode, onSuccess, isCurrent }, formId)
         return true
       } catch {
         return false
@@ -92,6 +100,7 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
     const formId = retryFormId ?? contextId
 
     const beforeSave = await triggerEvent('onBeforeSave', payload, mutationContext)
+    assertCurrent()
     if (!beforeSave.ok) {
       emitMutationSaveError(beforeSave.details ?? beforeSave, retryMutation, formId)
       throw new Error(beforeSave.message || blockedMessage)
@@ -105,13 +114,14 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
           ? await withScopedApiRequestHeaders(beforeSave.requestHeaders, operation)
           : await operation()
 
+      if (isCurrent?.() === false) return result
       try {
         await triggerEvent('onAfterSave', payload, mutationContext)
       } catch (error) {
         logger.error('Error in onAfterSave injection event', { err: error })
       }
     } catch (error) {
-      emitMutationSaveError(error, retryMutation, formId)
+      if (isCurrent?.() !== false) emitMutationSaveError(error, retryMutation, formId)
       throw error
     }
     await onSuccess?.()

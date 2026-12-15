@@ -38,7 +38,7 @@
   "integrations.detail.health.neverChecked": "Nigdy nie sprawdzano",
   "integrations.detail.health.title": "Stan zdrowia",
   "integrations.detail.health.unconfigured": "Nieskonfigurowana",
-  "integrations.detail.health.unhealthy": "Niezdrowy",
+  "integrations.detail.health.unhealthy": "Nieprawidłowy",
   "integrations.detail.health.unknown": "Nieznany",
   "integrations.detail.hub.label": "Obszar",
   "integrations.detail.loadError": "Nie udało się załadować integracji",
@@ -134,5 +134,7 @@
   "integrations.marketplace.sort.order": "Kolejność sortowania",
   "integrations.marketplace.sort.title": "Tytuł",
   "integrations.marketplace.title": "Integracje",
-  "integrations.nav.title": "Integracje"
+  "integrations.nav.title": "Integracje",
+  "integrations.optionalRequires.data_sync": "Harmonogramy i szczegóły uruchomień synchronizacji danych",
+  "integrations.optionalRequires.scheduler": "Zaplanowane kontrole integracji i ponawianie wysyłki"
 }

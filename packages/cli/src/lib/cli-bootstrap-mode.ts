@@ -1,4 +1,6 @@
-export type CliBootstrapMode = 'none' | 'dev-supervisor' | 'full'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+
+export type CliBootstrapMode = 'none' | 'dev-supervisor' | 'full' | 'database-migrate'
 
 const BOOTSTRAP_FREE_COMMANDS = new Set([
   'generate',
@@ -24,8 +26,16 @@ const BOOTSTRAP_FREE_COMMANDS = new Set([
 ])
 
 export function resolveCliBootstrapMode(argv: readonly string[]): CliBootstrapMode {
-  const [, , first, second] = argv
+  const [, , first, second, ...args] = argv
+  if (first === 'db' && second === 'migrate' && !args.some((arg) => arg === '--help' || arg === '-h')) {
+    return 'database-migrate'
+  }
   if (!first || BOOTSTRAP_FREE_COMMANDS.has(first)) return 'none'
   if (first === 'server' && second === 'dev') return 'dev-supervisor'
   return 'full'
+}
+
+export function requiresDatabaseRuntimeForMigration(env: NodeJS.ProcessEnv = process.env): boolean {
+  const configured = env.OM_TENANT_RLS?.trim()
+  return Boolean(configured) && parseBooleanToken(configured) !== false
 }

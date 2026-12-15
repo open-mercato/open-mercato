@@ -2,7 +2,8 @@ import type { AwilixContainer } from 'awilix'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { runWithCacheTenant } from '@open-mercato/cache'
-import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
+import type { ProgressServiceContext } from '../../progress/lib/progressService'
+import { requireCatalogProgressService } from './bulkProgress'
 
 export const CATALOG_PRODUCT_BULK_DELETE_QUEUE = 'catalog-product-bulk-delete'
 
@@ -24,7 +25,7 @@ export type CatalogProductBulkDeleteSummary = {
   affectedCount: number
 }
 
-const BULK_DELETE_CACHE_ALIASES = ['catalog.products']
+const BULK_DELETE_CACHE_ALIASES = ['catalog.products', 'catalog.price']
 
 function buildCommandContext(
   scope: CatalogProductBulkDeleteScope,
@@ -60,7 +61,7 @@ export async function deleteCatalogProductsWithProgress(params: {
 }): Promise<CatalogProductBulkDeleteSummary> {
   const { container, progressJobId, ids, scope } = params
   const commandBus = container.resolve('commandBus') as CommandBus
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = requireCatalogProgressService(container, 'product bulk delete')
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
@@ -84,42 +85,41 @@ export async function deleteCatalogProductsWithProgress(params: {
   // per-row expected `updated_at` to compare against — mirroring the customers
   // bulk pattern from Phase 2. Single-product delete on the detail screen still
   // rides the CRUD mutation-guard decorator with the version header.
-  for (const [index, id] of ids.entries()) {
-    await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
-      input: { body: { id } },
-      ctx: commandContext,
-      skipCacheInvalidation: true,
-    })
-    affectedCount += 1
-    deletedIds.add(id)
+  try {
+    for (const [index, id] of ids.entries()) {
+      await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
+        input: { body: { id } },
+        ctx: commandContext,
+        skipCacheInvalidation: true,
+      })
+      affectedCount += 1
+      deletedIds.add(id)
 
-    await progressService.updateProgress(
-      progressJobId,
-      {
-        totalCount: ids.length,
-        processedCount: index + 1,
-      },
-      progressContext,
-    )
+      await progressService.updateProgress(
+        progressJobId,
+        {
+          totalCount: ids.length,
+          processedCount: index + 1,
+        },
+        progressContext,
+      )
+    }
+  } finally {
+    await runWithCacheTenant(scope.tenantId, async () => {
+      for (const id of deletedIds) {
+        await invalidateCrudCache(
+          container,
+          'catalog.product',
+          { id, organizationId: scope.organizationId, tenantId: scope.tenantId },
+          scope.tenantId,
+          'bulk-delete:catalog.products',
+          BULK_DELETE_CACHE_ALIASES,
+        )
+      }
+    })
   }
 
   const summary: CatalogProductBulkDeleteSummary = { affectedCount }
-  await runWithCacheTenant(scope.tenantId, async () => {
-    for (const id of deletedIds) {
-      await invalidateCrudCache(
-        container,
-        'catalog.product',
-        {
-          id,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-        },
-        scope.tenantId,
-        'bulk-delete:catalog.products',
-        BULK_DELETE_CACHE_ALIASES,
-      )
-    }
-  })
   await progressService.completeJob(progressJobId, { resultSummary: summary }, progressContext)
 
   return summary

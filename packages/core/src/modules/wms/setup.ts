@@ -1,4 +1,5 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { ensureRoles } from '@open-mercato/core/modules/auth/lib/setup-app'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
 import {
@@ -16,7 +17,10 @@ async function seedWmsRoles(em: Parameters<typeof ensureRoles>[0], tenantId: str
 
 export const setup: ModuleSetupConfig = {
   seedDefaults: async (ctx) => {
-    if (ctx.em.getMetadata().find(FeatureToggle)) {
+    const featureTogglesAvailable = hasEnabledModulesRegistry()
+      ? isModuleEnabled('feature_toggles')
+      : Boolean(ctx.em.getMetadata().find(FeatureToggle))
+    if (featureTogglesAvailable) {
       await seedWmsIntegrationToggles(ctx.em)
     }
     await seedWmsRoles(ctx.em, ctx.tenantId)

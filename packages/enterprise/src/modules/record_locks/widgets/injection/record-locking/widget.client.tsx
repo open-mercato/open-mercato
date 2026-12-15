@@ -2,12 +2,12 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { registerRecordLockConflictHandler } from '@open-mercato/ui/backend/conflicts'
@@ -27,6 +27,7 @@ import {
 } from '@open-mercato/core/modules/audit_logs/lib/display-helpers'
 import {
   clearRecordLockFormState,
+  getLockedOperationRetry,
   getRecordLockFormState,
   setRecordLockFormState,
   subscribeRecordLockFormState,
@@ -34,9 +35,15 @@ import {
   type RecordLockUiConflict,
   type RecordLockUiView,
 } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
-import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
+import {
+  isUuid,
+  resolveConflictId,
+  retryAfterKeepMine,
+  runAcceptIncoming,
+} from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('record_locks').child({ component: 'record-locking-widget' })
 
@@ -82,6 +89,21 @@ type AcquireResponse = {
   currentUserId?: string
   error?: string
   code?: string
+}
+
+export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
+
+const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
+
+const validationUnavailableTranslators = new Map<symbol, TranslateFn>()
+
+export function resolveValidationUnavailableMessage(): string {
+  const translate = Array.from(validationUnavailableTranslators.values()).at(-1)
+  if (!translate) return RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
+  return translate(
+    RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
+    'Lock validation is temporarily unavailable. Try saving again in a moment.',
+  )
 }
 
 type ValidateResponse = {
@@ -615,6 +637,13 @@ export default function RecordLockingWidget({
   data,
 }: InjectionWidgetComponentProps<CrudInjectionContext, Record<string, unknown>>) {
   const t = useT()
+  React.useEffect(() => {
+    const registration = Symbol()
+    validationUnavailableTranslators.set(registration, t)
+    return () => {
+      validationUnavailableTranslators.delete(registration)
+    }
+  }, [t])
   const searchParams = useSearchParams()
   const resourceKind = React.useMemo(() => resolveResourceKind(context), [context])
   const resourceId = React.useMemo(() => resolveResourceId(context, data), [context, data])
@@ -1365,15 +1394,17 @@ export default function RecordLockingWidget({
         const guardedRetry = recordedRetry?.formId === formId && recordedRetry.conflictId === state.conflict?.id
           ? recordedRetry
           : null
-        if (!guardedRetry && submitCrudForm(formId)) return
-
         const sourceFormId = guardedRetry?.sourceFormId
         const sourceConflict = sourceFormId && sourceFormId !== formId
           ? getRecordLockFormState(sourceFormId)?.conflict
           : null
         const retried = guardedRetry
           ? await guardedRetry.retry(formId)
-          : await Promise.resolve(context.retryLastMutation?.()).catch(() => false)
+          : await retryAfterKeepMine({
+            operationRetry: getLockedOperationRetry(formId),
+            submitForm: () => submitCrudForm(formId),
+            fallbackRetry: context.retryLastMutation,
+          })
         if (retried && sourceFormId && sourceConflict?.id === conflictId
           && getRecordLockFormState(sourceFormId)?.conflict === sourceConflict
           && (!ownerKey || getRecordLockOwnerMap().get(ownerKey)?.formId !== sourceFormId)) {
@@ -1658,20 +1689,30 @@ export async function validateBeforeSave(
     ? undefined
     : (state?.pendingConflictId ?? state?.conflict?.id ?? undefined)
   const conflictId = isUuid(rawConflictId) ? rawConflictId : undefined
-  const call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      resourceKind,
-      resourceId,
-      method: 'PUT',
-      token: state?.lock?.token ?? undefined,
-      baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
-      conflictId,
-      resolution,
-      mutationPayload: data,
-    }),
-  })
+  let call: ApiCallResult<ValidateResponse>
+  try {
+    call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceKind,
+        resourceId,
+        method: 'PUT',
+        token: state?.lock?.token ?? undefined,
+        baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
+        conflictId,
+        resolution,
+        mutationPayload: data,
+      }),
+    })
+  } catch (error) {
+    logger.warn('Record lock validation request failed', { err: error })
+    reportTelemetryError(error, { module: 'record_locks', code: 'record_locks.validate_request_failed' })
+    return { ok: false, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status >= 500 && !call.result?.conflict) {
+    return { ok: false, status: call.status, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
   const payload = call.result ?? { ok: false }
   if (payload.ok) {
     const nextResolution = resolution === 'normal' ? 'normal' : resolution

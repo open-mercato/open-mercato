@@ -17,6 +17,11 @@ const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 const loadCustomFieldDefinitionIndexMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -65,9 +70,11 @@ function makeCtxWithSearch(overrides: {
   const queryEngine = {
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
+  const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
+      if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
       if (name === 'searchService') {
         if (overrides.searchService === null) throw new Error('no searchService')
@@ -139,7 +146,7 @@ describe('catalog.search_products', () => {
     const result = (await tool.handler({ q: 'alpha' }, ctx as any)) as Record<string, unknown>
     expect(search).toHaveBeenCalledWith('alpha', expect.objectContaining({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationIds: ['org-1'],
       entityTypes: ['catalog:catalog_product'],
     }))
     expect(result.source).toBe('search_service')
@@ -171,26 +178,31 @@ describe('catalog.search_products', () => {
     const [entityType, queryArg] = ctx.queryEngine.query.mock.calls[0]
     expect(entityType).toBe('catalog:catalog_product')
     expect(queryArg.tenantId).toBe('tenant-1')
-    expect(queryArg.organizationId).toBe('org-1')
+    expect(queryArg.organizationIds).toEqual(['org-1'])
     expect(result.source).toBe('query_engine')
   })
 
-  it('forwards tenantId to findWithDecryption so hydration is tenant-scoped', async () => {
-    // Post-PR #1593: cross-tenant isolation on the query-engine path is
-    // enforced at two layers (queryEngine.query scope + findWithDecryption
-    // tenantId filter). The tool itself no longer filters in-process —
-    // verify the tenantId is correctly threaded into findWithDecryption.
-    const ctx = makeCtxWithSearch({ searchService: { search: jest.fn() } })
+  it('passes the same organization allowlist to search, query, and hydration without a selection', async () => {
+    const search = jest.fn().mockResolvedValue([
+      { entityId: 'catalog:catalog_product', recordId: 'p1', score: 1, source: 'fulltext' },
+    ])
+    const ctx = {
+      ...makeCtxWithSearch({ searchService: { search } }),
+      organizationId: null,
+      allowedOrganizationIds: ['org-1'],
+    }
     ctx.queryEngine.query.mockResolvedValue({ items: [{ id: 'p1' }], total: 1 })
     findWithDecryptionMock.mockResolvedValue([
-      { id: 'p1', tenantId: 'tenant-1', organizationId: 'org-1', title: 'Alpha', productType: 'simple', createdAt: new Date(), updatedAt: new Date() },
+      { id: 'p1', tenantId: 'tenant-1', organizationId: 'org-1', title: 'Sample', productType: 'simple' },
     ])
-    const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
-    const items = result.items as Array<Record<string, unknown>>
-    expect(items.map((entry) => entry.id)).toEqual(['p1'])
-    // findWithDecryption receives { tenantId, id: { $in: [...] }, deletedAt: null }
-    const whereArg = findWithDecryptionMock.mock.calls[0][2]
-    expect(whereArg.tenantId).toBe('tenant-1')
+    const result = await tool.handler({ q: 'sample' }, ctx as any)
+    const isolation = { tenantId: 'tenant-1', organizationIds: ['org-1'] }
+    expect(search).toHaveBeenCalledWith('sample', expect.objectContaining(isolation))
+    expect(ctx.queryEngine.query).toHaveBeenCalledWith('catalog:catalog_product', expect.objectContaining(isolation))
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+    })
+    expect(result).toMatchObject({ items: [expect.objectContaining({ id: 'p1' })], total: 1 })
   })
 
   it('returns empty short-circuit when the search service yields zero hits', async () => {
@@ -322,6 +334,9 @@ describe('catalog.get_product_media', () => {
       {
         id: 'att-1',
         tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        entityId: 'catalog:catalog_product',
+        recordId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         fileName: 'hero.jpg',
         mimeType: 'image/jpeg',
         fileSize: 1024,

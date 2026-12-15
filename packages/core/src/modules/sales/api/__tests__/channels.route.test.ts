@@ -1,3 +1,6 @@
+import { asValue, createContainer } from 'awilix'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { catalogReferenceReader } from '@open-mercato/core/modules/catalog/services/catalogReferenceReader'
 import { buildSearchFilters, decorateChannelsWithOfferCounts, metadata, parseIdList } from '../channels/route'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -56,12 +59,44 @@ describe('sales channels route helpers', () => {
       { id: 'offer-3', channelId: 'ch-3' },
     ]
     const em = { find: jest.fn().mockResolvedValue(offers) }
-    const ctx = { container: { resolve: jest.fn().mockReturnValue(em) } } as any
+    const container = createContainer()
+    container.register({ em: asValue(em), catalogReferenceReader: asValue(catalogReferenceReader) })
+    const ctx: CrudCtx = {
+      container,
+      auth: { sub: 'employee', tenantId: 'tenant-1', orgId: 'org-1' },
+      selectedOrganizationId: 'org-1',
+      organizationIds: ['org-1', 'org-2'],
+      organizationScope: null,
+    }
 
     await decorateChannelsWithOfferCounts({ items }, ctx)
 
     expect(items[0].offerCount).toBe(2)
     expect(items[1].offerCount).toBe(0)
-    expect(em.find).toHaveBeenCalledWith(expect.any(Function), { channelId: { $in: ['ch-1', 'ch-2'] }, deletedAt: null }, expect.any(Object))
+    expect(em.find).toHaveBeenCalledWith(
+      expect.any(Function),
+      {
+        tenantId: 'tenant-1',
+        organizationId: { $in: ['org-1', 'org-2'] },
+        channelId: { $in: ['ch-1', 'ch-2'] },
+        deletedAt: null,
+      },
+      { fields: ['id', 'channelId'] },
+    )
+  })
+
+  it('leaves channel records available when the catalog reader is absent', async () => {
+    const container = createContainer()
+    const items = [{ id: 'ch-1' }]
+    const ctx: CrudCtx = {
+      container,
+      auth: { sub: 'employee', tenantId: 'tenant-1', orgId: 'org-1' },
+      selectedOrganizationId: 'org-1',
+      organizationIds: ['org-1'],
+      organizationScope: null,
+    }
+
+    await expect(decorateChannelsWithOfferCounts({ items }, ctx)).resolves.toBeUndefined()
+    expect(items).toEqual([{ id: 'ch-1' }])
   })
 })

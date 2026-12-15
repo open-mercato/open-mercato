@@ -4,10 +4,7 @@ import { sql } from 'kysely'
 import { resolveTranslationsRouteContext, requireTranslationFeatures, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { translationBodySchema, entityTypeParamSchema, entityIdParamSchema } from '@open-mercato/core/modules/translations/data/validators'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -129,36 +126,46 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
         return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
       }
     }
-    const translations = translationBodySchema.parse(rawBody)
+    let translations = translationBodySchema.parse(rawBody)
     await assertTranslationFields(translations, allowedFields)
 
+    const existingVersion = await loadTranslationRowVersion(
+      context.db,
+      entityType,
+      entityId,
+      context.tenantId,
+      context.organizationId,
+    )
     const guardUserId = resolveTranslationsActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'translations.translation',
-      resourceId: `${entityType}:${entityId}`,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { entityType, entityId, translations },
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: TRANSLATION_RESOURCE_KIND,
+        resourceId: `${entityType}:${entityId}`,
+        operation: existingVersion ? 'update' : 'create',
+        mutationPayload: { entityType, entityId, translations },
+      },
+      legacyOperation: 'update',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+
+    if (guardResult.modifiedPayload) {
+      translations = translationBodySchema.parse(guardResult.modifiedPayload.translations)
+      await assertTranslationFields(translations, allowedFields)
     }
 
     // Optimistic lock: refuse a stale standalone PUT so a translation save that
     // started from an out-of-date view cannot silently clobber a concurrent edit.
     // Strictly additive — no expected-version header → no-op. Skipped when no row
     // exists yet (first save has no prior version to conflict with).
-    const existingVersion = await loadTranslationRowVersion(
-      context.db as any,
-      entityType,
-      entityId,
-      context.tenantId,
-      context.organizationId,
-    )
     if (existingVersion) {
       await enforceCommandOptimisticLockWithGuards(context.container, {
         resourceKind: TRANSLATION_RESOURCE_KIND,
@@ -183,19 +190,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
       ctx: context.commandCtx,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'translations.translation',
-        resourceId: `${entityType}:${entityId}`,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const row = await (context.db as any)
       .selectFrom('entity_translations')
@@ -258,19 +253,23 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
 
     await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
     const guardUserId = resolveTranslationsActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'translations.translation',
-      resourceId: `${entityType}:${entityId}`,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: null,
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'translations.translation',
+        resourceId: `${entityType}:${entityId}`,
+        operation: 'delete',
+        mutationPayload: null,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     // Optimistic lock: refuse a stale standalone DELETE (same hole as PUT).
@@ -305,19 +304,7 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
       ctx: context.commandCtx,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'translations.translation',
-        resourceId: `${entityType}:${entityId}`,
-        operation: 'delete',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const response = new NextResponse(null, { status: 204 })
 

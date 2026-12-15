@@ -24,16 +24,23 @@ async function expectHeaderAtScrollportTop(table: Locator, scrollport: Locator) 
   }, { message: 'The header should stay at the top of the table scrollport' }).toBeLessThanOrEqual(2)
 }
 
-async function expectPinnedEdges(scrollport: Locator, firstColumn: Locator, actionsColumn: Locator) {
+async function expectPinnedEdges(scrollport: Locator, selectionColumn: Locator, firstColumn: Locator, actionsColumn: Locator) {
   await expect.poll(async () => {
     const { left, right } = await scrollport.evaluate((element) => {
       const bounds = element.getBoundingClientRect()
       return { left: bounds.left + element.clientLeft, right: bounds.left + element.clientLeft + element.clientWidth }
     })
+    const selection = await selectionColumn.boundingBox()
     const first = await firstColumn.boundingBox()
     const actions = await actionsColumn.boundingBox()
-    return first && actions ? Math.max(Math.abs(first.x - left), Math.abs(actions.x + actions.width - right)) : Infinity
-  }, { message: 'Name and Actions should stay at the left and right scrollport edges' }).toBeLessThanOrEqual(2)
+    return selection && first && actions
+      ? Math.max(
+        Math.abs(selection.x - left),
+        Math.abs(first.x - (selection.x + selection.width)),
+        Math.abs(actions.x + actions.width - right),
+      )
+      : Infinity
+  }, { message: 'Selection, Name and Actions should stay pinned at the scrollport edges' }).toBeLessThanOrEqual(2)
 }
 
 type CustomerResource = (typeof lists)[number]['resource']
@@ -113,8 +120,8 @@ for (const { title, resource } of lists) {
       })
       expect(horizontalOffset).toBeGreaterThan(60)
       await expectHeaderAtScrollportTop(table, scrollport)
-      await expectPinnedEdges(scrollport, nameHeader, actionsHeader)
-      await expectPinnedEdges(scrollport, fixtureRow.getByRole('cell').filter({ has: fixtureLink }), fixtureRow.getByRole('cell').last())
+      await expectPinnedEdges(scrollport, table.locator('thead th').first(), nameHeader, actionsHeader)
+      await expectPinnedEdges(scrollport, fixtureRow.getByRole('cell').first(), fixtureRow.getByRole('cell').filter({ has: fixtureLink }), fixtureRow.getByRole('cell').last())
       await expectExposed(nameSort)
 
       const [sorted] = await Promise.all([

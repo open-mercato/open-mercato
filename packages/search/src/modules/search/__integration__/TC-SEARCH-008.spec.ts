@@ -3,6 +3,8 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 type IndexEntry = { entityId?: string; recordId?: string }
 type IndexResponse = { entries?: IndexEntry[]; limit?: number; offset?: number }
 

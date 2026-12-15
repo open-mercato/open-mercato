@@ -42,5 +42,6 @@
   "devices.list.noValue": "—",
   "devices.list.success.deactivated": "Dispositivo desactivado",
   "devices.list.title": "Dispositivos",
-  "devices.nav.devices": "Dispositivos"
+  "devices.nav.devices": "Dispositivos",
+  "devices.optionalRequires.entities": "Actualizaciones de mapas de cifrado"
 }

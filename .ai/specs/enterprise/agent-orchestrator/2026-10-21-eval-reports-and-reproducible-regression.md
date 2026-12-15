@@ -374,7 +374,7 @@ type EvalReport = {
 | `--min-pass-score <0..1>` | Narrowing threshold (the caller policy that `runEvalGate` deliberately does not own) |
 | `--tenant`/`--org` | Unchanged; fall back to `OM_EVAL_TENANT_ID`/`OM_EVAL_ORG_ID` (Q4) |
 
-Also new: `mercato agent_orchestrator eval-set export|validate`. `export --agent --snapshot <v|current> --out <file>` writes a set file. `validate --file <path>` checks the schema and scorer configs offline and exits 0/2.
+Also new: `mercato agent_orchestrator eval-set export|validate|import`. `export --agent --snapshot <v|current> --out <file>` writes a set file. `validate --file <path>` checks the schema and scorer configs offline and exits 0/2. `import <file> --agent --tenant --org [--approve true --user <userId>]` (added 2026-12-01, gap C-8) validates the file, refuses a file for another agent, and runs `agent_orchestrator.evalSets.import` for that organization; it exits 0, 2 (usage, invalid file, 422) or 1 (unexpected failure). `--approve true` needs `--user` (or `OM_EVAL_USER_ID`) so the approver is recorded.
 
 ## Internationalization (i18n)
 
@@ -391,6 +391,10 @@ Eval run detail (`backend/eval-runs/[id]/page.tsx`):
 - A header action menu "Download report" (`DropdownMenu` with JSON, Markdown, JUnit). It downloads through `apiCall` and a Blob, never raw `fetch`. It is visible only with `eval.export`. Shift-click or a checkbox item toggles "Include inputs and outputs".
 - `StatusBadge` variants for "Flaky" (`warning`) and "File case" (`neutral`). The "dataset drift" `Alert` (`variant="warning"`) appears when the baseline manifest hash differs under the same label.
 - No new page. Start-run dialog: an optional "Snapshot" `Select` (latest / previous hashes from this agent's runs). The dialog keeps its `Cmd/Ctrl+Enter` submit and `Escape` cancel.
+
+Agent detail Evaluation tab, Cases section (added 2026-12-01, gap C-8):
+- "Export" menu (JSON / YAML) downloads `GET /eval-sets/current/export` through `apiCall` and a Blob. It is visible only with `eval.export`; downgraded judge assertions from `x-om-eval-set-downgraded` are named in a warning flash.
+- "Import" dialog takes an uploaded `.json`/`.yaml`/`.yml` file or pasted text, with an "Approve imported cases" checkbox, and posts to `POST /eval-sets/import` through `useGuardedMutation`. A file for another agent is refused before sending, a 422 lists its field-level issues, and success flashes the created/updated/unchanged counts and reloads cases and assertions. `Cmd/Ctrl+Enter` submits, `Escape` cancels. The tab itself already requires `eval.manage`.
 
 ### Frontend Architecture Contract (delta only)
 - **Server/Client:** the existing client page gains one menu. No new `"use client"` file.
@@ -593,6 +597,9 @@ None. One ask-first item (generated descriptor field) is open; the YAML dependen
 **Approved for implementation of Phases 1–4** once Q1–Q5 are confirmed. Phase 5 step 2 waits for the ask-first approval.
 
 ## Changelog
+
+### 2026-12-01
+- Gap C-8 (PR #9648 audit, row 25): eval-set import and export are now reachable without the API. The agent Evaluation tab's Cases section gains an Export menu (JSON/YAML, `eval.export`) and an Import dialog (file or pasted text, optional approve, 422 issue list); the CLI gains `eval-set import`. No API, DB, ACL or event changes. Coverage: `cli-eval-set.test.ts`, `eval-set-import-ui.test.ts`, `TC-AGENT-EVAL-SET-003`.
 
 ### 2026-11-19
 

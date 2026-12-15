@@ -1,3 +1,4 @@
+import { catalogAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -12,7 +13,10 @@ import { DefaultCatalogScopedProductService } from './services/catalogScopedProd
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from './data/entities'
 import { catalogProductScopeKeysEnricher } from './lib/productScopeKeys'
 import { createCatalogCategorizationService } from './lib/aiCategorization/categorizationService'
+import { DECISION_MODEL_SERVICE } from '@open-mercato/shared/lib/ai/decision-model'
 import type { CatalogDecisionModelPort } from './lib/aiCategorization/decisionModelPort'
+import { catalogReferenceReader } from './services/catalogReferenceReader'
+import { catalogAnalyticsFixtures } from './seed/analytics-fixtures'
 
 type AppCradle = AppContainer['cradle'] & {
   eventBus?: EventBus | null
@@ -32,6 +36,7 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
     registerIndexDocEnricher(catalogProductScopeKeysEnricher)
   }, () => validateIndexDocEnricher(catalogProductScopeKeysEnricher))
   container.register({
+    catalogAnalyticsFixtures: asValue(catalogAnalyticsFixtures),
     catalogPricingService: asFunction(({ eventBus }: AppCradle) => {
       return new DefaultCatalogPricingService(eventBus ?? null)
     })
@@ -62,11 +67,13 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       if (!configService) {
         throw new Error('[internal] catalogCategorizationService requires moduleConfigService to be registered')
       }
-      const decisionModelPort = softCradle<CatalogDecisionModelPort>(cradle, 'decisionModelService')
+      const decisionModelPort = softCradle<CatalogDecisionModelPort>(cradle, DECISION_MODEL_SERVICE)
       return createCatalogCategorizationService({ configService, decisionModelPort })
     })
       .scoped()
       .proxy(),
+    'attachmentAssignmentLinks.catalog': asValue(catalogAttachmentAssignmentLinks),
+    catalogReferenceReader: asValue(catalogReferenceReader),
     CatalogProduct: asValue(CatalogProduct),
     CatalogProductPrice: asValue(CatalogProductPrice),
     CatalogProductVariant: asValue(CatalogProductVariant),

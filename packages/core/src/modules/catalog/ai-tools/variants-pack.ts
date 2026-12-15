@@ -9,11 +9,11 @@
  * output shape are unchanged.
  */
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import type {
   AiApiOperationRequest,
   AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
 
 const listVariantsInput = z

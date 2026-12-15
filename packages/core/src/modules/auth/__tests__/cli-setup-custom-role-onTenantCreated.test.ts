@@ -109,7 +109,7 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
 
     await setupInitialTenant(em, {
       orgName: 'Acme',
-      primaryUser: { email: 'root@example.com', password: 'secret' },
+      primaryUser: { email: 'root@example.com', password: 'Secret12345!' },
       includeDerivedUsers: false,
     })
 
@@ -131,7 +131,7 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
 
     await setupInitialTenant(em, {
       orgName: 'Acme',
-      primaryUser: { email: 'root@example.com', password: 'secret' },
+      primaryUser: { email: 'root@example.com', password: 'Secret12345!' },
       includeDerivedUsers: false,
       container: callerScope as unknown as AppContainer,
       modules: testModules,

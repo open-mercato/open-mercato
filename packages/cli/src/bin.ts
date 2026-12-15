@@ -6,7 +6,7 @@
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
-import { resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
 import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
 // `run` is imported dynamically inside `main()` so telemetry can initialize
@@ -27,7 +27,7 @@ function assertNode24Runtime(): void {
   )
 }
 
-async function tryBootstrap(mode: Exclude<CliBootstrapMode, 'none'>): Promise<boolean> {
+async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'full'>): Promise<boolean> {
   try {
     // Use the CLI resolver to find the app directory (handles monorepo detection)
     const { createResolver } = await import('./lib/resolver.js')
@@ -78,9 +78,9 @@ async function main(): Promise<void> {
   // as `next/dynamic` or `next/link` does not resolve (#7102). Install the
   // retry-with-`.js` hook before any package dist can be imported.
   installNextSubpathResolveHook()
-  const bootstrapMode = resolveCliBootstrapMode(process.argv)
+  const requestedBootstrapMode = resolveCliBootstrapMode(process.argv)
 
-  if (bootstrapMode !== 'none') {
+  if (requestedBootstrapMode !== 'none') {
     // Load the app's `.env` BEFORE initTelemetry(): `run()` only dotenv-loads it
     // later (ensureEnvLoaded), which is too late — TELEMETRY_BACKEND set only in
     // `.env` would silently resolve to `noop` for worker/scheduler processes.
@@ -88,7 +88,13 @@ async function main(): Promise<void> {
     // instrumentation load-order guarantee below.
     const { loadAppEnv } = await import('./lib/load-env.js')
     await loadAppEnv()
+  }
 
+  const bootstrapMode = requestedBootstrapMode === 'database-migrate'
+    ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
+    : requestedBootstrapMode
+
+  if (bootstrapMode !== 'none') {
     // Initialize telemetry BEFORE bootstrapping the app graph. Bootstrap and the
     // per-command handlers load MikroORM's Postgres driver → `pg`, and the
     // OpenTelemetry pg/undici auto-instrumentation only records spans for a

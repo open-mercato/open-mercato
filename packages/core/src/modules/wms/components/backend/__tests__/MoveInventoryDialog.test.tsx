@@ -23,9 +23,11 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
 }))
 
+const mockRunMutation = jest.fn()
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: jest.fn(),
+    runMutation: (...args: unknown[]) => mockRunMutation(...args),
     retryLastMutation: jest.fn(),
   }),
 }))
@@ -55,6 +57,19 @@ jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
       data-testid={`combobox-${placeholder}`}
     />
   ),
+}))
+
+jest.mock('@open-mercato/ui/primitives/select', () => ({
+  Select: ({ value, onValueChange }: { value?: string; onValueChange: (next: string) => void }) => (
+    <select aria-label="reason" value={value ?? ''} onChange={(event) => onValueChange(event.target.value)}>
+      <option value="" />
+      <option value="transfer">transfer</option>
+    </select>
+  ),
+  SelectContent: () => null,
+  SelectItem: () => null,
+  SelectTrigger: () => null,
+  SelectValue: () => null,
 }))
 
 jest.mock('../../../lib/inventoryMutationUi', () => ({
@@ -187,5 +202,116 @@ describe('MoveInventoryDialog destination capacity preview', () => {
 
     expect(await screen.findByText('No capacity limit set for this location.')).toBeTruthy()
     expect(screen.queryByText(/would exceed the destination capacity/)).toBeNull()
+  })
+})
+
+describe('MoveInventoryDialog source lot after a variant change', () => {
+  const variantA = '11111111-1111-4111-8111-111111111111'
+  const variantB = '22222222-2222-4222-8222-222222222222'
+  const warehouseId = '33333333-3333-4333-8333-333333333333'
+  const fromLocationId = '44444444-4444-4444-8444-444444444444'
+  const toLocationId = '55555555-5555-4555-8555-555555555555'
+  const lotId = '66666666-6666-4666-8666-666666666666'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockFetchBalanceAvailable.mockResolvedValue(10)
+    mockFetchLocationCapacitySnapshot.mockResolvedValue({ capacityUnits: null, totalOnHand: 0 })
+    mockRunMutation.mockResolvedValue({})
+  })
+
+  const renderFromLotRow = () =>
+    render(
+      <MoveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialCatalogVariantId={variantA}
+        initialWarehouseId={warehouseId}
+        initialFromLocationId={fromLocationId}
+        initialLotId={lotId}
+      />,
+    )
+
+  const submitMove = async () => {
+    fireEvent.change(screen.getByPlaceholderText('Select destination location'), {
+      target: { value: toLocationId },
+    })
+    fireEvent.change(screen.getByLabelText('reason'), { target: { value: 'transfer' } })
+    fireEvent.click(screen.getByTestId('wms-inventory-move-submit'))
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    const [callArg] = mockRunMutation.mock.calls[0] as [{ mutationPayload: Record<string, unknown> }]
+    return callArg.mutationPayload
+  }
+
+  it('stops previewing the lot once a different variant is selected', async () => {
+    renderFromLotRow()
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantA, lotId }),
+      )
+    })
+    mockFetchBalanceAvailable.mockClear()
+
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), {
+      target: { value: variantB },
+    })
+
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantB }),
+      )
+    })
+    expect(mockFetchBalanceAvailable.mock.calls.at(-1)?.[0]?.lotId).toBeUndefined()
+  })
+
+  it('does not submit the lot of the original variant after the variant changes', async () => {
+    renderFromLotRow()
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), {
+      target: { value: variantB },
+    })
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantB }),
+      )
+    })
+
+    const payload = await submitMove()
+    expect(payload).toMatchObject({ catalogVariantId: variantB })
+    expect(payload).not.toHaveProperty('lotId')
+  })
+
+  it('keeps the lot when the variant it was opened for is still selected', async () => {
+    renderFromLotRow()
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantA, lotId }),
+      )
+    })
+
+    const payload = await submitMove()
+    expect(payload).toMatchObject({ catalogVariantId: variantA, lotId })
+  })
+
+  it('uses the lot again when the original variant is selected back', async () => {
+    renderFromLotRow()
+    const variantInput = screen.getByPlaceholderText('Search variant or SKU')
+    fireEvent.change(variantInput, { target: { value: variantB } })
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantB }),
+      )
+    })
+    mockFetchBalanceAvailable.mockClear()
+
+    fireEvent.change(variantInput, { target: { value: variantA } })
+    await waitFor(() => {
+      expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogVariantId: variantA, lotId }),
+      )
+    })
+
+    const payload = await submitMove()
+    expect(payload).toMatchObject({ catalogVariantId: variantA, lotId })
   })
 })

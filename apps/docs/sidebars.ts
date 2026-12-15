@@ -139,12 +139,14 @@ const sidebars: SidebarsConfig = {
               link: { type: "doc", id: "user-guide/communication-channels" },
               items: [
                 "user-guide/communication-channels-gmail",
+                "user-guide/communication-channels-ms365",
                 "user-guide/communication-channels-imap",
                 "user-guide/communication-channels-discord",
                 "user-guide/customers-email",
               ],
             },
             "user-guide/akeneo-pim",
+            "user-guide/gus-regon",
             "user-guide/checkout",
             "user-guide/stripe-payments",
             "user-guide/autopay-payments",
@@ -216,6 +218,7 @@ const sidebars: SidebarsConfig = {
       items: [
         "enterprise/overview",
         "enterprise/record-locks",
+        "enterprise/maintenance-mode",
         {
           type: "category",
           label: "Security",
@@ -353,7 +356,7 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Module commands",
-          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/eject"],
+          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/module-list", "cli/module-doctor", "cli/eject"],
         },
       ],
     },
@@ -530,6 +533,7 @@ const sidebars: SidebarsConfig = {
           items: [
             "framework/security/rate-limiting",
             "framework/security/cross-site-login",
+            "framework/security/password-hashing",
           ],
         },
         {

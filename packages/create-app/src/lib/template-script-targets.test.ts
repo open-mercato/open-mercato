@@ -238,7 +238,7 @@ test('the standalone smoke installs from the same Verdaccio registry it publishe
 
   assert.match(
     smokeTest,
-    /\[CREATE_APP_BIN, appDir, '--registry', VERDACCIO_URL, '--agents', 'all'\]/,
+    /\[CREATE_APP_BIN, appDir, \.\.\.presetArgs, '--registry', VERDACCIO_URL, '--agents', 'all'\]/,
     'the scaffold must not silently fall back to the fixed --verdaccio port',
   )
   assert.match(

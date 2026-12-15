@@ -6713,6 +6713,57 @@
           "enumItems": [],
           "mappedType": "string"
         },
+        "start_event_published_at": {
+          "name": "start_event_published_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "start_publish_after": {
+          "name": "start_publish_after",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "starter_enqueued_at": {
+          "name": "starter_enqueued_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
         "status": {
           "name": "status",
           "type": "varchar(30)",
@@ -7027,6 +7078,15 @@
           "keyName": "process_instances_source_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "process_instances_start_publication_due_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"process_instances_start_publication_due_idx\" on \"process_instances\" (\"start_publish_after\", \"id\") where \"start_publish_after\" is not null and \"deleted_at\" is null and \"status\" = 'running'"
         },
         {
           "columnNames": [

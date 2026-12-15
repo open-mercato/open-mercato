@@ -476,6 +476,7 @@ export function LinkedPeopleSection<
       id: 'linkedAt',
       accessorKey: 'linkedAt',
       enableSorting: recentSortable,
+      sortDescFirst: true,
       header: recentSortable
         ? ({ column }) => <SortableColumnLabel label={linkedLabel} sorted={column.getIsSorted()} />
         : linkedLabel,

@@ -1088,6 +1088,19 @@ const updatePaymentCommand: CommandHandler<
           })
           tx.persist(entity)
         }
+        if (!allocationInputs.length && currentOrder) {
+          const entity = tx.create(SalesPaymentAllocation, {
+            payment,
+            order: currentOrder,
+            invoice: null,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            amount: toNumericString(payment.amount) ?? '0',
+            currencyCode: payment.currencyCode,
+            metadata: null,
+          })
+          tx.persist(entity)
+        }
       } else if (input.amount !== undefined || input.currencyCode !== undefined) {
         // The caller changed the payment amount/currency without managing
         // allocations explicitly. A simple payment carries a single

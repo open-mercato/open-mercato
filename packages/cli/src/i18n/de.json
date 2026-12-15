@@ -1,4 +1,8 @@
 {
+  "cli.init.errors.concurrentInitialization": "Für diese Datenbank wurde bereits eine andere Initialisierung gestartet. Prüfen Sie deren Ergebnis vor einem erneuten Versuch.",
+  "cli.init.errors.incompleteInitialization": "Die Initialisierung von {database} wurde gestartet, aber noch nicht abgeschlossen. Prüfen Sie die bisherigen Initialisierungsprotokolle. Verwenden Sie --reinstall nur, wenn Sie die Datenbank löschen und neu beginnen möchten.",
+  "cli.init.errors.initializationStateMissing": "Der Abschluss dieses Initialisierungsversuchs konnte nicht gespeichert werden. Prüfen Sie die Datenbank und die Initialisierungsprotokolle vor einem erneuten Versuch.",
   "cli.init.errors.superadminPasswordPolicy": "Das Superadmin-Passwort für die Produktion erfüllt die konfigurierte Passwortrichtlinie nicht. Flags zum Umgehen der Passwortrichtlinie gelten nur außerhalb der Produktion.",
-  "cli.init.errors.superadminPasswordRequired": "Die Produktionsinitialisierung erfordert ein eindeutiges Superadmin-Passwort über OM_INIT_SUPERADMIN_PASSWORD oder --password; integrierte Platzhalter sind nicht zulässig."
+  "cli.init.errors.superadminPasswordRequired": "Die Produktionsinitialisierung erfordert ein eindeutiges Superadmin-Passwort über OM_INIT_SUPERADMIN_PASSWORD oder --password; integrierte Platzhalter sind nicht zulässig.",
+  "cli.init.messages.interruptedAttemptCleared": "♻️  Ein unterbrochener Initialisierungsversuch ohne angelegte Benutzer wurde entfernt."
 }

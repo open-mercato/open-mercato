@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -172,7 +173,7 @@ const connectCredentialChannelCommand: CommandHandler<
         logger.warn('credentials persist failed for provider', { providerKey: input.providerKey, err })
       }
       // Resolve the saved row id so we can link channel.credentialsRef. Best-effort.
-      if (credentialsPersisted) {
+      if (credentialsPersisted && (!hasEnabledModulesRegistry() || isModuleEnabled('integrations'))) {
         try {
           const { IntegrationCredentials } = await import(
             '@open-mercato/core/modules/integrations/data/entities'

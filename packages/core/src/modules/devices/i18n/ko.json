@@ -42,5 +42,6 @@
   "devices.list.noValue": "—",
   "devices.list.success.deactivated": "기기가 비활성화되었습니다",
   "devices.list.title": "기기",
-  "devices.nav.devices": "기기"
+  "devices.nav.devices": "기기",
+  "devices.optionalRequires.entities": "암호화 매핑 업그레이드"
 }

@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/ui/backend/messages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -93,6 +94,7 @@ function readEventMessageId(event: unknown): string | null {
 
 export function PersonEmailThreadsTab({ personId, defaultRecipient }: PersonEmailThreadsTabProps) {
   const t = useT()
+  const channelsEnabled = useModuleEnabled('communication_channels')
   const [threads, setThreads] = React.useState<EmailThread[]>([])
   // Incremented after every thread fetch. The share control's visibility depends
   // on server state that lands asynchronously (the outbound email becomes a
@@ -153,6 +155,10 @@ export function PersonEmailThreadsTab({ personId, defaultRecipient }: PersonEmai
   )
 
   const loadChannels = React.useCallback(async () => {
+    if (channelsEnabled === false) {
+      setChannels([])
+      return
+    }
     try {
       const response = await apiCall<{ items?: unknown[] }>(
         '/api/communication_channels/me/channels',
@@ -169,11 +175,12 @@ export function PersonEmailThreadsTab({ personId, defaultRecipient }: PersonEmai
     } catch {
       setChannels([])
     }
-  }, [])
+  }, [channelsEnabled])
 
   // Poll every connected mailbox now (fetches new mail server-side). Inbound
   // ingest + CRM linking happen on workers, so callers should burst-poll after.
   const triggerSync = React.useCallback(async () => {
+    if (channelsEnabled === false) return
     await Promise.allSettled(
       channelsRef.current.map((channel) => {
         const channelId = (channel as { id?: string }).id
@@ -184,7 +191,7 @@ export function PersonEmailThreadsTab({ personId, defaultRecipient }: PersonEmai
         )
       }),
     )
-  }, [])
+  }, [channelsEnabled])
 
   const startBurst = React.useCallback(() => {
     if (burstTimer.current) clearInterval(burstTimer.current)
@@ -423,9 +430,9 @@ export function PersonEmailThreadsTab({ personId, defaultRecipient }: PersonEmai
     [threads, optimistic],
   )
 
-  const canCompose = channels.length > 0
+  const canCompose = channelsEnabled !== false && channels.length > 0
 
-  const composeDisabledHint = (
+  const composeDisabledHint = channelsEnabled === false ? undefined : (
     <Button asChild variant="outline" size="sm" className="gap-2">
       <Link href="/backend/profile/communication-channels">
         <Mail className="h-4 w-4" />

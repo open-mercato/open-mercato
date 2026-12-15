@@ -13,11 +13,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { WorkflowDefinition, WorkflowInstance } from '../../../data/entities'
+import { WorkflowDefinition } from '../../../data/entities'
 import {
   updateWorkflowDefinitionInputSchema,
   updateWorkflowDefinitionInputCheckedSchema,
-  type UpdateWorkflowDefinitionApiInput,
 } from '../../../data/validators'
 import { serializeWorkflowDefinition, serializeCodeWorkflowDefinition } from '../serialize'
 import {
@@ -27,30 +26,19 @@ import {
   workflowErrorSchema,
 } from '../../openapi'
 import { invalidateTriggerCache } from '../../../lib/event-trigger-service'
-import { normalizeDefinitionValidationIssues } from '../../../lib/definition-error-body'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  mappingTargetIssuesForApi,
-  UNSAFE_MAPPING_TARGET_MESSAGE,
-  UNSAFE_MAPPING_TARGET_MESSAGE_KEY,
-} from '../../../lib/mapping-target-validation'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseDefinitionMutation } from '../../../lib/definition-mutation-validation'
 import { getCodeWorkflow, getAllCodeWorkflows } from '../../../lib/code-registry'
 import { codeWorkflowUuid } from '../../../lib/find-definition'
-import {
-  ACTIVE_WORKFLOW_INSTANCE_STATUSES,
-  buildStructuralEditConflictBody,
-  diffDefinitionStructure,
-} from '../../../lib/definition-edit-safety'
-import {
-  authorizeWorkflowGrantChange,
-  normalizeGrantedFeatures,
-  syncWorkflowDefinitionPrincipal,
-} from '../../../lib/definition-grant'
+import { DELETE_WORKFLOW_DEFINITION_COMMAND, UPDATE_WORKFLOW_DEFINITION_COMMAND, type UpdateDefinitionCommandInput } from '../../../commands/definitions'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { collectAgentInvokeGrantWarnings } from '../../../lib/agent-invoke-grant-warnings'
 
@@ -75,6 +63,13 @@ interface RouteContext {
   params: Promise<{
     id: string
   }>
+}
+
+function bindDefinitionTarget(id: string): NonNullable<CommandRuntimeContext['beforeTransactionalWrite']> {
+  return async (_em, input) => {
+    if (input && typeof input === 'object' && 'id' in input && input.id === id) return
+    throw new CrudHttpError(409, { error: 'Validation failed', code: 'workflow_definition_target_mismatch' })
+  }
 }
 
 /**
@@ -163,7 +158,6 @@ export async function PUT(
   try {
     const params = await context.params
     const container = await createRequestContainer()
-    const em = container.resolve('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -192,49 +186,26 @@ export async function PUT(
       )
     }
 
-    const body = await request.json()
-
-    // Validate input
-    const validation = updateWorkflowDefinitionInputCheckedSchema.safeParse(body)
-    if (!validation.success) {
-      return NextResponse.json(
-        {
-          error: 'Validation failed',
-          details: normalizeDefinitionValidationIssues(validation.error),
-        },
-        { status: 400 }
-      )
-    }
-
-    const input: UpdateWorkflowDefinitionApiInput = validation.data
-    const { translate } = await resolveTranslations()
-    const mappingMessage = translate(UNSAFE_MAPPING_TARGET_MESSAGE_KEY, UNSAFE_MAPPING_TARGET_MESSAGE)
-    const mappingIssues = input.definition
-      ? mappingTargetIssuesForApi(input.definition, ['definition'], mappingMessage)
-      : []
-    if (mappingIssues.length > 0) {
-      return NextResponse.json(
-        { error: 'Validation failed', details: mappingIssues },
-        { status: 400 }
-      )
-    }
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: tenantId ?? '',
-      organizationId: organizationId ?? null,
-      userId: auth.sub ?? '',
-      resourceKind: 'workflows.definition',
-      resourceId: params.id,
-      operation: 'update',
-      requestMethod: 'PUT',
-      requestHeaders: request.headers,
-      mutationPayload: input as Record<string, unknown>,
-    })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-    }
+    const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, await request.json())
 
     // Handle customizing a code-based workflow definition
     if (params.id.startsWith('code:')) {
+      const guardResult = await validateCrudMutationGuard(container, {
+        tenantId: tenantId ?? '',
+        organizationId: organizationId ?? null,
+        userId: auth.sub ?? '',
+        resourceKind: 'workflows.definition',
+        resourceId: params.id,
+        operation: 'update',
+        requestMethod: 'PUT',
+        requestHeaders: request.headers,
+        mutationPayload: input as Record<string, unknown>,
+      })
+      if (guardResult && !guardResult.ok) {
+        return NextResponse.json(guardResult.body, { status: guardResult.status })
+      }
+
+      const em = container.resolve('em')
       const workflowId = params.id.slice(5)
       const codeDef = getCodeWorkflow(workflowId)
       if (!codeDef) {
@@ -351,136 +322,37 @@ export async function PUT(
       })
     }
 
-    // Find existing definition
-    const definition = await em.findOne(WorkflowDefinition, {
-      id: params.id,
-      tenantId,
-      organizationId,
-      deletedAt: null,
-    })
-
-    if (!definition) {
-      return NextResponse.json(
-        { error: 'Workflow definition not found' },
-        { status: 404 }
-      )
+    if (!tenantId || !organizationId) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
-
-    try {
-      await enforceCommandOptimisticLockWithGuards(container, {
+    const guarded = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: { userId: auth.sub, tenantId, organizationId, organizationScope: scope },
+      input: {
         resourceKind: 'workflows.definition',
-        resourceId: definition.id,
-        current: definition.updatedAt ?? null,
-        request,
-      })
-    } catch (lockError) {
-      if (isCrudHttpError(lockError)) {
-        return NextResponse.json(lockError.body, { status: lockError.status })
-      }
-      throw lockError
-    }
-
-    // Edit-safety rule (spec 4.1). Instances pin this row and the engine
-    // re-reads it on every advance, so a topology rewrite would re-point routes
-    // under a running instance. Structural changes are refused while instances
-    // are still executing; the structured body offers the new-version remedy.
-    // Cosmetic, config and metadata edits stay in-place, and the per-user draft
-    // layer (a separate route) is untouched so work-in-progress stays saveable.
-    if (input.definition !== undefined) {
-      const structuralChanges = diffDefinitionStructure(definition.definition, input.definition)
-      if (structuralChanges.length > 0) {
-        const activeInstanceCount = await em.count(WorkflowInstance, {
-          definitionId: definition.id,
-          status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
-          tenantId,
-          organizationId,
-          deletedAt: null,
-        })
-        if (activeInstanceCount > 0) {
-          return NextResponse.json(
-            buildStructuralEditConflictBody({
-              definitionId: definition.id,
-              activeInstanceCount,
-              changes: structuralChanges,
-            }),
-            { status: 409 },
-          )
-        }
-      }
-    }
-
-    // Update fields. workflowId is intentionally ignored — it identifies the
-    // row and renaming would break references. Version is user-managed and
-    // applied when supplied so the edit form can bump it explicitly.
-    if (input.workflowName !== undefined) {
-      definition.workflowName = input.workflowName
-    }
-    if (input.description !== undefined) {
-      definition.description = input.description
-    }
-    if (input.version !== undefined) {
-      definition.version = input.version
-    }
-    if (input.definition !== undefined) {
-      definition.definition = input.definition
-    }
-    if (input.metadata !== undefined) {
-      definition.metadata = input.metadata
-    }
-    if (input.enabled !== undefined) {
-      definition.enabled = input.enabled
-    }
-    if (input.effectiveFrom !== undefined) {
-      definition.effectiveFrom = input.effectiveFrom
-    }
-    if (input.effectiveTo !== undefined) {
-      definition.effectiveTo = input.effectiveTo
-    }
-
-    // Execution identity. Absent leaves the stored grant untouched; an explicit
-    // value is authorised against the SAVING user's own current features (never
-    // the original author's) and the principal is re-scoped before the row is
-    // flushed, so the column and the role ACL can never disagree.
-    if (input.grantedFeatures !== undefined) {
-      const requestedGrant = normalizeGrantedFeatures(input.grantedFeatures)
-      const previousGrant = normalizeGrantedFeatures(definition.grantedFeatures)
-      const grantFailure = await authorizeWorkflowGrantChange(rbacService, {
-        userId: auth.sub,
-        scope: { tenantId, organizationId },
-        requested: requestedGrant,
-        current: previousGrant,
-      })
-      if (grantFailure) {
-        return NextResponse.json(grantFailure.body, { status: grantFailure.status })
-      }
-      definition.grantedFeatures = requestedGrant.length ? requestedGrant : null
-      // Clearing a grant re-scopes the existing principal to no features rather
-      // than leaving its old ACL behind.
-      await syncWorkflowDefinitionPrincipal(container, definition, { previousFeatures: previousGrant })
-    }
-
-    definition.updatedBy = auth.sub
-    definition.updatedAt = new Date()
-
-    await em.flush()
-
-    if (guardResult?.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: tenantId ?? '',
-        organizationId: organizationId ?? null,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: String(definition.id),
+        resourceId: params.id,
         operation: 'update',
-        requestMethod: 'PUT',
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata,
-      })
-    }
+        mutationPayload: input,
+      },
+    })
+    if (!guarded.ok) return guarded.response
 
-    // Embedded triggers may have changed; invalidate the in-memory cache so
-    // the wildcard event subscriber reloads them on the next event.
-    if (tenantId) invalidateTriggerCache(tenantId, organizationId ?? undefined)
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
+      beforeTransactionalWrite: bindDefinitionTarget(params.id),
+    }
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result: definition } = await commandBus.execute<UpdateDefinitionCommandInput, WorkflowDefinition>(
+      UPDATE_WORKFLOW_DEFINITION_COMMAND,
+      { input: { id: params.id, changes: { ...input, ...guarded.modifiedPayload } }, ctx },
+    )
+    await guarded.runAfterSuccess()
 
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: definition.definition,
@@ -494,7 +366,10 @@ export async function PUT(
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     logger.error('Error updating workflow definition', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'workflows', code: 'definition_update_failed' })
     return NextResponse.json(
       { error: 'Failed to update workflow definition' },
       { status: 500 }
@@ -514,7 +389,6 @@ export async function DELETE(
   try {
     const params = await context.params
     const container = await createRequestContainer()
-    const em = container.resolve('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -543,79 +417,39 @@ export async function DELETE(
       )
     }
 
-    // Find existing definition
-    const definition = await em.findOne(WorkflowDefinition, {
-      id: params.id,
-      tenantId,
-      organizationId,
-      deletedAt: null,
+    if (!tenantId || !organizationId) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+    }
+    const guarded = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: { userId: auth.sub, tenantId, organizationId, organizationScope: scope },
+      input: { resourceKind: 'workflows.definition', resourceId: params.id, operation: 'delete' },
     })
+    if (!guarded.ok) return guarded.response
 
-    if (!definition) {
-      return NextResponse.json(
-        { error: 'Workflow definition not found' },
-        { status: 404 }
-      )
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope: scope,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      request,
+      beforeTransactionalWrite: bindDefinitionTarget(params.id),
     }
-
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: tenantId ?? '',
-      organizationId: organizationId ?? null,
-      userId: auth.sub ?? '',
-      resourceKind: 'workflows.definition',
-      resourceId: params.id,
-      operation: 'delete',
-      requestMethod: 'DELETE',
-      requestHeaders: request.headers,
-    })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-    }
-
-    // Check if there are active workflow instances using this definition
-    const { WorkflowInstance } = await import('../../../data/entities')
-    const activeInstances = await em.count(WorkflowInstance, {
-      definitionId: definition.id,
-      status: { $in: ['RUNNING', 'WAITING'] },
-    })
-
-    if (activeInstances > 0) {
-      return NextResponse.json(
-        {
-          error: `Cannot delete workflow definition with ${activeInstances} active instance(s)`,
-        },
-        { status: 409 }
-      )
-    }
-
-    // Soft delete
-    definition.deletedAt = new Date()
-    definition.updatedAt = new Date()
-
-    await em.flush()
-
-    if (guardResult?.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: tenantId ?? '',
-        organizationId: organizationId ?? null,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: String(definition.id),
-        operation: 'delete',
-        requestMethod: 'DELETE',
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata,
-      })
-    }
-
-    if (tenantId) invalidateTriggerCache(tenantId, organizationId ?? undefined)
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    await commandBus.execute(DELETE_WORKFLOW_DEFINITION_COMMAND, { input: { id: params.id }, ctx })
+    await guarded.runAfterSuccess()
 
     return NextResponse.json({
       message: 'Workflow definition deleted successfully',
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     logger.error('Error deleting workflow definition', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'workflows', code: 'definition_delete_failed' })
     return NextResponse.json(
       { error: 'Failed to delete workflow definition' },
       { status: 500 }

@@ -105,6 +105,27 @@ describe('ConditionBuilder rule editing', () => {
     expect(onChange).toHaveBeenLastCalledWith({ '>=': [{ var: 'count' }, 18] })
   })
 
+  it('keeps the previous rule while an operand is empty or invalid and accepts a comma decimal and zero', () => {
+    const onChange = renderBuilder({ '>=': [{ var: 'age' }, 18] })
+    const operand = screen.getByRole('textbox')
+
+    for (const value of ['', 'invalid', '12,', '1e-324']) {
+      fireEvent.change(operand, { target: { value } })
+      expect(operand).toHaveValue(value)
+      expect(operand).toHaveAttribute('aria-invalid', 'true')
+      expect(operand).toHaveAccessibleDescription('Enter a valid number to save this rule.')
+    }
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.change(operand, { target: { value: '12,5' } })
+    expect(operand).toHaveValue('12,5')
+    expect(operand).not.toHaveAttribute('aria-invalid')
+    expect(onChange).toHaveBeenLastCalledWith({ '>=': [{ var: 'age' }, 12.5] })
+
+    fireEvent.change(operand, { target: { value: '0' } })
+    expect(onChange).toHaveBeenLastCalledWith({ '>=': [{ var: 'age' }, 0] })
+  })
+
   it('shows the actual saved operator and preserves existing rules when adding a row', () => {
     const existingPredicate = { '==': [{ var: 'allergies' }, ''] }
     const onChange = renderBuilder(existingPredicate)

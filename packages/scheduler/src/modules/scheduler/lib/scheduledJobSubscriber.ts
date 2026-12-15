@@ -8,6 +8,7 @@ import type { AwilixContainer } from 'awilix'
 import { ScheduledJob } from '../data/entities.js'
 import type { BullMQSchedulerService } from '../services/bullmqSchedulerService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isScheduleSyncDeferred } from './deferredScheduleSync.js'
 
 const logger = createLogger('scheduler').child({ component: 'sync' })
 
@@ -169,7 +170,7 @@ export class ScheduledJobSubscriber implements EventSubscriber<ScheduledJob> {
     const batch: SyncBatch = new Map()
     for (const changeSet of args.uow.getChangeSets()) {
       const schedule = changeSet.entity
-      if (!isScheduledJob(schedule, changeSet.meta)) continue
+      if (!isScheduledJob(schedule, changeSet.meta) || isScheduleSyncDeferred(schedule)) continue
 
       if (changeSet.type === 'create' || changeSet.type === 'update') {
         // Skip BullMQ sync when only execution timestamps changed (lastRunAt/nextRunAt).

@@ -29,7 +29,6 @@ import { LastOperationBanner } from './operations/LastOperationBanner'
 import { RecordConflictBanner } from './conflicts/RecordConflictBanner'
 import { dismissRecordConflict } from './conflicts/store'
 import { ProgressTopBar } from './progress/ProgressTopBar'
-import { UpgradeActionBanner } from './upgrades/UpgradeActionBanner'
 import { PartialIndexBanner } from './indexes/PartialIndexBanner'
 import { OrganizationScopeBoundary } from './OrganizationScopeBoundary'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -98,6 +97,7 @@ export type AppShellProps = {
   productName?: string
   logo?: ShellLogo
   email?: string
+  /** @deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later. */
   canManageUpgradeActions?: boolean
   groups: {
     id?: string
@@ -586,7 +586,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, email, canManageUpgradeActions = false, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -760,6 +760,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       query: searchParams?.toString() ?? '',
     }),
     [pathname, searchParams],
+  )
+
+  const layoutTopInjectionContext = React.useMemo(
+    () => canManageUpgradeActions === false ? { ...injectionContext, canManageUpgradeActions } : injectionContext,
+    [canManageUpgradeActions, injectionContext],
   )
 
   // AppShell-owned transport for the current detail record (Phase 0 / S2).
@@ -1618,10 +1623,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
         <ProgressTopBar t={t} className="sticky top-0 z-sticky" completedAutoHideMs={progressCompletedAutoHideMs} />
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
-          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={injectionContext} />
+          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={layoutTopInjectionContext} />
           <FlashMessages />
           <PartialIndexBanner />
-          {canManageUpgradeActions ? <UpgradeActionBanner /> : null}
           <LastOperationBanner />
           <RecordConflictBanner />
           <InjectionSpot spotId={BACKEND_RECORD_CURRENT_INJECTION_SPOT_ID} context={recordInjectionContext} />

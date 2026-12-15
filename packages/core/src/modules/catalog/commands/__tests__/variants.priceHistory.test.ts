@@ -1,5 +1,9 @@
 export {}
 
+import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { LockMode } from '@mikro-orm/core'
+
 const registerCommand = jest.fn()
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -123,6 +127,10 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   emitCrudUndoSideEffects: jest.fn().mockResolvedValue(undefined),
 }))
 
+jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
+  invalidateCrudCache: jest.fn().mockResolvedValue(undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
   loadCustomFieldSnapshot: jest.fn().mockResolvedValue({}),
   buildCustomFieldResetMap: jest.fn().mockReturnValue({}),
@@ -215,7 +223,10 @@ function buildHarness(options: { variantExists?: boolean; historyFlushError?: un
 }
 
 type DeleteCommand = {
+  prepareSnapshotInsideTransaction?: boolean
+  prepare: (input: Row, ctx: unknown) => Promise<{ before?: Row }>
   execute: (input: Row, ctx: unknown) => Promise<{ variantId: string }>
+  buildLog: (args: { snapshots: Row }) => Promise<Row>
   undo: (args: { logEntry: Row; ctx: unknown }) => Promise<void>
 }
 
@@ -245,6 +256,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  jest.clearAllMocks()
   findWithDecryption.mockReset()
   findWithDecryption.mockResolvedValue([
     buildPriceRecord(FIRST_PRICE_ID),
@@ -257,6 +269,9 @@ describe('catalog.variants.delete records omnibus price history', () => {
     const harness = buildHarness({ variantExists: true })
     await expect(deleteCommand.execute({ id: VARIANT_ID }, harness.ctx)).resolves.toEqual({ variantId: VARIANT_ID })
     expect(harness.em.nativeDelete).toHaveBeenCalledWith(expect.anything(), {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      variant: VARIANT_ID,
       id: { $in: [FIRST_PRICE_ID, SECOND_PRICE_ID] },
     })
     expect(harness.historyRows).toHaveLength(2)
@@ -279,6 +294,57 @@ describe('catalog.variants.delete records omnibus price history', () => {
     const flushOrders = harness.em.flush.mock.invocationCallOrder
     const removeOrder = harness.em.remove.mock.invocationCallOrder[0]
     expect(flushOrders.filter((order) => order > removeOrder).length).toBeGreaterThanOrEqual(2)
+    for (const id of [FIRST_PRICE_ID, SECOND_PRICE_ID]) {
+      const identifiers = { id, tenantId: TENANT_ID, organizationId: ORG_ID }
+      expect(emitCrudSideEffects).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'deleted',
+        identifiers,
+        events: expect.objectContaining({ module: 'catalog', entity: 'price', persistent: true }),
+        indexer: { entityType: 'catalog:catalog_product_price' },
+      }))
+    }
+    expect(jest.mocked(emitCrudSideEffects).mock.invocationCallOrder[0])
+      .toBeGreaterThan(harness.em.commit.mock.invocationCallOrder[0])
+  })
+
+  it('includes the price collection in command-bus cache invalidation', async () => {
+    await expect(deleteCommand.buildLog({ snapshots: { before: { ...VARIANT_RECORD, productId: PRODUCT_ID } } }))
+      .resolves.toMatchObject({ context: { cacheAliases: ['catalog.price'] } })
+  })
+
+  it('captures the undo prices after acquiring their write locks', async () => {
+    const harness = buildHarness({ variantExists: true })
+    const input = { id: VARIANT_ID }
+    const beforeTransactionalWrite = jest.fn((transactionalEm: unknown) =>
+      deleteCommand.prepare(input, { ...harness.ctx, transactionalEm }),
+    )
+    await deleteCommand.execute(input, { ...harness.ctx, beforeTransactionalWrite })
+
+    expect(deleteCommand.prepareSnapshotInsideTransaction).toBe(true)
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
+      1,
+      harness.em,
+      expect.anything(),
+      { variant: VARIANT_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, strategy: 'select-in' }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    await expect(beforeTransactionalWrite.mock.results[0]?.value).resolves.toMatchObject({
+      before: { prices: [expect.objectContaining({ id: FIRST_PRICE_ID }), expect.objectContaining({ id: SECOND_PRICE_ID })] },
+    })
+    expect(beforeTransactionalWrite.mock.invocationCallOrder[0])
+      .toBeGreaterThan(findWithDecryption.mock.invocationCallOrder[0])
+    expect(beforeTransactionalWrite.mock.invocationCallOrder[0])
+      .toBeLessThan(harness.em.nativeDelete.mock.invocationCallOrder[0])
+  })
+
+  it('does not delete or invalidate prices when no scoped prices were found', async () => {
+    findWithDecryption.mockResolvedValue([])
+    const harness = buildHarness({ variantExists: true })
+    await expect(deleteCommand.execute({ id: VARIANT_ID }, harness.ctx)).resolves.toEqual({ variantId: VARIANT_ID })
+    expect(harness.em.nativeDelete).not.toHaveBeenCalled()
+    expect(emitCrudSideEffects).toHaveBeenCalledTimes(1)
+    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 
   it('records an undo entry for every price restored when a variant delete is undone', async () => {
@@ -305,6 +371,17 @@ describe('catalog.variants.delete records omnibus price history', () => {
         metadata: { undoneCommand: 'catalog.variants.delete' },
       }),
     ])
+    for (const id of [FIRST_PRICE_ID, SECOND_PRICE_ID]) {
+      const identifiers = { id, tenantId: TENANT_ID, organizationId: ORG_ID }
+      expect(emitCrudUndoSideEffects).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'created',
+        identifiers,
+        indexer: { entityType: 'catalog:catalog_product_price' },
+      }))
+      expect(invalidateCrudCache).toHaveBeenCalledWith(
+        harness.ctx.container, 'catalog.price', identifiers, TENANT_ID, 'command:catalog.variants.delete:undo',
+      )
+    }
   })
 
   it('records nothing when the undone variant had no prices', async () => {

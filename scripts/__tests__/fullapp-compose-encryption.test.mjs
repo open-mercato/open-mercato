@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -42,6 +43,29 @@ function preflight(config) {
 }
 
 for (const filename of productionFiles) {
+  test(`${filename}: app start requires successful database setup`, { skip: !dockerAvailable }, () => {
+    const config = rendered(filename)
+    const directory = fs.mkdtempSync(path.join(tmpdir(), 'om-compose-start-'))
+    try {
+      const setup = path.join(directory, 'init-or-migrate.sh')
+      fs.writeFileSync(setup, 'exit "$SETUP_STATUS"\n')
+      const [shell, flags, script] = config.services.app.command
+      const command = script.replaceAll('/app/docker/scripts/init-or-migrate.sh', '"$SETUP_FIXTURE"')
+        .replace('yarn start', 'printf "%s\\n" application-started')
+      for (const setupStatus of [0, 1, 78]) {
+        const run = spawnSync(shell, [flags, command], {
+          encoding: 'utf8',
+          env: { ...cleanEnv, SETUP_FIXTURE: setup, SETUP_STATUS: String(setupStatus) },
+          timeout: 10_000,
+        })
+        assert.equal(run.status, setupStatus, run.stderr)
+        assert.equal(run.stdout, setupStatus === 0 ? 'application-started\n' : '')
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   test(`${filename}: missing or incomplete encryption configuration fails the startup preflight`, { skip: !dockerAvailable }, () => {
     for (const overrides of [{}, { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', TENANT_DATA_ENCRYPTION_KEY: '' },
       { VAULT_ADDR: 'https://vault.example.test' }, { VAULT_TOKEN: randomBytes(32).toString('hex') },

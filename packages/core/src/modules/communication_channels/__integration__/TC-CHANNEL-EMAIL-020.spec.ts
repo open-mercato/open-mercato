@@ -11,6 +11,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-020 — Email rich-content widget composes cleanly with the unified inbox.
  *

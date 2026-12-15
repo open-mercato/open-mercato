@@ -78,8 +78,6 @@ const WORKSPACE_ALLOWLIST: Record<string, string> = {
     'exempt — per-tenant AI agent enablement/override config (single-admin settings toggles), not a collaborative-edit record surface. Outside Step-5 named scope.',
   'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/allowlist/AiTenantAllowlistPageClient.tsx':
     'exempt — per-tenant AI allowlist config (single-admin settings), not a collaborative-edit record surface. Outside Step-5 named scope.',
-  'packages/ai-assistant/src/modules/ai_assistant/components/AiAssistantSettingsPageClient.tsx':
-    'exempt — per-tenant AI assistant settings (single-admin config), not a collaborative-edit record surface. Outside Step-5 named scope.',
   // --- enterprise security / sso config surfaces ---
   'packages/enterprise/src/modules/security/backend/security/enforcement/[id]/page.tsx':
     'exempt — tenant security-enforcement policy config (single-admin), not a collaborative-edit record surface. Outside Step-5 named scope.',

@@ -7,6 +7,7 @@ import type {
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, EXAMPLE_TODO_SOURCE } from './lib/interactionCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -1147,7 +1148,7 @@ export const searchConfig: SearchModuleConfig = {
       resolveLinks: async (ctx: SearchBuildContext): Promise<SearchResultLink[] | null> => {
         const { t } = await resolveTranslations()
         const todoId = ctx.record.todo_id ?? ctx.record.todoId
-        if (!todoId) return null
+        if (!todoId || (hasEnabledModulesRegistry() && !isModuleEnabled('example'))) return null
         return [{
           href: `/backend/todos/${encodeURIComponent(todoId as string)}/edit`,
           label: t('customers.search.link.openTodo', 'Open todo'),

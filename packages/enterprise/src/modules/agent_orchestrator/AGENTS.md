@@ -91,7 +91,10 @@ every awkward thing in it followed from that split. Do not reintroduce either.
   inserts the `ProcessInstance` row (with `workflow_instance_id` still null) and the
   partial-unique `process_instances_idempotency_uq` rejects the loser — so one
   `(definition, key)` can never produce two `WorkflowInstance`s, however many callers
-  race. The worker then starts the one durable execution.
+  race. The worker then starts the one durable execution. Workflows availability
+  (`isWorkflowExecutorAvailable`, `lib/processes/workflowsAvailability.ts`) is checked
+  BEFORE the row is inserted: without it the command throws 503 `workflows_unavailable`
+  and creates no row, event or job. The worker re-checks it as a backstop.
 - **`encryption.ts` keys `defaultEncryptionMaps` by a PLAIN STRING `entityId` that nothing
   type-checks.** Rename an entity or a column without moving its map entry and `input`,
   `input_defaults`, `failure_reason` and `subject_title` silently persist in PLAINTEXT
@@ -170,6 +173,7 @@ every awkward thing in it followed from that split. Do not reintroduce either.
 10. **MUST reuse `agent_orchestrator.agents.run`** for new file-agent MCP tools' `requiredFeatures` — do not add new ACL features for the file-agent path. **Exception — network egress:** the `web_search`/`web_fetch` tools gate on a dedicated default-off `agent_orchestrator.web_search` feature (spec 2026-07-11-agent-web-search-tool) so web access is an explicit, separately-grantable capability. Any *new* egress/side-effecting tool should follow that precedent (dedicated default-off feature), not reuse `agents.run`.
 11. **MUST add new `acl.ts` features to `setup.ts` `defaultRoleFeatures`** and run `yarn mercato auth sync-role-acls` so existing tenants receive the grant.
 12. **MUST gate an agent's invocation with `requiredFeatures`** (`defineAgent` / `AGENT.md` frontmatter, existing features only) — `enforceAgentInvocable` in `agentRuntime.run()` enforces it at every door (`OM_AGENT_INVOKE_ENFORCEMENT=off` only logs). Expose an agent to MCP/tools-api through `defineAgentTool({ agentId })` in a module `ai-tools.ts` (tool features ⊇ agent features); ai-assistant reaches AO only via the `aiAgentRunDispatcher` (`lib/runtime/aiAgentRunDispatcher.ts`). Example: `agent_examples/ai-tools.ts`; guide: `mcp.mdx` → "Expose an Agent Orchestrator agent as a tool".
+13. **MUST run the gated specs after changing run, trace or OTel export code.** They skip in CI, which has no provider key or OTel env. Run the matching group locally: `.ai/qa/gated-integration-tests.md`.
 
 ## Ask First
 
