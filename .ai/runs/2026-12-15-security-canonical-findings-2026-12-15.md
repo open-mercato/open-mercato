@@ -47,8 +47,8 @@ Fix all failing/cancelled CI checks (`test`, `core-timezone`, `documents-multi-i
 
 ### Phase 2: Fix failing CI suites at root cause
 
-- [ ] 2.1 Align sales delete-undo lifecycle unit and integration tests with the sales.order.revived contract
-- [ ] 2.2 Grant scoped project-management RBAC in staff task cascade and fallback-undo-locking test fixtures while preserving denial cases
+- [x] 2.1 Align sales delete-undo lifecycle unit and integration tests with the sales.order.revived contract — 5d2be289b7
+- [x] 2.2 Grant scoped project-management RBAC in staff task cascade and fallback-undo-locking test fixtures while preserving denial cases — 5d2be289b7
 
 ### Phase 3: Address remaining code review blockers and minor findings
 
