@@ -4,15 +4,15 @@ Extends: .ai/specs/capabilities/npm-queue-drivers.md
 
 ## 📝 TLDR
 
-Operators adopting external npm queue drivers (AWS SQS, GCP Pub/Sub, Azure Storage Queue, RabbitMQ, Kafka, or partner OSS drivers) can currently route only **3 of 81 OSS queues** (`events`, `scheduler-execution`, `example-todos-bulk-complete`), leaving the rest pinned to Local files or a single BullMQ/Redis instance. This specification introduces auto-discovered module route qualifications on `WorkerMeta` (emitted directly inside `queue-providers.generated.ts` with monotonic conservative merging), migrates **58 zero-delay and bounded-delay OSS queues** to `createRoutedQueueProducer`, and fences local-baseline shortcuts — lifting OSS external-routing coverage from **3 to 61 queues (75%)** with **zero database migrations, zero queue-transport DB coupling, and zero breaking changes**, while mapping the exact follow-up specs for the remaining 17 deferred OSS queues (and 17 Enterprise queues in `.ai/specs/enterprise/`).
+Operators adopting external npm queue drivers (AWS SQS, GCP Pub/Sub, Azure Storage Queue, RabbitMQ, Kafka, or partner OSS drivers) can currently route only **3 of 81 OSS queues** (`events`, `scheduler-execution`, `example-todos-bulk-complete`), leaving the rest pinned to Local files or a single BullMQ/Redis instance. This specification introduces auto-discovered module route qualifications on `WorkerMeta` (emitted directly inside `queue-providers.generated.ts` with monotonic conservative merging), migrates **52 zero-delay and bounded-delay OSS queues** to `createRoutedQueueProducer`, and fences local-baseline shortcuts — lifting OSS external-routing coverage from **3 to 55 queues (67.9%)** with **zero database migrations, zero queue-transport DB coupling, and zero breaking changes**, while mapping the exact follow-up specs for the remaining 23 deferred OSS queues (and 17 Enterprise queues in `.ai/specs/enterprise/`).
 
 ## Resolved assumptions (autonomous defaults)
 
 | # | Question | Applied default | Why | Confirm? |
 |---|----------|-----------------|-----|----------|
-| Q1 | Should this spec bundle Tier 3 architectural refactors (Search cancel API, `data_sync` DB heartbeat reaper, coalesced outbox decoupling), Tier 2B (`workflow-activities` arbitrary WAIT timer store), and Enterprise modules into one spec, or split them? | Scope this OSS spec strictly to the zero-migration qualification discovery seam + local-shortcut fencing + OSS Tiers 1A, 1B, and 2A (61 routable OSS queues). Defer Tier 1C (PII/raw-body queues), Tier 2B (`workflow-activities`), Tier 3A/3B/3C (schema/API refactors), and the 17 Enterprise module queues to dedicated follow-up specs (Enterprise under `.ai/specs/enterprise/`). | Enforces `.ai/specs/AGENTS.md` OSS/Enterprise separation and single-capability cohesion: every phase in this spec ships independently with zero DB migrations and zero transport-crypto changes. | reversible |
+| Q1 | Should this spec bundle Tier 3 architectural refactors (Search cancel API, `data_sync` DB heartbeat reaper, coalesced outbox decoupling), Tier 2B (long delays and arbitrary waits), and Enterprise modules into one spec, or split them? | Scope this OSS spec strictly to the zero-migration qualification discovery seam + local-shortcut fencing + OSS Tiers 1A, 1B, and 2A (55 routable OSS queues). Defer Tier 1C (credential/PII/raw-body queues), Tier 2B (long delays and waits), Tier 3A/3B/3C (schema/API refactors), and the 17 Enterprise module queues to dedicated follow-up specs (Enterprise under `.ai/specs/enterprise/`). | Enforces `.ai/specs/AGENTS.md` OSS/Enterprise separation and single-capability cohesion: every phase in this spec ships independently with zero DB migrations and zero transport-crypto changes. | reversible |
 | Q2 | Where should module route qualifications live and how should they load before `initializeQueueProviders()`? | Add optional `routeQualification?: ModuleQueueRouteQualification` to `WorkerMeta` (`@open-mercato/queue-provider-kit/types`), collected by `yarn generate` directly into `queue-providers.generated.ts` as an additive `moduleQueueRouteQualifications` field on `QueueProviderManifest` (consumed by `instrumentation.ts` and `packages/cli/src/lib/queue-provider-manifest.ts`). | Avoids circular `@open-mercato/shared` ↔ `@open-mercato/queue` dependencies and guarantees qualifications are available before `initializeQueueProviders()` runs in both Next.js and CLI processes. | reversible |
-| Q3 | Should queues whose payloads currently carry raw PII or third-party webhook bodies (10 OSS queues: `customer-accounts-{magic-link,password-reset}-delivery`, `messages-email`, `checkout-email`, `webhook-inbound-dispatch`, `communication-channels-{inbound,draft-outbound}`, `payment-gateways-webhook`, `shipping-carriers-webhook`, `stripe-webhook`) be qualified in this spec under broker-managed encryption, or held back in Tier 1C? | Hold all 10 raw-PII/body queues in deferred **Tier 1C** until a dedicated follow-up either refactors them to ID-only references or adds opt-in `QUEUE_PAYLOAD_ENCRYPTION_KEY` sealing to `driver-runtime.ts`. | Preserves Open Mercato's data-protection posture (no unsealed PII routed to third-party cloud brokers by default) without blocking the 58 ID-ref/trigger queues in Tiers 1A/1B/2A. | reversible |
+| Q3 | Should queues whose payloads currently carry credentials, raw PII or third-party bodies (11 OSS queues including `channel_discord_interactions`, `customer-accounts-{magic-link,password-reset}-delivery`, `messages-email`, `checkout-email`, `webhook-inbound-dispatch`, `communication-channels-{inbound,draft-outbound}`, `payment-gateways-webhook`, `shipping-carriers-webhook`, `stripe-webhook`) be qualified in this spec under broker-managed encryption, or held back in Tier 1C? | Hold all 11 sensitive queues in deferred **Tier 1C** until a dedicated follow-up either refactors them to ID-only references or adds opt-in `QUEUE_PAYLOAD_ENCRYPTION_KEY` sealing to `driver-runtime.ts`. | Preserves Open Mercato's data-protection posture (no unsealed PII routed to third-party cloud brokers by default) without blocking the 52 ID-ref/trigger queues in Tiers 1A/1B/2A. | reversible |
 | Q4 | Should `createModuleQueue` silently route external queues, or keep its fail-closed `QueueProducerRouteError` guard while producers migrate explicitly to `createRoutedQueueProducer`? | Retain `createModuleQueue`'s `QueueProducerRouteError` guard and migrate qualified producers explicitly to `createRoutedQueueProducer`. | Preserves `BACKWARD_COMPATIBILITY.md` and `npm-queue-drivers` fail-closed semantics: handles still calling `clear()`, `getJobCounts()`, or `removeQueuedJobsByScope()` never silently route onto external drivers. | reversible |
 | Q5 | Should app-level `queueRouteQualifications` replace or monotonically tighten module-declared qualifications? | **Monotonic conservative merge:** `reserved: true` and the `scheduler-*` prefix ban are un-overridable; app-level entries can only *tighten* a module/shipped floor (`max(delayMs)`, `max(minPayloadBytes)`, `'guaranteed' > 'required'`, logical OR of boolean flags), never weaken it. | Preserves existing `driver-runtime.ts` fail-closed protection on `events` and `scheduler-execution` while allowing operators to enforce stricter retention or dead-letter guarantees per deployment. | reversible |
 
@@ -32,7 +32,7 @@ Five concrete obstacles block the remaining OSS queues from scaling on external 
 2. **Baseline-only producer calls:** Module helpers call `createModuleQueue()` (which intentionally throws `QueueProducerRouteError` when externally routed), and several OSS sites (`forms/subscribers/forms-pdf-snapshot.ts:72`, `notifications/cli.ts:8`, `checkout/lib/emailQueue.ts:18`, `messages/subscribers/message-notification.ts:197`, `search/src/queue/{fulltext,vector}-indexing.ts`) call raw `createQueue(...)` directly, bypassing the `QueueProducerRouteError` guard entirely.
 3. **Local-baseline shortcut bypasses:** `packages/scheduler/src/modules/scheduler/di.ts:98,152` and `packages/scheduler/src/modules/scheduler/cli.ts:273,349` inject `(name) => createQueue(name, 'local')` into `LocalSchedulerService`, ignoring external routing of `schedule.targetQueue`. Likewise, `packages/webhooks/src/modules/webhooks/lib/queue.ts:30,88` (`ensureLocalWebhookQueueWorkerStarted`, `ensureLocalInboundQueueWorkerStarted`) checks `resolveQueueStrategySetting() === 'async'` without checking `isExternalQueueSelected(queueName)`, spawning a rogue in-process local worker when `QUEUE_STRATEGY=npm:...` uses `baseline: 'local'`.
 4. **Unchecked payload-size expectations:** `QueueRouteRequirements` (`packages/queue/src/driver.ts:92-98`) validates `delayMs`, `leaseRenewal`, `abandonment`, `deadLetter`, and `minimumDeadLetterRetentionMs`, but has no `minPayloadBytes` check — so a bulk queue expecting > 48 KiB payloads can pass startup validation on Azure Storage Queue (48 KiB cap) only to fail at runtime with `payload_too_large`.
-5. **Broker capability & domain feature gaps (cleanly separated for follow-ups):** 10 OSS queues carry raw PII/external webhook bodies (Tier 1C), 6 rely on BullMQ/Local-only features (`removeQueuedJobsByScope`, `onJobAbandoned`, `coalesceBy`), and 1 (`workflow-activities`) relies on arbitrary multi-day `WAIT` delays.
+5. **Broker capability & domain feature gaps (cleanly separated for follow-ups):** 11 OSS queues carry credentials, raw PII or external bodies (Tier 1C), 6 rely on BullMQ/Local-only features (`removeQueuedJobsByScope`, `onJobAbandoned`, `coalesceBy`), and 6 can exceed the 900-second native delay limit.
 
 ## 📝 Prior spec drift
 
@@ -51,15 +51,15 @@ Auditing `.ai/specs/capabilities/npm-queue-drivers.md` against `main` (`1f054fe3
 |---|---:|---:|---:|---|---|
 | **Tier 0** | Already routed & qualified | 3 | 3.7% | All 5 drivers | Shipped (`events`, `scheduler-execution`, `example-todos-bulk-complete`). |
 | **Tier 1A** | Scheduler-only zero-delay targets | 27 | 33.3% | **All 5 drivers** | **Phase 1 (this spec):** declare `routeQualification`; route `LocalSchedulerService` queue factory. |
-| **Tier 1B** | Direct-enqueue zero-delay (ID-ref / non-PII) | 20 | 24.7% | **All 5 drivers** | **Phase 2 (this spec):** migrate producer to `createRoutedQueueProducer`; declare `routeQualification`. |
-| **Tier 2A** | Bounded native-delay (`delayMs` ≤ 900s) | 11 | 13.6% | **SQS & Azure** *(Pub/Sub/RabbitMQ/Kafka fail closed)* | **Phase 3 (this spec):** migrate producer + guard `webhooks` local worker + declare `delayMs`. |
-| **Tier 1C** | Raw PII / external-body zero-delay | 10 | 12.3% | All 5 drivers *(after Q3)* | **Follow-up A:** ID-only payload hygiene or additive `driver-runtime` envelope sealing. |
-| **Tier 2B** | Unbounded multi-day delay (`workflow-activities`) | 1 | 1.2% | Dedicated timer store | **Follow-up D:** DB timer table for workflow `WAIT` steps exceeding SQS/Azure bounds. |
+| **Tier 1B** | Direct-enqueue zero-delay (ID-ref / non-PII) | 19 | 23.5% | **All 5 drivers** | **Phase 2 (this spec):** migrate producer to `createRoutedQueueProducer`; declare `routeQualification`. |
+| **Tier 2A** | Bounded native-delay (`delayMs` ≤ 900s) | 6 | 7.4% | **SQS & Azure** *(Pub/Sub/RabbitMQ/Kafka fail closed)* | **Phase 3 (this spec):** migrate producer + guard `webhooks` local worker + declare `delayMs`. |
+| **Tier 1C** | Credentials, raw PII or external bodies | 11 | 13.6% | All 5 drivers *(after Q3)* | **Follow-up A:** ID-only payload hygiene or additive `driver-runtime` envelope sealing. |
+| **Tier 2B** | Long retries, expiry and workflow waits | 6 | 7.4% | Dedicated timer store | **Follow-up D:** Preserve absolute due times with durable scheduling. |
 | **Tier 3A** | Scoped cancellation (`removeQueuedJobsByScope`) | 2 | 2.5% | All 5 drivers *(after follow-up)* | **Follow-up B:** generation-fenced cancel on `entity_index_jobs.status` (`fulltext-indexing`, `vector-indexing`) + `BACKWARD_COMPATIBILITY.md` §9 DI wrapper. |
 | **Tier 3B** | Abandonment (`onJobAbandoned` + `lockDuration`) | 2 | 2.5% | All 5 drivers *(after follow-up)* | **Follow-up C:** `data_sync_runs` heartbeat column + stale-run reaper (`data-sync-import`, `data-sync-export`). |
 | **Tier 3C** | Coalescing (`coalesceBy` + outbox `delayMs`) | 2 | 2.5% | All 5 drivers *(with outbox sweep)* | **Follow-up C:** worker state-version idempotency (`attachments-ocr`) + sweep fallback when `maxDelayMs === 0` (`crud-form-section-outbox`). |
 | **Tier 4** | Reserved / singleton gateway | 3 | 3.7% | Baseline only (permanent) | Marked `reserved: true` in Phase 1 (`scheduler-test`, `example-todos-bulk-dispatch`, `channel_discord_gateway`). |
-| **Total OSS** | **All OSS workers** | **81** | **100.0%** | **61 routable in this spec (75.3%)** | **78 of 81 (96.3%) across this spec + follow-ups A–D.** |
+| **Total OSS** | **All OSS workers** | **81** | **100.0%** | **55 routable in this spec (67.9%)** | **78 of 81 (96.3%) across this spec + follow-ups A–D.** |
 
 ### Detailed OSS Queue Classification Matrix
 
@@ -87,15 +87,16 @@ Auditing `.ai/specs/capabilities/npm-queue-drivers.md` against `main` (`1f054fe3
 | **1B** | 2 | `akeneo-first-import`, `akeneo-delete-imported-products` | `sync_akeneo` | `sync_akeneo/api/{first-import,delete-products}/route.ts` | Migrate producer + `routeQualification`. |
 | **1B** | 1 | `tillio-pull` | `tillio` | `tillio/lib/queue.ts` (`createModuleQueue`) | Migrate producer + `routeQualification`. |
 | **1B** | 1 | `workflow-instance-bulk-replay` | `workflows` | `workflows/lib/bulk-replay.ts` (`createModuleQueue`) | Migrate producer + `routeQualification`. |
-| **1B** | 1 | `channel_discord_interactions` | `channel_discord` | `channel_discord/lib/interactions-queue.ts` (`createModuleQueue`) | Migrate producer + `routeQualification`. |
 | **1B** | 3 | `example-customers-sync-inbound`, `example-customers-sync-outbound`, `example-customers-sync-reconcile` | `example_customers_sync` | `example_customers_sync/lib/queue.ts` (`createModuleQueue`) | Migrate producer + `routeQualification`. |
-| **2A** | 1 | `webhook-deliveries` | `webhooks` | `webhooks/lib/queue.ts` (`createModuleQueue` + `{ delayMs }` + local worker) | Migrate producer; guard `ensureLocalWebhookQueueWorkerStarted` on `!isExternalQueueSelected`; declare `delayMs` ≤ 900s (SQS/Azure). |
 | **2A** | 1 | `push-deliveries` | `push_notifications` | `push_notifications/lib/queue.ts` (`createModuleQueue` + `{ delayMs }`) | Migrate producer + `delayMs` (ID-ref: `deliveryId`). |
-| **2A** | 5 | `communication-channels-system-email`, `communication-channels-outbound`, `communication-channels-poll`, `communication-channels-gmail-history-sync`, `communication-channels-reactions` | `communication_channels` | `communication_channels/lib/queue.ts` + workers (`{ delayMs }`) | Migrate producer + bounded `delayMs` (ID-refs: `deliveryId`/`channelId`). |
-| **2A** | 2 | `attachments-quota-recovery`, `storage-s3-quota-recovery` | `attachments`, `storage_s3` | `quota-recovery-queue.ts` (`createModuleQueue` + `{ delayMs }`) | Migrate producer + `delayMs` (ID-ref: `reservationId`). |
+| **2A** | 3 | `communication-channels-poll`, `communication-channels-gmail-history-sync`, `communication-channels-reactions` | `communication_channels` | `communication_channels/lib/queue.ts` + workers (`{ delayMs }`) | Migrate producer + bounded `delayMs` (ID-refs: `deliveryId`/`channelId`). |
 | **2A** | 1 | `payment-session-initialization-prune` | `payment_gateways` | `payment_gateways/workers/session-initialization-prune.ts` (`{ delayMs: 1_000 }`) | Migrate producer + `delayMs: 1_000`. |
 | **2A** | 1 | `workflow-invoke-agent` | `workflows` | `workflows/lib/{activity,workflow}-executor.ts` (`{ delayMs }`) | Migrate producer + `delayMs`. |
 | **1C** *(deferred)* | 10 | `customer-accounts-magic-link-delivery`, `customer-accounts-password-reset-delivery`, `messages-email`, `checkout-email`, `webhook-inbound-dispatch`, `communication-channels-inbound`, `communication-channels-draft-outbound`, `payment-gateways-webhook`, `shipping-carriers-webhook`, `stripe-webhook` | `customer_accounts`, `messages`, `checkout`, `webhooks`, `communication_channels`, `payment_gateways`, `shipping_carriers`, `gateway_stripe` | `createModuleQueue` / raw `createQueue` (+ inline bypass in `checkout/lib/emailQueue.ts` and local worker in `webhooks/lib/queue.ts`) | **Follow-up A:** carry raw user email or raw third-party webhook/message bodies; require ID-only refactor or `driver-runtime` envelope sealing per Q3. |
+| **1C** *(deferred)* | 1 | `channel_discord_interactions` | `channel_discord` | `lib/interactions-queue.ts` | **Follow-up A:** `InteractionDispatchJobPayload.interaction` includes message content and a 15-minute application credential (`interaction.token`). Resolving the bot token separately does not protect it. |
+| **2B** *(deferred)* | 1 | `webhook-deliveries` | `webhooks` | `lib/delivery.ts` + `data/validators.ts` | **Follow-up D:** up to 30 retries. Attempt 11 schedules 1,024 seconds plus 0–999 ms jitter. |
+| **2B** *(deferred)* | 2 | `attachments-quota-recovery`, `storage-s3-quota-recovery` | `attachments`, `storage_s3` | `objects/signed-url.ts` and `lib/storage-service.ts` | **Follow-up D:** both schedule recovery at reservation expiry. Signed uploads default to 3,600 seconds. |
+| **2B** *(deferred)* | 2 | `communication-channels-system-email`, `communication-channels-outbound` | `communication_channels` | `lib/system-email-queue.ts` and `workers/outbound-delivery.ts` | **Follow-up D:** system email backs off to 1,800 seconds plus jitter. Outbound key outages can honor `Retry-After` within a one-hour window. |
 | **2B** *(deferred)* | 1 | `workflow-activities` | `workflows` | `workflows/lib/activity-executor.ts` (arbitrary `WAIT` `delayMs`) | **Follow-up D:** arbitrary multi-day `WAIT` exceeds SQS (900s) and Azure TTL. |
 | **3A** *(deferred)* | 2 | `fulltext-indexing`, `vector-indexing` | `search` | `search/src/modules/search/di.ts:207-208,300-305` (raw `createQueue` + `removeQueuedJobsByScope`) | **Follow-up B:** generation-fenced cancel on `entity_index_jobs.status` + §9 `Queue<T>` DI compatibility. |
 | **3B** *(deferred)* | 2 | `data-sync-import`, `data-sync-export` | `data_sync` | `data_sync/lib/queue.ts` (`onJobAbandoned` + `lockDuration`) | **Follow-up C:** `data_sync_runs.heartbeat_at` + stale-run reaper worker. |
@@ -127,7 +128,7 @@ Comparing Open Mercato's queue routing against **Celery/Kombu** (broker-agnostic
 3. **Producer Migration, Local-Shortcut Fencing, and Static Guard:**
    - Migrate `LocalSchedulerService` injection points (`packages/scheduler/src/modules/scheduler/di.ts:98,152` and `packages/scheduler/src/modules/scheduler/cli.ts:273,349`) to route externally selected target queues via `createRoutedQueueProducer`.
    - Guard `ensureLocalWebhookQueueWorkerStarted` in `packages/webhooks/src/modules/webhooks/lib/queue.ts:30` with `if (isExternalQueueSelected(WEBHOOK_DELIVERIES_QUEUE)) return` (and mirror the guard on `ensureLocalInboundQueueWorkerStarted` defensively).
-   - Migrate all Tier 1B (20 queues) and Tier 2A (11 queues) producers from `createModuleQueue` / raw `createQueue` to `createRoutedQueueProducer`.
+   - Migrate all Tier 1B (19 queues) and Tier 2A (6 queues) producers from `createModuleQueue` / raw `createQueue` to `createRoutedQueueProducer`.
    - Add a repository-wide static gate test (`packages/queue/src/__tests__/routed-qualification-audit.test.ts`) verifying that every non-reserved qualified queue has no unguarded `createModuleQueue`/`createQueue` producer call site (explicitly allowlisting baseline-only admin/introspection surfaces such as `queue-status-registry.ts`, `removeQueuedJobsByScope` behind `!isExternalQueueSelected`, and test fixtures).
 
 ### Alternatives Considered
@@ -155,14 +156,25 @@ The system SHALL allow modules to declare static `routeQualification` requiremen
 The system SHALL NOT execute jobs inline or start in-process Local queue workers for a queue selected in `QUEUE_ROUTES`, even when `QUEUE_ROUTES.baseline` is `'local'`.
 
 ##### Scenario: Externally routed queue under local baseline
-- WHEN `QUEUE_STRATEGY=npm:<driver>` with `QUEUE_ROUTES.baseline = "local"` routes `webhook-deliveries` or a Tier 1A scheduler target queue externally
+- WHEN `QUEUE_STRATEGY=npm:<driver>` with `QUEUE_ROUTES.baseline = "local"` routes a Tier 1A scheduler target queue externally
 - THEN producers and `LocalSchedulerService` publish exclusively through the external driver and no in-process Local consumer is started for that queue
+
+#### ADDED Requirement: Deferred workloads stay on the baseline
+The generated manifest SHALL omit Tier 1C and 2B qualifications. Test explicit routes without custom app qualifications and expect `invalid_route` before broker publication. Keep the existing baseline producers and scheduling behavior.
+
+##### Scenario: Discord interaction confidentiality
+- WHEN a fixture contains distinct sentinel values for the interaction token and message content
+- THEN assert zero external publishes today. Before Follow-up A enables routing, capture the actual encoded envelope at the driver boundary, including metadata. Decode transport encodings and assert neither sentinel appears in plaintext. Verify authorized processing through a scoped ID lookup or authenticated decryption.
+
+##### Scenario: Supported delays exceed native scheduling
+- WHEN a fake clock exercises webhook attempts 10 and 11 with fixed jitter, both default one-hour signed uploads, system email retry 6 and an outbound key outage with a 1,200-second retry hint
+- THEN verify baseline schedules at 512 and 1,024 seconds plus jitter, the two reservation expiries, 960 seconds plus jitter and 1,200 seconds respectively. Assert no external publish. Repeat in Follow-up D with a 900-second driver and a restart between rechecks. Assert no early execution and one logical effect per due job.
 
 #### MODIFIED Requirement: Explicit queue routing
 An explicit npm selection SHALL serve any qualified logical queue listed in `QUEUE_ROUTES` (resolved from `shippedQualifications`, generated `moduleQueueRouteQualifications`, and `queueRouteQualifications` via monotonic merge), and the configured baseline SHALL serve unlisted and reserved queues (`scheduler-test`, `example-todos-bulk-dispatch`, any `scheduler-*` queue other than `scheduler-execution`, and any worker marked `reserved: true`). Missing or incompatible registrations and routes SHALL fail closed. Operators SHALL compare redacted routing fingerprints and worker readiness before resuming producers at cutover.
 
 ##### Scenario: External route for a module-qualified workload in a mixed deployment
-- WHEN the configured npm driver serves a module-qualified queue (e.g. `cart-expire`, `catalog-product-bulk-delete`, or `webhook-deliveries`)
+- WHEN the configured npm driver serves a module-qualified queue (e.g. `cart-expire`, `catalog-product-bulk-delete`, or `push-deliveries`)
 - THEN its producer(s) and worker use that driver, `mercato queue routing` includes its external resource fingerprint, and unlisted/reserved queues keep using the declared baseline
 
 Frozen by: `packages/queue/src/__tests__/driver-runtime.test.ts`
@@ -197,7 +209,7 @@ flowchart LR
 
 ### Cross-System Constraints
 
-- **DB connection budget (`packages/queue/AGENTS.md`):** Routing workloads externally lets operators split `worker --all` into dedicated per-queue worker pods (`mercato queue worker webhook-deliveries --concurrency=10`). Total connections across pods must still respect `Σ(pod DB_POOL_MAX) + web_pools ≤ Postgres max_connections` (or PgBouncer).
+- **DB connection budget (`packages/queue/AGENTS.md`):** Routing workloads externally lets operators split `worker --all` into dedicated per-queue worker pods (`mercato queue worker push-deliveries --concurrency=10`). Total connections across pods must still respect `Σ(pod DB_POOL_MAX) + web_pools ≤ Postgres max_connections` (or PgBouncer).
 - **Queue Status Dashboard (`packages/core/src/modules/configs/lib/queue-status-registry.ts`):** `resolveStatusQueue()` already throws `QueueIntrospectionUnavailableError` for any externally routed queue (`isExternalQueueSelected(queueName)`).
 - **Tenant attribution (`@open-mercato/queue-provider-kit/attribution`):** `driver-runtime.ts:532` attaches observability-only `_tenant` metadata when payloads carry top-level `tenantId`; trigger-only Tier 1A payloads without `tenantId` omit `_tenant` cleanly (existing behavior).
 - **Template Sync:** Changes to `apps/mercato/src/instrumentation.ts` or `apps/mercato/src/modules/example/**` must mirror to `packages/create-app/template/` via `yarn template:sync:fix`.
@@ -257,7 +269,7 @@ export type QueueProviderManifest = {
 
 ### 3. Producer Contract
 
-All Tier 1B and Tier 2A producers switch from `createModuleQueue(name, opts)` / `createQueue(name, ...)` to `createRoutedQueueProducer(name, opts)` (`Pick<Queue<T>, 'name' | 'enqueue'>`). Unrouted deployments continue to receive `createModuleQueue(name, opts)` underneath.
+Keep existing full `Queue<T>` getters for baseline administration and introspection. Guard these operations with `!isExternalQueueSelected(name)`. Only Tier 1B and Tier 2A enqueue sites switch from `createModuleQueue(name, opts)` / `createQueue(name, ...)` to `createRoutedQueueProducer(name, opts)` (`Pick<Queue<T>, 'name' | 'enqueue'>`). Unrouted deployments continue to receive `createModuleQueue(name, opts)` underneath.
 
 ## 📝 Migration & Backward Compatibility
 
@@ -272,10 +284,10 @@ Verified against `BACKWARD_COMPATIBILITY.md`:
 |---|---|---|
 | Multiple workers share one logical queue with differing `routeQualification` | Under-qualified broker accepted | Generator merges conservatively (`max` bounds, strongest `deadLetter`, OR booleans) and fails `yarn generate` if one worker marks `reserved: true` while another declares a routable qualification. |
 | Operator adds `queueRouteQualifications` entry trying to weaken `events` or a module's `delayMs` | Safety floor bypassed | Monotonic merge keeps the stricter value from module/shipped defaults; `reserved` and non-`scheduler-execution` `scheduler-*` queues stay rejected. |
-| Operator routes Tier 2A delayed queue (e.g. `webhook-deliveries`, `delayMs: 60_000`) to GCP Pub/Sub, RabbitMQ, or Kafka (`maxDelayMs: 0`) | Runtime `unsupported_delay` errors | Startup fails closed with `QueueDriverError('incompatible_route')` before traffic is served. |
+| Operator routes Tier 2A delayed queue (e.g. `payment-session-initialization-prune`, `delayMs: 1_000`) to GCP Pub/Sub, RabbitMQ, or Kafka (`maxDelayMs: 0`) | Runtime `unsupported_delay` errors | Startup fails closed with `QueueDriverError('incompatible_route')` before traffic is served. |
 | Operator routes bulk queue with `minPayloadBytes: 65_536` to Azure Storage Queue (`maxPayloadBytes: 49_152`) | Runtime `payload_too_large` | Startup fails closed with `QueueDriverError('incompatible_route')`. |
-| At-least-once redelivery on external brokers (SQS visibility expiry / Pub/Sub crash before `ack`) | Duplicate side effects (notifications, webhook sends, bulk updates) | Every migrated Tier 1B/2A worker must pass a duplicate-delivery idempotency test (DB unique/status check or idempotency key) before adding `routeQualification`. |
-| `QUEUE_ROUTES.baseline = "local"` with externally routed `webhook-deliveries` or Tier 1A target | In-process local worker or local queue file created | `!isExternalQueueSelected(queueName)` guards prevent local worker startup and route `LocalSchedulerService` through `createRoutedQueueProducer`. |
+| At-least-once redelivery on external brokers (SQS visibility expiry / Pub/Sub crash before `ack`) | Duplicate side effects (notifications, push sends, bulk updates) | Every migrated Tier 1B/2A worker must pass a duplicate-delivery idempotency test (DB unique/status check or idempotency key) before adding `routeQualification`. |
+| `QUEUE_ROUTES.baseline = "local"` with externally routed Tier 1A target | In-process local worker or local queue file created | `!isExternalQueueSelected(queueName)` guards prevent local worker startup and route `LocalSchedulerService` through `createRoutedQueueProducer`. |
 | Rolling deploy adds a newly qualified queue to `QUEUE_ROUTES` before all pods receive updated `queue-providers.generated.ts` | Older pods fail startup or throw `QueueProducerRouteError` | Documented two-step cutover: deploy code + manifest first, activate `QUEUE_ROUTES` second. |
 
 ## 📝 Risks & Impact Review
@@ -283,7 +295,7 @@ Verified against `BACKWARD_COMPATIBILITY.md`:
 | Risk | Severity | Affected Area | Mitigation | Residual Risk |
 |---|---|---|---|---|
 | **Boot-order mismatch** between Next.js and CLI manifest loading | High | `instrumentation.ts`, `queue-provider-manifest.ts` | Emit `moduleQueueRouteQualifications` inside `queue-providers.generated.ts` (loaded by both entry points before `initializeQueueProviders`); cover both entry points with unit tests. | Very low. |
-| **Non-idempotent worker side effects** under external broker at-least-once redelivery | High | `notifications`, `webhooks`, `communication_channels`, `catalog`, `promotions` | Require explicit idempotency verification test per migrated module before declaring `routeQualification`. | Low–Medium for third-party APIs without native idempotency keys (documented per module). |
+| **Non-idempotent worker side effects** under external broker at-least-once redelivery | High | `notifications`, `push_notifications`, `communication_channels`, `catalog`, `promotions` | Require explicit idempotency verification test per migrated module before declaring `routeQualification`. | Low–Medium for third-party APIs without native idempotency keys (documented per module). |
 | **DB connection exhaustion** when scaling external workers horizontally | Medium | PostgreSQL connection pool | Preserve `worker --all` budget clamp and document per-pod `DB_POOL_MAX` sizing + PgBouncer requirement. | Operational sizing responsibility. |
 | **Split-brain regression** if a future PR adds a raw `createQueue`/`createModuleQueue` producer for a qualified queue | Medium | All OSS modules | Static gate test (`routed-qualification-audit.test.ts`) runs in CI with an explicit allowlist for admin/introspection surfaces. | Very low. |
 
@@ -292,17 +304,17 @@ Verified against `BACKWARD_COMPATIBILITY.md`:
 - **Baseline (today):** `3` of 81 OSS queues routable (`3.7%`).
 - **Phase 1 — Qualification Seam, Local-Shortcut Fencing & Tier 1A Scheduler-Only Queues (`+27` → `30 / 81`, `37.0%`, all 5 drivers):**
   - `WorkerMeta.routeQualification`, `minPayloadBytes`, `queue-providers.generated.ts` emission, monotonic merge in `driver-runtime.ts`, `LocalSchedulerService` DI/CLI factory routing, static producer-seam gate, and qualification of all 27 Tier 1A + 3 Tier 4 (`reserved: true`) workers.
-- **Phase 2 — Tier 1B Zero-Delay ID-Ref Module Producers (`+20` → `50 / 81`, `61.7%`, all 5 drivers):**
-  - Migrate all 20 Tier 1B OSS producers (`catalog`, `customers`, `attachments-document-structure`, `communication-channels-import-history`, `forms-pdf-snapshot`, `notifications`, `promotions`, `staff`, `sync_akeneo`, `tillio`, `workflows` bulk replay, `channel_discord_interactions`, `example_customers_sync`) to `createRoutedQueueProducer`, verify idempotency, and declare `routeQualification`.
-- **Phase 3 — Tier 2A Bounded Native-Delay Producers (`+11` → `61 / 81`, `75.3%`, SQS & Azure):**
-  - Guard `webhooks` local worker shortcut and migrate all 11 Tier 2A bounded-delay OSS producers (`webhook-deliveries`, `push-deliveries`, 5 `communication_channels` delayed queues, `attachments-quota-recovery`, `storage-s3-quota-recovery`, `payment-session-initialization-prune`, `workflow-invoke-agent`) with explicit `delayMs` requirements.
+- **Phase 2 — Tier 1B Zero-Delay ID-Ref Module Producers (`+19` → `49 / 81`, `60.5%`, all 5 drivers):**
+  - Migrate all 19 Tier 1B OSS producers (`catalog`, `customers`, `attachments-document-structure`, `communication-channels-import-history`, `forms-pdf-snapshot`, `notifications`, `promotions`, `staff`, `sync_akeneo`, `tillio`, `workflows` bulk replay, `example_customers_sync`) to `createRoutedQueueProducer`, verify idempotency, and declare `routeQualification`.
+- **Phase 3 — Tier 2A Bounded Native-Delay Producers (`+6` → `55 / 81`, `67.9%`, SQS & Azure):**
+  - Guard `webhooks` local worker shortcut and migrate all 6 Tier 2A bounded-delay OSS producers (`push-deliveries`, 3 `communication_channels` delayed queues, `payment-session-initialization-prune`, `workflow-invoke-agent`) with explicit `delayMs` requirements.
 
 ### Planned Follow-Up Specifications (Out of Scope Here)
 
-1. **Follow-up A (OSS — Tier 1C, 10 queues):** Envelope payload sealing in `driver-runtime.ts` vs ID-only payload refactor for PII/raw-body queues (`customer-accounts-*`, `messages-email`, `checkout-email`, `webhook-inbound-dispatch`, `communication-channels-{inbound,draft-outbound}`, `payment-gateways-webhook`, `shipping-carriers-webhook`, `stripe-webhook`).
+1. **Follow-up A (OSS — Tier 1C, 11 queues):** Envelope payload sealing in `driver-runtime.ts` vs ID-only payload refactor for credential/PII/raw-body queues (`channel_discord_interactions`, `customer-accounts-*`, `messages-email`, `checkout-email`, `webhook-inbound-dispatch`, `communication-channels-{inbound,draft-outbound}`, `payment-gateways-webhook`, `shipping-carriers-webhook`, `stripe-webhook`).
 2. **Follow-up B (OSS — Tier 3A, 2 queues):** Generation-fenced search cancellation on `entity_index_jobs.status` + `BACKWARD_COMPATIBILITY.md` §9 `Queue<T>` DI wrapper for `fulltext-indexing` and `vector-indexing`.
 3. **Follow-up C (OSS — Tier 3B/3C, 4 queues):** `data_sync_runs.heartbeat_at` + stale-run reaper (`data-sync-import`, `data-sync-export`), `attachments-ocr` uncoalesced idempotency, and `crud-form-section-outbox` sweep fallback when `maxDelayMs === 0`.
-4. **Follow-up D (OSS — Tier 2B, 1 queue):** Dedicated DB timer store for arbitrary multi-day `workflow-activities` `WAIT` delays.
+4. **Follow-up D (OSS — Tier 2B, 6 queues):** Cover workflow waits, webhook retries, both quota recovery queues and both long-delay communication queues. Persist the original due time in the domain layer. Bounded rechecks must survive restarts, recheck the deadline before acting and tolerate duplicates. Never clamp a retry or expiry to the broker limit.
 5. **Follow-up E (Enterprise — `.ai/specs/enterprise/`, 17 queues):** Commercial adoption of this OSS seam across `agent_orchestrator`, `backups`, `data_exit`, `privacy`, and `security`.
 
 ## 📋 Implementation Plan
@@ -325,22 +337,23 @@ Verified against `BACKWARD_COMPATIBILITY.md`:
    - Add `packages/queue/src/__tests__/routed-qualification-audit.test.ts` checking that every non-reserved qualified queue has no unguarded `createModuleQueue`/`createQueue` producer call site (explicitly allowlisting `queue-status-registry.ts`, `!isExternalQueueSelected`-guarded baseline admin paths, and test fixtures).
    - Run `yarn generate`, `yarn build:packages`, `yarn typecheck`, `yarn test`, plus an integration test routing a Tier 1A queue end-to-end via the OSS partner driver fixture (`packages/queue/fixtures/partner-driver`).
 
-### Phase 2: Tier 1B Zero-Delay ID-Ref Module Producers (20 Queues)
+### Phase 2: Tier 1B Zero-Delay ID-Ref Module Producers (19 Queues)
 
 5. **Migrate raw `createQueue()` Tier 1B producers (`forms-pdf-snapshot`, `notifications`):**
    - Switch `packages/core/src/modules/forms/subscribers/forms-pdf-snapshot.ts:72` and `packages/core/src/modules/notifications/cli.ts:8` to `createRoutedQueueProducer`, declare `routeQualification`, and verify idempotency + both baseline/external delivery in unit tests.
-6. **Migrate Core & Extension Tier 1B `createModuleQueue` helpers (18 queues):**
-   - Migrate `catalog` (4 queues — audit batch payload sizes and declare `minPayloadBytes` or bound batch size), `customers` (2), `attachments-document-structure` (1), `communication-channels-import-history` (1), `promotions-code-generate` (1), `staff-timesheets-reapply-rounding` (1), `sync_akeneo` (2), `tillio-pull` (1), `workflow-instance-bulk-replay` (1), `channel_discord_interactions` (1), and `example_customers_sync` (3) to `createRoutedQueueProducer` + `routeQualification`.
+6. **Migrate Core & Extension Tier 1B `createModuleQueue` helpers (17 queues):**
+   - Migrate `catalog` (4 queues — audit batch payload sizes and declare `minPayloadBytes` or bound batch size), `customers` (2), `attachments-document-structure` (1), `communication-channels-import-history` (1), `promotions-code-generate` (1), `staff-timesheets-reapply-rounding` (1), `sync_akeneo` (2), `tillio-pull` (1), `workflow-instance-bulk-replay` (1), and `example_customers_sync` (3) to `createRoutedQueueProducer` + `routeQualification`.
    - *Verification:* Duplicate-delivery idempotency unit tests per module, static audit gate green, plus partner-driver integration round-trip test for a Tier 1B queue (e.g., `catalog-product-bulk-delete`).
 7. **Update documentation:**
    - Update `packages/queue/AGENTS.md` and `apps/docs/docs/framework/events/queue-workers.mdx` with `WorkerMeta.routeQualification`, `createRoutedQueueProducer` guidance, two-step rolling cutover order, and external worker `DB_POOL_MAX` sizing.
 
-### Phase 3: Tier 2A Bounded Native-Delay Producers (11 Queues)
+### Phase 3: Tier 2A Bounded Native-Delay Producers (6 Queues)
 
 8. **Guard local-worker shortcut & migrate Tier 2A bounded-delay producers:**
+   - Prove the maximum enqueue delay across supported settings, retries and jitter for each candidate before qualification. Include the deferred workload scenarios above in the static audit and producer tests.
    - Guard `ensureLocalWebhookQueueWorkerStarted` (and defensively `ensureLocalInboundQueueWorkerStarted`) in `packages/webhooks/src/modules/webhooks/lib/queue.ts` on `!isExternalQueueSelected(queueName)`.
-   - Migrate `webhook-deliveries`, `push-deliveries`, `communication-channels-{system-email,outbound,poll,gmail-history-sync,reactions}`, `attachments-quota-recovery`, `storage-s3-quota-recovery`, `payment-session-initialization-prune`, and `workflow-invoke-agent` to `createRoutedQueueProducer`, declaring exact `delayMs` requirements (≤ 900,000 ms for SQS/Azure compatibility).
-   - *Verification:* Unit tests confirming SQS/Azure-capable drivers accept routes, `maxDelayMs: 0` drivers (Pub/Sub/RabbitMQ/Kafka) fail closed with `incompatible_route`, local-baseline webhook worker does not spawn when externally routed, and delayed redelivery is idempotent.
+   - Migrate `push-deliveries`, `communication-channels-{poll,gmail-history-sync,reactions}`, `payment-session-initialization-prune`, and `workflow-invoke-agent` to `createRoutedQueueProducer`, declaring exact `delayMs` requirements (≤ 900,000 ms for SQS/Azure compatibility).
+   - *Verification:* Unit tests confirming SQS/Azure-capable drivers accept routes, `maxDelayMs: 0` drivers (Pub/Sub/RabbitMQ/Kafka) fail closed with `incompatible_route`, a mocked external selection suppresses local webhook workers while baseline delivery still runs, and delayed redelivery is idempotent.
 9. **Archive the Delta:**
    - On the final implementation PR, apply `## 📝 Delta` into `.ai/specs/capabilities/npm-queue-drivers.md` (preserving the existing cutover requirement and `scheduler-*` prefix rule).
 
@@ -352,10 +365,12 @@ Verified against `BACKWARD_COMPATIBILITY.md`:
 | Scope cohesion & fresh-context adversarial review | PASS | Reviewed by independent subagent; resolved C1 (manifest boot order), C2 (81-worker arithmetic), C3 (`WorkerMeta` + `minPayloadBytes` + strict schema), H1–H5 (monotonic precedence, OSS/Enterprise split, PII classification, split-brain call sites), and M1–M3/L1. |
 | Backward compatibility (`BACKWARD_COMPATIBILITY.md`) | PASS | Strictly additive across `WorkerMeta`, `QueueRouteRequirements`, `QueueProviderManifest`, and `driver-runtime.ts`. Zero breaking changes. |
 | No DB coupling in queue transport | PASS | Zero Postgres queries or schema changes in this spec; external broker throughput remains decoupled from PostgreSQL. |
-| Sensitive data / PII posture | PASS | All 10 raw-PII/external-body queues isolated in deferred Tier 1C (Follow-up A) pending ID-only payload hygiene or `driver-runtime` sealing. |
+| Sensitive data / PII posture | PASS | All 11 credential, raw-PII or external-body queues isolated in deferred Tier 1C (Follow-up A) pending ID-only payload hygiene or `driver-runtime` sealing. |
+| Delay compatibility | PASS | Six Tier 2B workloads retain baseline timing until Follow-up D. Tier 2A requires a proven maximum of 900 seconds or less. |
 | Testability & integration coverage | PASS | Characterization freeze test, monotonic precedence tests, static producer-seam audit gate, per-module idempotency tests, and partner-driver integration round-trips. |
 | UI/UX & Design System | N/A | Infrastructure/queue routing specification; no UI surfaces added or changed. |
 
 ## Changelog
 
 - 2026-12-15 — Initial autonomous OSS specification drafted from full 98-worker monorepo audit (`1f054fe36e`) and revised after independent adversarial review (fixed manifest boot-order loading, exact 81-worker OSS reconciliation, `WorkerMeta` placement, monotonic qualification merge, OSS/Enterprise separation, and PII Tier 1C isolation).
+- 2026-12-15 — Deferred Discord interactions and five long-delay producers. Revised coverage to 55 of 81 and added envelope confidentiality and due-time tests.
