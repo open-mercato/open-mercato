@@ -70,6 +70,7 @@ Every included fix was verified directly against `origin/main` source and its li
 - Grouped PR touches multiple modules across `packages/core`, `packages/shared`, `apps/mercato`, and `packages/create-app/template`, requiring full package build, codegen, i18n checks, typecheck, Jest suite, Next.js build, code review, and browser QA.
 
 ## Progress
+PR: #12695
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -99,4 +100,4 @@ Every included fix was verified directly against `origin/main` source and its li
 
 ### Phase 4: Full Validation Gate & Finalization
 
-- [ ] 4.1 Run full validation gate and template sync checks
+- [x] 4.1 Run full validation gate and template sync checks — 87fd49d60d
