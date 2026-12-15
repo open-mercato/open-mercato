@@ -493,6 +493,7 @@ export function createNatsEventTransport(
 
     const unsubscribe = async (): Promise<void> => {
       if (subAbort.signal.aborted) return
+      subSignal.removeEventListener('abort', unsubscribe)
       subAbort.abort()
       currentState = 'unavailable'
       activeSubscriptions.delete(record)
@@ -531,12 +532,14 @@ export function createNatsEventTransport(
       },
       unsubscribe,
     }
+    if (subSignal.aborted) return { state: 'unavailable', unsubscribe }
     activeSubscriptions.add(record)
+    subSignal.addEventListener('abort', unsubscribe, { once: true })
 
     const { signal: initSignal, cleanup: cleanupInit } = buildCombinedSignal(subSignal, settings.connectTimeoutMs)
     try {
       const nc = await ensureConnection(initSignal)
-      await attachSubscription(nc, initSignal)
+      if (!subSignal.aborted) await attachSubscription(nc, initSignal)
       if (!subSignal.aborted && !closed) {
         currentState = 'ready'
       }

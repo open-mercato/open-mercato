@@ -52,6 +52,7 @@ class AsyncQueue<T> implements AsyncIterable<T> {
 
 function createFakeNatsBroker() {
   const subscribers = new Map<string, Set<AsyncQueue<Msg>>>()
+  const onUnsubscribe = jest.fn()
   const subscribeCalls: Array<{ subject: string; opts: unknown }> = []
   const publishedFrames: Array<{ subject: string; payload: string }> = []
   let failFlush: (() => Promise<void>) | null = null
@@ -110,6 +111,7 @@ function createFakeNatsBroker() {
           return {
             [Symbol.asyncIterator]: () => queue[Symbol.asyncIterator](),
             unsubscribe() {
+              onUnsubscribe()
               subClosed = true
               subscribers.get(subject)?.delete(queue)
               queue.end()
@@ -139,6 +141,7 @@ function createFakeNatsBroker() {
 
   return {
     connector,
+    onUnsubscribe,
     subscribeCalls,
     publishedFrames,
     connectOptionsLog,
@@ -295,6 +298,38 @@ describe('@open-mercato/event-transport-provider-nats', () => {
       read.mockRestore()
       await transport.close()
     }
+  })
+
+  it('releases a ready subscription on abort without waiting for another message', async () => {
+    const broker = createFakeNatsBroker()
+    const transport = createNatsEventTransport(
+      { servers: 'nats://127.0.0.1:4222', namespace: 'quiet' },
+      {},
+      broker.connector,
+    )
+    const controller = new AbortController()
+    const options = { signal: controller.signal, onMessage: jest.fn(), onStateChange: jest.fn() }
+    try {
+      const handle = await transport.subscribe(options)
+      expect(handle.state).toBe('ready')
+      const flush = jest.spyOn(broker.connections[0], 'flush')
+      controller.abort()
+      expect(handle.state).toBe('unavailable')
+      expect(broker.onUnsubscribe).toHaveBeenCalledTimes(1)
+      await expect(transport.healthcheck()).resolves.toEqual({ state: 'ready' })
+      expect(flush).toHaveBeenCalledTimes(1)
+
+      controller.abort()
+      await handle.unsubscribe()
+      const canceled = await transport.subscribe(options)
+      expect(canceled.state).toBe('unavailable')
+      expect(broker.subscribeCalls).toHaveLength(1)
+      await canceled.unsubscribe()
+    } finally {
+      await transport.close()
+    }
+    expect(broker.onUnsubscribe).toHaveBeenCalledTimes(1)
+    expect(options.onMessage).not.toHaveBeenCalled()
   })
 
   it('subscribes without queue groups, delivers across replicas, and transitions state on disconnect/reconnect', async () => {
