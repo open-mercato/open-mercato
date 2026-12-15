@@ -55,10 +55,10 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ### Phase 1: Eval legacy shims
 
-- [ ] 1.1 Delete legacy lib/eval/scorers.ts and port its tests to the registry
-- [ ] 1.2 Remove scorer alias and config.scorer fallback, require scorerKey on create
-- [ ] 1.3 Collapse read and write config schemas into one strict schema per scorer
-- [ ] 1.4 Seed the structured judge rubric and drop required_keys deprecation noise
+- [x] 1.1 Delete legacy lib/eval/scorers.ts and port its tests to the registry — b61b2b0a969
+- [x] 1.2 Remove scorer alias and config.scorer fallback, require scorerKey on create — 3768dd13461
+- [x] 1.3 Collapse read and write config schemas into one strict schema per scorer — 45ce43026f1
+- [x] 1.4 Seed the structured judge rubric and drop required_keys deprecation noise — 04ecd117fa2
 
 ### Phase 2: Proposal envelope
 
