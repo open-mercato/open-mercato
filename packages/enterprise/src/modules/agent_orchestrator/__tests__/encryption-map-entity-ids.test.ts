@@ -126,6 +126,9 @@ describe('agent_orchestrator encryption maps', () => {
     expect(fieldsOf('agent_orchestrator:agent_proposal')).toEqual(
       expect.arrayContaining(['payload', 'disposition_reason']),
     )
+    expect(fieldsOf('agent_orchestrator:agent_run_review')).toEqual(
+      expect.arrayContaining(['note']),
+    )
   })
 
   describe('real TenantDataEncryptionService round-trip for newly covered PII fields', () => {
@@ -245,6 +248,22 @@ describe('agent_orchestrator encryption maps', () => {
         ORG_ID,
       )
       expect(decProposal.disposition_reason).toBe(proposal.disposition_reason)
+
+      const review = { note: 'Reviewed with customer Alice regarding ticket #991' }
+      const encReview = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_run_review',
+        review,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(String(encReview.note)).not.toContain('Alice')
+      const decReview = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_run_review',
+        encReview,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(decReview.note).toBe(review.note)
     })
   })
 })

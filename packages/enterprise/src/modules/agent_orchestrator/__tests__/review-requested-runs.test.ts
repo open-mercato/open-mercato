@@ -13,6 +13,13 @@ type CheckRow = {
   evidence?: Record<string, unknown> | null
 }
 
+type ReviewRow = {
+  id: string
+  agent_run_id: string
+  tenant_id: string
+  organization_id: string
+}
+
 type RunRow = {
   id: string
   tenant_id: string
@@ -59,23 +66,35 @@ function matches(row: JoinedRow, condition: Condition): boolean {
   }
 }
 
-function createFakeEm(checks: CheckRow[], runs: RunRow[]) {
+function createFakeEm(checks: CheckRow[], runs: RunRow[], reviews: ReviewRow[] = []) {
   const conditions: Condition[] = []
   let limitValue = Number.POSITIVE_INFINITY
   let orderColumn: string | null = null
   let orderDesc = false
+  let joinedReviews = false
   const joined: JoinedRow[] = []
   for (const check of checks) {
     const run = runs.find((candidate) => candidate.id === check.agent_run_id)
     if (!run) continue
+    const review = reviews.find(
+      (candidate) =>
+        candidate.agent_run_id === run.id &&
+        candidate.tenant_id === run.tenant_id &&
+        candidate.organization_id === run.organization_id,
+    )
     const row: JoinedRow = {}
     for (const [key, value] of Object.entries(check)) row[`agent_guardrail_checks.${key}`] = value
     for (const [key, value] of Object.entries(run)) row[`agent_runs.${key}`] = value
+    row['agent_run_reviews.id'] = review?.id ?? null
     joined.push(row)
   }
   const builder = {
     selectFrom: jest.fn(() => builder),
     innerJoin: jest.fn(() => builder),
+    leftJoin: jest.fn((table: string) => {
+      if (table === 'agent_run_reviews') joinedReviews = true
+      return builder
+    }),
     select: jest.fn(() => builder),
     where: jest.fn((column: unknown, op: string, value: unknown) => {
       conditions.push({ column, op, value })
@@ -112,7 +131,7 @@ function createFakeEm(checks: CheckRow[], runs: RunRow[]) {
     }),
   }
   const em = { getKysely: jest.fn(() => builder) }
-  return { em: em as never, builder, conditions }
+  return { em: em as never, builder, conditions, hasReviewJoin: () => joinedReviews }
 }
 
 const TENANT = 'tenant-1'
@@ -258,11 +277,37 @@ describe('findReviewRequestedRunIds', () => {
       await findReviewRequestedRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'eval' }, 1),
     ).toEqual(['run-eval'])
   })
+
+  it('excludes reviewed runs by default and includes them when includeReviewed is true', async () => {
+    const runs = [run('run-open'), run('run-reviewed')]
+    const checks = [warnCheck('run-open'), warnCheck('run-reviewed')]
+    const reviews: ReviewRow[] = [
+      { id: 'rev-1', agent_run_id: 'run-reviewed', tenant_id: TENANT, organization_id: ORG },
+    ]
+
+    const defaultFake = createFakeEm(checks, runs, reviews)
+    expect(
+      await findReviewRequestedRunIds(defaultFake.em, { tenantId: TENANT, organizationIds: [ORG] }),
+    ).toEqual(['run-open'])
+    expect(defaultFake.hasReviewJoin()).toBe(true)
+
+    const includeFake = createFakeEm(checks, runs, reviews)
+    expect(
+      await findReviewRequestedRunIds(includeFake.em, {
+        tenantId: TENANT,
+        organizationIds: [ORG],
+        includeReviewed: true,
+      }),
+    ).toEqual(['run-open', 'run-reviewed'])
+    expect(includeFake.hasReviewJoin()).toBe(false)
+  })
 })
 
 describe('runs route needs-review facet', () => {
   const findReviewRequestedRunIdsMock = jest.fn(async () => ['run-target'])
   const findNotApplicableRunIdsMock = jest.fn(async (): Promise<string[]> => ['run-na'])
+  const findReviewedRunIdsMock = jest.fn(async (): Promise<string[]> => [])
+  const loadRunReviewStatusMapMock = jest.fn(async () => new Map())
   let capturedBuildFilters:
     | ((query: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>)
     | null = null
@@ -279,12 +324,24 @@ describe('runs route needs-review facet', () => {
       findReviewRequestedRunIds: (...args: unknown[]) => findReviewRequestedRunIdsMock(...(args as [])),
       findNotApplicableRunIds: (...args: unknown[]) => findNotApplicableRunIdsMock(...(args as [])),
     }))
+    jest.doMock('../lib/guardrails/integrity/reviewAcknowledgement', () => ({
+      findReviewedRunIds: (...args: unknown[]) => findReviewedRunIdsMock(...(args as [])),
+      loadRunReviewStatusMap: (...args: unknown[]) => loadRunReviewStatusMapMock(...(args as [])),
+    }))
     await import('../api/runs/route')
   })
 
   afterAll(() => {
     jest.dontMock('@open-mercato/shared/lib/crud/factory')
     jest.dontMock('../lib/guardrails/integrity/reviewRequestedRuns')
+    jest.dontMock('../lib/guardrails/integrity/reviewAcknowledgement')
+  })
+
+  beforeEach(() => {
+    findReviewRequestedRunIdsMock.mockClear()
+    findNotApplicableRunIdsMock.mockClear()
+    findReviewedRunIdsMock.mockClear()
+    findReviewedRunIdsMock.mockResolvedValue([])
   })
 
   it('passes the agent and created-before filters to the review-requested lookup', async () => {
@@ -361,7 +418,30 @@ describe('runs route needs-review facet', () => {
     expect(notApplicableFilters.source).toEqual({ $eq: 'runtime' })
     expect(findNotApplicableRunIdsMock).toHaveBeenCalledWith(
       { forked: true },
-      expect.objectContaining({ tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }),
+      expect.objectContaining({ tenantId: TENANT, organizationIds: [ORG], source: 'runtime', includeReviewed: false }),
+    )
+  })
+
+  it('excludes reviewed run ids on needs-review by default and skips exclusion when includeReviewed is true', async () => {
+    findReviewedRunIdsMock.mockResolvedValueOnce(['run-already-reviewed'])
+    const fork = jest.fn(() => ({ forked: true }))
+    const ctx = {
+      container: { resolve: jest.fn(() => ({ fork })) },
+      auth: { tenantId: TENANT },
+      organizationIds: [ORG],
+    }
+
+    const defaultFilters = await capturedBuildFilters!({ filter: 'needs-review' }, ctx)
+    expect(findReviewedRunIdsMock).toHaveBeenCalledTimes(1)
+    expect(defaultFilters.$and).toEqual([{ id: { $nin: ['run-already-reviewed'] } }])
+
+    findReviewedRunIdsMock.mockClear()
+    const includedFilters = await capturedBuildFilters!({ filter: 'needs-review', includeReviewed: true }, ctx)
+    expect(findReviewedRunIdsMock).not.toHaveBeenCalled()
+    expect(includedFilters.$and).toBeUndefined()
+    expect(findReviewRequestedRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ includeReviewed: true }),
     )
   })
 })
