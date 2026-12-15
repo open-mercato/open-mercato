@@ -52,12 +52,18 @@ export async function loadAuditLogActorNames(
     : []
   const usersById = new Map(users.map((user) => [String(user.id), user]))
 
+  const seenKeyFilterKeys = new Set<string>()
   const keyFilters = actors.flatMap(({ entry, actorId, kind }): FilterQuery<ApiKey>[] => {
     if (kind !== 'api_key' && (kind !== 'legacy' || usersById.has(actorId))) return []
+    const entryTenantId = entry.tenantId ?? null
+    const entryOrganizationId = entry.organizationId ?? null
+    const filterKey = `${actorId}|${entryTenantId ?? ''}|${entryOrganizationId ?? ''}`
+    if (seenKeyFilterKeys.has(filterKey)) return []
+    seenKeyFilterKeys.add(filterKey)
     return [{
       id: actorId,
-      tenantId: entry.tenantId,
-      $or: entry.organizationId ? [{ organizationId: null }, { organizationId: entry.organizationId }] : [{ organizationId: null }],
+      tenantId: entryTenantId,
+      $or: entryOrganizationId ? [{ organizationId: null }, { organizationId: entryOrganizationId }] : [{ organizationId: null }],
     }]
   })
   const keys = keyFilters.length && getEntityIds(false).api_keys?.api_key
@@ -75,7 +81,9 @@ export async function loadAuditLogActorNames(
     }
     if (kind === 'user') continue
     const key = keysById.get(actorId)
-    if (!key || (key.tenantId ?? null) !== entry.tenantId || (key.organizationId && key.organizationId !== entry.organizationId)) continue
+    const entryTenantId = entry.tenantId ?? null
+    const entryOrganizationId = entry.organizationId ?? null
+    if (!key || (key.tenantId ?? null) !== entryTenantId || (key.organizationId && key.organizationId !== entryOrganizationId)) continue
     actorNames[entry.id] = key.deletedAt
       ? translate?.('audit_logs.actor.api_key_revoked', 'API key: {name} (revoked)', { name: key.name }) ?? `API key: ${key.name} (revoked)`
       : translate?.('audit_logs.actor.api_key', 'API key: {name}', { name: key.name }) ?? `API key: ${key.name}`

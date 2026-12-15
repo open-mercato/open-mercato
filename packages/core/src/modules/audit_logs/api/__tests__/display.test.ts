@@ -135,6 +135,33 @@ describe('loadAuditLogDisplayMaps', () => {
     })
   })
 
+  it('normalizes undefined tenantId and organizationId to null when resolving global api keys', async () => {
+    const keyId = '66666666-6666-4666-8666-666666666666'
+    const em = makeEm({
+      users: [],
+      apiKeys: [{ id: keyId, name: 'global-key', deletedAt: null, tenantId: null, organizationId: null }],
+    })
+
+    const maps = await loadAuditLogDisplayMaps(em, [
+      {
+        id: 'undefined-scope-log',
+        actorUserId: keyId,
+        contextJson: { actorSubject: `api_key:${keyId}` },
+        tenantId: undefined as unknown as null,
+        organizationId: undefined as unknown as null,
+      },
+    ])
+
+    expect(maps.actors).toEqual({
+      'undefined-scope-log': 'API key: global-key',
+    })
+    expect(em.find).toHaveBeenCalledWith(
+      ApiKey,
+      { $or: [{ id: keyId, tenantId: null, $or: [{ organizationId: null }] }] },
+      expect.anything(),
+    )
+  })
+
   it('localizes the api key labels when a translate function is supplied', async () => {
     const em = makeEm({
       users: [],
