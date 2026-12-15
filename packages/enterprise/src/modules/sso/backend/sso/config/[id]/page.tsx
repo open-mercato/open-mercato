@@ -890,9 +890,6 @@ function RoleMappingsTab({
           })
           .filter((opt): opt is { value: string; label: string } => !!opt)
         setRoleOptions(options)
-        if (options.length > 0 && !localRoleInput) {
-          setLocalRoleInput(options[0].value)
-        }
       }
     }
     loadRoles()
@@ -914,6 +911,7 @@ function RoleMappingsTab({
     }
     setMappings({ ...mappings, [trimmed]: localRoleInput })
     setIdpRoleInput('')
+    setLocalRoleInput('')
     setInputError('')
     setSaveError(null)
   }
@@ -978,6 +976,7 @@ function RoleMappingsTab({
             value={localRoleInput}
             onChange={(e) => setLocalRoleInput(e.target.value)}
           >
+            <option value="" disabled>{t('sso.admin.roles.error.emptyLocalRole', 'Select a local role')}</option>
             {roleOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
