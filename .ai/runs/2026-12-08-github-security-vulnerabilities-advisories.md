@@ -101,3 +101,5 @@ The CI traces showed both forwarding fixtures uploading to a reply as its recipi
 - [x] 6.9 Align the onboarding notice ledger regression with the secrets denylist from main, preserving exclusion from strategy reads — e5e801e089
 
 - [x] 6.10 Forward the existing CI app-build Node heap to the fullapp Docker build, with a regression test for the argument — 1504188219
+
+- [x] 6.11 Register fixture document owner access for the storage routing tests added on main. Verify missing owner access prevents driver lookup and staging — 57ff805591
