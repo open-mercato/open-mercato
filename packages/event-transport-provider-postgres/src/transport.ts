@@ -126,7 +126,7 @@ export function createPostgresEventTransport(
       connectionTimeoutMillis: settings.connectionTimeoutMillis,
       idleTimeoutMillis: settings.idleTimeoutMillis,
       ...(ssl ? { ssl } : {}),
-      ...getPgSessionConfig(),
+      ...getPgSessionConfig(env ?? process.env),
     })
     attachPublisherPoolErrorHandlers(pool)
     const disposeInstrumentation = instrumentDatabasePool(pool, 'events.publisher')
@@ -241,7 +241,7 @@ export function createPostgresEventTransport(
           connectionString,
           connectionTimeoutMillis: settings.connectionTimeoutMillis,
           ...(ssl ? { ssl } : {}),
-          ...getPgSessionConfig(),
+          ...getPgSessionConfig(env ?? process.env),
         })
 
         client.on('notification', (message: PgNotificationMessage) => {

@@ -226,4 +226,33 @@ describe('@open-mercato/event-transport-provider-postgres', () => {
     })
     await transport.close()
   })
+
+  it('reads OM_DB_DEFAULT_TIMEZONE from explicit env and omits options when unset', async () => {
+    const withCustomEnv = createPostgresEventTransport(undefined, {
+      DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/mercato',
+      OM_DB_DEFAULT_TIMEZONE: 'America/New_York',
+    })
+    await withCustomEnv.publish('{}')
+    const customHandle = await withCustomEnv.subscribe({
+      onMessage: () => undefined,
+      onStateChange: () => undefined,
+    })
+    expect(createdPools[0].options).toMatchObject({ options: '-c TimeZone=America/New_York' })
+    expect(createdClients[0].options).toMatchObject({ options: '-c TimeZone=America/New_York' })
+    await customHandle.unsubscribe()
+    await withCustomEnv.close()
+
+    const withoutTimeZone = createPostgresEventTransport(undefined, {
+      DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/mercato',
+    })
+    await withoutTimeZone.publish('{}')
+    const unsetHandle = await withoutTimeZone.subscribe({
+      onMessage: () => undefined,
+      onStateChange: () => undefined,
+    })
+    expect(createdPools[1].options).not.toHaveProperty('options')
+    expect(createdClients[1].options).not.toHaveProperty('options')
+    await unsetHandle.unsubscribe()
+    await withoutTimeZone.close()
+  })
 })

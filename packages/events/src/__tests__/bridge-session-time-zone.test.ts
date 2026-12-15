@@ -8,11 +8,17 @@ const clientConfigs: Array<Record<string, unknown>> = []
 jest.mock('pg', () => ({
   Pool: jest.fn((config: Record<string, unknown>) => {
     poolConfigs.push(config)
-    return { query }
+    return { query, end: jest.fn(async () => undefined) }
   }),
   Client: jest.fn((config: Record<string, unknown>) => {
     clientConfigs.push(config)
-    return { on: jest.fn(), connect: jest.fn(async () => undefined), query, end: jest.fn(async () => undefined) }
+    return {
+      on: jest.fn(),
+      removeAllListeners: jest.fn(),
+      connect: jest.fn(async () => undefined),
+      query,
+      end: jest.fn(async () => undefined),
+    }
   }),
 }))
 
@@ -21,6 +27,7 @@ jest.mock('@open-mercato/shared/lib/db/ssl', () => ({
 }))
 
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
+import { resetEventTransportRuntimeForTests } from '../transport/runtime'
 
 createModuleEvents({
   moduleId: 'bridge_session_tz_test',
@@ -29,7 +36,7 @@ createModuleEvents({
 
 type BridgeModule = typeof import('../bridge')
 
-// Module isolation reloads the bridge; beforeEach also resets its process-global pool and listener.
+// Module isolation reloads the bridge; beforeEach also resets the shared event transport runtime and bridge state.
 function loadBridge(): BridgeModule {
   let loaded: BridgeModule | undefined
   jest.isolateModules(() => {
@@ -41,7 +48,8 @@ function loadBridge(): BridgeModule {
 describe('cross-process bridge Postgres session time zone', () => {
   const originalEnv = { ...process.env }
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await resetEventTransportRuntimeForTests()
     delete globalStore[BRIDGE_STATE_KEY]
     process.env = { ...originalEnv, DATABASE_URL: 'postgres://postgres:postgres@localhost:5432/mercato' }
     poolConfigs.length = 0
@@ -49,7 +57,8 @@ describe('cross-process bridge Postgres session time zone', () => {
     query.mockClear()
   })
 
-  afterAll(() => {
+  afterAll(async () => {
+    await resetEventTransportRuntimeForTests()
     delete globalStore[BRIDGE_STATE_KEY]
     process.env = originalEnv
   })
