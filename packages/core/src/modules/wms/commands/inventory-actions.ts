@@ -261,7 +261,10 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
     undefined,
     resolvedScope,
   )
-  if (!lot) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
+  if (!lot) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
+  }
   ensureTenantScope(ctx, lot.tenantId)
   ensureOrganizationScope(ctx, lot.organizationId)
   return lot

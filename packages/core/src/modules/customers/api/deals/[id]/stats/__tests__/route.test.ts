@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { RawQueryFragment } from '@mikro-orm/core'
 import { getCurrentCacheTenant } from '@open-mercato/cache'
 import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 
@@ -437,6 +438,42 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       expect(mockEm.count).toHaveBeenCalledTimes(1)
       // Only CustomerDeal lookup runs; pipeline and loss reason lookups are skipped.
       expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    })
+
+    it('counts an exists policy in SQL for both weekly totals and rank', async () => {
+      const { createRecordingKysely } = await import('../../../../../lib/__tests__/recordingKysely')
+      mockEm.getKysely.mockReturnValue(createRecordingKysely(() => [{ id: dealId }]).db)
+      mockEm.getMetadata.mockReturnValue({
+        find: () => ({ tableName: 'customer_deals', properties: {} }),
+      })
+      mockRecordAccessFixture = createRecordAccessFixture({
+        decisions: {
+          'customers:customer_deal': {
+            kind: 'terms',
+            terms: [{
+              op: 'exists',
+              table: 'customer_deal_people',
+              joinColumn: 'deal_id',
+              where: [{ op: 'eq', column: 'person_entity_id', value: 'person-1' }],
+            }],
+            fingerprint: 'linked-person',
+          },
+        },
+      })
+      mockContainer = createMockContainer()
+      mockFindOneWithDecryption.mockResolvedValueOnce(closedDeal)
+      mockEm.count.mockResolvedValueOnce(4).mockResolvedValueOnce(2)
+
+      const response = await readStats()
+      expect(await response.json()).toMatchObject({ dealsClosedThisPeriod: 4, dealRankInQuarter: 3 })
+      expect(mockEm.find).not.toHaveBeenCalled()
+      expect(mockEm.count).toHaveBeenCalledTimes(2)
+      for (const [, where] of mockEm.count.mock.calls) {
+        const [key] = Object.getOwnPropertySymbols(where)
+        const fragment = RawQueryFragment.getKnownFragment(key)
+        expect(fragment?.sql).toContain('exists (select 1 from "customer_deal_people"')
+        expect(fragment?.params).toEqual(['person-1'])
+      }
     })
 
     it('scopes peer CustomerDeal counts with recordAccess.ormScope when a row rule is active', async () => {

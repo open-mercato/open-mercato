@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -103,9 +104,10 @@ export async function fetchDealIdsMatchingListFilters(
           seen.add(id)
           ids.push(id)
           if (ids.length > DEAL_ID_MAX_TOTAL) {
+            const { translate } = await resolveTranslations()
             throw new CrudHttpError(422, {
               code: 'deal_aggregate_filter_too_broad',
-              error: `Filter matches more than ${DEAL_ID_MAX_TOTAL} deals; narrow the filter to compute aggregates.`,
+              error: translate('customers.errors.deal_aggregate_filter_too_broad', undefined, { max: DEAL_ID_MAX_TOTAL }),
             })
           }
         }

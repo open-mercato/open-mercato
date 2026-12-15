@@ -21,7 +21,7 @@ import {
 } from '@open-mercato/shared/lib/access/route'
 import { isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type RecordAccessMeta } from '@open-mercato/shared/lib/access/types'
-import { applyRecordReadOrmScope } from '../../../../lib/recordAccess'
+import { applyRecordReadOrmScope, customerRowAccessFilter } from '../../../../lib/recordAccess'
 import { E } from '#generated/entities.ids.generated'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { decimalToString, decimalToNumber, parseDecimal } from '@open-mercato/shared/lib/decimal'
@@ -97,16 +97,10 @@ async function countReadableDeals(
   accessScope: RecordReadOrmScope,
   baseWhere: Record<string, unknown>,
 ): Promise<number> {
-  if (accessScope.kind === 'deny') return 0
-  if (accessScope.kind === 'rows') {
-    if (typeof em.find !== 'function') return 0
-    const rows = await em.find(CustomerDeal, baseWhere, { fields: ['id'] })
-    const ids = rows.map((row) => row.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
-    if (ids.length === 0) return 0
-    const readableIds = await recordAccess.filterIds(E.customers.customer_deal, ids)
-    return readableIds.length
-  }
   const where: Record<string, unknown> = { ...baseWhere }
+  if (accessScope.kind === 'rows') {
+    Object.assign(where, await customerRowAccessFilter(em, recordAccess, E.customers.customer_deal))
+  }
   if (!applyRecordReadOrmScope(where, accessScope)) return 0
   return em.count(CustomerDeal, where)
 }

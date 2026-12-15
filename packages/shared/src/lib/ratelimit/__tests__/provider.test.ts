@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { z } from 'zod'
 import {
   RATE_LIMIT_DIGEST_KEY_ENV,
@@ -525,12 +526,20 @@ describe('rate-limit provider contract v1', () => {
       [RATE_LIMIT_NAMESPACE_ENV]: 'prod',
     }
 
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
     caught = undefined
     try {
       await prepareRateLimitProviderSelection({ env: rejectingEnv, registrations: [rejectingReg] })
     } catch (error) {
       caught = error
+    } finally {
+      unregister()
     }
+    expect(report).toHaveBeenCalledWith(
+      new Error('[internal] Rate-limit startup cleanup failed'),
+      { module: 'ratelimit', code: 'ratelimit.startup_cleanup_failed' },
+    )
     expect(caught).toBeInstanceOf(RateLimitProviderError)
     expect(caught).toMatchObject({ code: 'unavailable', providerId: 'acme/rejecting' })
     expect((caught as RateLimitProviderError).originalError).toBe(rejectingCause)
@@ -539,8 +548,8 @@ describe('rate-limit provider contract v1', () => {
     expect(rejectingClose).toHaveBeenCalledTimes(1)
   })
 
-  it('bounds startup healthcheck with a timeout and closes the store on timeout', async () => {
-    const closeSpy = jest.fn(async () => {})
+  it('fails closed at the startup deadline even when healthcheck and close both hang', async () => {
+    const closeSpy = jest.fn(() => new Promise<void>(() => {}))
     const hangingStore: RateLimitStore = {
       ...createInMemoryReferenceStore(),
       healthcheck: () => new Promise(() => {}),

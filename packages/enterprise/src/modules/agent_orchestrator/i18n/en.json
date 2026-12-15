@@ -1383,6 +1383,7 @@
   "agent_orchestrator.pricing.errors.invalidProvider": "Use lowercase letters, digits and . _ - only.",
   "agent_orchestrator.pricing.errors.invalidRate": "Enter a decimal price, e.g. 2.50.",
   "agent_orchestrator.pricing.errors.modelRequired": "Enter the model id.",
+  "agent_orchestrator.pricing.errors.organizationRequired": "An organization scope is required.",
   "agent_orchestrator.pricing.errors.outputRequired": "Enter the output price per 1M tokens.",
   "agent_orchestrator.pricing.errors.providerRequired": "Enter the provider.",
   "agent_orchestrator.pricing.errors.thresholdRequired": "Set the token threshold for the long-context prices.",

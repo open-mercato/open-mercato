@@ -1383,6 +1383,7 @@
   "agent_orchestrator.pricing.errors.invalidProvider": "Nur Kleinbuchstaben, Ziffern und . _ - verwenden.",
   "agent_orchestrator.pricing.errors.invalidRate": "Geben Sie einen Dezimalpreis ein, z. B. 2.50.",
   "agent_orchestrator.pricing.errors.modelRequired": "Geben Sie die Modell-ID ein.",
+  "agent_orchestrator.pricing.errors.organizationRequired": "Eine Organisation muss ausgewählt sein.",
   "agent_orchestrator.pricing.errors.outputRequired": "Geben Sie den Ausgabepreis pro 1 Mio. Tokens ein.",
   "agent_orchestrator.pricing.errors.providerRequired": "Geben Sie den Anbieter ein.",
   "agent_orchestrator.pricing.errors.thresholdRequired": "Legen Sie die Token-Schwelle für Long-Context-Preise fest.",

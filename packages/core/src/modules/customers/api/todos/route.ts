@@ -285,6 +285,7 @@ export async function GET(request: Request): Promise<Response> {
           searchText: search,
           isUnrestricted,
           accessScope: interactionAccessScope,
+          recordAccess,
         },
       )
       const readableItems = await filterRowsByCustomerParents(

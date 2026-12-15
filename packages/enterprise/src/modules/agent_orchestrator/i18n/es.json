@@ -1383,6 +1383,7 @@
   "agent_orchestrator.pricing.errors.invalidProvider": "Usa solo minúsculas, dígitos y . _ -",
   "agent_orchestrator.pricing.errors.invalidRate": "Introduce un precio decimal, p. ej. 2.50.",
   "agent_orchestrator.pricing.errors.modelRequired": "Introduce el id del modelo.",
+  "agent_orchestrator.pricing.errors.organizationRequired": "Se debe seleccionar una organización.",
   "agent_orchestrator.pricing.errors.outputRequired": "Introduce el precio de salida por 1M de tokens.",
   "agent_orchestrator.pricing.errors.providerRequired": "Introduce el proveedor.",
   "agent_orchestrator.pricing.errors.thresholdRequired": "Define el umbral de tokens para los precios de contexto largo.",

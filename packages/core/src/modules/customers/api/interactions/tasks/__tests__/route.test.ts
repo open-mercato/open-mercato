@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { sql, type RawBuilder, type SqlBool } from 'kysely'
+import { RawQueryFragment } from '@mikro-orm/core'
 import { CustomerInteraction } from '../../../../data/entities'
 import {
   CUSTOMER_INTERACTION_TASK_SOURCE,
@@ -124,6 +125,12 @@ function makeTodoLink(overrides: Partial<FakeTodoLink> & { id: string; todoId: s
 }
 
 function matchesWhere(record: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  for (const key of Object.getOwnPropertySymbols(where)) {
+    const fragment = RawQueryFragment.getKnownFragment(key)
+    if (!fragment?.sql.includes('."id" != ?')) continue
+    const field = fragment.sql.includes('customer_entities') ? 'entity' : 'id'
+    if (record[field] === fragment.params[0]) return false
+  }
   return Object.entries(where).every(([key, condition]) => {
     if (key === '$or') {
       return (condition as Array<Record<string, unknown>>).some((clause) =>
@@ -834,7 +841,7 @@ describe('GET /api/customers/interactions/tasks', () => {
       ],
       links: [],
     }
-    primeRequestContext(store)
+    const { em } = primeRequestContext(store)
     mockReadGuard = {
       isActive: true,
       ormScope: async () => ({ kind: 'rows' }),
@@ -852,7 +859,10 @@ describe('GET /api/customers/interactions/tasks', () => {
         const allowed = new Set(await mockReadGuard!.filterIds(entityId, ids))
         return rows.filter((row) => allowed.has(String(getId(row))))
       },
-      rowPredicate: async () => null,
+      rowPredicate: async (entityId, alias) => {
+        const deniedId = entityId === 'customers:customer_interaction' ? deniedCanonicalId : DENIED_CUSTOMER
+        return sql<SqlBool>`${sql.ref(`${alias}.id`)} != ${deniedId}`
+      },
     }
 
     // Search path (compat mode): page 1 of size 1 must NOT be empty and total must NOT leak hidden page-2 rows
@@ -876,6 +886,11 @@ describe('GET /api/customers/interactions/tasks', () => {
     const unifiedPage2 = await callRoute('?page=2&pageSize=1')
     expect(unifiedPage2.body).toMatchObject({ total: 2, page: 2, pageSize: 1, totalPages: 2 })
     expect(unifiedPage2.body.items.map((item) => item.todoId)).toEqual([readableSecondId])
+    expect(em.findAndCount).toHaveBeenLastCalledWith(
+      CustomerInteraction,
+      expect.anything(),
+      expect.objectContaining({ limit: 1, offset: 1 }),
+    )
   })
 
   describe('compatibility mode beyond the merge fetch window', () => {

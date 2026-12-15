@@ -3,6 +3,21 @@ import { DefaultAttachmentService } from '../attachment-service'
 import { createAttachmentsPrivacyHandler } from '../privacy'
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 
+jest.mock('@open-mercato/shared/lib/modules/registry', () => ({
+  tryGetModules: () => [{
+    id: 'customers',
+    privacy: {
+      dataClasses: [{
+        id: 'customers.people',
+        subjectKinds: ['customers:person'],
+        tables: ['customer_entities'],
+        handler: 'customersPrivacyHandler',
+        eraseMode: 'anonymize',
+      }],
+    },
+  }],
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
   findOneWithDecryption: jest.fn(),
@@ -151,7 +166,7 @@ describe('DefaultAttachmentService privacy seams', () => {
     expect(exported.sections[0].records).toHaveLength(1)
   })
 
-  it('rejects non-allowlisted subject kinds in attachmentsPrivacyHandler without querying attachments', async () => {
+  it('rejects undeclared subject kinds in attachmentsPrivacyHandler without querying attachments', async () => {
     const service = {
       listByRecordRefs: jest.fn(async () => [
         {

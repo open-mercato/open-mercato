@@ -151,7 +151,7 @@ describe('pricing override commands organization scoping', () => {
       findOne,
     }
     const baseCtx = {
-      container: { resolve: (token: string) => (token === 'em' ? em : null) },
+      container: { resolve: (token: string) => (token === 'em' ? em : { loadAcl: async () => ({ isSuperAdmin: false }) }) },
       auth,
       organizationScope: null,
       selectedOrganizationId: orgId,
@@ -202,7 +202,7 @@ describe('pricing override commands organization scoping', () => {
       { id: overrideId, tenantId: auth.tenantId, organizationId: orgId },
       baseCtx,
     )
-    expect(retired).toEqual({ id: overrideId })
+    expect(retired).toEqual({ id: overrideId, organizationId: orgId })
     expect(findOne).toHaveBeenLastCalledWith(expect.anything(), {
       id: overrideId,
       tenantId: auth.tenantId,
@@ -210,4 +210,46 @@ describe('pricing override commands organization scoping', () => {
       source: 'override',
     })
   })
+})
+
+it('requires a tenant super admin for legacy retirement and pre-upgrade undo payloads', async () => {
+  const { retirePricingOverrideCommand, createPricingOverrideCommand } =
+    jest.requireActual<typeof import('../commands/pricing')>('../commands/pricing')
+  const input = { id: overrideId, tenantId: auth.tenantId }
+  const row = { ...input, organizationId: null, deletedAt: null as Date | null }
+  let isSuperAdmin = false
+  const loadAcl = jest.fn(async () => ({ isSuperAdmin, features: ['agent_orchestrator.pricing.manage'] }))
+  const em = {
+    fork: () => em,
+    findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => (
+      where.id === row.id && where.tenantId === row.tenantId && where.source === 'override' &&
+      where.organizationId === null ? row : null
+    )),
+    flush: jest.fn(async () => undefined),
+  }
+  const ctx = {
+    container: { resolve: (token: string) => token === 'em' ? em : { loadAcl } },
+    auth,
+    organizationScope: null,
+    selectedOrganizationId: orgId,
+    organizationIds: [orgId],
+  } as unknown as import('@open-mercato/shared/lib/commands').CommandRuntimeContext
+  const logEntry = { commandPayload: { undo: input } }
+  await expect(retirePricingOverrideCommand.execute(input, ctx)).rejects.toMatchObject({ status: 404 })
+  expect(em.findOne).toHaveBeenCalledTimes(1)
+  expect(em.flush).not.toHaveBeenCalled()
+  isSuperAdmin = true
+  await expect(retirePricingOverrideCommand.execute(input, ctx)).resolves.toEqual({ id: overrideId, organizationId: null })
+  expect(loadAcl).toHaveBeenCalledWith(auth.sub, { tenantId: auth.tenantId, organizationId: null })
+  expect(row.deletedAt).toBeInstanceOf(Date)
+  isSuperAdmin = false
+  await retirePricingOverrideCommand.undo?.({ ctx, logEntry, input })
+  expect(row.deletedAt).toBeInstanceOf(Date)
+  isSuperAdmin = true
+  await retirePricingOverrideCommand.undo?.({ ctx, logEntry, input })
+  expect(row.deletedAt).toBeNull()
+  await createPricingOverrideCommand.undo?.({
+    ctx, logEntry, input: { tenantId: auth.tenantId, provider: 'openai', model: 'gpt-test', rules: [] },
+  })
+  expect(row.deletedAt).toBeInstanceOf(Date)
 })

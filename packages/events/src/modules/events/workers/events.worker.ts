@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
@@ -168,13 +169,17 @@ export default async function handle(
   if (
     failures.length > 0 &&
     failures.length < results.length &&
+    !targetSubscriberIds?.length &&
+    new Set(results.map((result) => result.subscriberId)).size === results.length &&
     typeof bus.enqueueQueuedRetry === 'function'
   ) {
     for (const failure of failures) {
+      const failureError = new Error('[internal] Isolated event subscriber failed')
+      reportTelemetryError(failureError, { module: 'events', code: 'events.subscriber_failed' })
       logger.error('Subscriber failed for event', {
         event,
         subscriberId: failure.subscriberId,
-        err: failure.error,
+        err: failureError,
       })
     }
     const unqueuedFailures: QueuedDispatchResult[] = []

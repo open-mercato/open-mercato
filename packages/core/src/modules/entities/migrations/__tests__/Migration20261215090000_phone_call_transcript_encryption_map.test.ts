@@ -20,7 +20,6 @@ describe('Migration20261215090000_phone_call_transcript_encryption_map', () => {
 
     queries.length = 0
     await migration.down()
-    expect(queries).toHaveLength(1)
-    expect(queries[0]).toContain("delete from \"encryption_maps\" where \"entity_id\" = 'phone_calls:phone_call_transcript_version'")
+    expect(queries).toHaveLength(0)
   })
 })

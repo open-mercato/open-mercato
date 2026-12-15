@@ -24,9 +24,5 @@ export class Migration20261215090000_phone_call_transcript_encryption_map extend
     `)
   }
 
-  override async down(): Promise<void> {
-    this.addSql(
-      `delete from "encryption_maps" where "entity_id" = 'phone_calls:phone_call_transcript_version';`,
-    )
-  }
+  override async down(): Promise<void> {}
 }

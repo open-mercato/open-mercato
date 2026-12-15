@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely, type RawBuilder, type SqlBool } from 'kysely'
-import { raw } from '@mikro-orm/core'
+import { raw, type FindOptions } from '@mikro-orm/core'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { isValidEntityIdShape } from '@open-mercato/shared/lib/query/engine'
@@ -23,8 +23,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { RecordReadGuard, RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
 import {
   applyRecordReadOrmScope,
-  filterRowsByCustomerParents,
-  filterRowsForRecordReadOrmScope,
+  customerRowAccessFilter,
 } from './recordAccess'
 
 const logger = createLogger('customers')
@@ -636,16 +635,6 @@ async function hydrateLegacyTodoRows(
   })
 }
 
-function readInteractionEntityId(interaction: CustomerInteraction): string | null {
-  const rawEntity = interaction.entity as unknown
-  if (typeof rawEntity === 'string') return rawEntity.length > 0 ? rawEntity : null
-  if (rawEntity && typeof rawEntity === 'object' && typeof (rawEntity as { id?: unknown }).id === 'string') {
-    const id = (rawEntity as { id: string }).id
-    return id.length > 0 ? id : null
-  }
-  return null
-}
-
 function appendWhereAnd(where: Record<string, unknown>, clause: Record<string, unknown>): void {
   const existing = Array.isArray(where.$and) ? where.$and : []
   where.$and = [...existing, clause]
@@ -697,7 +686,7 @@ export async function listCanonicalTodoRows(
     ]
   }
 
-  const findOptions: Record<string, unknown> = {
+  const findOptions: FindOptions<CustomerInteraction> = {
     orderBy: { createdAt: 'desc' },
   }
   const pagination = options?.pagination ?? null
@@ -736,49 +725,21 @@ export async function listCanonicalTodoRows(
     return emptyCanonicalTodoList()
   }
 
-  const needsRowAccessFilter = Boolean(
-    recordAccess && (interactionScope?.kind === 'rows' || customerScope?.kind === 'rows'),
-  )
+  if (recordAccess && interactionScope?.kind === 'rows') {
+    appendWhereAnd(where, await customerRowAccessFilter(em, recordAccess, E.customers.customer_interaction))
+  }
+  if (recordAccess && customerScope?.kind === 'rows') {
+    appendWhereAnd(where, await customerRowAccessFilter(em, recordAccess, E.customers.customer_entity, 'interactionParent'))
+  }
 
   let interactions: CustomerInteraction[]
   let total: number
-  if (needsRowAccessFilter && recordAccess && interactionScope && customerScope) {
-    const allInteractions = await em.find(CustomerInteraction, where, { orderBy: findOptions.orderBy } as any)
-    let readable = await filterRowsForRecordReadOrmScope(
-      recordAccess,
-      interactionScope,
-      E.customers.customer_interaction,
-      allInteractions,
-      (row) => row.id,
-    )
-    if (customerScope.kind === 'rows') {
-      readable = await filterRowsByCustomerParents(
-        recordAccess,
-        readable,
-        (row) => ({ entityId: readInteractionEntityId(row) }),
-      )
-    }
-    const activeReadable = readable.filter((interaction) => !interaction.deletedAt)
-    total = activeReadable.length
-    if (pagination) {
-      const start = Math.max(0, Math.trunc((pagination.page - 1) * pagination.pageSize))
-      const end = Math.max(start, Math.trunc((pagination.page - 1) * pagination.pageSize + pagination.pageSize))
-      interactions = activeReadable.slice(start, end)
-    } else if (
-      typeof options?.limit === 'number' &&
-      Number.isFinite(options.limit) &&
-      options.limit > 0
-    ) {
-      interactions = activeReadable.slice(0, options.limit)
-    } else {
-      interactions = readable
-    }
-  } else if (pagination) {
-    const [rows, count] = await em.findAndCount(CustomerInteraction, where, findOptions as any)
+  if (pagination) {
+    const [rows, count] = await em.findAndCount(CustomerInteraction, where, findOptions)
     interactions = rows
     total = count
   } else {
-    interactions = await em.find(CustomerInteraction, where, findOptions as any)
+    interactions = await em.find(CustomerInteraction, where, findOptions)
     total = interactions.filter((interaction) => !interaction.deletedAt).length
   }
   const activeInteractions = interactions.filter((interaction) => !interaction.deletedAt)

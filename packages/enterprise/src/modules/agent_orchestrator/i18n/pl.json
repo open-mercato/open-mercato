@@ -1383,6 +1383,7 @@
   "agent_orchestrator.pricing.errors.invalidProvider": "Użyj tylko małych liter, cyfr i znaków . _ -",
   "agent_orchestrator.pricing.errors.invalidRate": "Podaj cenę dziesiętną, np. 2.50.",
   "agent_orchestrator.pricing.errors.modelRequired": "Podaj identyfikator modelu.",
+  "agent_orchestrator.pricing.errors.organizationRequired": "Wybierz organizację.",
   "agent_orchestrator.pricing.errors.outputRequired": "Podaj cenę wyjścia za 1M tokenów.",
   "agent_orchestrator.pricing.errors.providerRequired": "Podaj dostawcę.",
   "agent_orchestrator.pricing.errors.thresholdRequired": "Ustaw próg tokenów dla cen długiego kontekstu.",

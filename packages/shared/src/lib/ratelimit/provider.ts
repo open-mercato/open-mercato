@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto'
+import { reportTelemetryError } from '../telemetry/runtime'
 import { createLogger } from '../logger'
 import { readRateLimitEnabled } from './config'
 import type { RateLimitConfig } from './types'
@@ -599,6 +600,17 @@ export function assertRateLimitStoreContract(
   }
 }
 
+async function closeFailedStartupStore(store: RateLimitStore): Promise<void> {
+  try {
+    await store.close()
+  } catch {
+    reportTelemetryError(new Error('[internal] Rate-limit startup cleanup failed'), {
+      module: 'ratelimit',
+      code: 'ratelimit.startup_cleanup_failed',
+    })
+  }
+}
+
 async function verifyRateLimitStoreStartupHealth(
   store: RateLimitStore,
   providerId: string,
@@ -616,7 +628,7 @@ async function verifyRateLimitStoreStartupHealth(
       }),
     ])
   } catch (error) {
-    await Promise.resolve().then(() => store.close()).catch(() => {})
+    void closeFailedStartupStore(store)
     const code: RateLimitProviderErrorCode =
       isRateLimitProviderError(error) && error.code === 'timeout' ? 'timeout' : 'unavailable'
     const rawDetail = error instanceof Error ? error.message : String(error)
@@ -633,8 +645,7 @@ async function verifyRateLimitStoreStartupHealth(
   }
 
   if (outcome === STARTUP_HEALTHCHECK_TIMEOUT) {
-    void healthPromise.catch(() => {})
-    await Promise.resolve().then(() => store.close()).catch(() => {})
+    void closeFailedStartupStore(store)
     throw new RateLimitProviderError(
       'timeout',
       scrubRateLimitSecrets(`Rate-limit provider "${providerId}" startup healthcheck timed out after ${timeoutMs}ms`),
@@ -643,7 +654,7 @@ async function verifyRateLimitStoreStartupHealth(
   }
 
   if (!outcome || outcome.ok !== true) {
-    await Promise.resolve().then(() => store.close()).catch(() => {})
+    void closeFailedStartupStore(store)
     const rawDetail = typeof outcome?.detail === 'string' ? outcome.detail.trim() : ''
     const detail = rawDetail ? scrubRateLimitSecrets(rawDetail) : ''
     throw new RateLimitProviderError(
@@ -711,7 +722,7 @@ export async function prepareRateLimitProviderSelection(
         assertRateLimitStoreContract(created, resolved.id)
       } catch (contractError) {
         if (created && typeof (created as Partial<RateLimitStore>).close === 'function') {
-          await Promise.resolve().then(() => (created as RateLimitStore).close()).catch(() => {})
+          void closeFailedStartupStore(created as RateLimitStore)
         }
         throw contractError
       }

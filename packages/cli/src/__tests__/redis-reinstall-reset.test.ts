@@ -82,6 +82,25 @@ describe('resetRedisForReinstall', () => {
     ])
   })
 
+  it('retains ambiguous child namespaces even when their first segment is a subsystem root', async () => {
+    const nested = [
+      'om-stg:bull:bull:events:wait',
+      'om-stg:cache:cache:item',
+      'om-stg:limits:rl:login',
+      'om-stg:limits:limits:login',
+      'om-stg:custom:collab:cache:item',
+      'om-stg:custom:collab:custom:collab:doc',
+    ]
+    const redis = createFakeRedis([...nested, 'om-stg:bull:events:wait', 'om-stg:limits:login'])
+    const result = await resetRedisForReinstall(redis, {
+      REDIS_KEY_PREFIX: 'om-stg',
+      RATE_LIMIT_KEY_PREFIX: 'limits',
+      DOCUMENTS_COLLAB_REDIS_PREFIX: 'custom:collab',
+    })
+    expect(result).toMatchObject({ deletedKeys: 2 })
+    expect([...redis.store]).toEqual(nested)
+  })
+
   it('skips the rate-limit scan when RATE_LIMIT_KEY_PREFIX is explicitly empty and deduplicates repeated scan keys', async () => {
     const scannedPatterns: string[] = []
     const unlinkedKeys: string[] = []

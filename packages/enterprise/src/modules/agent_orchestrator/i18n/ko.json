@@ -1383,6 +1383,7 @@
   "agent_orchestrator.pricing.errors.invalidProvider": "소문자, 숫자, . _ - 만 사용하세요.",
   "agent_orchestrator.pricing.errors.invalidRate": "2.50처럼 소수 가격을 입력하세요.",
   "agent_orchestrator.pricing.errors.modelRequired": "모델 ID를 입력하세요.",
+  "agent_orchestrator.pricing.errors.organizationRequired": "조직을 선택하세요.",
   "agent_orchestrator.pricing.errors.outputRequired": "100만 토큰당 출력 가격을 입력하세요.",
   "agent_orchestrator.pricing.errors.providerRequired": "제공자를 입력하세요.",
   "agent_orchestrator.pricing.errors.thresholdRequired": "긴 컨텍스트 가격의 토큰 임계값을 설정하세요.",

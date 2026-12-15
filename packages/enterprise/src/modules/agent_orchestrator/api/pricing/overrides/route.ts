@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -42,7 +43,8 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
     throw err
   }
   if (!organizationId) {
-    return { error: NextResponse.json({ error: 'An organization scope is required' }, { status: 400 }) }
+    const { translate } = await resolveTranslations()
+    return { error: NextResponse.json({ error: translate('agent_orchestrator.pricing.errors.organizationRequired') }, { status: 400 }) }
   }
   const ctx: CommandRuntimeContext = {
     container,
@@ -94,7 +96,7 @@ export async function DELETE(req: Request, handlerCtx: HandlerContext = {}) {
       input: { id, tenantId: scope.tenantId, organizationId: scope.organizationId },
       ctx: scope.ctx,
     })
-    return NextResponse.json(result)
+    return NextResponse.json({ id: result.id })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
@@ -125,7 +127,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Retire a tenant price version',
-      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Requires agent_orchestrator.pricing.manage.',
+      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Requires agent_orchestrator.pricing.manage. Only super administrators may retire legacy tenant-wide overrides.',
       responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
       errors: [
         { status: 400, description: 'Missing id', schema: errorSchema },

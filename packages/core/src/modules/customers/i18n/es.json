@@ -2116,6 +2116,7 @@
   "customers.errors.context_required": "Se requiere contexto de organización e inquilino",
   "customers.errors.customer_label_tables_missing": "Faltan las tablas de etiquetas de cliente. Ejecute yarn db:migrate.",
   "customers.errors.customer_not_found": "Cliente no encontrado",
+  "customers.errors.deal_aggregate_filter_too_broad": "El filtro coincide con más de {{max}} oportunidades. Acótalo para calcular los totales.",
   "customers.errors.deal_companies_load_failed": "No se pudieron cargar las empresas vinculadas",
   "customers.errors.deal_list_undated_with_close_date_range": "Las oportunidades sin fecha de cierre no se pueden filtrar por un rango de fechas de cierre.",
   "customers.errors.deal_list_undated_with_overdue": "Las oportunidades sin fecha de cierre no se pueden filtrar como vencidas.",
