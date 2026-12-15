@@ -530,10 +530,15 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
   }
 
   test('a saved row reports source=tenant and its own values', async () => {
-    const container = makeContainer({ value: { enabled: false, maxAutoApproveRisk: 'high' } })
+    const container = makeContainer({
+      value: { enabled: false, maxAutoApproveRisk: 'high' },
+      source: 'tenant',
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    })
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: { enabled: false, maxAutoApproveRisk: 'high' },
       source: 'tenant',
+      updatedAt: '2026-12-15T10:00:00.000Z',
     })
   })
 
@@ -542,6 +547,7 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
       source: 'default',
+      updatedAt: null,
     })
   })
 
@@ -550,6 +556,7 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
       source: 'default',
+      updatedAt: null,
     })
   })
 
@@ -558,6 +565,7 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
       source: 'default',
+      updatedAt: null,
     })
   })
 })

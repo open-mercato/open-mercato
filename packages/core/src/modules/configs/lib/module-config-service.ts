@@ -1,6 +1,8 @@
+import { LockMode } from '@mikro-orm/core'
 import { raw, type EntityManager } from '@mikro-orm/postgresql'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -13,7 +15,9 @@ const logger = createLogger('core:configs').child({ component: 'module-config-se
 
 const CACHE_VERSION = 'v3'
 const CACHE_TTL_MS = 60_000
-const MODULE_CONFIG_SCOPED_UNIQUE_CONSTRAINT = 'module_configs_scoped_unique'
+const ADVISORY_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?::text, 0))'
+const MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT = 'module_configs_scoped_unique'
+const MODULE_CONFIGS_GLOBAL_UNIQUE_CONSTRAINT = 'module_configs_global_unique'
 
 type CachePayload = {
   found: boolean
@@ -99,6 +103,36 @@ const deleteCacheByModule = async (cache: CacheStrategy | null, moduleId: string
     } catch {}
   }
 }
+
+const advisoryLockKey = (moduleId: string, name: string, tenantId?: string | null) =>
+  `module-config:${moduleId}:${name}:${scopeKeyPart(tenantId)}`
+
+const forkIsolatedEm = (em: EntityManager): EntityManager => {
+  // Isolate from the request's outer EntityManager identity map and transaction so
+  // fresh reads see committed Postgres rows and concurrent writes cannot deadlock
+  // against or roll back with an unrelated request transaction.
+  if (typeof (em as { fork?: unknown }).fork === 'function') {
+    return em.fork({
+      clear: true,
+      freshEventManager: true,
+      useContext: false,
+    }) as EntityManager
+  }
+  return em
+}
+
+const isModuleConfigUniqueViolation = (error: unknown): boolean => {
+  if (!isUniqueViolation(error)) return false
+  const constraint = getUniqueViolationConstraint(error)
+  return (
+    constraint === null ||
+    constraint === MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT ||
+    constraint === MODULE_CONFIGS_GLOBAL_UNIQUE_CONSTRAINT
+  )
+}
+
+const nextMonotonicUpdatedAt = (previous: Date, now: Date): Date =>
+  new Date(Math.max(now.getTime(), previous.getTime() + 1))
 
 const normalizeKey = (moduleId: string, name: string) => moduleConfigKeySchema.parse({ moduleId, name })
 
@@ -192,8 +226,24 @@ export type UpdateTenantRecordsAtomicResult = {
   touchedKeys: ModuleConfigKeyRef[]
 }
 
+export type ModuleConfigScopedMutation<TResult = void> =
+  | { action: 'write'; value: unknown; result?: TResult }
+  | { action: 'noop'; result?: TResult }
+
+export type ModuleConfigScopedMutationResult<TResult = void> = {
+  before: ModuleConfigRecord | null
+  after: ModuleConfigRecord | null
+  result: TResult
+}
+
 export type ModuleConfigService = {
   getRecord(moduleId: string, name: string, scope?: ConfigScope): Promise<ModuleConfigRecord | null>
+  /**
+   * Reads the exact scoped row (`tenantId` or global when omitted/null)
+   * directly from Postgres on an isolated EntityManager fork, bypassing cache
+   * and never falling back from tenant scope to the global instance row.
+   */
+  getScopedRecordFresh?(moduleId: string, name: string, scope?: ConfigScope): Promise<ModuleConfigRecord | null>
   /**
    * Batched `getRecord`, one call per name instead of one call to `getRecord`
    * per name: a cold-cache caller reading N names pays at most two SELECTs
@@ -223,6 +273,24 @@ export type ModuleConfigService = {
     options?: { defaultValue?: T | null; scope?: ConfigScope },
   ): Promise<T | null>
   setValue(moduleId: string, name: string, value: unknown, scope?: ConfigScope): Promise<ModuleConfigRecord | null>
+  /**
+   * Atomically reads, validates, and writes a single scoped config row inside
+   * one isolated transaction serialized by a per-key transaction-scoped
+   * advisory lock (`pg_advisory_xact_lock`) and `FOR UPDATE` row lock.
+   *
+   * If `mutator` throws (for example a 409 optimistic-lock conflict), the
+   * transaction rolls back and the error propagates without touching the cache.
+   * On a unique-constraint collision from an external writer that did not hold
+   * the advisory lock, retries once so `mutator` runs against the committed row.
+   */
+  mutateScopedRecord?<TResult = void>(
+    moduleId: string,
+    name: string,
+    scope: ConfigScope | undefined,
+    mutator: (
+      current: ModuleConfigRecord | null,
+    ) => Promise<ModuleConfigScopedMutation<TResult>> | ModuleConfigScopedMutation<TResult>,
+  ): Promise<ModuleConfigScopedMutationResult<TResult>>
   setTenantValues?(moduleId: string, values: Readonly<Record<string, unknown>>, tenantId: string): Promise<void>
   /**
    * Atomically reads, validates (`beforeWrite`), and applies tenant-scoped mutations across
@@ -381,17 +449,6 @@ export async function restoreInstanceDefaultsStrict(
 }
 
 const pairKey = (moduleId: string, name: string) => `${moduleId}\0${name}`
-
-function forkIsolatedEm(em: EntityManager): EntityManager {
-  if (typeof (em as { fork?: unknown }).fork === 'function') {
-    return em.fork({
-      clear: true,
-      freshEventManager: true,
-      useContext: false,
-    }) as EntityManager
-  }
-  return em
-}
 
 function normalizeTenantId(tenantId: string): string {
   const trimmed = typeof tenantId === 'string' ? tenantId.trim() : ''
@@ -712,6 +769,103 @@ export function createModuleConfigService(container: AppContainer): ModuleConfig
     await deleteCacheByModule(cache, moduleId, [tenantId, getCurrentCacheTenant(), null])
   }
 
+  const getScopedRecordFresh = async (
+    rawModuleId: string,
+    rawName: string,
+    scope?: ConfigScope,
+  ): Promise<ModuleConfigRecord | null> => {
+    const em = resolveEm(container)
+    if (!em) {
+      throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
+    }
+    const { moduleId, name } = normalizeKey(rawModuleId, rawName)
+    const tenantId = scope?.tenantId ?? null
+    const freshEm = forkIsolatedEm(em)
+    const entity = await freshEm.findOne(ModuleConfig, { moduleId, name, tenantId }, { refresh: true })
+    if (!entity) return null
+    return toRecord(entity, tenantId ? 'tenant' : 'instance')
+  }
+
+  const mutateScopedRecord = async <TResult = void>(
+    rawModuleId: string,
+    rawName: string,
+    scope: ConfigScope | undefined,
+    mutator: (
+      current: ModuleConfigRecord | null,
+    ) => Promise<ModuleConfigScopedMutation<TResult>> | ModuleConfigScopedMutation<TResult>,
+  ): Promise<ModuleConfigScopedMutationResult<TResult>> => {
+    const em = resolveEm(container)
+    if (!em || typeof em.transactional !== 'function') {
+      throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
+    }
+    const { moduleId, name } = normalizeKey(rawModuleId, rawName)
+    const tenantId = scope?.tenantId ?? null
+    const organizationId = scope?.organizationId ?? null
+    const source: ModuleConfigSource = tenantId ? 'tenant' : 'instance'
+
+    const runAttempt = async (): Promise<{
+      wrote: boolean
+      outcome: ModuleConfigScopedMutationResult<TResult>
+    }> => {
+      const freshEm = forkIsolatedEm(em)
+      return freshEm.transactional(async (tx) => {
+        await tx.execute(ADVISORY_LOCK_SQL, [advisoryLockKey(moduleId, name, tenantId)])
+        const existing = await tx.findOne(
+          ModuleConfig,
+          { moduleId, name, tenantId },
+          { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
+        )
+        const before = existing ? toRecord(existing, source) : null
+        const decision = await mutator(before)
+        if (decision.action === 'noop') {
+          return {
+            wrote: false,
+            outcome: { before, after: before, result: decision.result as TResult },
+          }
+        }
+
+        const now = new Date()
+        let saved: ModuleConfig
+        if (existing) {
+          existing.valueJson = decision.value ?? null
+          existing.organizationId = organizationId
+          existing.updatedAt = nextMonotonicUpdatedAt(existing.updatedAt, now)
+          saved = existing
+        } else {
+          saved = tx.create(ModuleConfig, {
+            moduleId,
+            name,
+            valueJson: decision.value ?? null,
+            tenantId,
+            organizationId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          tx.persist(saved)
+        }
+        await tx.flush()
+        return {
+          wrote: true,
+          outcome: { before, after: toRecord(saved, source), result: decision.result as TResult },
+        }
+      })
+    }
+
+    let committed: { wrote: boolean; outcome: ModuleConfigScopedMutationResult<TResult> }
+    try {
+      committed = await runAttempt()
+    } catch (error) {
+      if (!isModuleConfigUniqueViolation(error)) throw error
+      committed = await runAttempt()
+    }
+
+    if (committed.wrote) {
+      const cache = resolveCache(container)
+      await deleteCacheKey(cache, cacheKey(moduleId, name, tenantId), tenantId)
+    }
+    return committed.outcome
+  }
+
   const restoreDefaultsStrict = async (
     defaults: readonly ModuleConfigDefault[],
     options?: RestoreDefaultsStrictOptions,
@@ -834,12 +988,12 @@ export function createModuleConfigService(container: AppContainer): ModuleConfig
     } catch (error) {
       if (
         input.onUniqueViolation
-        && getUniqueViolationConstraint(error) === MODULE_CONFIG_SCOPED_UNIQUE_CONSTRAINT
+        && getUniqueViolationConstraint(error) === MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT
       ) {
         const winnerUpdatedAt = await readTenantMaxUpdatedAt(em, tenantId, lookupKeys)
         const mapped = await input.onUniqueViolation({
           error,
-          constraintName: MODULE_CONFIG_SCOPED_UNIQUE_CONSTRAINT,
+          constraintName: MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT,
           winnerUpdatedAt,
         })
         if (mapped != null) {
@@ -863,10 +1017,12 @@ export function createModuleConfigService(container: AppContainer): ModuleConfig
 
   return {
     getRecord,
+    getScopedRecordFresh,
     getRecords,
     getTenantRecords,
     getValue,
     setValue,
+    mutateScopedRecord,
     setTenantValues,
     updateTenantRecordsAtomic,
     restoreDefaults,
