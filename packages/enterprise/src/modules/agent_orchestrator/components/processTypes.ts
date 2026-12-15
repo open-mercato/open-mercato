@@ -535,7 +535,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
 // ── Real-data mappers (projection API → view models) ─────────────────────────
 
 function str(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
 }
 
 function num(value: unknown): number | null {

@@ -21,6 +21,7 @@ import {
 import { runStatusLabelKey, runStatusVariant } from '../cockpitStatus'
 import { buildSpanTimeline } from '../../lib/trace/spanTimeline'
 import { buildSpanTree, flattenSpanTree, splitSpanName } from '../../lib/trace/spanTree'
+import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
 import { deriveLlmStepRows, fidelityBadgeVariant, formatCostMicros, type LlmStepRow } from './llmStepRows'
 import { LlmStepPanels } from './LlmStepPanels'
 import { OffloadStatusNote } from './OffloadStatusNote'
@@ -173,11 +174,32 @@ function usageItems(row: LlmStepRow | null, locale: string, t: ReturnType<typeof
   ]
 }
 
-function RunDetails({ run, agentLabel }: { run: RunView; agentLabel: string }) {
+function RunDetails({
+  run,
+  agentLabel,
+  reasoningTokens,
+}: {
+  run: RunView
+  agentLabel: string
+  reasoningTokens: number | null
+}) {
   const t = useT()
   const locale = useLocale()
   const tokensIn = formatNumber(run.inputTokens, locale)
   const tokensOut = formatNumber(run.outputTokens, locale)
+  const formattedReasoning = reasoningTokens != null ? formatNumber(reasoningTokens, locale) : null
+  const reasoningRelation = reasoningOutputRelation(run.runtime)
+  const tokensReasoning = formattedReasoning
+    ? reasoningRelation === 'included'
+      ? t('agent_orchestrator.traces.explorer.reasoningIncludedValue', '{count} (part of output)', {
+          count: formattedReasoning,
+        })
+      : reasoningRelation === 'separate'
+        ? t('agent_orchestrator.traces.explorer.reasoningSeparateValue', '{count} (separate from output)', {
+            count: formattedReasoning,
+          })
+        : formattedReasoning
+    : null
   return (
     <>
       <DetailSection title={t('agent_orchestrator.traces.explorer.section.agent', 'Agent')}>
@@ -208,10 +230,11 @@ function RunDetails({ run, agentLabel }: { run: RunView; agentLabel: string }) {
           items={[
             { label: t('agent_orchestrator.traces.explorer.inputTokens', 'Input tokens'), value: tokensIn },
             { label: t('agent_orchestrator.traces.explorer.outputTokens', 'Output tokens'), value: tokensOut },
+            { label: t('agent_orchestrator.traces.explorer.reasoningTokens', 'Reasoning'), value: tokensReasoning },
             { label: t('agent_orchestrator.traces.explorer.cost', 'Cost (est.)'), value: formatCost(run.costMicros, run.costMinor, run.currency, locale) },
           ]}
         />
-        {!tokensIn && !tokensOut ? (
+        {!tokensIn && !tokensOut && !tokensReasoning ? (
           <p className="text-sm text-muted-foreground">{t('agent_orchestrator.traces.explorer.noUsage', 'This runtime did not report token usage.')}</p>
         ) : null}
       </DetailSection>
@@ -444,6 +467,10 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
   const llmRows = React.useMemo(
     () => new Map(deriveLlmStepRows(spans, run.currency).map((row) => [row.id, row])),
     [spans, run.currency],
+  )
+  const runReasoningTokens = React.useMemo(
+    () => resolveRunReasoningTokens(run, Array.from(llmRows.values())),
+    [run, llmRows],
   )
   const timeline = React.useMemo(() => buildSpanTimeline(allSpans, run.latencyMs), [allSpans, run.latencyMs])
   const barById = React.useMemo(() => new Map((timeline?.bars ?? []).map((bar) => [bar.id, bar])), [timeline])
@@ -708,7 +735,7 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
                 {selectedSpan ? (
                   <SpanDetails span={selectedSpan} llmRow={selectedLlmRow} toolCall={selectedToolCall} />
                 ) : (
-                  <RunDetails run={run} agentLabel={agentLabel} />
+                  <RunDetails run={run} agentLabel={agentLabel} reasoningTokens={runReasoningTokens} />
                 )}
               </TabsContent>
               <TabsContent value="input" className="mt-0">

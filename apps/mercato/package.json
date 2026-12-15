@@ -64,6 +64,7 @@
     "@open-mercato/enterprise-ocr-provider-ollama": "workspace:*",
     "@open-mercato/enterprise-ocr-provider-openrouter": "workspace:*",
     "@open-mercato/enterprise-ocr-provider-tesseract": "workspace:*",
+    "@open-mercato/event-transport-provider-postgres": "workspace:*",
     "@open-mercato/events": "workspace:*",
     "@open-mercato/gateway-autopay": "workspace:*",
     "@open-mercato/gateway-stripe": "workspace:*",
