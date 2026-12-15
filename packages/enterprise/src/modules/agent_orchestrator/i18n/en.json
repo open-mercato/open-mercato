@@ -1770,6 +1770,7 @@
   "agent_orchestrator.proposals.dispose.reject": "Reject",
   "agent_orchestrator.proposals.title": "Proposals",
   "agent_orchestrator.proposeOnly.notice": "Agents only propose. Nothing changes in the system until a proposal is approved in the Caseload — or cleared automatically by a rule you configured.",
+  "agent_orchestrator.runStatus.cancelled": "Cancelled",
   "agent_orchestrator.runStatus.error": "Failed",
   "agent_orchestrator.runStatus.ok": "Completed",
   "agent_orchestrator.runStatus.running": "Running",

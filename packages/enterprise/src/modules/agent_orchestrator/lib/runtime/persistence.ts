@@ -104,6 +104,12 @@ export type AgentRunCtx = {
   correlationId?: string
   /** Per-call model settings, forwarded to `runAiAgentObject` by the native runner. */
   callSettings?: AiAgentCallSettings
+  /**
+   * Optional caller cancellation signal (e.g. MCP timeout or client disconnect).
+   * Propagated through admission, provider budget waits, and AI SDK calls so an
+   * aborted run stops burning tokens and settles cleanly as `'cancelled'`.
+   */
+  abortSignal?: AbortSignal
 }
 
 export type AgentInvoker =
@@ -432,6 +438,26 @@ function pickIntegrityStamp(input: RunIntegrityStamp): RunIntegrityStamp {
   if (input.integrityOutcome !== undefined) stamp.integrityOutcome = input.integrityOutcome
   if (input.rawOutputKey !== undefined) stamp.rawOutputKey = input.rawOutputKey
   return stamp
+}
+
+export async function cancelRun(
+  commandBus: CommandBus,
+  commandCtx: CommandRuntimeContext,
+  input: { runId: string; reason?: string } & RunUsageStamp,
+): Promise<void> {
+  await withAuditedCommand(() =>
+    commandBus.execute<{ runId: string; reason?: string } & RunUsageStamp, { runId: string }>(
+      'agent_orchestrator.runs.cancel',
+      {
+        input: {
+          runId: input.runId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...pickUsageStamp(input),
+        },
+        ctx: commandCtx,
+      },
+    ),
+  )
 }
 
 function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {

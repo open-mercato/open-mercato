@@ -484,6 +484,12 @@ function createRefusalAudit({
   })
 }
 
+function readHandlerAbortSignal(extra: unknown): AbortSignal | undefined {
+  if (!extra || typeof extra !== 'object') return undefined
+  const signal = (extra as { signal?: unknown }).signal
+  return signal instanceof AbortSignal ? signal : undefined
+}
+
 /**
  * Create a stateless MCP server instance for a single request.
  * Only tools passing the exposure config and the list principal's ACL are registered, so
@@ -712,7 +718,10 @@ async function createMcpServerForRequest(
           }
 
           try {
-            const executionContext = effectiveContext
+            const handlerSignal = readHandlerAbortSignal(extra)
+            const executionContext = handlerSignal
+              ? { ...effectiveContext, abortSignal: handlerSignal }
+              : effectiveContext
             const result = await runWithMcpToolExecutionObserver(
               toolContext.container,
               {
@@ -950,6 +959,16 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       // Connect server to transport
       await mcpServer.connect(transport)
 
+      // Cleanup once the response is done or the client disconnects; closing
+      // the transport aborts in-flight tool handlers through their signal.
+      res.on('close', () => {
+        transport.close()
+        mcpServer.close()
+        if (config.debug) {
+          logger.debug('Request completed, cleaned up')
+        }
+      })
+
       // Handle the request
       if (req.method === 'POST') {
         const body = await parseJsonBody(req)
@@ -957,15 +976,6 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       } else {
         await transport.handleRequest(req, res)
       }
-
-      // Cleanup after response finishes
-      res.on('finish', () => {
-        transport.close()
-        mcpServer.close()
-        if (config.debug) {
-          logger.debug('Request completed, cleaned up')
-        }
-      })
     } catch (error) {
       logger.error('Error handling request', { err: error })
       if (!res.headersSent) {

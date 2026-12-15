@@ -1770,6 +1770,7 @@
   "agent_orchestrator.proposals.dispose.reject": "Rechazar",
   "agent_orchestrator.proposals.title": "Propuestas",
   "agent_orchestrator.proposeOnly.notice": "Los agentes solo proponen. Nada cambia en el sistema hasta que una propuesta se aprueba en la Cola de casos — o se resuelve automáticamente mediante una regla que hayas configurado.",
+  "agent_orchestrator.runStatus.cancelled": "Cancelada",
   "agent_orchestrator.runStatus.error": "Fallida",
   "agent_orchestrator.runStatus.ok": "Completada",
   "agent_orchestrator.runStatus.running": "En ejecución",
