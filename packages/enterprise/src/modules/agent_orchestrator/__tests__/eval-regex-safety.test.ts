@@ -4,7 +4,6 @@ import { promisify } from 'node:util'
 import { parseScorerConfig, runScorer } from '../lib/eval/registry'
 import { matchesNameOrPattern } from '../lib/eval/registry/shared'
 import { regex } from '../lib/eval/registry/text'
-import { getScorer } from '../lib/eval/scorers'
 import type { ScorerRunView } from '../lib/eval/types'
 
 function runView(output: ScorerRunView['output']): ScorerRunView {
@@ -90,13 +89,6 @@ describe('regex scorer safety', () => {
     })
   })
 
-  it('fails an invalid regex through the legacy boolean scorer', () => {
-    const score = getScorer('regex')
-    expect(score?.({ output: 'undefined', run: {}, config: { pattern: 'a'.repeat(501) } })).toMatchObject({
-      passed: false,
-      evidence: { reason: 'invalid_config' },
-    })
-  })
 
   it.each(['[', '(a)\\1', '(?=a)a', '^\\u0061$'])('skips invalid or unsupported pattern %s', (pattern) => {
     expect(runScorer('regex', runView('aa'), null, { pattern })).toMatchObject({

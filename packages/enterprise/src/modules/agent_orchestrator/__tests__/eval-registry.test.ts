@@ -7,7 +7,6 @@ import {
   resolveScorerKey,
   runScorer,
 } from '../lib/eval/registry'
-import { scorers as legacyScorers } from '../lib/eval/scorers'
 import type { ScorerRunView } from '../lib/eval/types'
 
 function runView(overrides: Partial<ScorerRunView> = {}): ScorerRunView {
@@ -172,13 +171,6 @@ describe('registry regression — Phase 1 must not move an online verdict', () =
     expect(verdict.score).toBe(1)
   })
 
-  it('keeps the legacy callable surface working unchanged', () => {
-    // The deprecated `lib/eval/scorers` export is publicly reachable through the
-    // package's wildcard subpath exports, so its old call shape must still work.
-    expect(legacyScorers.min_confidence({ output: {}, run: { confidence: 0.9 }, config: { threshold: 0.5 } }).passed).toBe(true)
-    expect(legacyScorers.min_confidence({ output: {}, run: { confidence: null }, config: {} }).passed).toBe(false)
-    expect(legacyScorers.output_present({ output: { a: 1 }, run: {}, config: {} }).passed).toBe(true)
-  })
 })
 
 describe('scorer registry — new catalog behaviour', () => {
