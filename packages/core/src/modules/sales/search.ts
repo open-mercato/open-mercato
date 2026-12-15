@@ -1,9 +1,197 @@
-import type { SearchBuildContext, SearchIndexSource, SearchModuleConfig, SearchResultPresenter } from '@open-mercato/shared/modules/search'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type {
+  SearchBuildContext,
+  SearchIndexSource,
+  SearchModuleConfig,
+  SearchResult,
+  SearchResultPresenter,
+  SearchResultVisibilityContext,
+} from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { omitAddressIndexValues } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 type SalesDocumentKind = 'order' | 'quote' | 'invoice' | 'credit_memo'
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const SALES_DOCUMENT_VIEW_FEATURE_BY_KIND: Record<SalesDocumentKind, string> = {
+  order: 'sales.orders.view',
+  quote: 'sales.quotes.view',
+  invoice: 'sales.invoices.manage',
+  credit_memo: 'sales.credit_memos.manage',
+}
+
+type ContainerLike = { resolve: <T = unknown>(name: string) => T }
+
+type SalesAclData = {
+  isSuperAdmin: boolean
+  features: string[]
+  organizations: string[] | null
+}
+
+type RbacServiceLike = {
+  loadAcl: (
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<SalesAclData>
+}
+
+function isContainerLike(value: unknown): value is ContainerLike {
+  return typeof value === 'object' && value !== null && typeof (value as { resolve?: unknown }).resolve === 'function'
+}
+
+function isOrganizationVisible(ctx: SearchResultVisibilityContext, organizationId: string | null): boolean {
+  if (!organizationId) return false
+  if (ctx.organizationId) return organizationId === ctx.organizationId
+  if (Array.isArray(ctx.organizationIds)) return ctx.organizationIds.includes(organizationId)
+  return true
+}
+
+function isValidRbacSubject(sub: unknown): sub is string {
+  if (typeof sub !== 'string' || sub.length === 0) return false
+  if (sub.startsWith('api_key:')) {
+    return UUID_PATTERN.test(sub.slice('api_key:'.length))
+  }
+  return UUID_PATTERN.test(sub)
+}
+
+function resolveSalesDocumentViewFeature(kind: unknown): string | null {
+  if (kind === 'order' || kind === 'quote' || kind === 'invoice' || kind === 'credit_memo') {
+    return SALES_DOCUMENT_VIEW_FEATURE_BY_KIND[kind]
+  }
+  return null
+}
+
+async function filterVisibleSalesPolymorphicRecords(
+  ctx: SearchResultVisibilityContext,
+  loadRows: (
+    em: EntityManager,
+    ids: string[],
+    tenantId: string,
+    decryptionScope: { tenantId: string; organizationId: string | null },
+  ) => Promise<Array<{ id: string; tenantId: string; organizationId: string | null; kind: unknown }>>,
+): Promise<SearchResult[]> {
+  const container = ctx.viewer.container
+  if (!isContainerLike(container)) {
+    throw new Error('[internal] Sales visibility check requires a request container')
+  }
+  const auth = ctx.viewer.auth
+  if (!isValidRbacSubject(auth.sub)) return []
+  const isApiKeySubject = auth.isApiKey === true || auth.sub.startsWith('api_key:')
+  if (isApiKeySubject && auth.tenantId !== ctx.tenantId) return []
+  if (!ctx.organizationId && Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) return []
+
+  const recordIds = Array.from(
+    new Set(ctx.results.map((result) => result.recordId).filter((id) => UUID_PATTERN.test(id))),
+  )
+  if (!recordIds.length) return []
+
+  const em = container.resolve<EntityManager>('em')
+  const rbac = container.resolve<RbacServiceLike>('rbacService')
+  if (!rbac || typeof rbac.loadAcl !== 'function') {
+    throw new Error('[internal] Sales visibility check requires rbacService')
+  }
+
+  const decryptionScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null }
+  const rows = await loadRows(em, recordIds, ctx.tenantId, decryptionScope)
+  if (!rows.length) return []
+
+  const aclByOrg = new Map<string, Promise<SalesAclData>>()
+  const loadOrgAcl = (organizationId: string): Promise<SalesAclData> => {
+    let pending = aclByOrg.get(organizationId)
+    if (!pending) {
+      pending = rbac.loadAcl(auth.sub, { tenantId: ctx.tenantId, organizationId })
+      aclByOrg.set(organizationId, pending)
+    }
+    return pending
+  }
+
+  const visibleIds = new Set<string>()
+  for (const row of rows) {
+    if (row.tenantId !== ctx.tenantId) continue
+    const organizationId = row.organizationId ?? null
+    if (!organizationId || !isOrganizationVisible(ctx, organizationId)) continue
+    const requiredFeature = resolveSalesDocumentViewFeature(row.kind)
+    if (!requiredFeature) continue
+    const acl = await loadOrgAcl(organizationId)
+    if (typeof acl?.isSuperAdmin !== 'boolean' || !Array.isArray(acl.features)) {
+      throw new Error('[internal] Invalid ACL data during sales visibility check')
+    }
+    if (auth.tenantId !== ctx.tenantId && !acl.isSuperAdmin) {
+      continue
+    }
+    if (
+      !acl.isSuperAdmin
+      && Array.isArray(acl.organizations)
+      && !acl.organizations.includes(organizationId)
+      && !acl.organizations.includes('__all__')
+    ) {
+      continue
+    }
+    if (
+      authorizeFeatures([requiredFeature], {
+        grantedFeatures: acl.features,
+        unrestricted: acl.isSuperAdmin,
+      })
+    ) {
+      visibleIds.add(row.id)
+    }
+  }
+
+  return ctx.results.filter((result) => visibleIds.has(result.recordId))
+}
+
+/**
+ * Keep only `sales:sales_note` search hits whose `contextType` (`order`, `quote`,
+ * `invoice`, `credit_memo`) the viewer is authorized to view in that row's
+ * organization via live RBAC evaluation. Unknown kinds and missing rows fail closed.
+ */
+export async function filterVisibleSalesNotes(ctx: SearchResultVisibilityContext): Promise<SearchResult[]> {
+  return filterVisibleSalesPolymorphicRecords(ctx, async (em, ids, tenantId, decryptionScope) => {
+    const { SalesNote } = await import('./data/entities')
+    const notes = await findWithDecryption(
+      em,
+      SalesNote,
+      { id: { $in: ids }, tenantId, deletedAt: null },
+      { fields: ['id', 'tenantId', 'organizationId', 'contextType'] },
+      decryptionScope,
+    )
+    return notes.map((note) => ({
+      id: note.id,
+      tenantId: note.tenantId,
+      organizationId: note.organizationId ?? null,
+      kind: note.contextType,
+    }))
+  })
+}
+
+/**
+ * Keep only `sales:sales_document_address` search hits whose `documentKind`
+ * (`order`, `quote`, `invoice`, `credit_memo`) the viewer is authorized to view
+ * in that row's organization via live RBAC evaluation. Unknown kinds fail closed.
+ */
+export async function filterVisibleSalesDocumentAddresses(ctx: SearchResultVisibilityContext): Promise<SearchResult[]> {
+  return filterVisibleSalesPolymorphicRecords(ctx, async (em, ids, tenantId, decryptionScope) => {
+    const { SalesDocumentAddress } = await import('./data/entities')
+    const addresses = await findWithDecryption(
+      em,
+      SalesDocumentAddress,
+      { id: { $in: ids }, tenantId, deletedAt: null },
+      { fields: ['id', 'tenantId', 'organizationId', 'documentKind'] },
+      decryptionScope,
+    )
+    return addresses.map((address) => ({
+      id: address.id,
+      tenantId: address.tenantId,
+      organizationId: address.organizationId ?? null,
+      kind: address.documentKind,
+    }))
+  })
+}
 
 const SALES_CONFIG_URL = '/backend/config/sales'
 const SALES_CHANNELS_URL = '/backend/sales/channels'
@@ -88,13 +276,17 @@ function buildIndexSource(
   ctx: SearchBuildContext,
   presenter: SearchResultPresenter,
   lines: string[],
+  entityId?: string,
 ): SearchIndexSource | null {
   appendCustomFieldLines(lines, ctx.customFields)
   if (!lines.length) return null
   return {
     text: lines,
     presenter,
-    checksumSource: { record: ctx.record, customFields: ctx.customFields },
+    checksumSource: {
+      record: omitAddressIndexValues(entityId, ctx.record),
+      customFields: ctx.customFields,
+    },
   }
 }
 
@@ -432,6 +624,11 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 10,
+      fieldPolicy: {
+        literalSearchFields: ['order_number'],
+        excluded: ['address_custom_values', 'addressCustomValues'],
+        enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -443,7 +640,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Payment status', record.payment_status ?? record.paymentStatus)
         appendLine(lines, 'External reference', record.external_reference ?? record.externalReference)
         appendLine(lines, 'Customer reference', record.customer_reference ?? record.customerReference)
-        return buildIndexSource(ctx, buildOrderPresenter(translate, record, ctx.customFields), lines)
+        return buildIndexSource(ctx, buildOrderPresenter(translate, record, ctx.customFields), lines, 'sales:sales_order')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -456,6 +653,11 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 10,
+      fieldPolicy: {
+        literalSearchFields: ['quote_number'],
+        excluded: ['address_custom_values', 'addressCustomValues'],
+        enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -466,7 +668,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Valid until', record.valid_until ?? record.validUntil)
         appendLine(lines, 'External reference', record.external_reference ?? record.externalReference)
         appendLine(lines, 'Customer reference', record.customer_reference ?? record.customerReference)
-        return buildIndexSource(ctx, buildQuotePresenter(translate, record, ctx.customFields), lines)
+        return buildIndexSource(ctx, buildQuotePresenter(translate, record, ctx.customFields), lines, 'sales:sales_quote')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -619,6 +821,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.invoices.manage'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        literalSearchFields: ['invoice_number'],
+        enumFields: ['status', 'currency_code'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -667,6 +873,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.credit_memos.manage'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        literalSearchFields: ['credit_memo_number'],
+        enumFields: ['status', 'currency_code'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -754,9 +964,11 @@ export const searchConfig: SearchModuleConfig = {
     },
     {
       entityId: 'sales:sales_note',
-      aclFeatures: ['sales.orders.view'],
-      enabled: false,
+      aclFeatures: ['sales.orders.view', 'sales.quotes.view', 'sales.invoices.manage', 'sales.credit_memos.manage'],
+      aclFeaturesMode: 'any',
+      enabled: true,
       priority: 7,
+      filterResults: filterVisibleSalesNotes,
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -778,9 +990,12 @@ export const searchConfig: SearchModuleConfig = {
     },
     {
       entityId: 'sales:sales_document_address',
-      aclFeatures: ['sales.orders.view'],
-      enabled: false,
+      aclFeatures: ['sales.orders.view', 'sales.quotes.view', 'sales.invoices.manage', 'sales.credit_memos.manage'],
+      aclFeaturesMode: 'any',
+      enabled: true,
       priority: 7,
+      filterResults: filterVisibleSalesDocumentAddresses,
+      fieldPolicy: { excluded: ['custom_values', 'customValues'] },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -791,7 +1006,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'City', record.city)
         appendLine(lines, 'Region', record.region)
         appendLine(lines, 'Country', record.country)
-        return buildIndexSource(ctx, buildDocumentAddressPresenter(translate, record), lines)
+        return buildIndexSource({ ...ctx, customFields: {} }, buildDocumentAddressPresenter(translate, record), lines, 'sales:sales_document_address')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()

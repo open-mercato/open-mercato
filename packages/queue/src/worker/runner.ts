@@ -1,9 +1,17 @@
-import { createQueue } from '../factory'
+import { createQueue, resolveQueueStrategy } from '../factory'
+import { QueueDriverError } from '../driver'
+import { closeQueueProviders, isExternalQueueSelected, startExternalQueueWorker } from '../driver-runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   getTelemetryRuntime,
   isTelemetryBackendEnabled,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import { notifyWorkerRunnerStarted, withWorkerGate } from '@open-mercato/shared/lib/runtime/worker-gate'
+import {
+  disableDeferredShutdown,
+  enableDeferredShutdown,
+  runDeferredShutdownHooks,
+} from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import type { Queue, JobHandler, AsyncQueueOptions, QueueStrategyType } from '../types'
 
 const logger = createLogger('queue').child({ component: 'worker' })
@@ -32,9 +40,10 @@ export type WorkerRunnerOptions<T = unknown> = {
   background?: boolean
   /** Queue strategy to use. Defaults to QUEUE_STRATEGY env var or 'local' */
   strategy?: QueueStrategyType
+  onUnexpectedStop?: (error: QueueDriverError) => void
 }
 
-const managedQueues = new Set<Queue<unknown>>()
+const managedQueues = new Set<Pick<Queue<unknown>, 'close'>>()
 const managedShutdownHooks = new Set<() => Promise<void> | void>()
 let shutdownHandlersRegistered = false
 let shutdownInProgress = false
@@ -43,6 +52,7 @@ function unregisterShutdownHandlers(sigtermHandler: () => void, sigintHandler: (
   process.off('SIGTERM', sigtermHandler)
   process.off('SIGINT', sigintHandler)
   shutdownHandlersRegistered = false
+  disableDeferredShutdown()
 }
 
 function registerShutdownHandlers(): void {
@@ -55,25 +65,23 @@ function registerShutdownHandlers(): void {
     logger.info('Received signal, shutting down gracefully', { signal })
 
     let hasError = false
-    for (const queue of managedQueues) {
-      try {
-        await queue.close()
-      } catch (error) {
-        hasError = true
-        logger.error('Error during shutdown', { err: error })
-      }
+    try {
+      await closeManagedQueueWorkers()
+    } catch (error) {
+      hasError = true
+      logger.error('Error during shutdown', { err: error })
     }
 
-    managedQueues.clear()
-    for (const hook of managedShutdownHooks) {
-      try {
-        await hook()
-      } catch (error) {
-        hasError = true
-        logger.error('Error during shutdown hook', { err: error })
-      }
+    // Close shared Redis/PG singletons only after in-flight jobs have finished
+    // draining so draining jobs can still emit events, query pgvector, and use
+    // the cache and rate limiter (#12336).
+    try {
+      await runDeferredShutdownHooks()
+    } catch (error) {
+      logger.error('Error running deferred shutdown hooks', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'queue', code: 'queue.deferred_shutdown_failed' })
     }
-    managedShutdownHooks.clear()
+
     unregisterShutdownHandlers(sigtermHandler, sigintHandler)
     shutdownInProgress = false
 
@@ -106,6 +114,7 @@ function registerShutdownHandlers(): void {
   process.on('SIGTERM', sigtermHandler)
   process.on('SIGINT', sigintHandler)
   shutdownHandlersRegistered = true
+  enableDeferredShutdown()
 }
 
 /**
@@ -115,6 +124,22 @@ function registerShutdownHandlers(): void {
 export function registerWorkerShutdownHook(hook: () => Promise<void> | void): () => void {
   managedShutdownHooks.add(hook)
   return () => managedShutdownHooks.delete(hook)
+}
+
+export async function closeManagedQueueWorkers(): Promise<void> {
+  const workers = [...managedQueues]
+  managedQueues.clear()
+  const hooks = [...managedShutdownHooks]
+  managedShutdownHooks.clear()
+  const failures: unknown[] = []
+  for (const close of [...workers.map((worker) => () => worker.close()), ...hooks]) {
+    try {
+      await close()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, '[internal] Queue worker shutdown failed')
 }
 
 /**
@@ -157,6 +182,7 @@ export async function runWorker<T = unknown>(
     gracefulShutdown = true,
     background = false,
     strategy: strategyOption,
+    onUnexpectedStop,
   } = options
 
   // Worker processes don't run Next's instrumentation hook, so initialize
@@ -168,9 +194,45 @@ export async function runWorker<T = unknown>(
     await initTelemetry()
   }
 
-  // Determine queue strategy from option, env var, or default to 'local'
-  const strategy: QueueStrategyType = strategyOption
-    ?? (process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local')
+  if (strategyOption === undefined && isExternalQueueSelected(queueName)) {
+    notifyWorkerRunnerStarted({ kind: 'worker', queueName })
+    const guarded = withWorkerGate({ kind: 'worker', queueName }, handler)
+    const consumer = await startExternalQueueWorker(queueName, guarded, { concurrency })
+    if (!consumer) throw new QueueDriverError('not_ready', { queueName })
+    let closing = false
+    const close = async () => {
+      closing = true
+      await consumer.close({ signal: AbortSignal.timeout(10_000) })
+    }
+    if (gracefulShutdown) {
+      managedQueues.add({ close })
+      managedShutdownHooks.add(closeQueueProviders)
+      registerShutdownHandlers()
+    }
+    logger.info('Worker running', { concurrency, queueName, strategy: 'npm' })
+    const stopped = consumer.stopped.then(() => {
+      if (!closing) throw new QueueDriverError('unavailable', { queueName })
+    })
+    if (background) {
+      void stopped.catch(() => {
+        if (closing) return
+        const error = new QueueDriverError('unavailable', { queueName })
+        logger.error('Queue provider consumer stopped', { queueName, err: error })
+        getTelemetryRuntime()?.reportError(error, { module: 'queue', code: 'queue.provider_consumer_stopped' })
+        onUnexpectedStop?.(error)
+      })
+      return
+    }
+    try {
+      await stopped
+    } catch (error) {
+      await Promise.allSettled([close(), closeQueueProviders()])
+      throw error
+    }
+    return
+  }
+
+  const strategy = strategyOption ?? resolveQueueStrategy()
 
   logger.info('Starting worker for queue', { queueName, strategy })
 
@@ -188,8 +250,12 @@ export async function runWorker<T = unknown>(
     registerShutdownHandlers()
   }
 
-  // Start processing
-  await queue.process(handler)
+  // Start processing. With no worker gate registered the wrapper only forwards the call;
+  // a registered gate (e.g. a maintenance window) parks claimed jobs before they execute
+  // and counts executing jobs as in flight. The runner is announced first: the local strategy's
+  // process() awaits its first batch, which a paused gate parks until the window ends.
+  notifyWorkerRunnerStarted({ kind: 'worker', queueName })
+  await queue.process(withWorkerGate({ kind: 'worker', queueName }, handler))
 
   logger.info('Worker running', { concurrency })
 

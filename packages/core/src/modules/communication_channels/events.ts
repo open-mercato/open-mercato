@@ -24,6 +24,12 @@ const events = [
     clientBroadcast: true,
   },
   {
+    id: 'communication_channels.system_email.delivery_failed',
+    label: 'System Email Delivery Failed',
+    entity: 'system_email_delivery',
+    category: 'custom',
+  },
+  {
     id: 'communication_channels.conversation.created',
     label: 'External Conversation Created',
     entity: 'external_conversation',
@@ -76,6 +82,12 @@ const events = [
     entity: 'communication_channel',
     category: 'lifecycle',
     clientBroadcast: true,
+  },
+  {
+    id: 'communication_channels.channel.inbound_sources_changed',
+    label: 'Channel Inbound Sources Changed',
+    entity: 'communication_channel',
+    category: 'lifecycle',
   },
   // ── Reaction events ──────────────────────────────────────
   {

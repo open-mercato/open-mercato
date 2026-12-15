@@ -1,5 +1,6 @@
 "use client"
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
 import { useRouter } from 'next/navigation'
@@ -491,6 +492,7 @@ export default function WorkflowDefinitionsListPage() {
     <Page>
       <PageBody>
         <DataTable
+        tourAnchor={{ anchor: 'workflows.definitions.row' }}
         title={t('workflows.list.title')}
         titleHeadingLevel={1}
           actions={(

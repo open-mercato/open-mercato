@@ -29,7 +29,7 @@ function ExampleDrawer({
       <DrawerContent side={side} hideCloseButton={hideCloseButton}>
         <DrawerHeader>
           <DrawerTitle>Edit person</DrawerTitle>
-          <DrawerDescription>Update the person's contact info.</DrawerDescription>
+          <DrawerDescription>Update the person&apos;s contact info.</DrawerDescription>
         </DrawerHeader>
         <DrawerBody>
           <p>Body content</p>

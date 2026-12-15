@@ -10,7 +10,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ActionLogItem } from '../../components/AuditLogsActions'
 import { AuditLogsActions } from '../../components/AuditLogsActions'
 import { ActionLogDetailsDialog } from '../../components/ActionLogDetailsDialog'
-import type { AccessLogItem } from '../../components/AccessLogsTable'
+import type { AccessLogItem, AccessLogRetentionPolicy } from '../../components/AccessLogsTable'
 import { AccessLogsTable } from '../../components/AccessLogsTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -35,6 +35,7 @@ type AccessLogResponse = {
   total: number
   totalPages: number
   totalIsCapped?: boolean
+  retention?: AccessLogRetentionPolicy
 }
 
 type TabOption = 'actions' | 'access'
@@ -70,6 +71,7 @@ export default function AuditLogsPage() {
   const accessPageSizeRef = React.useRef(DEFAULT_PAGE_SIZE)
   const [accessFilters, setAccessFilters] = React.useState<FilterValues>({})
   const [canViewTenantAccess, setCanViewTenantAccess] = React.useState(false)
+  const [accessRetention, setAccessRetention] = React.useState<AccessLogRetentionPolicy | null>(null)
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
@@ -154,6 +156,7 @@ export default function AuditLogsPage() {
     setActionsTotalIsCapped(actionsRes.totalIsCapped === true)
     setAccessLogs(accessRes.items ?? [])
     setCanViewTenantAccess(accessRes.canViewTenant === true)
+    setAccessRetention(accessRes.retention ?? null)
     const resolvedPage = accessRes.page ?? accessPageNum
     const resolvedPageSize = accessRes.pageSize ?? accessPageSizeNum
     const resolvedTotal = accessRes.total ?? (accessRes.items?.length ?? 0)
@@ -324,6 +327,7 @@ export default function AuditLogsPage() {
             items={accessLogs}
             isLoading={loading}
             actions={renderRefreshButton()}
+            retention={accessRetention}
             filters={accessFilterDefs}
             filterValues={accessFilterValues}
             onFiltersApply={setAccessFilters}

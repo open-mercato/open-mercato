@@ -11,7 +11,7 @@ type SavedCredentials = {
   scope: { tenantId: string; organizationId: string; userId?: string | null }
 }
 
-function buildContainer(existingCredentials: Record<string, unknown> | null) {
+function buildContainer(existingCredentials: Record<string, unknown> | null | Error) {
   const saved: SavedCredentials[] = []
   const persisted: Array<Record<string, unknown>> = []
   const em = {
@@ -28,7 +28,10 @@ function buildContainer(existingCredentials: Record<string, unknown> | null) {
       if (name === 'em') return em
       if (name === 'integrationCredentialsService') {
         return {
-          resolve: async () => existingCredentials,
+          resolve: async () => {
+            if (existingCredentials instanceof Error) throw existingCredentials
+            return existingCredentials
+          },
           save: async (
             integrationId: string,
             credentials: Record<string, unknown>,
@@ -84,6 +87,14 @@ describe('communication_channels seedDefaults — test-seed channel credentials'
     const { container, saved } = buildContainer({ testSeed: true, fromAddress: 'already@test-seed.local' })
 
     await setup.seedDefaults?.({ container, ...SCOPE } as never)
+
+    expect(saved).toHaveLength(0)
+  })
+
+  it('leaves stored credentials no key opens untouched and still finishes', async () => {
+    const { container, saved } = buildContainer(new Error('[internal] credentials cannot be opened'))
+
+    await expect(setup.seedDefaults?.({ container, ...SCOPE } as never)).resolves.toBeUndefined()
 
     expect(saved).toHaveLength(0)
   })

@@ -6,6 +6,7 @@ import type {
   AnalyticsModuleConfig,
 } from '@open-mercato/shared/modules/analytics'
 import { getAnalyticsModuleConfigs } from '@open-mercato/shared/modules/analytics'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { assertSafeIdentifier, hasOwnProperty, readOwnProperty } from '../lib/identifiers'
 
 export interface AnalyticsRegistry {
@@ -15,6 +16,8 @@ export interface AnalyticsRegistry {
   getEntityTypeConfig(entityId: string): AnalyticsEntityTypeConfig | null
   getFieldMapping(entityId: string, field: string): AnalyticsFieldMapping | null
   getRequiredFeatures(entityId: string): string[] | null
+  /** @deprecated Scoped alternatives for existing grants. Migrate to getRequiredFeatures. earliest-removal=0.13.0 */
+  getLegacyRequiredFeatures?(entityId: string): string[][]
   getLabelResolverConfig(entityId: string, field: string): AnalyticsLabelResolverConfig | null
   getAllFieldMappings(entityId: string): Record<string, AnalyticsFieldMapping> | null
 }
@@ -111,6 +114,11 @@ export class DefaultAnalyticsRegistry implements AnalyticsRegistry {
   getRequiredFeatures(entityId: string): string[] | null {
     const config = this.entityConfigMap.get(entityId)
     return config ? readRequiredFeatures(config) : null
+  }
+
+  /** @deprecated Scoped alternatives for existing grants. Migrate to getRequiredFeatures. earliest-removal=0.13.0 */
+  getLegacyRequiredFeatures(entityId: string): string[][] {
+    return readLegacyFeatureSets(readOwnProperty(this.getEntityConfig(entityId), 'legacyRequiredFeatures'))
   }
 
   getLabelResolverConfig(entityId: string, field: string): AnalyticsLabelResolverConfig | null {

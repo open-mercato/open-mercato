@@ -11,6 +11,39 @@ if [ ! -f "$ENV_EXAMPLE" ]; then
   exit 1
 fi
 
+# --- Keep the tenant encryption key and lookup-hash pepper across rebuilds ---
+# The postgres_data volume outlives a rebuild, and data sealed with the key is
+# unreadable without it, so non-empty values from an existing .env are kept.
+KEPT_NAMES="TENANT_DATA_ENCRYPTION_FALLBACK_KEY TENANT_DATA_ENCRYPTION_KEY LOOKUP_HASH_PEPPER"
+KEPT_FILE="$(mktemp)"
+trap 'rm -f "$KEPT_FILE" "$KEPT_FILE.env"' EXIT
+if [ -f "$ENV_FILE" ]; then
+  awk -v names="$KEPT_NAMES" '
+    BEGIN { count = split(names, list, " "); for (i = 1; i <= count; i++) wanted[list[i]] = 1 }
+    {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      sub(/^export[ \t]+/, "", line)
+      eq = index(line, "=")
+      if (eq == 0) next
+      name = substr(line, 1, eq - 1)
+      sub(/[ \t]+$/, "", name)
+      if (!(name in wanted)) next
+      value = substr(line, eq + 1)
+      sub(/\r$/, "", value)
+      sub(/^[ \t]+/, "", value)
+      kept[name] = value
+    }
+    END {
+      for (name in kept) {
+        check = kept[name]
+        gsub(/^[ \t"\047]+|[ \t"\047]+$/, "", check)
+        if (check != "") print name "=" kept[name]
+      }
+    }
+  ' "$ENV_FILE" > "$KEPT_FILE"
+fi
+
 cp "$ENV_EXAMPLE" "$ENV_FILE"
 
 # --- Rewrite hostnames for container networking ---
@@ -41,6 +74,27 @@ sed -i 's|VAULT_ADDR=http://localhost:8200|VAULT_ADDR=http://host.docker.interna
 # JWT: ensure a dev secret is set
 sed -i 's|^JWT_SECRET=change-me-dev-secret|JWT_SECRET=devcontainer-jwt-secret-do-not-use-in-prod|' "$ENV_FILE"
 
+if [ -s "$KEPT_FILE" ]; then
+  awk '
+    NR == FNR { eq = index($0, "="); kept[substr($0, 1, eq - 1)] = substr($0, eq + 1); next }
+    {
+      line = $0
+      sub(/^[ \t]*/, "", line)
+      sub(/^export[ \t]+/, "", line)
+      eq = index(line, "=")
+      if (eq > 0) {
+        name = substr(line, 1, eq - 1)
+        sub(/[ \t]+$/, "", name)
+        if ((name in kept) && !(name in written)) { print name "=" kept[name]; written[name] = 1; next }
+      }
+      print
+    }
+    END { for (name in kept) if (!(name in written)) print name "=" kept[name] }
+  ' "$KEPT_FILE" "$ENV_FILE" > "$KEPT_FILE.env"
+  cat "$KEPT_FILE.env" > "$ENV_FILE"
+  echo "    Kept from the previous $ENV_FILE: $(cut -d= -f1 "$KEPT_FILE" | sort | tr '\n' ' ')"
+fi
+
 # --- Verify critical rewrites were applied ---
 # The sed patterns above are tightly coupled to .env.example format.
 # If .env.example changes comment style or whitespace, these checks catch silent failures.
@@ -66,4 +120,7 @@ echo "==> $ENV_FILE generated successfully."
 echo ""
 echo "    To override any value, create apps/mercato/.env.local"
 echo "    (.env.local takes priority — Next.js native behavior)"
-echo "    Do NOT edit .env directly — it is regenerated on container rebuild."
+echo "    Do NOT edit .env directly — it is regenerated on container rebuild,"
+echo "    except TENANT_DATA_ENCRYPTION_FALLBACK_KEY, TENANT_DATA_ENCRYPTION_KEY and"
+echo "    LOOKUP_HASH_PEPPER, which are kept. Set the encryption key in .env, not in"
+echo "    .env.local: an empty key line in .env hides a key set in .env.local."

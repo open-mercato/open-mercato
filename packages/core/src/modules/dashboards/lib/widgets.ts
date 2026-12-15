@@ -36,7 +36,14 @@ async function loadWidgetEntries(): Promise<WidgetEntry[]> {
           moduleId: mod.id,
         }))
       })
-      return applyDashboardWidgetOverridesToEntries(entries) as WidgetEntry[]
+      const entriesByKey = new Map<string, WidgetEntry>()
+      for (const entry of entries) {
+        const registered = entriesByKey.get(entry.key)
+        if (!registered || (registered.source !== 'app' && entry.source === 'app')) {
+          entriesByKey.set(entry.key, entry)
+        }
+      }
+      return applyDashboardWidgetOverridesToEntries([...entriesByKey.values()]) as WidgetEntry[]
     })
     widgetEntriesPromise = pending
     const forgetWhenUnusable = (entries: WidgetEntry[] | null) => {

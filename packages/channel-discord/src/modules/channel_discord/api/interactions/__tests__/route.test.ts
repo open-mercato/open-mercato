@@ -77,7 +77,7 @@ describe('Discord interaction request body limits', () => {
     } as never)
     jest.mocked(findWithDecryption).mockResolvedValue([{
       id: 'channel-1', channelType: 'discord', tenantId: 'tenant-1', organizationId: null,
-      credentialsRef: 'discord', userId: null,
+      credentialsRef: 'discord', userId: null, providerKey: 'discord',
     }] as never)
     credentialsResolve.mockResolvedValue({ botToken: 'test-bot-token', applicationId: 'app-1', publicKey: publicKeyHex })
   })
@@ -157,6 +157,27 @@ describe('Discord interaction request body limits', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ type: 1 })
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
+  })
+
+  it('verifies each user-owned channel against its own credentials row', async () => {
+    const otherKey = '11'.repeat(32)
+    const resolveById = jest.fn(async (rowId: string) => ({
+      botToken: `token-${rowId}`, applicationId: 'app-1', publicKey: rowId === 'row-b' ? publicKeyHex : otherKey,
+    }))
+    containerResolve.mockImplementation((name: string) => {
+      if (name === 'em') return entityManager
+      return { resolve: credentialsResolve, resolveById }
+    })
+    jest.mocked(findWithDecryption).mockResolvedValue(['row-a', 'row-b'].map((rowId) => ({
+      id: `channel-${rowId}`, providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1',
+      organizationId: null, credentialsRef: rowId, userId: 'user-1',
+    })) as never)
+    const rawBody = JSON.stringify({ type: 1, application_id: 'app-1' })
+    const { request } = streamingRequest([encoder.encode(rawBody)], signedHeaders(rawBody))
+
+    expect((await POST(request)).status).toBe(200)
+    expect(resolveById.mock.calls.map((call) => call[0])).toEqual(['row-a', 'row-b'])
+    expect(credentialsResolve).not.toHaveBeenCalled()
   })
 
   it('propagates a stream failure without calling the interaction handler', async () => {

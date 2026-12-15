@@ -80,17 +80,40 @@ function resolveTokenValue(
   return value == null ? { resolved: false, value: '' } : { resolved: true, value }
 }
 
-function collectUnresolvedTokens(html: string): string[] {
-  const tokens = new Set<string>()
-  for (const match of html.matchAll(/{{\s*([^{}]+?)\s*}}/g)) {
-    const token = match[1]?.trim()
-    if (token) tokens.add(token)
+export function replaceBracedTemplateTokens(
+  source: string,
+  replacementFor: (body: string) => string | undefined,
+): string {
+  const parts: string[] = []
+  let searchFrom = 0
+  let copiedUntil = 0
+
+  while (searchFrom < source.length) {
+    const opening = source.indexOf('{{', searchFrom)
+    if (opening === -1) break
+
+    const bodyStart = opening + 2
+    let bodyEnd = bodyStart
+    while (bodyEnd < source.length && source[bodyEnd] !== '{' && source[bodyEnd] !== '}') {
+      bodyEnd++
+    }
+
+    if (bodyEnd === bodyStart || !source.startsWith('}}', bodyEnd)) {
+      searchFrom = bodyEnd === bodyStart ? opening + 1 : bodyEnd
+      continue
+    }
+
+    searchFrom = bodyEnd + 2
+    const replacement = replacementFor(source.slice(bodyStart, bodyEnd))
+    if (replacement !== undefined) {
+      parts.push(source.slice(copiedUntil, opening), replacement)
+      copiedUntil = searchFrom
+    }
   }
-  const withoutValidTokens = html.replace(/{{\s*[^{}]+?\s*}}/g, '')
-  if (withoutValidTokens.includes('{{') || withoutValidTokens.includes('}}')) {
-    tokens.add('invalid-token-syntax')
-  }
-  return Array.from(tokens).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
+
+  if (copiedUntil === 0) return source
+  parts.push(source.slice(copiedUntil))
+  return parts.join('')
 }
 
 export function renderTemplateTokens(
@@ -119,12 +142,19 @@ export function renderTemplateTokens(
     }
   }
 
-  const unresolvedTokens = collectUnresolvedTokens(filled)
+  const tokens = new Set<string>()
+  const withoutValidTokens = replaceBracedTemplateTokens(filled, (body) => {
+    const token = body.trim()
+    if (token) tokens.add(token)
+    return ''
+  })
+  if (withoutValidTokens.includes('{{') || withoutValidTokens.includes('}}')) {
+    tokens.add('invalid-token-syntax')
+  }
+  const unresolvedTokens = Array.from(tokens).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
   const html = unresolvedTokens.includes('invalid-token-syntax')
     ? ''
-    : filled
-        .replace(/{{\s*[^{}]+?\s*}}/g, '')
-        .replace(/ {2,}/g, ' ')
+    : withoutValidTokens.replace(/ {2,}/g, ' ')
 
   return { html, unresolvedTokens }
 }

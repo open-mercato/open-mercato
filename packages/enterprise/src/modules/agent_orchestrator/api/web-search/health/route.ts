@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import {
   probeAgeMs,
   probeTtlMs,
@@ -92,9 +93,10 @@ export async function GET(req: Request) {
         scope: { tenantId: string | null; organizationId: string | null },
       ) => Promise<boolean>
     }
+    const organizationId = await resolveRequestOrganizationId({ req, auth, container })
     const allowed = await rbac.userHasAllFeatures(auth.sub, [PROBE_FEATURE], {
       tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
     })
     if (!allowed) {
       return NextResponse.json(

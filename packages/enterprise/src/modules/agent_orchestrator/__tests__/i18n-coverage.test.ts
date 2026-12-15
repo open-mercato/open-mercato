@@ -107,11 +107,15 @@ describe('agent_orchestrator locale coverage', () => {
    * Ceilings measured after the issue #5979 translation pass. Lower them freely;
    * raising one means untranslated English shipped in that locale.
    */
+  // Raised by the cost-accounting and process-KPI pass only for values that are
+  // legitimately identical: percentile notation (p50/p95/p99), the LiteLLM and
+  // models.dev source names, and words spelled the same in the locale
+  // (pl "Model"/"Agent", de "Median"/"KPIs"/"Standard", es "Total").
   const UNTRANSLATED_CEILING: Record<Exclude<Locale, 'en'>, number> = {
-    pl: 67,
-    de: 84,
-    es: 55,
-    ko: 105,
+    pl: 81,
+    de: 98,
+    es: 64,
+    ko: 113,
   }
 
   it.each(Object.keys(UNTRANSLATED_CEILING) as Exclude<Locale, 'en'>[])(

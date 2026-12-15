@@ -1,19 +1,41 @@
 import { LockMode, UniqueConstraintViolationException, type RequiredEntityData } from '@mikro-orm/core'
 import { EntityManager } from '@mikro-orm/postgresql'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import {
   CustomerUser,
   CustomerUserInvitation,
   CustomerUserRole,
+  CustomerUserSession,
   CustomerRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import { isOwnedCompanyEntity } from '../lib/customerEntityOwnership'
+import { pendingSignup } from '../lib/pendingSignup'
 
-const BCRYPT_COST = 10
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
+
+const CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER = Symbol.for('@open-mercato/CustomerInvitationOwnershipConflictError')
+
+export class CustomerInvitationOwnershipConflictError extends Error {
+  readonly [CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER] = true
+
+  constructor() {
+    super('[internal] Pending invitation cannot be replaced by this portal inviter')
+    this.name = 'CustomerInvitationOwnershipConflictError'
+  }
+}
+
+export function isCustomerInvitationOwnershipConflictError(
+  error: unknown,
+): error is CustomerInvitationOwnershipConflictError {
+  return !!error
+    && typeof error === 'object'
+    && (error as Record<symbol, unknown>)[CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER] === true
+}
 
 // Use Symbol.for so the marker survives module duplication across bundle
 // boundaries: the accept route and this service are bundled into separate
@@ -119,6 +141,20 @@ export class CustomerInvitationService {
       )
 
       if (existing && !existing.acceptedAt && !existing.cancelledAt && existing.expiresAt.getTime() > Date.now()) {
+        if (options.invitedByCustomerUserId && (
+          !options.customerEntityId
+          || existing.customerEntityId !== options.customerEntityId
+          || !existing.invitedByCustomerUserId
+          || existing.invitedByUserId
+        )) {
+          throw new CustomerInvitationOwnershipConflictError()
+        }
+        if (
+          existing.personEntityId && options.personEntityId
+          && existing.personEntityId.toLowerCase() !== options.personEntityId.toLowerCase()
+        ) {
+          throw conflict('customer_accounts.errors.invitationLinkedToAnotherPerson')
+        }
         const rollbackState: CustomerInvitationRollbackState = {
           email: existing.email,
           token: existing.token,
@@ -138,7 +174,7 @@ export class CustomerInvitationService {
         // page only ever know the company, so overwriting with null would strip an
         // invitation raised from a person card off that person's account-status card
         // and drop the personalization from the invitation email (#5499).
-        existing.personEntityId = options.personEntityId || existing.personEntityId || null
+        existing.personEntityId = existing.personEntityId || options.personEntityId || null
         existing.roleIdsJson = options.roleIds
         existing.invitedByUserId = options.invitedByUserId || null
         existing.invitedByCustomerUserId = options.invitedByCustomerUserId || null
@@ -237,14 +273,45 @@ export class CustomerInvitationService {
     token: string,
     password: string,
     displayName: string,
+    authorizePrivilegedRoles?: (
+      inviterUserId: string,
+      scope: { tenantId: string; organizationId: string },
+      transactionEm?: EntityManager,
+    ) => Promise<boolean>,
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
-    const passwordHash = await hash(password, BCRYPT_COST)
+    const passwordHash = await getPasswordHasher().hash(password)
     try {
       const result = await this.em.transactional(async (transactionEm) => {
+        const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
+        const customerEntityId = invitation.customerEntityId || null
+        if (customerEntityId && !await isOwnedCompanyEntity(transactionEm, customerEntityId, scope)) {
+          return null
+        }
+        const roleIds = Array.isArray(invitation.roleIdsJson) ? invitation.roleIdsJson : []
+        const roles = roleIds.length > 0
+          ? await findWithDecryption(
+              transactionEm,
+              CustomerRole,
+              {
+                id: { $in: roleIds },
+                tenantId: invitation.tenantId,
+                organizationId: invitation.organizationId,
+                deletedAt: null,
+              },
+              { lockMode: LockMode.PESSIMISTIC_READ },
+              scope,
+            )
+          : []
+        if (roles.some((role) => role.customerAssignable === false)) {
+          const inviterUserId = invitation.invitedByUserId
+          if (!inviterUserId || !authorizePrivilegedRoles || !await authorizePrivilegedRoles(inviterUserId, scope, transactionEm)) {
+            return null
+          }
+        }
         const acceptedAt = new Date()
         const changed = await transactionEm.nativeUpdate(CustomerUserInvitation, {
           id: invitation.id,
@@ -257,7 +324,6 @@ export class CustomerInvitationService {
         }, { acceptedAt })
         if (changed !== 1) return null
 
-        const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
         const existingActiveUser = await findOneWithDecryption(
           transactionEm,
           CustomerUser,
@@ -270,7 +336,20 @@ export class CustomerInvitationService {
           scope,
         )
         if (existingActiveUser) {
-          throw new CustomerInvitationEmailConflictError(invitation.email)
+          if (existingActiveUser.organizationId !== scope.organizationId
+            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt || existingActiveUser.lastLoginAt) {
+            throw new CustomerInvitationEmailConflictError(invitation.email)
+          }
+          const retired = await transactionEm.nativeUpdate(CustomerUser, {
+            id: existingActiveUser.id,
+            ...scope,
+            ...pendingSignup,
+          }, { deletedAt: acceptedAt, isActive: false, passwordHash: null, sessionsRevokedAt: acceptedAt })
+          if (retired !== 1) throw new CustomerInvitationEmailConflictError(invitation.email)
+          await transactionEm.nativeUpdate(CustomerUserSession, {
+            user: existingActiveUser.id,
+            deletedAt: null,
+          }, { deletedAt: acceptedAt })
         }
 
         const user = transactionEm.create(CustomerUser, {
@@ -280,7 +359,7 @@ export class CustomerInvitationService {
           displayName: displayName || invitation.displayName || invitation.email,
           tenantId: invitation.tenantId,
           organizationId: invitation.organizationId,
-          customerEntityId: invitation.customerEntityId || null,
+          customerEntityId,
           personEntityId: invitation.personEntityId || null,
           isActive: true,
           emailVerifiedAt: acceptedAt,
@@ -289,21 +368,6 @@ export class CustomerInvitationService {
         })
         transactionEm.persist(user)
 
-        const roleIds = Array.isArray(invitation.roleIdsJson) ? invitation.roleIdsJson : []
-        const roles = roleIds.length > 0
-          ? await findWithDecryption(
-              transactionEm,
-              CustomerRole,
-              {
-                id: { $in: roleIds },
-                tenantId: invitation.tenantId,
-                organizationId: invitation.organizationId,
-                deletedAt: null,
-              },
-              undefined,
-              scope,
-            )
-          : []
         for (const role of roles) {
           transactionEm.persist(transactionEm.create(CustomerUserRole, {
             user,

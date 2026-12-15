@@ -17,8 +17,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { z } from 'zod'
 import {
   Form,
@@ -192,6 +193,11 @@ export type GetCurrentArgs = Scope & {
    */
   surface?: 'admin' | 'runtime'
   /**
+   * Id recorded in the access-audit row when it differs from `viewerUserId`
+   * (an API-key caller). Authorization keeps using `viewerUserId`.
+   */
+  auditActorId?: string | null
+  /**
    * TRUSTED INTERNAL CALLERS ONLY: return the full decoded payload with no role
    * slice.
    *
@@ -234,6 +240,7 @@ export type AuditAccessHook = (args: {
   tenantId: string
   viewerUserId: string | null
   viewerRole: string | null
+  auditActorId?: string | null
   surface: 'admin' | 'runtime'
   scope: 'submission' | 'revision'
 }) => Promise<void> | void
@@ -244,7 +251,7 @@ export type SubmissionServiceOptions = {
   encryptionService: EncryptionService
   rolePolicyService: RolePolicyService
   /** Pluggable event emitter — wires to the typed forms events catalog. */
-  emitEvent: <K extends keyof SubmissionEvents>(eventId: K, payload: Parameters<SubmissionEvents[K]>[0]) => Promise<void> | void
+  emitEvent: <K extends keyof SubmissionEvents>(eventId: K, payload: Parameters<SubmissionEvents[K]>[0], scope?: Scope) => Promise<void> | void
   /** Phase 2b replaces this with a real audit logger. Phase 1c uses a no-op. */
   auditAccess?: AuditAccessHook
   logger?: StructuredLogger
@@ -797,7 +804,10 @@ export class SubmissionService {
       return submission
     })
 
-    await this.safeEmit('forms.submission.submitted', { submissionId: result.id })
+    await this.safeEmit('forms.submission.submitted', { submissionId: result.id }, {
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+    })
     return result
   }
 
@@ -997,6 +1007,7 @@ export class SubmissionService {
       tenantId: args.tenantId,
       viewerUserId: args.viewerUserId ?? null,
       viewerRole: args.viewerRole ?? null,
+      auditActorId: args.auditActorId ?? null,
       surface: args.surface ?? 'runtime',
       scope: 'submission',
     })
@@ -1010,7 +1021,7 @@ export class SubmissionService {
     }
   }
 
-  async listRevisions(args: Scope & { submissionId: string; viewerUserId?: string | null; viewerRole?: string | null }): Promise<{
+  async listRevisions(args: Scope & { submissionId: string; viewerUserId?: string | null; viewerRole?: string | null; auditActorId?: string | null }): Promise<{
     submission: FormSubmission
     revisions: FormSubmissionRevision[]
   }> {
@@ -1037,6 +1048,7 @@ export class SubmissionService {
       tenantId: args.tenantId,
       viewerUserId: args.viewerUserId ?? null,
       viewerRole: args.viewerRole ?? null,
+      auditActorId: args.auditActorId ?? null,
       surface: 'admin',
       scope: 'revision',
     })
@@ -1044,19 +1056,44 @@ export class SubmissionService {
     return { submission, revisions }
   }
 
-  async listSubmissionsBySubject(args: Scope & { subjectType: string; subjectId: string }): Promise<FormSubmission[]> {
+  async listSubmissionsBySubject(args: Scope & {
+    subjectType: string
+    subjectId: string
+    resumeFormId?: string
+  }): Promise<FormSubmission[]> {
     const em = this.emFactory()
-    return em.find(
-      FormSubmission,
-      {
-        organizationId: args.organizationId,
-        tenantId: args.tenantId,
-        subjectType: args.subjectType,
-        subjectId: args.subjectId,
-        deletedAt: null,
-      },
-      { orderBy: { firstSavedAt: 'desc' } },
+    const scope = { organizationId: args.organizationId, tenantId: args.tenantId }
+    const where: FilterQuery<FormSubmission> = {
+      ...scope,
+      subjectType: args.subjectType,
+      subjectId: args.subjectId,
+      deletedAt: null,
+    }
+    if (!args.resumeFormId) {
+      return em.find(FormSubmission, where, { orderBy: { firstSavedAt: 'desc' } })
+    }
+
+    const versions = await findWithDecryption(em, FormVersion, { ...scope, formId: args.resumeFormId }, { fields: ['id'] }, scope)
+    if (versions.length === 0) return []
+
+    const candidates = await findWithDecryption(em, FormSubmission, {
+      ...where,
+      formVersionId: { $in: versions.map((version) => version.id) },
+      status: { $in: ['draft', 'reopened'] },
+    }, { orderBy: { updatedAt: 'desc' } }, scope)
+    const draftRevisionIds = candidates.flatMap((submission) =>
+      submission.status === 'draft' && submission.currentRevisionId ? [submission.currentRevisionId] : [],
     )
+    const revisions = draftRevisionIds.length === 0 ? [] : await findWithDecryption(em, FormSubmissionRevision, {
+      id: { $in: draftRevisionIds },
+      submissionId: { $in: candidates.map((submission) => submission.id) },
+      organizationId: scope.organizationId,
+    }, { fields: ['submissionId', 'revisionNumber', 'changedFieldKeys'] }, scope)
+    const savedRevisionById = new Map(revisions
+      .filter((revision) => revision.revisionNumber > 1 || (revision.changedFieldKeys?.length ?? 0) > 0)
+      .map((revision) => [revision.id, revision.submissionId]))
+    return candidates.filter((submission) => submission.status === 'reopened'
+      || (submission.currentRevisionId && savedRevisionById.get(submission.currentRevisionId) === submission.id))
   }
 
   async listSubmissionsByForm(args: Scope & {
@@ -1118,9 +1155,10 @@ export class SubmissionService {
   private async safeEmit<K extends keyof SubmissionEvents>(
     eventId: K,
     payload: Parameters<SubmissionEvents[K]>[0],
+    ...eventOptions: [scope?: Scope]
   ): Promise<void> {
     try {
-      await this.emitEvent(eventId, payload)
+      await this.emitEvent(eventId, payload, ...eventOptions)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown emit error'
       this.logger.warn({ event: 'forms.submission.event_emit_failed', eventId, message }, 'forms event emission failed')

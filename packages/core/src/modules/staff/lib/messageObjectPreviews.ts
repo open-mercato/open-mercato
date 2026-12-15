@@ -1,7 +1,8 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import type { MessageObjectTypeDefinition, ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { StaffLeaveRequest, StaffTeam, StaffTeamMember, StaffTeamRole } from '../data/entities'
 import { PlannerAvailabilityRuleSet } from '../../planner/data/entities'
@@ -24,6 +25,32 @@ function mapStatus(status: string): { label: string; color: string } {
 
 function formatDate(value: Date): string {
   return value.toISOString().slice(0, 10)
+}
+
+export const loadAuthorizedLeaveRequestPreview: NonNullable<MessageObjectTypeDefinition['loadAuthorizedPreview']> = async (
+  entityId,
+  { userId, tenantId, organizationId, grantedFeatures, container },
+) => {
+  if (!userId || !tenantId || !organizationId) return null
+  const access = { grantedFeatures }
+  const canManage = authorizeFeatures(['staff.leave_requests.manage'], access)
+  const canReadOwn = [
+    'staff.leave_requests.send',
+    'staff.my_leave_requests.send',
+    'staff.my_leave_requests.view',
+  ].some((feature) => authorizeFeatures([feature], access))
+  if (!canManage && !canReadOwn) return null
+
+  const scope = { tenantId, organizationId }
+  const ownership = canManage ? {} : { member: { ...scope, userId, deletedAt: null } }
+  const request = await findOneWithDecryption(
+    container.resolve<EntityManager>('em'),
+    StaffLeaveRequest,
+    { ...scope, id: entityId, deletedAt: null, ...ownership },
+    undefined,
+    scope,
+  )
+  return request ? formatLeaveRequestPreview(request) : null
 }
 
 export async function loadLeaveRequestPreview(
@@ -65,6 +92,10 @@ export async function loadLeaveRequestPreview(
     }
   }
 
+  return formatLeaveRequestPreview(request)
+}
+
+function formatLeaveRequestPreview(request: StaffLeaveRequest): ObjectPreviewData {
   const status = mapStatus(request.status)
   const memberName = typeof request.member?.displayName === 'string' ? request.member.displayName : null
   const subtitle = memberName

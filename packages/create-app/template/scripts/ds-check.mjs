@@ -164,8 +164,11 @@ function matchesIgnore(entry, finding) {
 function isPolicyMatch(rule, match) {
   if (rule.id !== 'arbitrary-tailwind') return true
   const token = match.trim()
-  return /^(?:[a-z@][\w@/-]*:)*-?[a-z][\w/-]*-\[[^\]]+\]$/.test(token)
-    || /^\[(?:[&@*.]|[a-z-]+:)[^\]]+\]/.test(token)
+  // A Tailwind class token never contains whitespace and no arbitrary variant starts
+  // with `[..`, so array spreads (`[...rows]`) and index signatures (`[key: string]`)
+  // that the string scanner picks up from plain TypeScript are not policy matches.
+  return /^(?:[a-z@][\w@/-]*:)*-?[a-z][\w/-]*-\[[^\]\s]+\]$/.test(token)
+    || /^\[(?:[&@*]|\.(?!\.)|[a-z-]+:)[^\]\s]+\]/.test(token)
 }
 
 export function scanDesignSystem(root = process.cwd(), options = {}) {
