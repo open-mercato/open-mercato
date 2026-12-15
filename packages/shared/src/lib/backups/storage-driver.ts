@@ -175,6 +175,8 @@ export interface BackupStorageDriverDefinition<Settings = unknown> {
   readonly mode: BackupStorageMode
   readonly edition: BackupStorageEdition
   readonly settingsSchema: BackupStorageSettingsSchema<Settings>
+  /** Resolve the canonical descriptor from parsed settings without I/O, clients, or secret output. */
+  resolveStaticDescriptor?(settings: Settings): BackupStorageTargetDescriptor
   create(
     settings: Settings,
     host: BackupStorageDriverHost,
