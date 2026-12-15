@@ -51,8 +51,7 @@ const DEFAULT_ASSERTIONS: DefaultAssertion[] = [
   },
   // A ready-to-enable model-judge example. Shipped DISABLED so the sampled
   // llm_judge tier stays dormant until an engineer flips `enabled` on via the
-  // eval-assertions CRUD route. `config.rubric` is the string consumed by
-  // `runLlmJudgeForRun` (`rubricFor`). Always `warn` — the judge never blocks.
+  // eval-assertions CRUD route. Always `warn` — the judge never blocks.
   {
     key: 'llm_judge_helpfulness',
     scorerKey: 'llm_judge',
@@ -62,10 +61,14 @@ const DEFAULT_ASSERTIONS: DefaultAssertion[] = [
     severity: 'warn',
     enabled: false,
     config: {
-      rubric:
+      promptTemplate:
         'Rate whether the agent output is helpful: it directly addresses the request, is complete, ' +
-        'accurate, and on-task, with no hallucinated or contradictory claims. Pass when it is clearly ' +
-        'helpful; fail when it is off-topic, incomplete, or misleading.',
+        'accurate, and on-task, with no hallucinated or contradictory claims.',
+      scoring: {
+        kind: 'binary',
+        passDescription: 'The output is clearly helpful: on-task, complete, and accurate.',
+        failDescription: 'The output is off-topic, incomplete, or misleading.',
+      },
     },
   },
 ]

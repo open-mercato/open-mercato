@@ -58,11 +58,8 @@ const requiredKeysConfig = baseConfigSchema.extend({
 export type RequiredKeysConfig = z.infer<typeof requiredKeysConfig>
 
 /**
- * Retained as its own scorer rather than folded into `json_match`: user-authored
- * rows may carry `gate` severity, and rewriting their config blind risks moving an
- * online verdict for zero benefit. New assertions should prefer `json_match`.
- *
- * @deprecated for new assertions — use `json_match` with `source: 'config'`.
+ * Kept as its own scorer rather than folded into `json_match`: it needs no
+ * expected value, so it works on the online plane where there is none.
  */
 export const requiredKeys: ScorerDefinition<RequiredKeysConfig> = {
   scorerKey: 'required_keys',
