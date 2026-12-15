@@ -40,7 +40,7 @@
  */
 
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
-import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 /** Admits a principal to the task API. Necessary, never sufficient. */
 export const WORKFLOWS_TASKS_VIEW_FEATURE = 'workflows.tasks.view'
@@ -249,7 +249,7 @@ function evaluateEntityClause(
     if (decision.kind === 'unavailable') {
       return { ok: false, reason: 'denied:entity-access', entityType: binding.entityType }
     }
-    if (!hasAllFeatures(principal.grantedFeatures, decision.features)) {
+    if (!authorizeFeatures(decision.features, principal)) {
       return { ok: false, reason: 'denied:entity-access', entityType: binding.entityType }
     }
   }
@@ -275,11 +275,11 @@ function resolveAdministrativeReason(
   principal: BackofficeTaskPrincipal,
   task: TaskFacts,
 ): TaskVisibilityReason | null {
-  if (principal.isSuperAdmin) return 'administrative'
-  if (hasFeature(principal.grantedFeatures, WORKFLOWS_TASKS_VIEW_ALL_FEATURE)) return 'administrative'
+  const subject = { grantedFeatures: principal.grantedFeatures, unrestricted: principal.isSuperAdmin }
+  if (authorizeFeatures([WORKFLOWS_TASKS_VIEW_ALL_FEATURE], subject)) return 'administrative'
   if (
     isUnassignedQueueItem(task) &&
-    hasFeature(principal.grantedFeatures, administrativeQueueFeatureOf(task))
+    authorizeFeatures([administrativeQueueFeatureOf(task)], subject)
   ) {
     return 'administrative-queue'
   }
@@ -352,7 +352,7 @@ function decideBackoffice(
   // never hide a row the new model would have shown.
   if (
     !policy.businessContextEnabled &&
-    hasFeature(principal.grantedFeatures, WORKFLOWS_TASKS_VIEW_FEATURE)
+    authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], principal)
   ) {
     return {
       visible: true,
@@ -538,8 +538,10 @@ export function resolveTaskAffordances(
   const canReassign =
     actSurfaceOpen &&
     TASK_REASSIGNABLE_STATUSES.includes(task.status) &&
-    (principal.isSuperAdmin ||
-      hasFeature(principal.grantedFeatures, WORKFLOWS_TASKS_REASSIGN_FEATURE))
+    authorizeFeatures([WORKFLOWS_TASKS_REASSIGN_FEATURE], {
+      grantedFeatures: principal.grantedFeatures,
+      unrestricted: principal.isSuperAdmin,
+    })
 
   return {
     canComplete,
@@ -612,11 +614,11 @@ export function buildTaskVisibilityConditions(
   policy: TaskVisibilityPolicy,
   options: TaskVisibilityFilterOptions = {},
 ): Record<string, unknown>[] {
-  if (principal.isSuperAdmin) return []
-  if (hasFeature(principal.grantedFeatures, WORKFLOWS_TASKS_VIEW_ALL_FEATURE)) return []
+  const subject = { grantedFeatures: principal.grantedFeatures, unrestricted: principal.isSuperAdmin }
+  if (authorizeFeatures([WORKFLOWS_TASKS_VIEW_ALL_FEATURE], subject)) return []
   if (
     !policy.businessContextEnabled &&
-    hasFeature(principal.grantedFeatures, WORKFLOWS_TASKS_VIEW_FEATURE)
+    authorizeFeatures([WORKFLOWS_TASKS_VIEW_FEATURE], principal)
   ) {
     return []
   }
@@ -633,7 +635,7 @@ export function buildTaskVisibilityConditions(
   }
 
   const queueFeature = options.administrativeQueueFeature
-  if (queueFeature && hasFeature(principal.grantedFeatures, queueFeature)) {
+  if (queueFeature && authorizeFeatures([queueFeature], subject)) {
     arms.push({
       assignedTo: null,
       claimedBy: null,
