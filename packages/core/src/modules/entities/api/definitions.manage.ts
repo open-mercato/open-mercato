@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadEntityFieldsetConfigs } from '../lib/fieldsets'
-import { resolveDefinitionMutationScope } from '../lib/definition-scope'
+import { resolveDefinitionScopeFromOrganizationScope } from '../lib/definition-scope'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveEntityDefinitionsVersion } from '../lib/definitions-version'
 
 export const metadata = {
@@ -21,10 +23,17 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const { resolve } = container
+  const organizationScope = await resolveOrganizationScopeForRequest({ auth, container, request: req })
+  if (
+    organizationScope.selectionRejected
+    || (auth.tenantId && organizationScope.tenantId && organizationScope.tenantId !== auth.tenantId)
+  ) throw forbidden()
+  const readScope = resolveDefinitionScopeFromOrganizationScope(auth, organizationScope)
+  if (
+    (organizationScope.allowedIds && (!readScope.organizationId || !organizationScope.allowedIds.includes(readScope.organizationId)))
+    || (organizationScope.filterIds && (!readScope.organizationId || !organizationScope.filterIds.includes(readScope.organizationId)))
+  ) throw forbidden()
   const em = resolve('em') as any
-  // Resolve the same definition scope the mutating endpoints use so the version
-  // token round-trips consistently (issue #3152).
-  const versionScope = await resolveDefinitionMutationScope({ auth, container, request: req })
   // Load all scoped records (active/inactive/deleted) so that per-scope tombstones
   // can shadow global definitions. We'll filter out deleted winners later.
   const [defs, tombstones, configMap] = await Promise.all([
@@ -33,22 +42,22 @@ export async function GET(req: Request) {
       deletedAt: null,
       isActive: true,
       $and: [
-        { $or: [ { organizationId: auth.orgId ?? undefined as any }, { organizationId: null } ] },
-        { $or: [ { tenantId: auth.tenantId ?? undefined as any }, { tenantId: null } ] },
+        { $or: [ { organizationId: readScope.organizationId ?? undefined as any }, { organizationId: null } ] },
+        { $or: [ { tenantId: readScope.tenantId ?? undefined as any }, { tenantId: null } ] },
       ],
     }, { orderBy: { key: 'asc' } as any }),
     em.find(CustomFieldDef, {
       entityId,
       deletedAt: { $ne: null } as any,
       $and: [
-        { $or: [ { organizationId: auth.orgId ?? undefined as any }, { organizationId: null } ] },
-        { $or: [ { tenantId: auth.tenantId ?? undefined as any }, { tenantId: null } ] },
+        { $or: [ { organizationId: readScope.organizationId ?? undefined as any }, { organizationId: null } ] },
+        { $or: [ { tenantId: readScope.tenantId ?? undefined as any }, { tenantId: null } ] },
       ],
     }),
     loadEntityFieldsetConfigs(em, {
       entityIds: [entityId],
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      tenantId: readScope.tenantId ?? null,
+      organizationId: readScope.organizationId ?? null,
       mode: 'manage',
     }),
   ])
@@ -92,8 +101,8 @@ export async function GET(req: Request) {
   const cfg = configMap.get(entityId) ?? { fieldsets: [], singleFieldsetPerRecord: true }
   const version = await resolveEntityDefinitionsVersion(em, {
     entityId,
-    tenantId: versionScope.tenantId,
-    organizationId: versionScope.organizationId,
+    tenantId: readScope.tenantId,
+    organizationId: readScope.organizationId,
   })
   return NextResponse.json({
     items,

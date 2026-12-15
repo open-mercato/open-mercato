@@ -69,4 +69,20 @@ describe('HybridQueryEngine.indexAnyRows', () => {
       await db.destroy()
     }
   })
+
+  it('treats a configured entity exclusion as having no index rows without querying', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: entity,
+    })
+    try {
+      const getKysely = jest.fn()
+      const engine = new HybridQueryEngine({ getKysely } as unknown as EntityManager, {} as never)
+
+      await expect(engine['indexAnyRows'](entity)).resolves.toBe(false)
+      expect(getKysely).not.toHaveBeenCalled()
+    } finally {
+      environment.restore()
+    }
+  })
 })
