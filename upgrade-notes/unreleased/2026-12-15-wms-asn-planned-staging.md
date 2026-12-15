@@ -1,4 +1,5 @@
 ---
+pr: 12647
 spec: .ai/specs/2026-04-15-wms-phase-2-inbound-putaway.md
 ---
 

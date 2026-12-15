@@ -61,9 +61,10 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
     })
     const line = { catalogVariantId, expectedQty: 1 }
     const header = { ...scope, warehouseId, expectedAt: new Date().toISOString() }
+    const wrongLine = { ...line, targetStagingLocationId: otherDockId }
     const rejectedAsn = await apiRequest(request, 'POST', asnPath, {
       token,
-      data: { ...header, lines: [line, { ...line, targetStagingLocationId: otherDockId }] },
+      data: { ...header, lines: [line, wrongLine, wrongLine] },
     })
     const rejectedAsnBody = await readJsonSafe<{ error?: string; fieldErrors?: Record<string, string>; id?: string }>(
       rejectedAsn,
@@ -72,7 +73,10 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
     expect(rejectedAsn.status()).toBe(422)
     expect(rejectedAsnBody).toMatchObject({
       error: 'invalid_location',
-      fieldErrors: { 'lines.1.targetStagingLocationId': 'invalid_location' },
+      fieldErrors: {
+        'lines.1.targetStagingLocationId': 'invalid_location',
+        'lines.2.targetStagingLocationId': 'invalid_location',
+      },
     })
 
     const created = await apiRequest(request, 'POST', asnPath, {
@@ -123,8 +127,15 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
     })
     expect(moved.ok()).toBe(true)
     expect((await apiRequest(request, 'PUT', linePath, {
-      token, data: { id: lineId, targetStagingLocationId: otherDockId },
+      token, data: { id: lineId, expectedQty: 3, targetStagingLocationId: otherDockId },
     })).ok()).toBe(true)
+    const savedLine = await apiRequest(request, 'GET', `${linePath}?ids=${lineId}`, { token })
+    expect(savedLine.ok()).toBe(true)
+    const savedLineBody = await readJsonSafe<{
+      items: Array<{ expected_qty: string | number; target_staging_location_id: string }>
+    }>(savedLine)
+    expect(Number(savedLineBody?.items[0]?.expected_qty)).toBe(3)
+    expect(savedLineBody?.items[0]?.target_staging_location_id).toBe(otherDockId)
 
     if (!undoTestsDisabled()) {
       const undoMove = expectOperation(moved, 'ASN warehouse move')

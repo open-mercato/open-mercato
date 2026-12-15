@@ -312,7 +312,7 @@ async function requireStagingLocation(
   locationId: string,
   warehouseId: string,
   scope: Scope,
-  options: { planned?: boolean; field?: string } = {},
+  options: { planned?: boolean; fields?: string[] } = {},
 ) {
   const location = await findOneWithDecryption(
     em,
@@ -329,13 +329,13 @@ function assertStagingLocation(
   ctx: CommandRuntimeContext,
   location: WarehouseLocation | null | undefined,
   warehouseId: string,
-  options: { planned?: boolean; field?: string },
+  options: { planned?: boolean; fields?: string[] },
 ): asserts location is WarehouseLocation {
   const reject = (status: number, error: string): never => {
-    throw new CrudHttpError(status, {
-      error,
-      ...(options.field ? { fieldErrors: { [options.field]: error } } : {}),
-    })
+    const fieldErrors = options.fields?.length
+      ? Object.fromEntries(options.fields.map((field) => [field, error]))
+      : undefined
+    throw new CrudHttpError(status, { error, ...(fieldErrors ? { fieldErrors } : {}) })
   }
   if (!location) return reject(404, 'Warehouse location not found.')
   ensureTenantScope(ctx, location.tenantId)
@@ -357,7 +357,7 @@ async function validatePlannedStagingLocations(
   ctx: CommandRuntimeContext,
   warehouseId: string,
   scope: Scope,
-  fieldsByLocation: Map<string, string | undefined>,
+  fieldsByLocation: Map<string, string[]>,
 ) {
   if (fieldsByLocation.size === 0) return
   const locations = await findWithDecryption(
@@ -368,8 +368,8 @@ async function validatePlannedStagingLocations(
     scope,
   )
   const locationsById = new Map(locations.map((location) => [location.id, location]))
-  for (const [locationId, field] of fieldsByLocation) {
-    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, field })
+  for (const [locationId, fields] of fieldsByLocation) {
+    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, fields })
   }
 }
 
@@ -382,9 +382,9 @@ async function validateAsnWarehouseChange(
   scope: Scope,
 ) {
   if (warehouseId.toLowerCase() === asnWarehouseId(asn)) return
-  const fieldsByLocation = new Map<string, string | undefined>()
+  const fieldsByLocation = new Map<string, string[]>()
   for (const line of lines) {
-    if (line.targetStagingLocationId) fieldsByLocation.set(line.targetStagingLocationId.toLowerCase(), undefined)
+    if (line.targetStagingLocationId) fieldsByLocation.set(line.targetStagingLocationId.toLowerCase(), [])
   }
   await validatePlannedStagingLocations(em, ctx, warehouseId, scope, fieldsByLocation)
 }
@@ -760,12 +760,14 @@ const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds:
     const scope = resolveScope(ctx, input)
     const warehouse = await requireWarehouse(em, ctx, input.warehouseId, scope)
     await requireVendorIfPresent(ctx, input.vendorId, scope)
-    const fieldsByLocation = new Map<string, string>()
+    const fieldsByLocation = new Map<string, string[]>()
     for (const [index, line] of (input.lines ?? []).entries()) {
       const locationId = line.targetStagingLocationId?.toLowerCase()
-      if (locationId && !fieldsByLocation.has(locationId)) {
-        fieldsByLocation.set(locationId, `lines.${index}.targetStagingLocationId`)
-      }
+      if (!locationId) continue
+      const field = `lines.${index}.targetStagingLocationId`
+      const fields = fieldsByLocation.get(locationId)
+      if (fields) fields.push(field)
+      else fieldsByLocation.set(locationId, [field])
     }
     await validatePlannedStagingLocations(em, ctx, warehouse.id, scope, fieldsByLocation)
     // Terminal received/closed are rejected by asnWritableStatusSchema at parse time.
@@ -1326,12 +1328,6 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
       if (hasAsnDeleteBlockingLineActivity([locked])) {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
-      if (input.catalogVariantId !== undefined) locked.catalogVariantId = input.catalogVariantId
-      if (input.expectedQty !== undefined) locked.expectedQty = toNumericString(input.expectedQty)
-      if (input.lotNumber !== undefined) {
-        locked.lotNumber = normalizeOptionalString(input.lotNumber ?? undefined)
-      }
-      if (input.serialNumbers !== undefined) locked.serialNumbers = input.serialNumbers
       if (
         input.targetStagingLocationId &&
         input.targetStagingLocationId.toLowerCase() !== locked.targetStagingLocationId?.toLowerCase()
@@ -1340,6 +1336,12 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
           planned: true,
         })
       }
+      if (input.catalogVariantId !== undefined) locked.catalogVariantId = input.catalogVariantId
+      if (input.expectedQty !== undefined) locked.expectedQty = toNumericString(input.expectedQty)
+      if (input.lotNumber !== undefined) {
+        locked.lotNumber = normalizeOptionalString(input.lotNumber ?? undefined)
+      }
+      if (input.serialNumbers !== undefined) locked.serialNumbers = input.serialNumbers
       if (input.targetStagingLocationId !== undefined) {
         locked.targetStagingLocationId = input.targetStagingLocationId
       }
