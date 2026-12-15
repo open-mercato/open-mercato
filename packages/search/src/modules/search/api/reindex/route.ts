@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AwilixContainer } from 'awilix'
@@ -10,14 +11,18 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { Kysely } from 'kysely'
 import { searchDebug, searchError } from '../../../../lib/debug'
 import {
   acquireReindexLock,
   clearReindexLock,
+  FULLTEXT_REINDEX_HEARTBEAT_MS,
+  fulltextReindexGeneration,
+  getActiveFulltextReindexLock,
   getReindexLockStatus,
   isReindexLockDrained,
   setReindexLockTotal,
+  updateReindexProgress,
+  withFulltextReindexTransaction,
 } from '../../lib/reindex-lock'
 import {
   completeReindexProgress,
@@ -142,9 +147,10 @@ async function runReindex(container: AwilixContainer, {
   t: Awaited<ReturnType<typeof resolveTranslations>>['t']
 }) {
   let keepLockForQueuedWorkers = false
+  let progressJobId: string | null = null
   const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
-  const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+  const db = em.getKysely()
 
   // Check if another fulltext reindex operation is already in progress
   const existingLock = await getReindexLockStatus(db, tenantId, { type: 'fulltext' })
@@ -201,12 +207,14 @@ async function runReindex(container: AwilixContainer, {
   }
 
   // Acquire lock before starting the operation
-  const { acquired: lockAcquired } = await acquireReindexLock(db, {
+  const generation = fulltextReindexGeneration(randomUUID())
+  const { acquired: lockAcquired } = await withFulltextReindexTransaction(em, tenantId, (transaction) => acquireReindexLock(transaction.getKysely(), {
     type: 'fulltext',
     action,
-    tenantId: tenantId,
-    organizationId: organizationId,
-  })
+    tenantId,
+    organizationId,
+    fulltextGeneration: generation,
+  }))
 
   if (!lockAcquired) {
     return NextResponse.json(
@@ -214,6 +222,20 @@ async function runReindex(container: AwilixContainer, {
       { status: 409 }
     )
   }
+
+  const withinRun = <Result>(write: (transaction: EntityManager) => Promise<Result>) =>
+    withFulltextReindexTransaction(em, tenantId, async (transaction) => {
+      const current = await getActiveFulltextReindexLock(transaction.getKysely(), tenantId, organizationId, { forUpdate: true })
+      return current === generation ? write(transaction) : undefined
+    })
+
+  let pendingHeartbeat: ReturnType<typeof updateReindexProgress> | null = null
+  const heartbeat = setInterval(() => {
+    if (pendingHeartbeat) return
+    pendingHeartbeat = updateReindexProgress(db, tenantId, 'fulltext', 0, organizationId, generation)
+      .finally(() => { pendingHeartbeat = null })
+  }, FULLTEXT_REINDEX_HEARTBEAT_MS)
+  heartbeat.unref()
 
   try {
     // Perform the requested action
@@ -234,16 +256,28 @@ async function runReindex(container: AwilixContainer, {
         organizationId: organizationId,
         userId: userId,
       }
-      const progressJobId = await startReindexProgressJob({
-        em,
+      progressJobId = await withinRun((transaction) => startReindexProgressJob({
+        em: transaction,
         progressService,
         type: 'fulltext',
         ...progressScope,
+        generation,
         description: entityId
           ? `Reindex ${entityId} (${useQueue ? 'queued' : 'sync'})`
           : `Reindex all entities (${useQueue ? 'queued' : 'sync'})`,
         supersededMessage: t('search.api.errors.reindexSuperseded', 'Superseded by a newer reindex.'),
-      })
+      })) ?? null
+
+      const run = {
+        generation,
+        isActive: async () => (await getActiveFulltextReindexLock(db, tenantId, organizationId)) === generation,
+        enqueue: async (publish: () => Promise<unknown>) => (await withinRun(async (transaction) => {
+          const active = await updateReindexProgress(transaction.getKysely(), tenantId, 'fulltext', 0, organizationId, generation)
+          if (!active) return false
+          await publish()
+          return true
+        })) ?? false,
+      }
 
       // Debug: List enabled entities
       const enabledEntities = searchIndexer.listEnabledEntities()
@@ -279,9 +313,9 @@ async function runReindex(container: AwilixContainer, {
           organizationId: orgId,
           recreateIndex: true,
           useQueue,
+          run,
           onProgress: (progress) => {
             searchDebug('search.reindex', 'Progress', progress)
-            // Note: Heartbeat is updated by workers during job processing, not during enqueueing
           },
         })
         searchDebug('search.reindex', 'Reindexed entity to Meilisearch', {
@@ -335,9 +369,9 @@ async function runReindex(container: AwilixContainer, {
           organizationId: orgId,
           recreateIndex: true,
           useQueue,
+          run,
           onProgress: (progress) => {
             searchDebug('search.reindex', 'Progress', progress)
-            // Note: Heartbeat is updated by workers during job processing, not during enqueueing
           },
         })
         searchDebug('search.reindex', 'Reindexed all entities to Meilisearch', {
@@ -386,39 +420,35 @@ async function runReindex(container: AwilixContainer, {
         }
       }
 
-      if (progressService && progressJobId) {
-        await progressService.updateProgress(progressJobId, { totalCount: result.recordsIndexed }, progressScope)
-      }
-      const jobsEnqueued = result.jobsEnqueued ?? 0
-      const lockCounts = useQueue && jobsEnqueued > 0
-        ? await setReindexLockTotal(db, tenantId, 'fulltext', result.recordsIndexed, organizationId)
-        : null
-      if (useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)) {
-        keepLockForQueuedWorkers = true
-      } else if (!result.success) {
-        await failReindexProgress({
-          em,
-          progressService,
-          type: 'fulltext',
-          tenantId,
-          organizationId: organizationId,
-          errorMessage: result.errors[0]?.error ?? t('search.api.errors.reindexFailed', 'Reindex operation failed.'),
-        })
-      } else {
-        await completeReindexProgress({
-          em,
-          progressService,
-          type: 'fulltext',
-          tenantId,
-          organizationId: organizationId,
-          resultSummary: {
-            entitiesProcessed: result.entitiesProcessed,
-            recordsIndexed: result.recordsIndexed,
-            jobsEnqueued: result.jobsEnqueued ?? 0,
-            errors: result.errors.length,
-          },
-        })
-      }
+      keepLockForQueuedWorkers = await withinRun(async (transaction) => {
+        if (progressService && progressJobId) {
+          await progressService.updateProgress(progressJobId, { totalCount: result.recordsIndexed }, progressScope)
+        }
+        const jobsEnqueued = result.jobsEnqueued ?? 0
+        const lockCounts = useQueue && jobsEnqueued > 0
+          ? await setReindexLockTotal(transaction.getKysely(), tenantId, 'fulltext', result.recordsIndexed, organizationId, generation)
+          : null
+        if (useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)) return true
+
+        const progress = { em: transaction, progressService, type: 'fulltext' as const, tenantId, organizationId, progressJobId }
+        if (!result.success) {
+          await failReindexProgress({
+            ...progress,
+            errorMessage: result.errors[0]?.error ?? t('search.api.errors.reindexFailed', 'Reindex operation failed.'),
+          })
+        } else {
+          await completeReindexProgress({
+            ...progress,
+            resultSummary: {
+              entitiesProcessed: result.entitiesProcessed,
+              recordsIndexed: result.recordsIndexed,
+              jobsEnqueued,
+              errors: result.errors.length,
+            },
+          })
+        }
+        return false
+      }) ?? false
 
       // Get updated stats from all strategies
       const stats = organizationIds === null ? await collectStrategyStats(searchStrategies, tenantId) : {}
@@ -541,14 +571,15 @@ async function runReindex(container: AwilixContainer, {
       },
     )
 
-    await failReindexProgress({
-      em,
+    await withinRun((transaction) => failReindexProgress({
+      em: transaction,
       progressService,
       type: 'fulltext',
       tenantId,
       organizationId: organizationId,
+      progressJobId,
       errorMessage: error instanceof Error ? error.message : 'Fulltext reindex failed',
-    })
+    }))
 
     // Return generic message to client - don't expose internal error details
     return toJson(
@@ -556,10 +587,12 @@ async function runReindex(container: AwilixContainer, {
       { status: 500 }
     )
   } finally {
+    clearInterval(heartbeat)
+    await pendingHeartbeat
     // Only clear lock immediately if NOT using queue mode
     // When using queue mode, workers update heartbeat and stale detection handles cleanup
     if (!keepLockForQueuedWorkers) {
-      await clearReindexLock(db, tenantId, 'fulltext', organizationId)
+      await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
     }
   }
 }

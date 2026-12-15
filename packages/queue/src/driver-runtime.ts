@@ -8,6 +8,7 @@ import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provid
 import {
   QUEUE_DRIVER_CONTRACT_VERSION,
   QueueDriverError,
+  QueueRedriveError,
   type QueueDriverCapabilities,
   type QueueDriverConsumer,
   type QueueDriverDefinition,
@@ -19,6 +20,8 @@ import {
   type QueuePreparedRoute,
   type QueueProviderManifest,
   type QueueProviderRegistration,
+  type QueueRedriveDelivery,
+  type QueueRedriveProgress,
   type QueueRouteRequirements,
 } from './driver'
 import { validateEnqueueOptions } from './publication'
@@ -427,6 +430,7 @@ async function withDeadline<Value>(
   timeoutMs: number,
   errorCode: QueueDriverErrorCode,
   context?: { packageName?: string; queueName?: string },
+  mapError?: (code: QueueDriverErrorCode, cause: unknown) => QueueDriverError,
 ): Promise<Value> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -440,8 +444,9 @@ async function withDeadline<Value>(
         }, timeoutMs)
       }),
     ])
-  } catch {
-    throw new QueueDriverError(controller.signal.aborted && errorCode !== 'publish_uncertain' ? 'timeout' : errorCode, context)
+  } catch (cause) {
+    const code = controller.signal.aborted && errorCode !== 'publish_uncertain' ? 'timeout' : errorCode
+    throw mapError?.(code, cause) ?? new QueueDriverError(code, context)
   } finally {
     clearTimeout(timer)
   }
@@ -545,7 +550,7 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
       if (Buffer.byteLength(encoded) + Buffer.byteLength(traceField) > maxBytes) {
         throw new QueueDriverError('payload_too_large', context)
       }
-      if (delayMs > 0) {
+      if (route.capabilities.maxDelayMs > 0) {
         const granularityMs = route.capabilities.delayGranularityMs ?? 1
         const effectiveDelayMs = Math.ceil(delayMs / granularityMs) * granularityMs
         const readyAt = new Date(now + effectiveDelayMs)
@@ -599,7 +604,18 @@ export async function startExternalQueueWorker<Payload = unknown>(
     // External brokers do not carry a per-retry ready timestamp on the envelope,
     // so emit wait_time only on first delivery to avoid counting prior attempt
     // execution and visibility-timeout backoff as queue wait.
-    const availableAtMs = attempt === 1 ? parseTimestampMs(availableAt ?? createdAt) : undefined
+    // Older and full-size envelopes on routes with delay may lack readiness.
+    const createdAtMs = parseTimestampMs(createdAt)
+    const readyAtMs = parseTimestampMs(availableAt)
+    const granularityMs = route.capabilities.delayGranularityMs ?? 1
+    let availableAtMs: number | undefined
+    if (attempt === 1) {
+      if (readyAtMs !== undefined && createdAtMs !== undefined) {
+        availableAtMs = createdAtMs + Math.ceil((readyAtMs - createdAtMs) / granularityMs) * granularityMs
+      } else {
+        availableAtMs = readyAtMs ?? (route.capabilities.maxDelayMs === 0 ? createdAtMs : undefined)
+      }
+    }
     const startedAtMs = Date.now()
     const startedPerfMs = performance.now()
     let outcome: 'ok' | 'failed' = 'ok'
@@ -682,9 +698,66 @@ export async function redriveExternalQueue(name: string, limit: number): Promise
   if (!selected || !selected.runtime.driver.redrive) throw new QueueDriverError('unsupported_operation', { queueName: name })
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new QueueDriverError('invalid_configuration', { queueName: name })
   const { runtime, route } = selected
-  const moved = await withDeadline((signal) => runtime.driver.redrive?.(route, {
-    limit, signal, isRecoverable: (encoded) => decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes) !== null,
-  }), host.initialization?.timeoutMs ?? defaultTimeoutMs, 'unavailable', { queueName: name, packageName: runtime.metadata.name })
+  const context = { queueName: name, packageName: runtime.metadata.name }
+  const decode = (encoded: string) => decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)
+  const deliveries: Array<QueueRedriveProgress['deliveries'][number]> = []
+  const timeoutMs = host.initialization?.timeoutMs ?? defaultTimeoutMs
+  const deadline = performance.now() + timeoutMs
+  const checkDeadline = () => {
+    if (performance.now() >= deadline) throw new QueueDriverError('timeout', context)
+  }
+  const observeDelivery = (encoded: string | null): QueueRedriveDelivery => {
+    const delivery: QueueRedriveProgress['deliveries'][number] = {
+      jobId: encoded === null ? undefined : decode(encoded)?.id,
+      publication: 'not_attempted',
+      removalRequest: 'not_requested',
+      leftUnacknowledged: false,
+    }
+    deliveries.push(delivery)
+    return {
+      publishing(destination) {
+        checkDeadline()
+        delivery.destination = destination
+        delivery.publication = 'uncertain'
+      },
+      accepted() { delivery.publication = 'accepted' },
+      requestRemoval() {
+        checkDeadline()
+        delivery.removalRequest = 'outcome_unknown'
+      },
+      removalRequestCompleted() { delivery.removalRequest = 'completed' },
+      leaveUnacknowledged() { delivery.leftUnacknowledged = true },
+    }
+  }
+  const moved = await withDeadline(async (signal) => {
+    const result = await runtime.driver.redrive?.(route, {
+      limit, signal, isRecoverable: (encoded) => decode(encoded) !== null, observeDelivery,
+    })
+    checkDeadline()
+    return result
+  }, timeoutMs, 'unavailable', context, (code, cause) => {
+    const removalRequestsCompleted = deliveries.filter((delivery) => delivery.removalRequest === 'completed').length
+    const uncertainPublications = deliveries.filter((delivery) => delivery.publication === 'uncertain').length
+    let failure = code
+    if (failure !== 'timeout') {
+      if (cause instanceof QueueDriverError && cause.code === 'timeout') {
+        failure = 'timeout'
+      } else if (uncertainPublications > 0 || (cause instanceof QueueDriverError && cause.code === 'publish_uncertain')) {
+        failure = 'publish_uncertain'
+      }
+    }
+    return new QueueRedriveError(failure, deliveries.length ? {
+      observed: deliveries.length,
+      acceptedTransfers: deliveries.filter((delivery) => delivery.publication === 'accepted' && delivery.destination === 'source').length,
+      acceptedQuarantineTransfers: deliveries.filter((delivery) => delivery.publication === 'accepted' && delivery.destination === 'quarantine').length,
+      removalRequested: deliveries.filter((delivery) => delivery.removalRequest !== 'not_requested').length,
+      removalRequestsCompleted,
+      leftUnacknowledged: deliveries.filter((delivery) => delivery.leftUnacknowledged).length,
+      uncertainPublications,
+      observedWithoutCompletedRemovalRequest: deliveries.length - removalRequestsCompleted,
+      deliveries: deliveries.map((delivery) => ({ ...delivery })),
+    } : null, context)
+  })
   if (typeof moved !== 'number' || !Number.isSafeInteger(moved) || moved < 0 || moved > limit) {
     throw new QueueDriverError('incompatible_driver', { queueName: name, packageName: runtime.metadata.name })
   }
