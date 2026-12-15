@@ -29,7 +29,7 @@ export const metadata = {
 }
 
 const initiateBodySchema = z.object({
-  channelType: z.literal('email').optional(),
+  channelType: z.enum(['email', 'calendar']).optional(),
   /** Where to send the user after the callback succeeds. Defaults to the profile page. */
   returnUrl: z.string().min(1).max(2048).refine(isSafeOAuthReturnUrl, {
     message: 'returnUrl must be a same-origin path',
@@ -127,7 +127,10 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const credentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: auth.tenantId as string,
     organizationId: (auth as { orgId?: string | null }).orgId ?? null,
-  }, { requireComplete: true })
+  }, {
+    requireComplete: true,
+    fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,
+  })
   if (!credentials) {
     return NextResponse.json(
       {

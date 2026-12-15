@@ -2,6 +2,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { readAuthUserDeletedPayload } from '@open-mercato/shared/lib/auth/userDeletedEvent'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { emitCommunicationChannelsEvent } from '../events'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 /**
  * Subscriber: cascade-disconnect a user's communication channels when the user
@@ -60,20 +62,36 @@ export default async function handler(
     },
   )
 
-  let touched = 0
+  const disconnectedChannels: CommunicationChannel[] = []
   for (const channel of channels) {
     // Already disconnected → idempotent skip.
     if (channel.status === 'disconnected' && channel.isActive === false) continue
-    channel.status = 'disconnected'
-    channel.isActive = false
-    channel.credentialsRef = null
     channel.lastError = 'user-deleted'
     channel.isPrimary = false
     channel.lastPolledAt = new Date()
-    touched += 1
+    bumpChannelLifecycleGeneration(channel, {
+      status: 'disconnected',
+      isActive: false,
+      credentialsRef: null,
+    })
+    disconnectedChannels.push(channel)
   }
-  if (touched > 0) {
+  if (disconnectedChannels.length > 0) {
     await em.flush()
+    for (const channel of disconnectedChannels) {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.disconnected',
+        {
+          channelId: channel.id,
+          userId: parsed.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          tenantId: parsed.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
   }
 
   if (integrationCredentialsService?.deleteForUser) {

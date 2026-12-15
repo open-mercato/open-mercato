@@ -6,6 +6,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
@@ -569,7 +570,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       // silently-failing sends. A later successful send self-heals back to
       // `connected` (see the success path above).
       if (requiresReauth) {
-        channel.status = 'requires_reauth'
+        bumpChannelLifecycleGeneration(channel, { status: 'requires_reauth' })
       }
       await em.flush()
 
@@ -694,7 +695,7 @@ async function persistAcceptedDelivery(
     // `requires_reauth` / `error` state so a recovered channel doesn't keep
     // showing a stale reconnect banner (e.g. after a forced-refresh retry).
     if (channel.status === 'requires_reauth' || channel.status === 'error') {
-      channel.status = 'connected'
+      bumpChannelLifecycleGeneration(channel, { status: 'connected' })
     }
 
     link.deliveryStatus = receipt.status

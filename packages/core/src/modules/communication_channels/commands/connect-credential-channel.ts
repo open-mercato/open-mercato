@@ -7,6 +7,7 @@ import type { ChannelAdapterRegistry } from '../lib/registry'
 import { createConnectedChannelRow, MailboxAlreadyConnectedError } from '../lib/connect-channel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { persistChannelCredentials, type ChannelCredentialsService } from '../lib/channel-credentials'
+import { emitCommunicationChannelsEvent } from '../events'
 
 const logger = createLogger('communication_channels').child({ component: 'connect-credential-channel' })
 
@@ -271,6 +272,34 @@ const connectCredentialChannelCommand: CommandHandler<
         }
       }
       throw err
+    }
+
+    if (channel.status === 'connected') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: channel.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          userId: channel.userId ?? null,
+          tenantId: input.scope.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    } else if (channel.status === 'requires_reauth') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.requires_reauth',
+        {
+          channelId: channel.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          reason: channel.lastError ?? 'credentials_persist_failed',
+          tenantId: input.scope.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
     }
 
     // Spec C § Phase C5 — best-effort push registration for providers that

@@ -93,6 +93,7 @@ export class CommunicationChannel {
     | 'channelState'
     | 'inboundSources'
     | 'inboundSourcesUpdatedAt'
+    | 'lifecycleGeneration'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -213,6 +214,14 @@ export class CommunicationChannel {
    */
   @Property({ name: 'inbound_sources_updated_at', type: Date, nullable: true })
   inboundSourcesUpdatedAt?: Date | null
+
+  /**
+   * Monotonically increasing generation bumped by every lifecycle write that
+   * changes `status`, `is_active`, `deleted_at`, or `credentials_ref`, plus every
+   * connect/reconnect. Routine access-token refreshes never bump it.
+   */
+  @Property({ name: 'lifecycle_generation', type: 'bigint', default: 0 })
+  lifecycleGeneration: string = '0'
 
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string

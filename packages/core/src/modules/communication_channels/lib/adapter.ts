@@ -420,6 +420,8 @@ export interface RegisterPushInput {
   providerConfig?: Record<string, unknown>
   /** Configured inbound sources; absent or `null` registers the provider default. */
   inboundSources?: string[] | null
+  /** Existing persisted channelState so an adapter can inspect or supersede a previous subscription. */
+  channelState?: Record<string, unknown>
 }
 
 export interface UnregisterPushInput {
@@ -660,7 +662,28 @@ export interface ValidateCredentialsResult {
 
 export interface ChannelAdapter {
   readonly providerKey: string
-  readonly channelType: 'whatsapp' | 'slack' | 'email' | 'sms' | string
+  readonly channelType: 'whatsapp' | 'slack' | 'email' | 'sms' | 'calendar' | string
+
+  /**
+   * Optional ordered fallback provider keys checked by `resolveOAuthClientCredentials`
+   * when this provider has no dedicated OAuth client row of its own (for example,
+   * `google_calendar` falling back to `['gmail']`). Own row always wins.
+   */
+  readonly oauthClientFallbackProviderKeys?: readonly string[]
+
+  /**
+   * Optional provider-specific `channelState` keys owned by the push lifecycle
+   * (e.g. Google Calendar watch id / resource id / token hash). Treated like
+   * `PUSH_STATE_KEYS` by `preservePushState`, `syncState`, and `push-register`.
+   */
+  readonly pushStateKeys?: readonly string[]
+
+  /**
+   * Resolve the public webhook URL passed to `registerPush`. Return `null` to
+   * indicate push notifications are not configured in this environment (polling-only);
+   * omit to keep the hub default (Gmail Pub/Sub).
+   */
+  resolvePushNotificationUrl?(input: { scope: TenantScope }): string | null
 
   /**
    * Scope of a connected channel for this provider. Governs whether the connect

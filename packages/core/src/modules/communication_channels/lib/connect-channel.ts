@@ -7,6 +7,7 @@ import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter } from './adapter'
 import { channelConnectionLockKey } from './channel-restore'
 import { syncState } from './channel-state-write'
+import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 import { isUniqueViolation } from './pg-errors'
 
 /**
@@ -137,12 +138,13 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     const userChannels = (await findWithDecryption(
       em,
       CommunicationChannel,
-      { tenantId: scope.tenantId, userId, deletedAt: null },
+      { tenantId: scope.tenantId, userId, channelType: adapter.channelType, deletedAt: null },
       undefined,
       dscope,
     )) as CommunicationChannel[]
     const conflict = userChannels.find(
       (existing) =>
+        (existing.channelType ?? adapter.channelType) === adapter.channelType &&
         existing.providerKey !== providerKey &&
         typeof existing.externalIdentifier === 'string' &&
         existing.externalIdentifier.toLowerCase() === normalized,
@@ -192,13 +194,19 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     target.channelType = adapter.channelType
     target.displayName = displayName
     target.externalIdentifier = effectiveExternalIdentifier ?? null
-    target.credentialsRef = credentialsRefId
     target.capabilities = adapter.capabilities as unknown as Record<string, unknown>
-    target.isActive = credentialsAvailable
     target.pollIntervalSeconds = pollIntervalSeconds
-    target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
     target.connectedAt = new Date()
+    bumpChannelLifecycleGeneration(
+      target,
+      {
+        credentialsRef: credentialsRefId,
+        isActive: credentialsAvailable,
+        status: credentialsAvailable ? 'connected' : 'requires_reauth',
+      },
+      { force: true },
+    )
     if (credentialsAvailable && args.initialChannelState && Object.keys(syncState(target.channelState)).length === 0) {
       target.channelState = { ...target.channelState, ...args.initialChannelState }
     }
@@ -239,10 +247,12 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
         [
           () => {
             for (const duplicate of superseded) {
-              duplicate.isActive = false
               duplicate.isPrimary = false
-              duplicate.status = 'disconnected'
               duplicate.lastError = 'superseded_by_reconnect'
+              bumpChannelLifecycleGeneration(duplicate, {
+                isActive: false,
+                status: 'disconnected',
+              })
             }
           },
           () => {

@@ -19,6 +19,7 @@ import {
 import { OAUTH_RESULT_QUERY_PARAM } from '../../../../../lib/oauth-result'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { persistChannelCredentials, type ChannelCredentialsService } from '../../../../../lib/channel-credentials'
+import { emitCommunicationChannelsEvent } from '../../../../../events'
 
 const logger = createLogger('communication_channels').child({ component: 'oauth-callback' })
 
@@ -178,7 +179,10 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const oauthClientCredentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: statePayload.tenantId,
     organizationId: statePayload.organizationId ?? null,
-  }, { requireComplete: true })
+  }, {
+    requireComplete: true,
+    fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,
+  })
   if (!oauthClientCredentials) {
     return redirectWithFlash(req, returnUrl, {
       type: 'error',
@@ -221,6 +225,10 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const em = (container.resolve('em') as EntityManager).fork()
   const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
   let persistedRef: string | null = null
+  const issuingClientId =
+    typeof oauthClientCredentials.clientId === 'string' && oauthClientCredentials.clientId.trim().length > 0
+      ? oauthClientCredentials.clientId.trim()
+      : undefined
   const persistCredentials = async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
     (persistedRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
       providerKey: provider,
@@ -228,6 +236,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       em: target.em,
       credentials: {
         ...exchange.credentials,
+        ...(issuingClientId ? { oauthClientId: issuingClientId } : {}),
         userId: auth.sub,
         expiresAt: exchange.expiresAt ? exchange.expiresAt.toISOString() : undefined,
       },
@@ -274,8 +283,33 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   }
 
   if (!persistedRef) {
+    await emitCommunicationChannelsEvent(
+      'communication_channels.channel.requires_reauth',
+      {
+        channelId: channel.id,
+        providerKey: channel.providerKey,
+        channelType: channel.channelType,
+        reason: 'credentials_persist_failed',
+        tenantId: statePayload.tenantId,
+        organizationId: channel.organizationId ?? null,
+      },
+      { persistent: true },
+    )
     return redirectWithFlash(req, returnUrl, { type: 'error', code: 'credentials_persist_failed', provider })
   }
+
+  await emitCommunicationChannelsEvent(
+    'communication_channels.channel.connected',
+    {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      channelType: channel.channelType,
+      userId: channel.userId ?? null,
+      tenantId: statePayload.tenantId,
+      organizationId: channel.organizationId ?? null,
+    },
+    { persistent: true },
+  )
 
   // Spec C § Phase C5 — best-effort push registration for OAuth providers
   // that support it (Gmail). Same shape as the credential-connect
