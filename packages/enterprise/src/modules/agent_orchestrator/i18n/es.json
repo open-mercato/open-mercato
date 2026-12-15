@@ -282,6 +282,7 @@
   "agent_orchestrator.artifacts.promoted": "Adjuntado",
   "agent_orchestrator.artifacts.title": "Archivos",
   "agent_orchestrator.audit.actions.chains": "Cadenas de acciones en nombre de",
+  "agent_orchestrator.audit.autoApprovalPolicy.update": "Actualizar la política de aprobación automática",
   "agent_orchestrator.audit.col.action": "Acción",
   "agent_orchestrator.audit.col.agent": "Agente",
   "agent_orchestrator.audit.col.claim": "Caso",

@@ -3,40 +3,39 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { ACTION_RISK_TIERS } from '../../../lib/disposition/autoApprovalPolicy'
 import {
-  AUTO_APPROVAL_CONFIG_MODULE,
-  AUTO_APPROVAL_CONFIG_NAME,
   readTenantAutoApprovalPolicy,
   tenantAutoApprovalPolicySchema,
 } from '../../../lib/disposition/tenantAutoApprovalPolicy'
+import {
+  AUTO_APPROVAL_WRITE_FEATURES,
+  UPDATE_AUTO_APPROVAL_POLICY_COMMAND_ID,
+  hasAutoApprovalWriteAccess,
+  type UpdateAutoApprovalPolicyCommandInput,
+  type UpdateAutoApprovalPolicyCommandResult,
+} from '../../../commands/autoApproval'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
  * Read/write the tenant's standing decision about unattended action.
  *
- * `resolveTenantAutoApprovalPolicy` has always READ this record; nothing wrote
- * it, so every tenant silently ran the conservative default and an operator
- * whose proposal was held by the risk ceiling had no way to raise it and no
- * screen saying it existed. This is that screen's endpoint.
- *
  * Reading uses the module's view gate so the page is reachable wherever the
  * other agent pages are. Writing stays on `agents.manage`: it decides what may
- * happen to this tenant's data without a person in the loop.
+ * happen to this tenant's data without a person in the loop. The handler
+ * re-checks it so the rule holds even if the metadata guard is relaxed. The
+ * write goes through the undoable `agent_orchestrator.autoApprovalPolicy.update`
+ * command, and `updatedAt` is the optimistic-lock version of the tenant's
+ * config row.
  */
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.view'] },
-  PUT: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.manage'] },
-}
-
-type ModuleConfigServiceLike = {
-  setValue(
-    moduleId: string,
-    name: string,
-    value: unknown,
-    scope?: { tenantId?: string | null },
-  ): Promise<unknown>
+  PUT: { requireAuth: true, requireFeatures: [...AUTO_APPROVAL_WRITE_FEATURES] },
 }
 
 export async function GET(req: Request) {
@@ -44,8 +43,8 @@ export async function GET(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
-  const { policy, source } = await readTenantAutoApprovalPolicy(container, auth.tenantId ?? null)
-  return NextResponse.json({ policy, source, riskTiers: ACTION_RISK_TIERS })
+  const { policy, source, updatedAt } = await readTenantAutoApprovalPolicy(container, auth.tenantId ?? null)
+  return NextResponse.json({ policy, source, riskTiers: ACTION_RISK_TIERS, updatedAt })
 }
 
 export async function PUT(req: Request) {
@@ -57,6 +56,11 @@ export async function PUT(req: Request) {
       { status: 400 },
     )
   }
+
+  const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const allowed = await hasAutoApprovalWriteAccess(container, auth, { tenantId: auth.tenantId, organizationId })
+  if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   let body: unknown
   try {
@@ -77,19 +81,33 @@ export async function PUT(req: Request) {
     )
   }
 
-  const container = await createRequestContainer()
-  let service: ModuleConfigServiceLike
-  try {
-    service = container.resolve('moduleConfigService') as ModuleConfigServiceLike
-  } catch {
-    return NextResponse.json({ error: 'Module configuration store is unavailable' }, { status: 503 })
+  const commandBus = container.resolve('commandBus') as CommandBus
+  const commandCtx: CommandRuntimeContext = {
+    container,
+    auth: { ...auth, orgId: organizationId },
+    organizationScope: null,
+    selectedOrganizationId: organizationId,
+    organizationIds: organizationId ? [organizationId] : null,
+    request: req,
   }
 
-  await service.setValue(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, parsed.data, {
-    tenantId: auth.tenantId,
-  })
-
-  return NextResponse.json({ policy: parsed.data, source: 'tenant', riskTiers: ACTION_RISK_TIERS })
+  try {
+    const { result } = await commandBus.execute<
+      UpdateAutoApprovalPolicyCommandInput,
+      UpdateAutoApprovalPolicyCommandResult
+    >(UPDATE_AUTO_APPROVAL_POLICY_COMMAND_ID, {
+      input: { tenantId: auth.tenantId, policy: parsed.data },
+      ctx: commandCtx,
+    })
+    return NextResponse.json({ ...result, riskTiers: ACTION_RISK_TIERS })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
+    throw err
+  }
 }
 
 const policyResponseSchema = z.object({
@@ -99,6 +117,14 @@ const policyResponseSchema = z.object({
   }),
   source: z.enum(['tenant', 'default']),
   riskTiers: z.array(z.enum(ACTION_RISK_TIERS)),
+  updatedAt: z.string().nullable(),
+})
+
+const conflictSchema = z.object({
+  error: z.string(),
+  code: z.string(),
+  currentUpdatedAt: z.string(),
+  expectedUpdatedAt: z.string(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -108,7 +134,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Read the tenant auto-approval policy',
       description:
-        'Returns the policy the disposition service applies, and whether it is the tenant’s own row or the inherited conservative default. Gated by agent_orchestrator.agents.view.',
+        'Returns the policy the disposition service applies, whether it is the tenant’s own row or the inherited conservative default, and updatedAt — the optimistic-lock version to send back on save (null while the tenant has no row). Gated by agent_orchestrator.agents.view.',
       responses: [{ status: 200, description: 'Resolved policy', schema: policyResponseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
@@ -122,7 +148,7 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: 'Save the tenant auto-approval policy',
       description:
-        'Writes the tenant-scoped policy row: the master switch and the highest action risk that may run unattended. The complete object is required.',
+        'Writes the tenant-scoped policy row (the master switch and the highest action risk that may run unattended) through the undoable agent_orchestrator.autoApprovalPolicy.update command. The complete object is required. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage.',
       responses: [{ status: 200, description: 'Saved policy', schema: policyResponseSchema }],
       errors: [
         {
@@ -136,6 +162,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Missing agent_orchestrator.agents.manage',
           schema: z.object({ error: z.string() }),
         },
+        { status: 409, description: 'The policy changed since it was read', schema: conflictSchema },
         { status: 503, description: 'Config store unavailable', schema: z.object({ error: z.string() }) },
       ],
     },
