@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { getCurrentCacheTenant } from '@open-mercato/cache'
+import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 
 const originalCacheFlag = process.env.ENABLE_CRUD_API_CACHE
 const dealId = '550e8400-e29b-41d4-a716-446655440000'
@@ -32,16 +33,25 @@ const mockGetTelemetryRuntime = jest.fn()
 const mockEm = {
   count: jest.fn(),
   findOne: jest.fn(),
+  find: jest.fn(),
+  getMetadata: jest.fn(),
+  getKysely: jest.fn(),
 }
 
-const mockContainer = {
+let mockRecordAccessFixture: RecordAccessFixture | null = null
+
+const createMockContainer = () => ({
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
     if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
     if (token === 'cache') return mockCache
+    if (token === 'accessScopeQueryHook') return mockRecordAccessFixture?.queryHook ?? null
+    if (token === 'accessScopeFieldHook') return mockRecordAccessFixture?.fieldHook ?? null
     return null
   }),
-}
+})
+
+let mockContainer = createMockContainer()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
@@ -84,7 +94,11 @@ describe('GET /api/customers/deals/[id]/stats', () => {
     mockUserHasAllFeatures.mockReset()
     mockEm.count.mockReset()
     mockEm.findOne.mockReset()
-    mockContainer.resolve.mockClear()
+    mockEm.find.mockReset()
+    mockEm.getMetadata.mockReset()
+    mockEm.getKysely.mockReset()
+    mockRecordAccessFixture = null
+    mockContainer = createMockContainer()
     mockCache.get.mockReset()
     mockCache.set.mockReset()
     mockReportError.mockReset()
@@ -377,6 +391,99 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       salesCycleDays: 6,
       dealRankInQuarter: null,
       lossReason: 'Pricing',
+    })
+  })
+
+  describe('record-level and field-level access enforcement', () => {
+    it('disables CRUD cache and nulls out masked/hidden fields without running suppressed lookups', async () => {
+      process.env.ENABLE_CRUD_API_CACHE = 'true'
+      mockRecordAccessFixture = createRecordAccessFixture({
+        fieldLevels: {
+          'customers:customer_deal': {
+            value_amount: 'masked',
+            value_currency: 'hidden',
+            pipeline_id: 'masked',
+            loss_reason_id: 'hidden',
+          },
+        },
+      })
+      mockContainer = createMockContainer()
+      mockFindOneWithDecryption.mockResolvedValueOnce({
+        ...closedDeal,
+        pipelineId: '550e8400-e29b-41d4-a716-446655440010',
+        lossReasonId: 'loss-reason-1',
+      })
+      mockEm.count.mockResolvedValueOnce(3)
+
+      const response = await readStats()
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(mockCache.get).not.toHaveBeenCalled()
+      expect(mockCache.set).not.toHaveBeenCalled()
+      expect(body).toEqual({
+        dealValue: null,
+        dealValueExact: null,
+        dealCurrency: null,
+        closureOutcome: 'won',
+        closedAt: '2026-04-14T16:30:00.000Z',
+        pipelineName: null,
+        dealsClosedThisPeriod: 3,
+        salesCycleDays: 13,
+        dealRankInQuarter: null,
+        lossReason: null,
+      })
+      // Only dealsClosedThisPeriod count runs; rank count is skipped because value_amount is masked.
+      expect(mockEm.count).toHaveBeenCalledTimes(1)
+      // Only CustomerDeal lookup runs; pipeline and loss reason lookups are skipped.
+      expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    })
+
+    it('scopes peer CustomerDeal counts with recordAccess.ormScope when a row rule is active', async () => {
+      const { createRecordingKysely } = await import('../../../../../lib/__tests__/recordingKysely')
+      const kysely = createRecordingKysely(() => [{ id: dealId }])
+      mockEm.getKysely.mockReturnValue(kysely.db)
+      mockEm.getMetadata.mockReturnValue({
+        find: (entity: string | { name?: string }) => {
+          const name = typeof entity === 'string' ? entity : entity?.name
+          return name === 'CustomerDeal'
+            ? {
+                tableName: 'customer_deals',
+                properties: {
+                  ownerUserId: { name: 'ownerUserId', fieldNames: ['owner_user_id'] },
+                },
+              }
+            : undefined
+        },
+      })
+      mockRecordAccessFixture = createRecordAccessFixture({
+        decisions: {
+          'customers:customer_deal': {
+            kind: 'terms',
+            terms: [{ op: 'eq', column: 'owner_user_id', value: 'user-1' }],
+            fingerprint: 'own-deals',
+          },
+        },
+      })
+      mockContainer = createMockContainer()
+      mockFindOneWithDecryption.mockResolvedValueOnce(closedDeal)
+      mockEm.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(1)
+
+      const response = await readStats()
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(body.dealsClosedThisPeriod).toBe(2)
+      expect(body.dealRankInQuarter).toBe(2)
+      expect(mockEm.count).toHaveBeenCalledTimes(2)
+      expect(mockEm.count.mock.calls[0][1]).toMatchObject({
+        $and: [{ ownerUserId: 'user-1' }],
+      })
+      expect(mockEm.count.mock.calls[1][1]).toMatchObject({
+        $and: [{ ownerUserId: 'user-1' }],
+      })
     })
   })
 })

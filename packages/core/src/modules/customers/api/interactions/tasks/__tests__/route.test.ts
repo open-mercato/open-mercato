@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { sql, type RawBuilder, type SqlBool } from 'kysely'
 import { CustomerInteraction } from '../../../../data/entities'
 import {
   CUSTOMER_INTERACTION_TASK_SOURCE,
@@ -25,8 +26,10 @@ jest.mock('../../../../lib/interactionFeatureFlags', () => ({
 
 type TaskReadGuardStub = {
   isActive: boolean
-  ormScope: () => Promise<{ kind: 'unrestricted' }>
+  ormScope: (entityId: string) => Promise<{ kind: 'unrestricted' } | { kind: 'deny' } | { kind: 'rows' }>
   filterIds: (entityId: string, ids: readonly string[]) => Promise<string[]>
+  filterRows?: <T>(entityId: string, rows: T[], getId: (row: T) => unknown) => Promise<T[]>
+  rowPredicate: (entityId: string, alias: string) => Promise<RawBuilder<SqlBool> | null>
 }
 let mockReadGuard: TaskReadGuardStub | null = null
 jest.mock('@open-mercato/shared/lib/access/route', () => {
@@ -69,7 +72,7 @@ type FakeInteraction = {
   interactionType: string
   source: string | null
   title: string
-  entity: string
+  entity: string | null
   tenantId: string
   organizationId: string
   createdAt: Date
@@ -192,7 +195,20 @@ function createFakeEntityManager(store: FakeStore) {
   const kysely = createRecordingKysely((query) => {
     const entityIdMatch = query.sql.match(/"entity_id" = \$(\d+)/)
     const entityId = entityIdMatch ? (query.parameters[Number(entityIdMatch[1]) - 1] as string) : undefined
-    const heads = mergedTodoHeads(store, entityId)
+    const deniedInteractionMatch = query.sql.match(/"task"\."id" != \$(\d+)/)
+    const deniedInteractionId = deniedInteractionMatch
+      ? (query.parameters[Number(deniedInteractionMatch[1]) - 1] as string)
+      : undefined
+    const deniedCustomerMatch = query.sql.match(/"parent_customer"\."id" != \$(\d+)/)
+    const deniedCustomerId = deniedCustomerMatch
+      ? (query.parameters[Number(deniedCustomerMatch[1]) - 1] as string)
+      : undefined
+    const allowNullTaskEntity = query.sql.includes('"task"."entity_id" is null')
+    const heads = mergedTodoHeads(store, entityId, {
+      deniedInteractionId,
+      deniedCustomerId,
+      allowNullTaskEntity,
+    })
     if (isCountQuery(query)) return [{ total: String(heads.length) }]
     const [limit, offset] = query.parameters.slice(-2) as number[]
     const fractional = [limit, offset].find((value) => !Number.isInteger(value))
@@ -206,21 +222,40 @@ function createFakeEntityManager(store: FakeStore) {
     find,
     findAndCount,
     getKysely: () => kysely.db,
+    kyselyQueries: kysely.queries,
     fork: () => ({ find, findAndCount }),
   }
 }
 
-function mergedTodoHeads(store: FakeStore, entityId?: string) {
-  const inScope = (row: { tenantId: string; organizationId: string; entity: string }) =>
+function mergedTodoHeads(
+  store: FakeStore,
+  entityId?: string,
+  pushedPredicates?: {
+    deniedInteractionId?: string
+    deniedCustomerId?: string
+    allowNullTaskEntity?: boolean
+  },
+) {
+  const inScope = (row: { tenantId: string; organizationId: string; entity: string | null }) =>
     row.tenantId === TENANT && row.organizationId === ORG && (!entityId || row.entity === entityId)
   const tasks = store.interactions.filter((task) => inScope(task) && task.interactionType === 'task')
   const taskIds = new Set(tasks.map((task) => task.id))
+  const deniedInteractionId = pushedPredicates?.deniedInteractionId
+  const deniedCustomerId = pushedPredicates?.deniedCustomerId
+  const allowNullTaskEntity = pushedPredicates?.allowNullTaskEntity ?? false
   return [
     ...store.links
       .filter((link) => inScope(link) && !taskIds.has(link.todoId))
+      .filter((link) => !deniedCustomerId || link.entity !== deniedCustomerId)
       .map((link) => ({ id: link.id, created_at: link.createdAt, legacy: true })),
     ...tasks
       .filter((task) => !task.deletedAt)
+      .filter((task) => !deniedInteractionId || task.id !== deniedInteractionId)
+      .filter((task) => {
+        if (!deniedCustomerId) return true
+        if (task.entity === null) return allowNullTaskEntity
+        return task.entity !== deniedCustomerId
+      })
       .map((task) => ({ id: task.id, created_at: task.createdAt, legacy: false })),
   ].sort((left, right) => {
     const delta = right.created_at.getTime() - left.created_at.getTime()
@@ -674,12 +709,14 @@ describe('GET /api/customers/interactions/tasks', () => {
     expect(body.items).toHaveLength(3)
   })
 
-  it('drops a denied canonical task and a task owned by a denied parent customer from the default page', async () => {
+  it('pushes record ACL predicates down before COUNT(*) and OFFSET/LIMIT in compatibility mode', async () => {
     const DENIED_CUSTOMER = '00000000-0000-4000-8000-000000000012'
     const deniedCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000012'
     const deniedParentCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000013'
     const keptCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000014'
+    const unlinkedCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000015'
     const keptLegacyTodoId = 'dddddddd-0000-0000-0000-000000000004'
+    const deniedParentLegacyTodoId = 'dddddddd-0000-0000-0000-000000000005'
     const store: FakeStore = {
       interactions: [
         makeInteraction({
@@ -698,6 +735,12 @@ describe('GET /api/customers/interactions/tasks', () => {
           title: 'Kept canonical task',
           createdAt: new Date('2026-08-07T09:00:00.000Z'),
         }),
+        makeInteraction({
+          id: unlinkedCanonicalId,
+          title: 'Unlinked canonical task',
+          entity: null,
+          createdAt: new Date('2026-08-07T08:30:00.000Z'),
+        }),
       ],
       links: [
         makeTodoLink({
@@ -706,13 +749,19 @@ describe('GET /api/customers/interactions/tasks', () => {
           entity: COMPANY,
           createdAt: new Date('2026-08-07T08:00:00.000Z'),
         }),
+        makeTodoLink({
+          id: 'cccccccc-0000-0000-0000-000000000007',
+          todoId: deniedParentLegacyTodoId,
+          entity: DENIED_CUSTOMER,
+          createdAt: new Date('2026-08-07T07:00:00.000Z'),
+        }),
       ],
     }
-    primeRequestContext(store)
+    const { em } = primeRequestContext(store)
     setUnified(false)
     mockReadGuard = {
       isActive: true,
-      ormScope: async () => ({ kind: 'unrestricted' }),
+      ormScope: async () => ({ kind: 'rows' }),
       filterIds: async (entityId, ids) => {
         if (entityId === 'customers:customer_interaction') {
           return ids.filter((id) => id !== deniedCanonicalId)
@@ -722,17 +771,111 @@ describe('GET /api/customers/interactions/tasks', () => {
         }
         return [...ids]
       },
+      rowPredicate: async (entityId, alias) => {
+        if (entityId === 'customers:customer_interaction') {
+          return sql<SqlBool>`${sql.ref(`${alias}.id`)} != ${deniedCanonicalId}`
+        }
+        if (entityId === 'customers:customer_entity') {
+          return sql<SqlBool>`${sql.ref(`${alias}.id`)} != ${DENIED_CUSTOMER}`
+        }
+        return null
+      },
     }
 
-    const { status, body } = await callRoute('?page=1&pageSize=50')
+    const first = await callRoute('?page=1&pageSize=2')
 
-    expect(status).toBe(200)
-    expect(body.total).toBe(2)
-    const todoIds = body.items.map((item) => item.todoId)
-    expect(todoIds).toContain(keptCanonicalId)
-    expect(todoIds).toContain(keptLegacyTodoId)
-    expect(todoIds).not.toContain(deniedCanonicalId)
-    expect(todoIds).not.toContain(deniedParentCanonicalId)
+    expect(first.status).toBe(200)
+    expect(first.body.total).toBe(3)
+    expect(first.body.totalPages).toBe(2)
+    expect(first.body.items.map((item) => item.todoId)).toEqual([keptCanonicalId, unlinkedCanonicalId])
+
+    const second = await callRoute('?page=2&pageSize=2')
+    expect(second.body.total).toBe(3)
+    expect(second.body.items.map((item) => item.todoId)).toEqual([keptLegacyTodoId])
+
+    expect(em.kyselyQueries.length).toBeGreaterThanOrEqual(2)
+    for (const query of em.kyselyQueries) {
+      expect(query.sql).toContain('"task"."id" != $')
+      expect(query.sql).toContain('"customer_entities" as "parent_customer"')
+      expect(query.sql).toContain('"task"."entity_id" is null')
+    }
+  })
+
+  it('filters hidden tasks before counting and slicing in search and unified modes', async () => {
+    const DENIED_CUSTOMER = '00000000-0000-4000-8000-000000000012'
+    const deniedCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000031'
+    const deniedParentCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000032'
+    const readableFirstId = 'aaaaaaaa-0000-0000-0000-000000000033'
+    const readableSecondId = 'aaaaaaaa-0000-0000-0000-000000000034'
+    const store: FakeStore = {
+      interactions: [
+        makeInteraction({
+          id: deniedCanonicalId,
+          title: 'Followup alpha',
+          createdAt: new Date('2026-08-08T12:00:00.000Z'),
+        }),
+        makeInteraction({
+          id: readableFirstId,
+          title: 'Followup beta',
+          createdAt: new Date('2026-08-08T11:00:00.000Z'),
+        }),
+        makeInteraction({
+          id: deniedParentCanonicalId,
+          title: 'Followup gamma',
+          entity: DENIED_CUSTOMER,
+          createdAt: new Date('2026-08-08T10:00:00.000Z'),
+        }),
+        makeInteraction({
+          id: readableSecondId,
+          title: 'Followup delta',
+          entity: null,
+          createdAt: new Date('2026-08-08T09:00:00.000Z'),
+        }),
+      ],
+      links: [],
+    }
+    primeRequestContext(store)
+    mockReadGuard = {
+      isActive: true,
+      ormScope: async () => ({ kind: 'rows' }),
+      filterIds: async (entityId, ids) => {
+        if (entityId === 'customers:customer_interaction') {
+          return ids.filter((id) => id !== deniedCanonicalId)
+        }
+        if (entityId === 'customers:customer_entity') {
+          return ids.filter((id) => id !== DENIED_CUSTOMER)
+        }
+        return [...ids]
+      },
+      filterRows: async (entityId, rows, getId) => {
+        const ids = rows.map((row) => String(getId(row)))
+        const allowed = new Set(await mockReadGuard!.filterIds(entityId, ids))
+        return rows.filter((row) => allowed.has(String(getId(row))))
+      },
+      rowPredicate: async () => null,
+    }
+
+    // Search path (compat mode): page 1 of size 1 must NOT be empty and total must NOT leak hidden page-2 rows
+    setUnified(false)
+    const searchPage1 = await callRoute('?page=1&pageSize=1&search=followup')
+    expect(searchPage1.status).toBe(200)
+    expect(searchPage1.body).toMatchObject({ total: 2, page: 1, pageSize: 1, totalPages: 2 })
+    expect(searchPage1.body.items.map((item) => item.todoId)).toEqual([readableFirstId])
+
+    const searchPage2 = await callRoute('?page=2&pageSize=1&search=followup')
+    expect(searchPage2.body).toMatchObject({ total: 2, page: 2, pageSize: 1, totalPages: 2 })
+    expect(searchPage2.body.items.map((item) => item.todoId)).toEqual([readableSecondId])
+
+    // Unified path: page 1 of size 1 must filter both interaction and parent customer before counting/slicing
+    setUnified(true)
+    const unifiedPage1 = await callRoute('?page=1&pageSize=1')
+    expect(unifiedPage1.status).toBe(200)
+    expect(unifiedPage1.body).toMatchObject({ total: 2, page: 1, pageSize: 1, totalPages: 2 })
+    expect(unifiedPage1.body.items.map((item) => item.todoId)).toEqual([readableFirstId])
+
+    const unifiedPage2 = await callRoute('?page=2&pageSize=1')
+    expect(unifiedPage2.body).toMatchObject({ total: 2, page: 2, pageSize: 1, totalPages: 2 })
+    expect(unifiedPage2.body.items.map((item) => item.todoId)).toEqual([readableSecondId])
   })
 
   describe('compatibility mode beyond the merge fetch window', () => {
