@@ -3168,6 +3168,7 @@
   "customers.people.list.filters.status": "Status",
   "customers.people.list.filters.tags": "Tags",
   "customers.people.list.noValue": "Not set",
+  "customers.people.list.rowSelectionLabel": "Select: {name}",
   "customers.people.list.searchPlaceholder": "Search by name, email, phone…",
   "customers.people.list.title": "People",
   "customers.people.merge.action": "Merge people",

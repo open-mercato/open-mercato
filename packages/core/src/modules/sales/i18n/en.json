@@ -422,6 +422,7 @@
   "sales.config.taxRates.form.codeHelp": "Lowercase letters, numbers, and dashes.",
   "sales.config.taxRates.form.countryCode": "Country code",
   "sales.config.taxRates.form.createTitle": "Add tax rate",
+  "sales.config.taxRates.form.customerGroupId": "Customer group ID",
   "sales.config.taxRates.form.editTitle": "Edit tax rate",
   "sales.config.taxRates.form.isDefault": "Default tax class",
   "sales.config.taxRates.form.isDefaultHelp": "Preselect this class for new catalog products.",

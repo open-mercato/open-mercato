@@ -657,7 +657,10 @@ export const calendarTimezoneSchema = z.string().trim().min(1).max(120).refine(i
 export const interactionBodyFormatSchema = z.enum(['text', 'markdown'])
 export type InteractionBodyFormat = z.infer<typeof interactionBodyFormatSchema>
 
+export const interactionInjectedFieldsSchema = z.record(z.string(), z.unknown()).optional()
+
 const interactionExtendedFields = {
+  injectedFields: interactionInjectedFieldsSchema,
   timezone: calendarTimezoneSchema.optional().nullable(),
   durationMinutes: z.number().int().min(0).optional().nullable(),
   location: z.string().trim().max(500).optional().nullable(),

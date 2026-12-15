@@ -16,7 +16,7 @@ import {
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
-import { OnboardingRequest } from '../data/entities'
+import { OnboardingExistingAccountNotice, OnboardingRequest } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
@@ -185,25 +185,67 @@ export async function deleteOnboardingRequestsForUser(
   }
 
   const rows = await findMatchingOnboardingRequests(em, scope, { userIds, emails })
-  if (rows.length === 0) {
+  const normalizedEmails = emails
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => value.length > 0)
+  const noticeHashCandidates = normalizedEmails.length > 0
+    ? Array.from(new Set(normalizedEmails.flatMap((email) => lookupHashCandidates(email))))
+    : []
+  const noticeRows = noticeHashCandidates.length > 0
+    ? await findWithDecryption(
+        em,
+        OnboardingExistingAccountNotice,
+        { emailHash: { $in: noticeHashCandidates } } as FilterQuery<OnboardingExistingAccountNotice>,
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+        { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+      )
+    : []
+
+  if (rows.length === 0 && noticeRows.length === 0) {
     return emptyEraseResult()
   }
 
-  const deletedRefs: PrivacyRecordRef[] = rows.map((row) => ({
-    entityType: 'onboarding:onboarding_request',
-    recordId: row.id,
-    organizationId: row.organizationId ?? null,
-  }))
+  const deletedRefs: PrivacyRecordRef[] = [
+    ...rows.map((row) => ({
+      entityType: 'onboarding:onboarding_request',
+      recordId: row.id,
+      organizationId: row.organizationId ?? null,
+    })),
+    ...noticeRows.map((row) => ({
+      entityType: 'onboarding:onboarding_existing_account_notice',
+      recordId: row.id,
+      organizationId: null,
+    })),
+  ]
 
   if (!opts?.dryRun) {
-    await em.nativeDelete(OnboardingRequest, {
-      id: { $in: rows.map((row) => row.id) },
-      tenantId: scope.tenantId,
+    if (rows.length > 0) {
+      await em.nativeDelete(OnboardingRequest, {
+        id: { $in: rows.map((row) => row.id) },
+        tenantId: scope.tenantId,
+      })
+    }
+    if (noticeRows.length > 0) {
+      await em.nativeDelete(OnboardingExistingAccountNotice, {
+        id: { $in: noticeRows.map((row) => row.id) },
+      })
+    }
+  }
+
+  const tableBreakdown: PrivacyEraseResult['tableBreakdown'] = []
+  if (rows.length > 0) {
+    tableBreakdown.push({ table: 'onboarding_requests', action: 'delete', count: rows.length })
+  }
+  if (noticeRows.length > 0) {
+    tableBreakdown.push({
+      table: 'onboarding_existing_account_notices',
+      action: 'delete',
+      count: noticeRows.length,
     })
   }
 
   return {
-    deleted: rows.length,
+    deleted: rows.length + noticeRows.length,
     anonymized: 0,
     retained: [],
     touched: deletedRefs,
@@ -211,9 +253,7 @@ export async function deleteOnboardingRequestsForUser(
     anonymizedRefs: [],
     filesToDelete: [],
     blockers: [],
-    tableBreakdown: [
-      { table: 'onboarding_requests', action: 'delete', count: rows.length },
-    ],
+    tableBreakdown,
   }
 }
 

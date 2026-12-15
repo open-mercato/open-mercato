@@ -5,8 +5,8 @@ import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/
 import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
-import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
 import { registerMessageDealMergeParticipant } from './lib/deal-merge-participant'
+import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
 
 registerMessageDealMergeParticipant()
 registerMessageCustomerMergeParticipant()

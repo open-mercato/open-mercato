@@ -946,6 +946,7 @@ export default function CustomersPeoplePage() {
               onExecute: handleBulkDelete,
             },
           ] : undefined}
+          rowSelectionLabel={(row) => t('customers.people.list.rowSelectionLabel', 'Select: {name}', { name: row.name })}
           rowActions={(row) => (
             <RowActions
               items={[

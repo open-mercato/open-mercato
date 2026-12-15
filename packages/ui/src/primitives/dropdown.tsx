@@ -29,10 +29,20 @@ export type DropdownContentProps = React.ComponentPropsWithoutRef<typeof Popover
 }
 
 export const DropdownContent = React.forwardRef<React.ElementRef<typeof PopoverContent>, DropdownContentProps>(
-  ({ children, className, commandProps, ...props }, ref) => {
+  ({ children, className, commandProps, onOpenAutoFocus, ...props }, ref) => {
     const t = useT()
+    const focusListWithoutSearch = (event: Event) => {
+      onOpenAutoFocus?.(event)
+      if (event.defaultPrevented) return
+      const content = event.currentTarget
+      if (!(content instanceof HTMLElement) || content.querySelector('[cmdk-input]')) return
+      const commandRoot = content.querySelector<HTMLElement>('[cmdk-root]')
+      if (!commandRoot) return
+      event.preventDefault()
+      commandRoot.focus()
+    }
     return (
-    <PopoverContent ref={ref} data-slot="dropdown-content" className={cn('w-80 min-w-0 overflow-hidden rounded-xl p-0', className)} {...props}>
+    <PopoverContent ref={ref} data-slot="dropdown-content" className={cn('w-80 min-w-0 overflow-hidden rounded-xl p-0', className)} onOpenAutoFocus={focusListWithoutSearch} {...props}>
       <CommandPrimitive data-slot="dropdown-root" label={t('ui.commandMenu.title.srOnly', 'Command menu')} loop {...commandProps}>
         {children}
       </CommandPrimitive>

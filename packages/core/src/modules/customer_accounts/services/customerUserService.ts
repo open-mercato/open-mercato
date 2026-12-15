@@ -18,6 +18,7 @@ import { isPublicExamplePortalCredential } from '../lib/exampleAccounts'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { lockCustomerForPasswordChange } from '../lib/lockCustomerForPasswordChange'
 
 const MAX_FAILED_ATTEMPTS = 5
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
@@ -176,13 +177,27 @@ export class CustomerUserService {
     })
   }
 
+  /**
+   * Sets a new password and retires the user's unused password reset links. Pass the caller's
+   * transactional `em` so the lock and both writes commit together. The user row is locked
+   * (`FOR UPDATE`) and written before the reset rows are deleted: every customer credential flow
+   * locks the user row first, so concurrent password changes, reset confirmations, email
+   * verifications and link issuance serialize on it instead of deadlocking over reset rows, and a
+   * link issued concurrently is either visible to the delete or issued after the change commits.
+   */
   async updatePassword(user: CustomerUser, newPassword: string, em?: EntityManager): Promise<void> {
     const passwordHash = await getPasswordHasher().hash(newPassword)
-    await (em ?? this.em).nativeUpdate(CustomerUser, {
+    const target = em ?? this.em
+    if (!await lockCustomerForPasswordChange(target, user)) {
+      throw new Error('[internal] Customer password owner not found')
+    }
+    const updated = await target.nativeUpdate(CustomerUser, {
       id: user.id,
       tenantId: user.tenantId,
       organizationId: user.organizationId,
     }, { passwordHash })
+    if (updated !== 1) throw new Error('[internal] Customer password update failed')
+    await target.nativeDelete(CustomerUserPasswordReset, { user: user.id, usedAt: null })
     user.passwordHash = passwordHash
   }
 

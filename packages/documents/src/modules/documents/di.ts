@@ -16,9 +16,9 @@ import {
   DocumentVersion,
   DocumentWatcher,
 } from './data/entities'
+import { registerDocumentDealMergeParticipant } from './lib/deal-merge-participant'
 import { createDocumentsPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
-import { registerDocumentDealMergeParticipant } from './lib/deal-merge-participant'
 
 registerDocumentDealMergeParticipant()
 registerDocumentCustomerMergeParticipant()

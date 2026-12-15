@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
+import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -96,7 +97,11 @@ export async function loadCustomerMergeRecords(
 }
 
 export async function loadCustomerMergePreviews(
-  em: EntityManager, kind: CustomerMergeKind, records: CustomerMergeRecord[], scope: EntityMergeScope,
+  em: EntityManager,
+  kind: CustomerMergeKind,
+  records: CustomerMergeRecord[],
+  scope: EntityMergeScope,
+  recordAccess?: RecordReadGuard,
 ) {
   const entityIds = records.map((record) => record.entity.id)
   const profileIds = records.map((record) => record.profile.id)
@@ -114,9 +119,12 @@ export async function loadCustomerMergePreviews(
       : resolveCompanyCustomFieldRouting(em, scope.tenantId, scope.organizationId),
   ])
   const owners = await findWithDecryption(em, User, { tenantId: scope.tenantId, id: { $in: records.flatMap((record) => record.entity.ownerUserId ? [record.entity.ownerUserId] : []) } }, {}, scope)
-  const companies = kind === 'person' ? await findWithDecryption(em, CustomerEntity, { ...scope, kind: 'company', deletedAt: null,
+  const rawCompanies = kind === 'person' ? await findWithDecryption(em, CustomerEntity, { ...scope, kind: 'company', deletedAt: null,
     id: { $in: records.flatMap((record) => (record.profile as CustomerPersonProfile).company?.id ? [(record.profile as CustomerPersonProfile).company!.id] : []) },
   }, {}, scope) : []
+  const companies = recordAccess
+    ? await recordAccess.filterRows(CUSTOMER_ENTITY_ID, rawCompanies, (company) => company.id)
+    : rawCompanies
   const mergeValues = kind === 'person' ? mergePersonCustomFieldValues : mergeCompanyCustomFieldValues
   return records.map((record) => ({
     id: record.entity.id,

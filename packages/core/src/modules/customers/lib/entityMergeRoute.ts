@@ -5,6 +5,7 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards, type RouteMutationGuardOperation } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { collectEntityMergeParticipantPreviews } from '@open-mercato/shared/lib/entities/merge-participants'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -72,12 +73,15 @@ export function customerMergeRoute(kind: CustomerMergeKind) {
         const left = records.find((record) => record.entity.id === query.left)
         const right = records.find((record) => record.entity.id === query.right)
         if (!left || !right) throw notFound(translate('customers.merge.errors.not_found'))
+        const recordAccess = resolveRouteRecordReadGuard(context.container, { request, auth: context.auth })
+        const readableIds = await recordAccess.filterIds(CUSTOMER_ENTITY_ID, [left.entity.id, right.entity.id])
+        if (readableIds.length !== 2) throw notFound(translate('customers.merge.errors.not_found'))
         const participantInput = { em: context.em, ...scope, entityId: CUSTOMER_ENTITY_ID, survivorId: query.left, sourceId: query.right,
           callerHasFeatures, decisionContext: { leftId: query.left, rightId: query.right, confirmations: [], choices: {} },
           relatedRecords: [{ entityId: customerMergeProfileEntityId(kind), survivorId: left.profile.id, sourceId: right.profile.id }],
         }
         const [previews, participants, preflight] = await Promise.all([
-          loadCustomerMergePreviews(context.em, kind, [left, right], scope),
+          loadCustomerMergePreviews(context.em, kind, [left, right], scope, recordAccess),
           collectEntityMergeParticipantPreviews(participantInput), customerMergePreflight(participantInput, kind),
         ])
         return NextResponse.json({ left: previews[0], right: previews[1], participants, preflight })

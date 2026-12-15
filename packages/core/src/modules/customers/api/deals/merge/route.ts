@@ -15,6 +15,8 @@ import {
 } from '@open-mercato/shared/lib/entities/merge-participants'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { decimalToString } from '@open-mercato/shared/lib/decimal'
@@ -126,24 +128,64 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-function associationPayload(link: CustomerDealPersonLink | CustomerDealCompanyLink) {
+type DealAssociationLink = CustomerDealPersonLink | CustomerDealCompanyLink
+
+function linkEntityId(link: DealAssociationLink): string {
+  const entity = 'person' in link ? link.person : link.company
+  return typeof entity === 'string' ? entity : entity.id
+}
+
+function associationPayload(link: DealAssociationLink) {
   const entity = 'person' in link ? link.person : link.company
   const record = typeof entity === 'string' ? null : entity
   return {
-    id: typeof entity === 'string' ? entity : entity.id,
-    label: record?.displayName ?? (typeof entity === 'string' ? entity : entity.id),
+    id: linkEntityId(link),
+    label: record?.displayName ?? linkEntityId(link),
     subtitle: record?.primaryEmail ?? record?.primaryPhone ?? null,
     ...('isPrimary' in link ? { isPrimary: link.isPrimary } : {}),
   }
+}
+
+async function filterReadableAssociations(
+  links: DealAssociationLink[],
+  recordAccess: RecordReadGuard,
+) {
+  const readable = await recordAccess.filterRows(E.customers.customer_entity, links, linkEntityId)
+  if (!recordAccess.isActive || readable.length === 0) return readable.map(associationPayload)
+
+  const records = readable.map((link) => {
+    const entity = 'person' in link ? link.person : link.company
+    const record = typeof entity === 'string' ? null : entity
+    return {
+      id: linkEntityId(link),
+      ...(record?.displayName != null ? { displayName: record.displayName } : {}),
+      ...(record?.primaryEmail != null ? { primaryEmail: record.primaryEmail } : {}),
+      ...(record?.primaryPhone != null ? { primaryPhone: record.primaryPhone } : {}),
+    }
+  })
+  const projected = await recordAccess.projectRows(E.customers.customer_entity, records)
+  return readable.map((link, index) => {
+    const entity = projected[index]
+    const id = linkEntityId(link)
+    const email = typeof entity?.primaryEmail === 'string' ? entity.primaryEmail : null
+    const phone = typeof entity?.primaryPhone === 'string' ? entity.primaryPhone : null
+    return {
+      id,
+      label: typeof entity?.displayName === 'string' ? entity.displayName : id,
+      subtitle: email ?? phone ?? null,
+      ...('isPrimary' in link ? { isPrimary: link.isPrimary } : {}),
+    }
+  })
 }
 
 async function loadPreviewRecord(
   em: Awaited<ReturnType<typeof resolveCustomersRequestContext>>['em'],
   deal: CustomerDeal,
   visibility: { activities: boolean; interactions: EmailVisibilityFilterFragment | null },
+  recordAccess: RecordReadGuard,
 ) {
   const scope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
-  const [people, companies, transitions, customValues, activities, comments, interactions] = await Promise.all([
+  const [rawPeople, rawCompanies, transitions, customValues, activities, comments, interactions] = await Promise.all([
     findWithDecryption(em, CustomerDealPersonLink, { deal: deal.id }, { populate: ['person'] }, scope),
     findWithDecryption(em, CustomerDealCompanyLink, { deal: deal.id }, { populate: ['company'] }, scope),
     findWithDecryption(em, CustomerDealStageTransition, { deal: deal.id, deletedAt: null }, {
@@ -162,6 +204,10 @@ async function loadPreviewRecord(
     visibility.interactions
       ? em.count(CustomerInteraction, { ...scope, dealId: deal.id, deletedAt: null, ...visibility.interactions })
       : 0,
+  ])
+  const [people, companies] = await Promise.all([
+    filterReadableAssociations(rawPeople, recordAccess),
+    filterReadableAssociations(rawCompanies, recordAccess),
   ])
   return {
     id: deal.id,
@@ -185,8 +231,8 @@ async function loadPreviewRecord(
       lossNotes: deal.lossNotes ?? null,
     },
     customFields: normalizeCustomFieldResponse(customValues[deal.id]) ?? {},
-    people: people.map(associationPayload),
-    companies: companies.map(associationPayload),
+    people,
+    companies,
     stageTransitions: transitions.map((transition) => ({
       stageId: transition.stageId,
       pipelineId: transition.pipelineId,
@@ -260,6 +306,9 @@ export async function GET(request: Request): Promise<Response> {
     const left = deals.find((deal) => deal.id === query.left)
     const right = deals.find((deal) => deal.id === query.right)
     if (!left || !right) throw notFoundError(translate)
+    const recordAccess = resolveRouteRecordReadGuard(context.container, { request, auth: context.auth })
+    const readableIds = await recordAccess.filterIds(E.customers.customer_deal, [left.id, right.id])
+    if (readableIds.length !== 2) throw notFoundError(translate)
     const scope = { tenantId: context.auth.tenantId, organizationId: context.selectedOrganizationId }
     const callerHasFeatures = createCallerFeatureCheck(context, scope.organizationId)
     const [canViewActivities, canViewInteractions] = await Promise.all([
@@ -279,8 +328,8 @@ export async function GET(request: Request): Promise<Response> {
     }
     const visibility = { activities: canViewActivities, interactions: emailVisibility }
     const [leftPreview, rightPreview, participantPreviews] = await Promise.all([
-      loadPreviewRecord(context.em, left, visibility),
-      loadPreviewRecord(context.em, right, visibility),
+      loadPreviewRecord(context.em, left, visibility, recordAccess),
+      loadPreviewRecord(context.em, right, visibility, recordAccess),
       collectEntityMergeParticipantPreviews({
         ...scope,
         em: context.em,

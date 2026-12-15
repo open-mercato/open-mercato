@@ -310,15 +310,6 @@ function isSameInteractionVersion(left: Date | string | null | undefined, right:
   return interactionVersionTime(left) === interactionVersionTime(right)
 }
 
-async function prepareInteractionSnapshot(
-  em: EntityManager,
-  id: string,
-  ctx: CommandRuntimeContext,
-): Promise<{ before?: InteractionSnapshot }> {
-  const snapshot = await loadInteractionSnapshot(em, id, ctx)
-  return snapshot ? { before: snapshot } : {}
-}
-
 type LockedInteractionWrite = {
   interaction: CustomerInteraction
   refreshed: boolean
@@ -432,6 +423,15 @@ function lockRestoredInteractionDealReferences(
   })
 }
 
+function findInteractionUnlocked(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  where: { id: string; deletedAt?: null },
+): Promise<CustomerInteraction | null> {
+  const lookup = buildCustomerCommandLookup(where, ctx)
+  return findOneWithDecryption(em, CustomerInteraction, lookup.where, undefined, lookup.scope)
+}
+
 function findInteractionForWrite(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -443,6 +443,12 @@ function findInteractionForWrite(
     ? { ...interactionWriteOptions, populate: ['entity'] as const, strategy: LoadStrategy.SELECT_IN }
     : interactionWriteOptions
   return findOneWithDecryption(em, CustomerInteraction, lookup.where, options, lookup.scope)
+}
+
+async function prepareInteractionSnapshot(id: string, ctx: CommandRuntimeContext) {
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  const snapshot = await loadInteractionSnapshot(em, id, ctx)
+  return snapshot ? { before: snapshot } : {}
 }
 
 async function loadInteractionSnapshot(
@@ -1024,6 +1030,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projection } = await runInTransaction(em, async (trx) => {
+      ensureTenantScope(ctx, after.interaction.tenantId)
+      ensureOrganizationScope(ctx, after.interaction.organizationId)
       const restoredReferenceIds = [after.interaction.entityId, ...customerReferenceIds(after.interaction.linkedEntities)]
       let interaction = await findInteractionAfterReferenceLocks(trx, ctx, after.interaction.id, restoredReferenceIds, after.interaction)
       await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
@@ -1140,8 +1148,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
 
 async function prepareUpdateInteractionSnapshot(rawInput: InteractionUpdateInput, ctx: CommandRuntimeContext) {
   const { parsed } = parseWithCustomFields(interactionUpdateSchema, rawInput)
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  return prepareInteractionSnapshot(em, parsed.id, ctx)
+  return prepareInteractionSnapshot(parsed.id, ctx)
 }
 
 const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interactionId: string }> = {
@@ -1153,7 +1160,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     const custom = await mergeInteractionPhoneNumber(parsed.phoneNumber, rawCustom)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections, before } = await runInTransaction(em, async (trx) => {
-      const loaded = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
+      const loaded = await findInteractionUnlocked(trx, ctx, { id: parsed.id, deletedAt: null })
       if (!loaded) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
@@ -1256,11 +1263,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           : Object.fromEntries(Object.entries(custom).filter(([key]) =>
             !customKeys.defined.has(key.toLowerCase()) || customKeys.allowed.has(key.toLowerCase())))
 
-        // Re-link to a different person/company (#5938). Resolved before any scalar
-        // mutation below so the lookup never lands between a mutation and `trx.flush()`
-        // (packages/core/AGENTS.md → Entity Update Safety). `requireTimelineParentEntity`
-        // applies the same tenant/organization scoping and person-or-company check the
-        // create path uses, so a cross-tenant or deal id cannot be attached here.
+        // Re-link to a different person/company (#5938) or unlink to an internal activity (#10405).
+        // Resolved before any scalar mutation below so the lookup never lands between a mutation
+        // and `trx.flush()` (packages/core/AGENTS.md → Entity Update Safety).
         const previousEntityId = interactionParentId(interaction.entity)
         const entityId = parsed.entityId === undefined ? previousEntityId : parsed.entityId?.toLowerCase() ?? null
         if (!entityId && (nextType === 'email' || interaction.interactionType === 'email')) {
@@ -1410,6 +1415,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
+      ensureTenantScope(ctx, before.interaction.tenantId)
+      ensureOrganizationScope(ctx, before.interaction.organizationId)
       const restoredReferenceIds = [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)]
       let interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, restoredReferenceIds, before.interaction)
       await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
@@ -1539,14 +1546,13 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
-    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-    return prepareInteractionSnapshot(em, parsed.id, ctx)
+    return prepareInteractionSnapshot(parsed.id, ctx)
   },
   async execute(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, entityId, projection, before } = await runInTransaction(em, async (trx) => {
-      const loaded = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
+      const loaded = await findInteractionUnlocked(trx, ctx, { id: parsed.id, deletedAt: null })
       if (!loaded) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
@@ -1673,14 +1679,13 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
-    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-    return prepareInteractionSnapshot(em, parsed.id, ctx)
+    return prepareInteractionSnapshot(parsed.id, ctx)
   },
   async execute(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, entityId, projection, before } = await runInTransaction(em, async (trx) => {
-      const loaded = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
+      const loaded = await findInteractionUnlocked(trx, ctx, { id: parsed.id, deletedAt: null })
       if (!loaded) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
@@ -1805,14 +1810,13 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Interaction id required')
-      const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-      return prepareInteractionSnapshot(em, id, ctx)
+      return prepareInteractionSnapshot(id, ctx)
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Interaction id required')
       const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
       const { interaction, projection, before } = await runInTransaction(em, async (trx) => {
-        const loaded = await findOneWithDecryption(trx, CustomerInteraction, { id, deletedAt: null, ...commandScopeWhere(ctx) })
+        const loaded = await findInteractionUnlocked(trx, ctx, { id, deletedAt: null })
         if (!loaded) {
           enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: id, request: ctx.request ?? null })
           throw notFound('Interaction not found')
@@ -1878,6 +1882,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const { interaction, projection } = await runInTransaction(em, async (trx) => {
+        ensureTenantScope(ctx, before.interaction.tenantId)
+        ensureOrganizationScope(ctx, before.interaction.organizationId)
         const restoredReferenceIds = [before.interaction.entityId, ...customerReferenceIds(before.interaction.linkedEntities)]
         let interaction = await findInteractionAfterReferenceLocks(trx, ctx, before.interaction.id, restoredReferenceIds, before.interaction)
         await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)

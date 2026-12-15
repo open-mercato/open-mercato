@@ -20,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     em: TestEntityManager,
     entity: unknown,
     filters: Record<string, unknown>,
-    options?: { refresh?: boolean },
+    options?: { refresh?: boolean; lockMode?: unknown },
   ) => em.findOne(entity, filters, options),
   findWithDecryption: async (_em: unknown, _entity: unknown, filters: { id?: { $in?: string[] } }) =>
     (filters.id?.$in ?? []).filter((id) => !mockRetiredDealIds.has(id)).map((id) => ({ id })),
@@ -50,6 +50,7 @@ jest.mock('../../lib/calendar/eventTypeResolver', () => ({
     catalog.items.find((item) => item.key === key),
 }))
 
+import { LockMode } from '@mikro-orm/core'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
@@ -70,7 +71,7 @@ const LOADED_VERSION = new Date('2026-11-01T10:00:00.000Z')
 const MERGED_VERSION = new Date('2026-11-01T10:00:05.123Z')
 
 type TestEntityManager = {
-  findOne: (entity: unknown, filters: Record<string, unknown>, options?: { refresh?: boolean }) => Promise<unknown>
+  findOne: (entity: unknown, filters: Record<string, unknown>, options?: { refresh?: boolean; lockMode?: unknown }) => Promise<unknown>
 }
 
 type InteractionSnapshotShape = {
@@ -164,8 +165,12 @@ function createHarness(options: HarnessOptions = {}) {
     return []
   })
   const em = {
-    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>, findOptions?: { refresh?: boolean }) => {
+    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>, findOptions?: { refresh?: boolean; lockMode?: unknown }) => {
       if (entity === CustomerInteraction) {
+        if (findOptions?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+          steps.push('row-lock')
+          rowLocked = true
+        }
         if (findOptions?.refresh && rowLocked && options.committedBeforeLock) {
           Object.assign(interaction, options.committedBeforeLock)
         }
@@ -250,7 +255,7 @@ describe('interaction writes check the version under the interaction row lock', 
   it('locks the row for a title-only edit and writes only after the version read under that lock', async () => {
     const harness = createHarness()
     await handler('customers.interactions.update').execute({ id: INTERACTION_ID, title: 'Edited' }, harness.ctx)
-    expect(harness.steps).toEqual(['begin', 'load', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
+    expect(harness.steps).toEqual(['begin', 'load', 'row-lock', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
     expect(harness.steps.some((step) => step.startsWith('deal-lock:'))).toBe(false)
     expect(harness.interaction.title).toBe('Edited')
   })
@@ -299,7 +304,7 @@ describe('interaction writes check the version under the interaction row lock', 
   it('keeps a client without a version token on last-writer-wins under the row lock', async () => {
     const harness = createHarness({ lockedVersion: MERGED_VERSION, token: null })
     await handler('customers.interactions.update').execute({ id: INTERACTION_ID, title: 'No token' }, harness.ctx)
-    expect(harness.steps).toEqual(['begin', 'load', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
+    expect(harness.steps).toEqual(['begin', 'load', 'row-lock', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
   })
 
   it('treats a row deleted before the lock as a conflict for a versioned edit', async () => {
@@ -323,7 +328,7 @@ describe('interaction writes check the version under the interaction row lock', 
   ])('%s locks the row and rejects a stale version before writing', async (commandId, input) => {
     const fresh = createHarness()
     await handler(commandId).execute(input, fresh.ctx)
-    expect(fresh.steps).toEqual(['begin', 'load', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
+    expect(fresh.steps).toEqual(['begin', 'load', 'row-lock', 'row-lock', 'refresh', 'load', 'flush', 'commit'])
 
     const stale = createHarness({ lockedVersion: MERGED_VERSION })
     await expect(handler(commandId).execute(input, stale.ctx)).rejects.toMatchObject({ status: 409 })

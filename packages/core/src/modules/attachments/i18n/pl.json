@@ -10,6 +10,7 @@
   "attachments.errors.customerNotFound": "Nie znaleziono klienta.",
   "attachments.errors.dangerousExecutable": "Pliki wykonywalne nie są dozwolone jako załączniki.",
   "attachments.errors.dealNotFound": "Nie znaleziono szansy.",
+  "attachments.errors.imageDecodeFailed": "Nie udało się wyświetlić obrazu.",
   "attachments.errors.maxUploadSize": "Załącznik przekracza maksymalny dopuszczalny rozmiar przesyłania.",
   "attachments.errors.partitionUnavailable": "Partycja załączników nie jest dostępna w tym zakresie.",
   "attachments.errors.persistenceFailed": "Nie udało się zapisać załącznika.",

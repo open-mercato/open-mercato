@@ -25,8 +25,8 @@ import {
   createAttachmentDocumentStructureService,
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
-import type { DocumentSectionSearchEventBus } from './lib/documentStructure/sectionSearchSync'
 import { registerAttachmentDealMergeParticipant } from './lib/deal-merge-participant'
+import type { DocumentSectionSearchEventBus } from './lib/documentStructure/sectionSearchSync'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import {
   createDocumentSectionReferenceResolver,

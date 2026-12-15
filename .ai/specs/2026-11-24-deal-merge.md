@@ -193,7 +193,7 @@ Additional unit coverage: guard retarget rejection (survivor, source, swapped) a
 
 The attachment, staff, workflow and message participant rewrites are covered by unit tests with mocked EntityManagers. The live merge-race scenarios cover interactions and comments.
 
-`TC-WF-076` starts a workflow with a resolved binding to a retired Deal, verifies that its user-task step fails, and checks that PostgreSQL contains no task for the workflow run. Unit tests exercise the workflow failure path, CRM feature and email visibility, document manager scope, and attachment access policies.
+`TC-WF-090` starts a workflow with a resolved binding to a retired Deal, verifies that its user-task step fails, and checks that PostgreSQL contains no task for the workflow run. Unit tests exercise the workflow failure path, CRM feature and email visibility, document manager scope, and attachment access policies.
 
 ## Final Compliance Report
 
