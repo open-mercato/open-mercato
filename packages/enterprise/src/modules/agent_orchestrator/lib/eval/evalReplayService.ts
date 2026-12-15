@@ -21,8 +21,8 @@ import { createModelJudge, runLlmJudgeForRun, type JudgeCaseLinkage } from './ll
 import {
   EVAL_SET_CASE_MISSING,
   EVAL_SET_UNRESOLVED,
-  readEvalSetPointer,
-  resolveManifest,
+  loadEvalSetSnapshotRef,
+  loadSnapshotManifest,
   resolveManifestCaseAssertions,
   type EvalSetManifest,
   type EvalSetManifestCase,
@@ -42,7 +42,6 @@ import {
   buildEvalRunToolSummary,
   EVAL_CLI_SENTINEL_OPERATOR,
   readEvalRunCallSettings,
-  withEvalRunToolSummary,
 } from './evalRunSettings'
 import type { AiAgentCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import {
@@ -69,7 +68,6 @@ import {
   compileCaseMocks,
   createMockResolver,
   requiredUnusedMockIds,
-  withEvalRunMockSummary,
   type EvalCaseMockUsage,
   type EvalMockResolver,
 } from './toolMocks'
@@ -159,15 +157,22 @@ export function resetEvalSetManifestCache(): void {
   manifestCache.clear()
 }
 
+/** Drops erased snapshots from this process's manifest cache. */
+export function evictEvalSetManifests(snapshots: ReadonlyArray<{ id: string; tenantId: string; organizationId: string }>): void {
+  for (const snapshot of snapshots) {
+    manifestCache.delete(evalSetManifestCacheKey(snapshot, snapshot.id))
+  }
+}
+
 type SuiteManifest = { pinned: false } | { pinned: true; manifest: EvalSetManifest | null }
 
 /**
- * Resolves the frozen eval-set manifest a suite run was started with. Keyed by
- * tenant, organization and version: the version is a content hash, so every
- * suite run pinned to it shares one entry. Only successful resolutions are
- * cached process-wide: a miss may be a transient read a later suite run retries.
- * Within one suite run a miss is remembered in `unresolvedVersions`, so the
- * unbounded resolution scan runs at most once per suite run.
+ * Resolves the frozen eval-set manifest a suite run was started with, through
+ * its `eval_set_snapshot_id`. Keyed by tenant, organization and snapshot id: a
+ * snapshot is content-addressed, so every suite run of the same manifest shares
+ * one entry. Only successful resolutions are cached process-wide: a miss may be
+ * a transient read a later suite run retries. Within one suite run a miss is
+ * remembered in `unresolvedVersions`, so the lookup runs at most once per suite run.
  */
 async function loadSuiteManifest(
   em: EntityManager,
@@ -175,13 +180,24 @@ async function loadSuiteManifest(
   scope: EvalScope,
   unresolvedVersions?: Set<string>,
 ): Promise<SuiteManifest> {
-  const pointer = suiteRun ? readEvalSetPointer(suiteRun.summary) : null
-  if (!suiteRun || !pointer) return { pinned: false }
-  const cacheKey = evalSetManifestCacheKey(scope, pointer.version)
+  const snapshotId = suiteRun?.evalSetSnapshotId
+  if (!suiteRun) return { pinned: false }
+  if (!snapshotId) {
+    const summary = suiteRun.summary
+    const wasFrozen = summary !== null && typeof summary === 'object' && '__evalSet' in summary
+    return suiteRun.manifestHash || wasFrozen ? { pinned: true, manifest: null } : { pinned: false }
+  }
+  const cacheKey = evalSetManifestCacheKey(scope, snapshotId)
   const cached = manifestCache.get(cacheKey)
-  if (cached) return { pinned: true, manifest: cached }
+  if (cached) {
+    const snapshot = await loadEvalSetSnapshotRef(em, scope, snapshotId)
+    if (snapshot && cached.agentId === suiteRun.agentDefinitionId) return { pinned: true, manifest: cached }
+    manifestCache.delete(cacheKey)
+    unresolvedVersions?.add(cacheKey)
+    return { pinned: true, manifest: null }
+  }
   if (unresolvedVersions?.has(cacheKey)) return { pinned: true, manifest: null }
-  const manifest = await resolveManifest(em, scope, suiteRun.agentDefinitionId, pointer.version)
+  const manifest = await loadSnapshotManifest(em, scope, suiteRun.agentDefinitionId, snapshotId)
   if (manifest) manifestCache.set(cacheKey, manifest)
   else unresolvedVersions?.add(cacheKey)
   return { pinned: true, manifest }
@@ -539,7 +555,7 @@ async function runCase(
         const runAs = principalSelf
           ? { agentUserId: principalSelf.agentUserId, onBehalfOfUserId: null }
           : resolvedRunAs
-        const callSettings = readEvalRunCallSettings(suiteRun?.summary)
+        const callSettings = readEvalRunCallSettings(suiteRun?.callSettings)
         const invoke = () => runtime.run(agentDefinitionId, sourceInput(source), {
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
@@ -729,6 +745,7 @@ async function scoreCaseRun(
       : null,
     latencyMs: run.latencyMs ?? null,
     costMinor: run.costMinor ?? null,
+    currency: run.currency ?? null,
   })
 }
 
@@ -742,6 +759,7 @@ async function finishCaseRun(
     score?: number | null
     latencyMs?: number | null
     costMinor?: number | null
+    currency?: string | null
     errorMessage?: string | null
   },
 ): Promise<ReplayCaseOutcome> {
@@ -751,6 +769,7 @@ async function finishCaseRun(
   caseRun.score = patch.score ?? null
   caseRun.latencyMs = patch.latencyMs ?? null
   caseRun.costMinor = patch.costMinor ?? null
+  caseRun.currency = patch.currency ?? null
   caseRun.errorMessage = patch.errorMessage ?? null
   await em.flush()
   return { caseRunId: caseRun.id, status: caseRun.status, passed: caseRun.passed ?? null, score: caseRun.score ?? null }
@@ -871,7 +890,8 @@ export async function aggregateSuiteRun(
 /**
  * Runs every pending case run of a suite, sequentially. With tool fixture
  * options (CLI only) each case runs under its own record/replay binding and the
- * suite's tool mode is stored as `summary.__evalRun.tools` for the report.
+ * suite's tool mode is stored in `tool_summary` for the report. The closing write
+ * touches only the run-metadata columns, never `summary`.
  */
 export async function replaySuiteRun(
   container: AwilixContainer,
@@ -910,31 +930,30 @@ export async function replaySuiteRun(
 
   const toolFixtures = options.toolFixtures
   if (!toolOutcomes.length && !modelModes.length && !mockUsages.length) return
-  const summaryEm = (container.resolve('em') as EntityManager).fork()
-  const target = await findOneWithDecryption(summaryEm, AgentEvalSuiteRun, { id: suiteRunId, ...scope }, undefined, scope)
+  const metadataEm = (container.resolve('em') as EntityManager).fork()
+  const target = await findOneWithDecryption(metadataEm, AgentEvalSuiteRun, { id: suiteRunId, ...scope }, undefined, scope)
   if (!target) return
-  if (toolOutcomes.length) target.summary = withEvalRunToolSummary(
-    target.summary,
-    buildEvalRunToolSummary(
+  if (toolOutcomes.length) {
+    target.toolSummary = buildEvalRunToolSummary(
       !toolFixtures
         ? { mode: 'replay', onMiss: 'error' }
         : toolFixtures.mode === 'replay' ? { mode: 'replay', onMiss: toolFixtures.onMiss } : { mode: 'record' },
       toolOutcomes,
-    ),
-  )
-  if (mockUsages.length) target.summary = withEvalRunMockSummary(target.summary, buildEvalRunMockSummary(mockUsages))
-  if (modelModes.length) {
-    const summary: Record<string, unknown> = target.summary && typeof target.summary === 'object' && !Array.isArray(target.summary)
-      ? target.summary as Record<string, unknown> : {}
-    const current = summary.__evalRun as Record<string, unknown> | undefined
-    target.summary = { ...summary, __evalRun: { ...current, modelMode: suiteModelMode(modelModes) } }
+    )
   }
-  await summaryEm.flush()
+  if (mockUsages.length) target.mockSummary = buildEvalRunMockSummary(mockUsages)
+  if (modelModes.length) target.modelMode = suiteModelMode(modelModes)
+  await metadataEm.flush()
 }
 
 /**
- * Finds the run this one should be compared against: the most recent COMPLETED
- * suite run for the same agent, excluding this one.
+ * Finds the run this one should be compared against: the most recent COMPLETED,
+ * error-free, measurable suite run for the same agent, excluding this one.
+ *
+ * A suite run whose cases errored (`errorCount > 0`) or produced no measurable
+ * score (`passScore === null`, e.g. every case errored or was skipped) has an
+ * incomplete or empty assertion summary; comparing against it would mask real
+ * regressions or distort pass-rate deltas.
  *
  * When the current run pins an `evalSetVersion`, the baseline must pin the same
  * one — comparing pass rates across different datasets would report dataset
@@ -949,12 +968,20 @@ export async function resolveBaselineSuiteRun(
     ...scope,
     agentDefinitionId: suiteRun.agentDefinitionId,
     status: 'completed',
+    errorCount: 0,
+    passScore: { $ne: null },
     id: { $ne: suiteRun.id },
     createdAt: { $lt: suiteRun.createdAt },
   }
   if (suiteRun.evalSetVersion) where.evalSetVersion = suiteRun.evalSetVersion
 
-  const previous = await em.find(AgentEvalSuiteRun, where, { orderBy: { createdAt: 'DESC' }, limit: 1 })
+  const previous = await findWithDecryption(
+    em,
+    AgentEvalSuiteRun,
+    where,
+    { orderBy: { createdAt: 'DESC' }, limit: 1 },
+    scope,
+  )
   return previous[0] ?? null
 }
 

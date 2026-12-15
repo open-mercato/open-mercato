@@ -35,7 +35,7 @@ const describePostgres = pgUrl ? describe : describe.skip
 const originalEnv = { ...process.env }
 
 describePostgres('embedding POST with real PostgreSQL settings and shared pgvector rows', () => {
-  const schema = `issue_8676_${randomUUID().replaceAll('-', '')}`
+  const schema = `i8676_${randomUUID().replaceAll('-', '').slice(0, 16)}`
   const tableName = `${schema}_vectors`
   const migrationsTable = `${schema}_migrations`
   const tenantA = randomUUID()
