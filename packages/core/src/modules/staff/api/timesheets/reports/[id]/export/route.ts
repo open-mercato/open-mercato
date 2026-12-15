@@ -305,6 +305,7 @@ export async function GET(req: Request) {
     return new NextResponse(new Uint8Array(file.body), {
       status: 200,
       headers: {
+        ...(intercepted.headers ?? {}),
         'content-type': contentType,
         'content-disposition': `attachment; filename="${filename}"`,
         'cache-control': 'no-store',
