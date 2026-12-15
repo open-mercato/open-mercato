@@ -154,6 +154,7 @@ services:
       - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
       - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
       - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
+      - pkg_event_transport_provider_postgres_dist:/app/packages/event-transport-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
@@ -318,6 +319,7 @@ services:
       - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
       - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
       - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
+      - pkg_event_transport_provider_postgres_dist:/app/packages/event-transport-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
@@ -686,6 +688,8 @@ volumes:
     name: mercato-pkg-scheduler-provider-local-dist-${DEPLOY_ENV:-local}
   pkg_scheduler_provider_postgres_dist:
     name: mercato-pkg-scheduler-provider-postgres-dist-${DEPLOY_ENV:-local}
+  pkg_event_transport_provider_postgres_dist:
+    name: mercato-pkg-event-transport-provider-postgres-dist-${DEPLOY_ENV:-local}
   pkg_content_dist:
     name: mercato-pkg-content-dist-${DEPLOY_ENV:-local}
   pkg_checkout_dist:

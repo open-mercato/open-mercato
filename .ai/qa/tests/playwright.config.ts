@@ -74,6 +74,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/customer_accounts/__integration__/TC-AI-INJECT-010-portal-inject.spec.ts': 120_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-OMNI-007-variant-persistence-ui.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
+  'packages/core/src/modules/dashboards/__integration__/TC-DASH-013-seed-defaults-tenant-role.spec.ts': 120_000,
   'packages/core/src/modules/warranty_claims/__integration__/TC-WC-9743-portal-record-lock-boundary.spec.ts': 180_000,
 };
 

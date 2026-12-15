@@ -35,6 +35,7 @@ import {
 import { normalizeRunIdPrefix } from '../../data/validators'
 import { readTracesUrlFilters, type TracesFacetKey } from '../../components/tracesUrlFilters'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
+import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
 
 type RunsResponse = { items?: Array<Record<string, unknown>>; total?: number; totalPages?: number; totalIsCapped?: boolean }
 type WindowKey = '24h' | '7d' | '30d'
@@ -348,12 +349,39 @@ export default function AgentTracesPage() {
       enableSorting: false,
       header: t('agent_orchestrator.traces.col.tokens', 'Tokens'),
       cell: ({ row }) => {
-        const { inputTokens, outputTokens } = row.original
+        const { inputTokens, outputTokens, runtime } = row.original
         if (inputTokens == null && outputTokens == null) return <span className="text-sm text-muted-foreground">—</span>
+        const formattedInput = formatNumber(inputTokens ?? 0, locale) ?? '0'
+        const formattedOutput = formatNumber(outputTokens ?? 0, locale) ?? '0'
+        const reasoningTokens = resolveRunReasoningTokens(row.original)
+        const formattedReasoning = reasoningTokens != null ? formatNumber(reasoningTokens, locale) : null
+        const relation = reasoningOutputRelation(runtime)
+        const tooltip = formattedReasoning
+          ? relation === 'included'
+            ? t('agent_orchestrator.traces.tokensSplitWithReasoningIncluded', undefined, {
+                input: formattedInput,
+                output: formattedOutput,
+                reasoning: formattedReasoning,
+              })
+            : relation === 'separate'
+              ? t('agent_orchestrator.traces.tokensSplitWithReasoningSeparate', undefined, {
+                  input: formattedInput,
+                  output: formattedOutput,
+                  reasoning: formattedReasoning,
+                })
+              : t('agent_orchestrator.traces.tokensSplitWithReasoning', undefined, {
+                  input: formattedInput,
+                  output: formattedOutput,
+                  reasoning: formattedReasoning,
+                })
+          : t('agent_orchestrator.traces.tokensSplit', undefined, {
+              input: formattedInput,
+              output: formattedOutput,
+            })
         return (
           <span
             className="text-sm tabular-nums text-foreground"
-            title={t('agent_orchestrator.traces.tokensSplit', undefined, { input: formatNumber(inputTokens ?? 0, locale) ?? 0, output: formatNumber(outputTokens ?? 0, locale) ?? 0 })}
+            title={tooltip}
           >
             {formatNumber((inputTokens ?? 0) + (outputTokens ?? 0), locale)}
           </span>
