@@ -18,6 +18,7 @@ type RunRow = {
   tenant_id: string
   organization_id: string
   agent_id: string
+  source: string
   status: string
   result_kind: string | null
   agent_type: string | null
@@ -123,6 +124,7 @@ function run(id: string, overrides: Partial<RunRow> = {}): RunRow {
     tenant_id: TENANT,
     organization_id: ORG,
     agent_id: 'agent.other',
+    source: 'runtime',
     status: 'ok',
     result_kind: 'research',
     agent_type: null,
@@ -241,6 +243,21 @@ describe('findReviewRequestedRunIds', () => {
     expect(await findReviewRequestedRunIds(em, { tenantId: TENANT, organizationIds: [] })).toEqual([])
     expect(builder.execute).not.toHaveBeenCalled()
   })
+
+  it('filters review-requested runs by source before applying the cap', async () => {
+    const runs = [
+      run('run-runtime', { source: 'runtime', created_at: new Date('2026-11-01T00:00:00Z') }),
+      run('run-eval', { source: 'eval', created_at: new Date('2026-11-05T00:00:00Z') }),
+    ]
+    const checks = [warnCheck('run-runtime'), warnCheck('run-eval')]
+
+    expect(
+      await findReviewRequestedRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }, 1),
+    ).toEqual(['run-runtime'])
+    expect(
+      await findReviewRequestedRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'eval' }, 1),
+    ).toEqual(['run-eval'])
+  })
 })
 
 describe('runs route needs-review facet', () => {
@@ -321,6 +338,32 @@ describe('runs route needs-review facet', () => {
 
     expect(filters.$and).toEqual([{ id: { $eq: '00000000-0000-0000-0000-000000000000' } }])
   })
+
+  it('applies source filter to the list query and forwards it to facet lookups', async () => {
+    const fork = jest.fn(() => ({ forked: true }))
+    const ctx = {
+      container: { resolve: jest.fn(() => ({ fork })) },
+      auth: { tenantId: TENANT },
+      organizationIds: [ORG],
+    }
+
+    const noSourceFilters = await capturedBuildFilters!({}, ctx)
+    expect(noSourceFilters.source).toBeUndefined()
+
+    const reviewFilters = await capturedBuildFilters!({ filter: 'needs-review', source: 'eval' }, ctx)
+    expect(reviewFilters.source).toEqual({ $eq: 'eval' })
+    expect(findReviewRequestedRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ tenantId: TENANT, organizationIds: [ORG], source: 'eval' }),
+    )
+
+    const notApplicableFilters = await capturedBuildFilters!({ filter: 'not-applicable', source: 'runtime' }, ctx)
+    expect(notApplicableFilters.source).toEqual({ $eq: 'runtime' })
+    expect(findNotApplicableRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }),
+    )
+  })
 })
 
 describe('findNotApplicableRunIds', () => {
@@ -354,6 +397,23 @@ describe('findNotApplicableRunIds', () => {
     const { em } = createFakeEm([warnCheck('na', { result: 'pass', evidence: { outcome: 'not_applicable' } })], [run('na')])
     expect(await findNotApplicableRunIds(em, { tenantId: null, organizationIds: null })).toEqual([])
     expect(await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [] })).toEqual([])
+  })
+
+  it('filters not-applicable runs by source', async () => {
+    const runs = [
+      run('na-runtime', { source: 'runtime' }),
+      run('na-eval', { source: 'eval' }),
+    ]
+    const checks = [
+      warnCheck('na-runtime', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('na-eval', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+    ]
+    expect(
+      await findNotApplicableRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'eval' }),
+    ).toEqual(['na-eval'])
+    expect(
+      await findNotApplicableRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }),
+    ).toEqual(['na-runtime'])
   })
 })
 

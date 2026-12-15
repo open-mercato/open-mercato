@@ -17,6 +17,7 @@ import {
   type VectorIndexEntry,
 } from '../types'
 import type { VectorDriver } from '../types'
+import { VectorStoreProviderError, type VectorStoreResolver } from '../provider'
 import type { SearchFieldPolicy } from '@open-mercato/shared/modules/search'
 import { normalizeDefinitionKey } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { computeChecksum } from './checksum'
@@ -165,6 +166,7 @@ const ENRICHMENT_FIELD_HINTS: Record<EntityId, string[]> = {
 
 export type VectorIndexServiceOptions = {
   drivers: VectorDriver[]
+  resolver?: VectorStoreResolver
   embeddingService: EmbeddingService
   queryEngine: QueryEngine
   moduleConfigs: VectorModuleConfig[]
@@ -217,7 +219,7 @@ export class VectorIndexService {
     for (const driver of opts.drivers) {
       this.driverMap.set(driver.id, driver)
     }
-    this.defaultDriverId = opts.defaultDriverId ?? 'pgvector'
+    this.defaultDriverId = opts.defaultDriverId ?? opts.resolver?.getDefaultBinding().driverId ?? 'pgvector'
     for (const moduleConfig of opts.moduleConfigs) {
       const driverId = moduleConfig.defaultDriverId ?? this.defaultDriverId
       for (const entity of moduleConfig.entities ?? []) {
@@ -347,6 +349,17 @@ export class VectorIndexService {
   }
 
   private getDriver(driverId: VectorDriverId): VectorDriver {
+    if (this.opts.resolver) {
+      const resolved = this.opts.resolver.resolveByDriverId(driverId)
+      if (!resolved) {
+        throw new VectorStoreProviderError(
+          'unqualified_provider',
+          `[vector] Vector store driver ${driverId} is not qualified or registered for runtime routing`,
+          { providerId: driverId },
+        )
+      }
+      return resolved.driver
+    }
     const driver = this.driverMap.get(driverId)
     if (!driver) {
       throw new Error(`[vector] Driver ${driverId} is not registered`)

@@ -7,7 +7,7 @@ import {
   findReviewRequestedRunIds,
   type ReviewRequestedRunScope,
 } from '../../lib/guardrails/integrity/reviewRequestedRuns'
-import { runIdPrefixRange, runListQuerySchema } from '../../data/validators'
+import { runIdPrefixRange, runListQuerySchema, runSourceSchema } from '../../data/validators'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -45,6 +45,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
     fields: [
       'id',
       'agent_id',
+      'source',
       'status',
       'result_kind',
       'agent_type',
@@ -95,6 +96,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       if (query.id) filters.id = { $eq: query.id }
       else if (idRange) filters.id = { $gte: idRange.from, $lte: idRange.to }
       if (query.agentId) filters.agent_id = { $eq: query.agentId }
+      if (query.source) filters.source = { $eq: query.source }
       if (query.status) filters.status = { $eq: query.status }
       if (query.resultKind) filters.result_kind = { $eq: query.resultKind }
       // The DECLARED type, filterable independently of `resultKind`: the two describe
@@ -118,6 +120,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         createdAfter: createdAtRange.$gte ? new Date(createdAtRange.$gte) : null,
         createdBefore: createdAtRange.$lt ? new Date(createdAtRange.$lt) : null,
         agentId: query.agentId ?? null,
+        source: query.source ?? null,
         status: query.status ?? null,
         resultKind: query.resultKind ?? null,
         agentType: query.agentType ?? null,
@@ -157,6 +160,7 @@ export const GET = crud.GET
 const runListItemSchema = z.object({
   id: z.string().uuid(),
   agent_id: z.string(),
+  source: runSourceSchema.nullable().optional(),
   status: z.string().nullable().optional(),
   result_kind: z.string().nullable().optional(),
   error_message: z.string().nullable().optional(),

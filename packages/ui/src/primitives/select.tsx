@@ -5,6 +5,7 @@ import * as SelectPrimitive from '@radix-ui/react-select'
 import { Check, ChevronDown, ChevronUp } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { useContentSecurityPolicyNonce } from '../theme/ContentSecurityPolicyProvider'
 
 const selectTriggerVariants = cva(
   'inline-flex w-full items-center justify-between gap-2 rounded-field border border-input bg-control shadow-xs transition-colors outline-none placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none focus-visible:shadow-focus focus-visible:border-foreground disabled:cursor-not-allowed disabled:bg-bg-disabled disabled:border-border-disabled disabled:shadow-none disabled:hover:bg-bg-disabled disabled:text-text-disabled disabled:data-[placeholder]:text-text-disabled disabled:[&_svg]:text-text-disabled aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:border-destructive data-[placeholder]:text-muted-foreground [&>span:not([data-slot=select-trigger-leading])]:line-clamp-1 [&>[data-slot=select-trigger-leading]+span]:min-w-0 [&>[data-slot=select-trigger-leading]+span]:flex-1 [&>[data-slot=select-trigger-leading]+span]:text-left [&_svg]:pointer-events-none [&_svg:not([class*=size-])]:size-4 [&_svg]:shrink-0',
@@ -134,6 +135,7 @@ const SelectContent = React.forwardRef<
     >
       <SelectScrollUpButton />
       <SelectPrimitive.Viewport
+        nonce={useContentSecurityPolicyNonce()}
         className={cn(
           'p-1 max-h-(--radix-select-content-available-height) overflow-y-auto',
           position === 'popper' && 'w-full min-w-(--radix-select-trigger-width)'

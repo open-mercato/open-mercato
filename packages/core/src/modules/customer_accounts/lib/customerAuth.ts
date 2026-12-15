@@ -1,5 +1,5 @@
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
-import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server.js'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireCustomerPortalEnabled } from './portalAccess'
 import { verifyAudienceJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
