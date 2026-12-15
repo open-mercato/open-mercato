@@ -20,10 +20,10 @@ test.describe('TC-CALSYNC-001 connections, setups, and org settings APIs', () =>
     request,
   }) => {
     // 401 when unauthenticated
-    const unauthSettings = await apiRequest(request, 'GET', '/api/calendar_sync/settings')
+    const unauthSettings = await request.get('/api/calendar_sync/settings')
     expect(unauthSettings.status()).toBe(401)
 
-    const unauthConnections = await apiRequest(request, 'GET', '/api/calendar_sync/connections')
+    const unauthConnections = await request.get('/api/calendar_sync/connections')
     expect(unauthConnections.status()).toBe(401)
 
     const token = await getAuthToken(request, 'admin')

@@ -13,7 +13,7 @@ test.describe('TC-CHANNEL-EMAIL-033 calendar channels excluded from email & mess
     const token = await getAuthToken(request, 'admin')
 
     // Messaging webhook must reject calendar provider types with 404
-    const webhookRes = await apiRequest(request, 'POST', '/api/communication_channels/webhook/google_calendar', {
+    const webhookRes = await request.post('/api/communication_channels/webhook/google_calendar', {
       data: { test: true },
     })
     expect(webhookRes.status()).toBe(404)
