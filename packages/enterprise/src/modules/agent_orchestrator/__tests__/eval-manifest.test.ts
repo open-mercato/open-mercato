@@ -1,15 +1,17 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { AgentEvalAssertion, AgentEvalCase, AgentEvalSuiteRun } from '../data/entities'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { AgentEvalAssertion, AgentEvalCase, AgentEvalSetSnapshot, AgentEvalSuiteRun } from '../data/entities'
 import {
-  EVAL_SET_SUMMARY_KEY,
   EvalSetTooLargeError,
   deterministicAssertionId,
   deterministicCaseId,
   freezeManifest,
   hashManifest,
+  loadEvalSetSnapshotRef,
+  loadSnapshotManifest,
   resolveEvalSetMaxBytes,
-  findEvalSetCarrier,
   resolveManifest,
+  upsertEvalSetSnapshot,
   uuidV5,
   type EvalSetManifest,
 } from '../lib/eval/manifest'
@@ -47,8 +49,16 @@ function matchValue(actual: unknown, expected: unknown): boolean {
 
 type FindOptions = { orderBy?: Record<string, string>; limit?: number }
 
-function createFakeEm(seed: Map<unknown, Row[]>, findCalls: Row[] = []): EntityManager {
+const SNAPSHOT_KEY = ['organizationId', 'agentDefinitionId', 'version'] as const
+
+function createFakeEm(
+  seed: Map<unknown, Row[]>,
+  findCalls: Row[] = [],
+  hooks: { beforeFlush?: () => void } = {},
+): EntityManager {
   const storeFor = (entity: unknown) => seed.get(entity) ?? []
+  const pending: Array<{ entity: unknown; row: Row }> = []
+  let created = 0
   const matches = (row: Row, where: Row): boolean =>
     Object.entries(where).every(([key, value]) =>
       key === '$or' ? (value as Row[]).some((branch) => matches(row, branch)) : matchValue(row[key], value),
@@ -70,7 +80,29 @@ function createFakeEm(seed: Map<unknown, Row[]>, findCalls: Row[] = []): EntityM
       return options.limit ? ordered.slice(0, options.limit) : ordered
     },
     async findOne(entity: unknown, where: Row) {
+      findCalls.push(where)
       return storeFor(entity).find((row) => matches(row, where)) ?? null
+    },
+    fork() {
+      return this
+    },
+    create(_entity: unknown, data: Row) {
+      created += 1
+      return { id: `generated-${created}`, ...data }
+    },
+    persist(row: Row) {
+      pending.push({ entity: AgentEvalSetSnapshot, row })
+    },
+    async flush() {
+      hooks.beforeFlush?.()
+      for (const { entity, row } of pending.splice(0)) {
+        const rows = seed.get(entity) ?? []
+        if (rows.some((existing) => SNAPSHOT_KEY.every((key) => existing[key] === row[key]))) {
+          throw new UniqueConstraintViolationException(new Error('duplicate key value violates unique constraint'))
+        }
+        rows.push(row)
+        seed.set(entity, rows)
+      }
     },
   } as unknown as EntityManager
 }
@@ -291,127 +323,117 @@ describe('eval-set manifest', () => {
     expect(deterministicAssertionId(AGENT, 'schema')).not.toBe(deterministicCaseId(AGENT, 'schema'))
   })
 
-  describe('resolveManifest', () => {
-    async function seededCarrier() {
-      const { manifest, version } = await freezeManifest(createFakeEm(baseSeed()), SCOPE, { agentId: AGENT })
-      const pointer = {
+  describe('eval-set snapshot store', () => {
+    const SNAPSHOT_ID = '16161616-1616-4161-8161-161616161616'
+
+    async function frozenSnapshot() {
+      const frozen = await freezeManifest(createFakeEm(baseSeed()), SCOPE, { agentId: AGENT })
+      const row: Row = {
+        id: SNAPSHOT_ID,
+        ...SCOPE,
+        agentDefinitionId: AGENT,
+        version: frozen.version,
+        label: null,
+        source: 'db',
+        caseCount: frozen.manifest.cases.length,
+        assertionCount: frozen.manifest.assertions.length,
+        manifest: frozen.manifest,
+      }
+      return { ...frozen, row }
+    }
+
+    it('stores a manifest once and reuses the row for the same content hash', async () => {
+      const { manifest, version } = await frozenSnapshot()
+      const store = new Map<unknown, Row[]>([[AgentEvalSetSnapshot, []]])
+      const em = createFakeEm(store)
+
+      const first = await upsertEvalSetSnapshot(em, SCOPE, { manifest, version })
+      const second = await upsertEvalSetSnapshot(em, SCOPE, { manifest, version })
+
+      expect(second.id).toBe(first.id)
+      expect(store.get(AgentEvalSetSnapshot)).toHaveLength(1)
+      expect(first).toMatchObject({
         version,
         label: null,
         source: 'db',
         caseCount: manifest.cases.length,
         assertionCount: manifest.assertions.length,
-      }
-      const carrier = {
-        id: '16161616-1616-4161-8161-161616161616',
-        ...SCOPE,
-        agentDefinitionId: AGENT,
-        evalSetVersion: version,
-        summary: { [EVAL_SET_SUMMARY_KEY]: { ...pointer, carrierSuiteRunId: '16161616-1616-4161-8161-161616161616', body: manifest } },
-      }
-      const follower = {
-        id: '17171717-1717-4171-8171-171717171717',
-        ...SCOPE,
-        agentDefinitionId: AGENT,
-        evalSetVersion: 'nightly',
-        summary: { [EVAL_SET_SUMMARY_KEY]: { ...pointer, carrierSuiteRunId: carrier.id } },
-      }
-      return { manifest, version, carrier, follower }
-    }
-
-    it('loads the body from its carrier suite run', async () => {
-      const { manifest, version, carrier, follower } = await seededCarrier()
-      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [carrier, follower]]]))
-      expect(await resolveManifest(em, SCOPE, AGENT, version)).toEqual(manifest)
+      })
+      expect(store.get(AgentEvalSetSnapshot)?.[0]).toMatchObject({ ...SCOPE, agentDefinitionId: AGENT, manifest })
     })
 
-    it('follows a pointer to the carrier when the pinned run holds no body', async () => {
-      const { manifest, version, carrier, follower } = await seededCarrier()
-      const pointerOnly = { ...follower, evalSetVersion: version }
-      const relabeledCarrier = { ...carrier, evalSetVersion: 'label-pin' }
-      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [pointerOnly, relabeledCarrier]]]))
+    it('keeps one row per organization: another tenant freezing the same content gets its own', async () => {
+      const { manifest, version } = await frozenSnapshot()
+      const store = new Map<unknown, Row[]>([[AgentEvalSetSnapshot, []]])
+      const em = createFakeEm(store)
+
+      const own = await upsertEvalSetSnapshot(em, SCOPE, { manifest, version })
+      const foreign = await upsertEvalSetSnapshot(em, OTHER_SCOPE, { manifest, version })
+
+      expect(foreign.id).not.toBe(own.id)
+      expect(store.get(AgentEvalSetSnapshot)).toHaveLength(2)
+    })
+
+    it('re-reads the winner when a concurrent first freeze wins the unique-index race', async () => {
+      const { manifest, version, row } = await frozenSnapshot()
+      const store = new Map<unknown, Row[]>([[AgentEvalSetSnapshot, []]])
+      const em = createFakeEm(store, [], {
+        beforeFlush: () => store.get(AgentEvalSetSnapshot)?.push(row),
+      })
+
+      const result = await upsertEvalSetSnapshot(em, SCOPE, { manifest, version })
+
+      expect(result.id).toBe(SNAPSHOT_ID)
+      expect(store.get(AgentEvalSetSnapshot)).toHaveLength(1)
+    })
+
+    it('resolves a pinned version with one indexed lookup and no suite-run scan', async () => {
+      const { manifest, version, row } = await frozenSnapshot()
+      const findCalls: Row[] = []
+      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSetSnapshot, [row]], [AgentEvalSuiteRun, []]]), findCalls)
+
       expect(await resolveManifest(em, SCOPE, AGENT, version)).toEqual(manifest)
+      expect(findCalls).toEqual([{ ...SCOPE, agentDefinitionId: AGENT, version }])
+    })
+
+    it('loads the manifest a suite run references by snapshot id', async () => {
+      const { manifest, row } = await frozenSnapshot()
+      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSetSnapshot, [row]]]))
+
+      expect(await loadSnapshotManifest(em, SCOPE, AGENT, SNAPSHOT_ID)).toEqual(manifest)
+      expect(await loadSnapshotManifest(em, SCOPE, 'other.agent', SNAPSHOT_ID)).toBeNull()
+      expect(await loadSnapshotManifest(em, OTHER_SCOPE, AGENT, SNAPSHOT_ID)).toBeNull()
+    })
+
+    it('reads snapshot metadata without the manifest body', async () => {
+      const { version, row } = await frozenSnapshot()
+      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSetSnapshot, [row]]]))
+
+      expect(await loadEvalSetSnapshotRef(em, SCOPE, SNAPSHOT_ID)).toEqual({
+        id: SNAPSHOT_ID,
+        version,
+        label: null,
+        source: 'db',
+        caseCount: row.caseCount,
+        assertionCount: row.assertionCount,
+      })
+      expect(await loadEvalSetSnapshotRef(em, OTHER_SCOPE, SNAPSHOT_ID)).toBeNull()
     })
 
     it('returns null for unknown versions, other agents and other tenants', async () => {
-      const { version, carrier } = await seededCarrier()
-      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [carrier]]]))
-      const unknownVersion = `sha256:${'0'.repeat(64)}`
-      expect(await resolveManifest(em, SCOPE, AGENT, unknownVersion)).toBeNull()
+      const { version, row } = await frozenSnapshot()
+      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSetSnapshot, [row]]]))
+      expect(await resolveManifest(em, SCOPE, AGENT, `sha256:${'0'.repeat(64)}`)).toBeNull()
       expect(await resolveManifest(em, SCOPE, 'other.agent', version)).toBeNull()
       expect(await resolveManifest(em, OTHER_SCOPE, AGENT, version)).toBeNull()
     })
 
-    it('finds a carrier older than the most recent 200 suite runs by paging through all of them', async () => {
-      const { manifest, version, carrier } = await seededCarrier()
-      const base = Date.UTC(2026, 0, 1)
-      const olderCarrier = { ...carrier, evalSetVersion: null, createdAt: new Date(base) }
-      const newerRuns: Row[] = Array.from({ length: 250 }, (_unused, index) => ({
-        id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-        ...SCOPE,
-        agentDefinitionId: AGENT,
-        evalSetVersion: null,
-        createdAt: new Date(base + (index + 1) * 1000),
-        summary: {},
-      }))
-      const findCalls: Row[] = []
-      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [olderCarrier, ...newerRuns]]]), findCalls)
-      expect(await resolveManifest(em, SCOPE, AGENT, version)).toEqual(manifest)
-      expect(findCalls.filter((where) => '$or' in where)).toHaveLength(2)
-    })
-
-    it('bounds the start-time carrier dedupe to the most recent 200 runs without paging', async () => {
-      const { version, carrier } = await seededCarrier()
-      const base = Date.UTC(2026, 0, 1)
-      const newerRuns = (count: number): Row[] =>
-        Array.from({ length: count }, (_unused, index) => ({
-          id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-          ...SCOPE,
-          agentDefinitionId: AGENT,
-          evalSetVersion: null,
-          createdAt: new Date(base + (index + 1) * 1000),
-          summary: {},
-        }))
-      const olderCarrier = { ...carrier, evalSetVersion: null, createdAt: new Date(base) }
-
-      const beyondCalls: Row[] = []
-      const beyond = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [olderCarrier, ...newerRuns(250)]]]), beyondCalls)
-      expect(await findEvalSetCarrier(beyond, SCOPE, AGENT, version)).toBeNull()
-      expect(beyondCalls).toHaveLength(1)
-      expect(beyondCalls.filter((where) => '$or' in where)).toHaveLength(0)
-
-      const within = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [olderCarrier, ...newerRuns(150)]]]))
-      expect(await findEvalSetCarrier(within, SCOPE, AGENT, version)).toBe(carrier.id)
-    })
-
-    it('pages past runs that share a creation timestamp without skipping any', async () => {
-      const { manifest, version, carrier } = await seededCarrier()
-      const sharedAt = new Date(Date.UTC(2026, 0, 1))
-      const tiedCarrier = { ...carrier, id: '00000000-0000-4000-8000-000000000000', evalSetVersion: null, createdAt: sharedAt }
-      const tiedRuns: Row[] = Array.from({ length: 150 }, (_unused, index) => ({
-        id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
-        ...SCOPE,
-        agentDefinitionId: AGENT,
-        evalSetVersion: null,
-        createdAt: sharedAt,
-        summary: {},
-      }))
-      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [tiedCarrier, ...tiedRuns]]]))
-      expect(await resolveManifest(em, SCOPE, AGENT, version)).toEqual(manifest)
-    })
-
-    it('rejects a carrier body whose content no longer matches its version', async () => {
-      const { manifest, version, carrier } = await seededCarrier()
-      const tampered = {
-        ...carrier,
-        summary: {
-          [EVAL_SET_SUMMARY_KEY]: {
-            ...(carrier.summary[EVAL_SET_SUMMARY_KEY] as Row),
-            body: { ...manifest, label: 'tampered' },
-          },
-        },
-      }
-      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSuiteRun, [tampered]]]))
+    it('rejects a stored body whose content no longer matches its version', async () => {
+      const { manifest, version, row } = await frozenSnapshot()
+      const tampered = { ...row, manifest: { ...manifest, label: 'tampered' } }
+      const em = createFakeEm(new Map<unknown, Row[]>([[AgentEvalSetSnapshot, [tampered]]]))
       expect(await resolveManifest(em, SCOPE, AGENT, version)).toBeNull()
+      expect(await loadSnapshotManifest(em, SCOPE, AGENT, SNAPSHOT_ID)).toBeNull()
     })
   })
 })

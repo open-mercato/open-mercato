@@ -15,8 +15,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Add AgentEvalSetSnapshot entity and clean suite-run columns | inline | done | f41fc6bc781 |
 | 1 | 1.2 | Stacked migration and snapshot JSON for eval-set snapshots | inline | done | 7a5aeeaa083 |
-| 1 | 1.3 | Encrypt snapshot manifest and suite-run mock summary | inline | done | (this commit) |
-| 2 | 2.1 | Content-addressed snapshot store in manifest.ts | inline | todo | — |
+| 1 | 1.3 | Encrypt snapshot manifest and suite-run mock summary | inline | done | 9d4cbfc94fc |
+| 2 | 2.1 | Content-addressed snapshot store in manifest.ts | inline | done | (this commit) |
 | 2 | 2.2 | Write snapshot id, manifest hash and call settings on suite start | inline | todo | — |
 | 2 | 2.3 | Persist tool, mock and model mode on dedicated columns during replay | inline | todo | — |
 | 2 | 2.4 | Stamp agent_version on completion and retire the read-time join | inline | todo | — |

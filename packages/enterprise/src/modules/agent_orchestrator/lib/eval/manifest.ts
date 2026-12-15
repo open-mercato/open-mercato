@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import type { FilterQuery } from '@mikro-orm/core'
+import { UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentEvalAssertion, AgentEvalCase, AgentEvalSuiteRun } from '../../data/entities'
+import {
+  AgentEvalAssertion,
+  AgentEvalCase,
+  AgentEvalSetSnapshot,
+  type EvalSetSnapshotSource,
+} from '../../data/entities'
 import { EVAL_SET_SNAPSHOT_LATEST, evalCaseAssertionRefSchema, type EvalSetSnapshot } from '../../data/validators'
 import { parseCaseAssertionRefs, resolveEffectiveAssertions } from './assertionResolution'
 import { canonicalInputKey, canonicalJson } from './canonicalInputKey'
@@ -26,9 +31,6 @@ export const EVAL_SET_ID_NAMESPACE = 'bbeef26f-47cc-4b5a-8611-f45015ced67e'
 export const DEFAULT_EVAL_SET_MAX_BYTES = 5242880
 export const EVAL_SET_UNRESOLVED = 'eval_set_unresolved' as const
 export const EVAL_SET_CASE_MISSING = 'eval_set_case_missing' as const
-
-const CARRIER_SCAN_LIMIT = 200
-export const CARRIER_SCAN_PAGE_SIZE = 100
 
 const jsonSchema: z.ZodType<Json> = z.lazy(() =>
   z.union([
@@ -325,118 +327,113 @@ function verifiedBody(body: unknown, agentId: string, version: string): EvalSetM
   return hashManifest(normalized) === version ? normalized : null
 }
 
-async function bodyFromCandidates(
-  em: EntityManager,
-  scope: ManifestScope,
-  agentId: string,
-  version: string,
-  candidates: ReadonlyArray<AgentEvalSuiteRun>,
-): Promise<EvalSetManifest | null> {
-  for (const candidate of candidates) {
-    const pointer = readEvalSetPointer(candidate.summary)
-    if (!pointer || pointer.version !== version) continue
-    if (pointer.body !== undefined) {
-      const manifest = verifiedBody(pointer.body, agentId, version)
-      if (manifest) return manifest
-      continue
-    }
-    if (!pointer.carrierSuiteRunId || pointer.carrierSuiteRunId === candidate.id) continue
-    const carrier = await findOneWithDecryption(
-      em,
-      AgentEvalSuiteRun,
-      { ...scope, id: pointer.carrierSuiteRunId, agentDefinitionId: agentId },
-      undefined,
-      scope,
-    )
-    const carrierPointer = carrier ? readEvalSetPointer(carrier.summary) : null
-    if (carrierPointer?.version !== version || carrierPointer.body === undefined) continue
-    const manifest = verifiedBody(carrierPointer.body, agentId, version)
-    if (manifest) return manifest
+/** The plain (never encrypted) columns of a stored snapshot: everything but the manifest body. */
+export type EvalSetSnapshotRef = {
+  id: string
+  version: string
+  label: string | null
+  source: EvalSetSnapshotSource | null
+  caseCount: number
+  assertionCount: number
+}
+
+const SNAPSHOT_REF_FIELDS = ['id', 'version', 'label', 'source', 'caseCount', 'assertionCount'] as const
+
+function toSnapshotRef(row: Pick<AgentEvalSetSnapshot, (typeof SNAPSHOT_REF_FIELDS)[number]>): EvalSetSnapshotRef {
+  return {
+    id: row.id,
+    version: row.version,
+    label: row.label ?? null,
+    source: row.source ?? null,
+    caseCount: row.caseCount,
+    assertionCount: row.assertionCount,
   }
-  return null
+}
+
+async function findSnapshotRef(
+  em: EntityManager,
+  where: FilterQuery<AgentEvalSetSnapshot>,
+): Promise<EvalSetSnapshotRef | null> {
+  const row = await em.fork().findOne(AgentEvalSetSnapshot, where, { fields: [...SNAPSHOT_REF_FIELDS] })
+  return row ? toSnapshotRef(row) : null
 }
 
 /**
- * Walks every suite run of an agent in this organization, newest first, one
- * keyset page at a time, until `visit` returns a non-null value. The scan is
- * unbounded on purpose: a manifest frozen by an old run must keep resolving no
- * matter how many runs followed it.
+ * Stores a frozen manifest once per (organization, agent, content hash) and
+ * returns its row. A known hash is found through the unique index without reading
+ * the body; a concurrent first freeze of the same manifest loses the insert race
+ * on that index and re-reads the winner's row.
  */
-async function scanSuiteRuns<Result>(
+export async function upsertEvalSetSnapshot(
   em: EntityManager,
   scope: ManifestScope,
-  agentId: string,
-  visit: (page: ReadonlyArray<AgentEvalSuiteRun>) => Promise<Result | null>,
-): Promise<Result | null> {
-  let cursor: { createdAt: Date; id: string } | null = null
-  for (;;) {
-    const where: FilterQuery<AgentEvalSuiteRun> = cursor
-      ? {
-          ...scope,
-          agentDefinitionId: agentId,
-          $or: [
-            { createdAt: { $lt: cursor.createdAt } },
-            { createdAt: cursor.createdAt, id: { $lt: cursor.id } },
-          ],
-        }
-      : { ...scope, agentDefinitionId: agentId }
-    const page: AgentEvalSuiteRun[] = await findWithDecryption(
-      em,
-      AgentEvalSuiteRun,
-      where,
-      { orderBy: { createdAt: 'desc', id: 'desc' }, limit: CARRIER_SCAN_PAGE_SIZE },
-      scope,
-    )
-    const found = await visit(page)
-    if (found !== null) return found
-    const last = page[page.length - 1]
-    if (page.length < CARRIER_SCAN_PAGE_SIZE || !last?.createdAt) return null
-    cursor = { createdAt: last.createdAt, id: last.id }
+  frozen: { manifest: EvalSetManifest; version: string },
+): Promise<EvalSetSnapshotRef> {
+  const key = { ...scope, agentDefinitionId: frozen.manifest.agentId, version: frozen.version }
+  const existing = await findSnapshotRef(em, key)
+  if (existing) return existing
+  const writer = em.fork()
+  const row = writer.create(AgentEvalSetSnapshot, {
+    ...key,
+    label: frozen.manifest.label,
+    source: frozen.manifest.source,
+    caseCount: frozen.manifest.cases.length,
+    assertionCount: frozen.manifest.assertions.length,
+    manifest: frozen.manifest,
+  })
+  try {
+    writer.persist(row)
+    await writer.flush()
+  } catch (error) {
+    if (!(error instanceof UniqueConstraintViolationException)) throw error
+    const winner = await findSnapshotRef(em, key)
+    if (winner) return winner
+    throw error
   }
+  return toSnapshotRef(row)
 }
 
+/** Snapshot metadata for a suite run, without decrypting the manifest body. */
+export async function loadEvalSetSnapshotRef(
+  em: EntityManager,
+  scope: ManifestScope,
+  snapshotId: string,
+): Promise<EvalSetSnapshotRef | null> {
+  return findSnapshotRef(em, { ...scope, id: snapshotId })
+}
+
+async function verifiedSnapshotManifest(
+  em: EntityManager,
+  scope: ManifestScope,
+  where: FilterQuery<AgentEvalSetSnapshot>,
+  agentId: string,
+): Promise<EvalSetManifest | null> {
+  const row = await findOneWithDecryption(em, AgentEvalSetSnapshot, where, undefined, scope)
+  return row ? verifiedBody(row.manifest, agentId, row.version) : null
+}
+
+/**
+ * Resolves a pinned `sha256:` version to its frozen manifest: one lookup on the
+ * snapshot unique index. The body is re-hashed, so a row whose content does not
+ * match its version never resolves.
+ */
 export async function resolveManifest(
   em: EntityManager,
   scope: ManifestScope,
   agentId: string,
   version: string,
 ): Promise<EvalSetManifest | null> {
-  const pinned = await findWithDecryption(
-    em,
-    AgentEvalSuiteRun,
-    { ...scope, agentDefinitionId: agentId, evalSetVersion: version },
-    { orderBy: { createdAt: 'asc' }, limit: CARRIER_SCAN_LIMIT },
-    scope,
-  )
-  const fromPinned = await bodyFromCandidates(em, scope, agentId, version, pinned)
-  if (fromPinned) return fromPinned
-  return scanSuiteRuns(em, scope, agentId, (page) => bodyFromCandidates(em, scope, agentId, version, page))
+  return verifiedSnapshotManifest(em, scope, { ...scope, agentDefinitionId: agentId, version }, agentId)
 }
 
-/**
- * Start-time body dedupe only: looks at the most recent CARRIER_SCAN_LIMIT suite
- * runs. A miss just stores the body again, so this stays bounded; only pin
- * resolution (`resolveManifest`) scans every run.
- */
-export async function findEvalSetCarrier(
+/** Loads the manifest a suite run references by `eval_set_snapshot_id`. */
+export async function loadSnapshotManifest(
   em: EntityManager,
   scope: ManifestScope,
   agentId: string,
-  version: string,
-): Promise<string | null> {
-  const candidates = await findWithDecryption(
-    em,
-    AgentEvalSuiteRun,
-    { ...scope, agentDefinitionId: agentId },
-    { orderBy: { createdAt: 'desc', id: 'desc' }, limit: CARRIER_SCAN_LIMIT },
-    scope,
-  )
-  for (const candidate of candidates) {
-    const pointer = readEvalSetPointer(candidate.summary)
-    if (pointer?.version !== version || pointer.body === undefined) continue
-    if (verifiedBody(pointer.body, agentId, version)) return candidate.id
-  }
-  return null
+  snapshotId: string,
+): Promise<EvalSetManifest | null> {
+  return verifiedSnapshotManifest(em, scope, { ...scope, id: snapshotId, agentDefinitionId: agentId }, agentId)
 }
 
 export function buildEvalSetPointer(options: {
