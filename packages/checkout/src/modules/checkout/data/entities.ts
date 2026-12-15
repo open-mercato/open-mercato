@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 
 @Entity({ tableName: 'checkout_link_templates' })
@@ -227,6 +227,21 @@ export class CheckoutLink extends CheckoutLinkTemplate {
   isLocked: boolean = false
 }
 
+@Entity({ tableName: 'checkout_link_slug_owners' })
+export class CheckoutLinkSlugOwner {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ type: 'text', unique: true })
+  slug!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+}
+
 @Entity({ tableName: 'checkout_transactions' })
 @Index({ properties: ['organizationId', 'tenantId', 'linkId', 'status'] })
 @Index({ properties: ['organizationId', 'tenantId', 'createdAt'] })
@@ -316,4 +331,251 @@ export class CheckoutTransaction {
   updatedAt: Date = new Date()
 }
 
-export default [CheckoutLinkTemplate, CheckoutLink, CheckoutTransaction]
+export type CheckoutSessionStatus =
+  | 'open'
+  | 'awaiting_approval'
+  | 'submitting'
+  | 'awaiting_payment'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'expired'
+
+export type CheckoutSessionStep = 'contact' | 'addresses' | 'delivery' | 'payment' | 'review'
+
+export type CheckoutSessionChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
+
+export type CheckoutSessionPendingEvent = { eventId: string; payload: Record<string, unknown> }
+
+/**
+ * One live session per cart (§9.0): the partial unique index keeps that exclusion after the cart
+ * lock lapses, including a `failed` session whose order cancellation is still unresolved.
+ */
+@Entity({ tableName: 'checkout_sessions' })
+@Unique({ name: 'checkout_sessions_token_hash_unique', properties: ['tokenHash'] })
+@Index({ properties: ['tenantId', 'status', 'expiresAt'] })
+@Index({ properties: ['tenantId', 'cartId', 'status'] })
+@Unique({
+  name: 'checkout_sessions_live_cart_unique',
+  properties: ['tenantId', 'organizationId', 'cartId'],
+  where: "status in ('open', 'awaiting_approval', 'submitting', 'awaiting_payment') or (status = 'failed' and submit_progress = 'compensating')",
+})
+@Index({
+  name: 'checkout_sessions_pending_events_index',
+  properties: ['tenantId', 'updatedAt'],
+  where: 'pending_events is not null',
+})
+export class CheckoutSession {
+  [OptionalProps]?:
+    | 'storeId'
+    | 'linkId'
+    | 'status'
+    | 'step'
+    | 'email'
+    | 'phone'
+    | 'customerId'
+    | 'customerUserId'
+    | 'shippingAddress'
+    | 'billingAddress'
+    | 'billingSameAsShipping'
+    | 'shippingMethod'
+    | 'quotedTotals'
+    | 'deliveryWindowId'
+    | 'paymentMethodCode'
+    | 'paymentIntentRef'
+    | 'paymentExpiresAt'
+    | 'purchaseOrderNumber'
+    | 'creditReservationKey'
+    | 'stockReservationKey'
+    | 'submitIdempotencyKey'
+    | 'submitAttempt'
+    | 'submitProgress'
+    | 'linkSlotAttempt'
+    | 'submitStartedAt'
+    | 'outcomeKind'
+    | 'salesOrderId'
+    | 'salesQuoteId'
+    | 'termsAcceptedAt'
+    | 'consentFlags'
+    | 'failureCode'
+    | 'failureDetail'
+    | 'completedAt'
+    | 'pendingEvents'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  /** SHA-256 hex of the session token; the plaintext token is never stored (C4). */
+  @Property({ name: 'token_hash', type: 'text' })
+  tokenHash!: string
+
+  @Property({ name: 'cart_id', type: 'uuid' })
+  cartId!: string
+
+  @Property({ name: 'store_id', type: 'uuid', nullable: true })
+  storeId?: string | null
+
+  @Property({ name: 'link_id', type: 'uuid', nullable: true })
+  linkId?: string | null
+
+  @Property({ type: 'text' })
+  channel!: CheckoutSessionChannel
+
+  @Property({ type: 'text', default: 'open' })
+  status: CheckoutSessionStatus = 'open'
+
+  @Property({ type: 'text', default: 'contact' })
+  step: CheckoutSessionStep = 'contact'
+
+  @Property({ name: 'currency_code', type: 'text' })
+  currencyCode!: string
+
+  @Property({ type: 'text' })
+  locale!: string
+
+  @Property({ type: 'text', nullable: true })
+  email?: string | null
+
+  @Property({ type: 'text', nullable: true })
+  phone?: string | null
+
+  @Property({ name: 'customer_id', type: 'uuid', nullable: true })
+  customerId?: string | null
+
+  /** Creation-time copy for the audit trail; buyer binding always reads the live cart (§9.0). */
+  @Property({ name: 'customer_user_id', type: 'uuid', nullable: true })
+  customerUserId?: string | null
+
+  @Property({ name: 'shipping_address', type: 'jsonb', nullable: true })
+  shippingAddress?: Record<string, unknown> | null
+
+  @Property({ name: 'billing_address', type: 'jsonb', nullable: true })
+  billingAddress?: Record<string, unknown> | null
+
+  @Property({ name: 'billing_same_as_shipping', type: 'boolean', default: false })
+  billingSameAsShipping: boolean = false
+
+  @Property({ name: 'shipping_method', type: 'jsonb', nullable: true })
+  shippingMethod?: Record<string, unknown> | null
+
+  @Property({ name: 'quoted_totals', type: 'jsonb', nullable: true })
+  quotedTotals?: Record<string, unknown> | null
+
+  @Property({ name: 'delivery_window_id', type: 'uuid', nullable: true })
+  deliveryWindowId?: string | null
+
+  @Property({ name: 'payment_method_code', type: 'text', nullable: true })
+  paymentMethodCode?: string | null
+
+  @Property({ name: 'payment_intent_ref', type: 'text', nullable: true })
+  paymentIntentRef?: string | null
+
+  @Property({ name: 'payment_expires_at', type: Date, nullable: true })
+  paymentExpiresAt?: Date | null
+
+  @Property({ name: 'purchase_order_number', type: 'text', nullable: true })
+  purchaseOrderNumber?: string | null
+
+  @Property({ name: 'credit_reservation_key', type: 'text', nullable: true })
+  creditReservationKey?: string | null
+
+  @Property({ name: 'stock_reservation_key', type: 'text', nullable: true })
+  stockReservationKey?: string | null
+
+  @Property({ name: 'submit_idempotency_key', type: 'text', nullable: true })
+  submitIdempotencyKey?: string | null
+
+  @Property({ name: 'submit_attempt', type: 'integer', default: 0 })
+  submitAttempt: number = 0
+
+  @Property({ name: 'submit_progress', type: 'text', nullable: true })
+  submitProgress?: string | null
+
+  @Property({ name: 'link_slot_attempt', type: 'integer', nullable: true })
+  linkSlotAttempt?: number | null
+
+  @Property({ name: 'submit_started_at', type: Date, nullable: true })
+  submitStartedAt?: Date | null
+
+  @Property({ name: 'outcome_kind', type: 'text', nullable: true })
+  outcomeKind?: 'order' | 'quote' | null
+
+  @Property({ name: 'sales_order_id', type: 'uuid', nullable: true })
+  salesOrderId?: string | null
+
+  @Property({ name: 'sales_quote_id', type: 'uuid', nullable: true })
+  salesQuoteId?: string | null
+
+  @Property({ name: 'terms_accepted_at', type: Date, nullable: true })
+  termsAcceptedAt?: Date | null
+
+  @Property({ name: 'consent_flags', type: 'jsonb', nullable: true })
+  consentFlags?: Record<string, boolean> | null
+
+  @Property({ name: 'failure_code', type: 'text', nullable: true })
+  failureCode?: string | null
+
+  /** Never holds PII (§4.1). */
+  @Property({ name: 'failure_detail', type: 'text', nullable: true })
+  failureDetail?: string | null
+
+  @Property({ name: 'expires_at', type: Date })
+  expiresAt!: Date
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
+
+  @Property({ name: 'pending_events', type: 'jsonb', nullable: true })
+  pendingEvents?: CheckoutSessionPendingEvent[] | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+/** Append-only audit trail (§4.2): never updated or deleted; `payload` is redacted at write time. */
+@Entity({ tableName: 'checkout_session_events' })
+@Index({ properties: ['tenantId', 'organizationId', 'sessionId', 'createdAt'] })
+export class CheckoutSessionEvent {
+  [OptionalProps]?: 'payload' | 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'session_id', type: 'uuid' })
+  sessionId!: string
+
+  @Property({ type: 'text' })
+  kind!: string
+
+  @Property({ type: 'jsonb', nullable: true })
+  payload?: Record<string, unknown> | null
+
+  @Property({ type: 'text' })
+  actor!: 'buyer' | 'system' | 'merchant' | 'agent'
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+export default [CheckoutLinkTemplate, CheckoutLink, CheckoutTransaction, CheckoutSession, CheckoutSessionEvent]
