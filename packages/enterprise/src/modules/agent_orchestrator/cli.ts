@@ -384,6 +384,17 @@ const seedDemo: ModuleCli = {
         const actionPayload = spec.stageByRationale
           ? { stage: spec.stageByRationale[rationaleIndex], dealName: subject }
           : spec.buildActionPayload(subject)
+        const demoProposal = (payload: Record<string, unknown>) => ({
+          options: [
+            {
+              id: 'primary',
+              label: spec.id,
+              actions: [{ type: spec.actionType, payload }],
+              ...(confidence !== null ? { confidence } : {}),
+            },
+          ],
+          ...(rationale ? { rationale } : {}),
+        })
 
         const runId = randomUUID()
         const run = em.create(AgentRun, {
@@ -414,11 +425,7 @@ const seedDemo: ModuleCli = {
               ? { kind: 'research', data: spec.buildResearcherOutput(subject) }
               : {
                   kind: 'proposal',
-                  proposal: {
-                    actions: [{ type: spec.actionType, payload: actionPayload }],
-                    confidence,
-                    rationale,
-                  },
+                  proposal: demoProposal(actionPayload),
                 },
           resultKind: isRunning || isError ? null : spec.kind,
           errorMessage: isError ? 'Model returned an outcome that failed schema validation after one retry.' : null,
@@ -460,11 +467,7 @@ const seedDemo: ModuleCli = {
             runId: run.id,
             workflowInstanceId,
             stepId: workflowInstanceId ? 'assess' : null,
-            payload: {
-              actions: [{ type: spec.actionType, payload: actionPayload }],
-              confidence,
-              rationale,
-            },
+            payload: demoProposal(actionPayload),
             confidence,
             disposition,
             dispositionBy,
@@ -488,7 +491,7 @@ const seedDemo: ModuleCli = {
               proposedValue: proposal.payload,
               correctedValue:
                 disposition === 'edited'
-                  ? { actions: [{ type: spec.actionType, payload: { ...actionPayload, stage: 'negotiation' } }] }
+                  ? demoProposal({ ...actionPayload, stage: 'negotiation' })
                   : null,
               reason: dispositionReason ?? 'Operator correction',
             })
