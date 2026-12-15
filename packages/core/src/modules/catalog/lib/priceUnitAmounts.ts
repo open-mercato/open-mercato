@@ -1,5 +1,6 @@
 import type { ResolveOptions } from 'awilix'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type {
   CalculateTaxInput,
@@ -75,7 +76,7 @@ export async function calculatePriceUnitAmounts(
   container: ServiceResolver,
   input: CalculateTaxInput,
 ): Promise<TaxCalculationResult> {
-  const taxCalculationService = container.resolve<TaxCalculationService>('taxCalculationService', { allowUnregistered: true })
+  const taxCalculationService = tryResolve<TaxCalculationService>(container, 'taxCalculationService')
   if (taxCalculationService) return taxCalculationService.calculateUnitAmounts(input)
   if (input.taxRateId) {
     const { translate } = await resolveTranslations()
