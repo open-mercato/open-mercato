@@ -9,6 +9,7 @@ import type { TraceIngest, TraceSpanIngest } from '../../data/validators'
 import { ingestTrace, SUMMARY_CHAR_LIMIT } from '../trace/traceIngestionService'
 import { createArtifactResultOffloader } from '../trace/artifactStore'
 import { evaluateRun } from '../eval/evalRuntimeService'
+import { enqueueSampledLiveJudge } from '../eval/enqueueLiveJudge'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { invalidateAgentRunCache } from '../crudCache'
 import { withRuntimeAuditWrite } from '../identity/agentWriteScope'
@@ -515,10 +516,11 @@ export async function captureNativeRunTrace(
     )
     // Parity with the `trace.ingest` command (used by the OpenCode/HMAC path):
     // score the run online (deterministic assertions + the golden-match plane) on
-    // the same EM. Without this, native runs never get an eval verdict or a golden
-    // comparison — only OpenCode runs did. The async llm_judge tier stays on the
-    // command path. Best-effort: wrapped by the outer try so it never fails the run.
+    // the same EM, then enqueue the sampled async `llm_judge` tier when enabled
+    // (eval replays are skipped inside the helper). Best-effort: wrapped by the
+    // outer try (and inside the helper) so neither evaluation nor enqueue can fail the run.
     await withRuntimeAuditWrite(() => evaluateRun(em, scope, result.runId))
+    await enqueueSampledLiveJudge(em, scope, result.runId, input.agentId)
   } catch (err) {
     logger.warn('native trace capture failed for run', {
       runId: input.runId,
