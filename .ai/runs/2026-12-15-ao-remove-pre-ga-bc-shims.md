@@ -73,8 +73,8 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ### Phase 4: Runtime alias
 
-- [ ] 4.1 Remove the in-process runtime alias
-- [ ] 4.2 Drop allowRuntimeModelOverride and agentRuntime error re-exports
+- [x] 4.1 Remove the in-process runtime alias — 48fdc32d954
+- [x] 4.2 Drop allowRuntimeModelOverride and agentRuntime error re-exports — 7e7fc4729c8
 
 ### Phase 5: API bridges
 
