@@ -69,7 +69,7 @@ None (`--skill-url` not passed).
 ### Phase 1 — Schema
 
 - **1.1 Add AgentEvalSetSnapshot entity and clean suite-run columns** — entity class + indexes, new suite-run properties, `OptionalProps`, docstring.
-- **1.2 Stacked migration and snapshot JSON for eval-set snapshots** — `Migration20261215120000_agent_eval_set_snapshots.ts` (create table, unique + scope index, add columns + indexes, backfills, encryption-map backfill; `down` reverses DDL), `.snapshot-open-mercato.json`, schema test covering the new DDL.
+- **1.2 Stacked migration and snapshot JSON for eval-set snapshots** — `Migration20261215180000_agent_eval_set_snapshots.ts` (create table, unique + scope index, add columns + indexes, backfills, encryption-map backfill; `down` reverses DDL), `.snapshot-open-mercato.json`, schema test covering the new DDL.
 - **1.3 Encrypt snapshot manifest and suite-run mock summary** — `encryption.ts` entries, encryption-map test.
 
 ### Phase 2 — Runtime

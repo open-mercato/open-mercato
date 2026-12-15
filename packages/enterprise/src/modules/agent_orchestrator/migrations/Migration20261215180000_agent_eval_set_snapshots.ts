@@ -1,8 +1,8 @@
 import { Migration } from '@mikro-orm/migrations'
 import { buildEncryptionMapBackfillSql } from '@open-mercato/shared/lib/encryption/migration-backfill'
 
-export class Migration20261215120000_agent_eval_set_snapshots extends Migration {
-  override name = 'Migration20261215120000_agent_eval_set_snapshots'
+export class Migration20261215180000_agent_eval_set_snapshots extends Migration {
+  override name = 'Migration20261215180000_agent_eval_set_snapshots'
 
   override up(): void {
     // ── agent_eval_set_snapshots: one frozen manifest per (org, agent, content hash) ──
