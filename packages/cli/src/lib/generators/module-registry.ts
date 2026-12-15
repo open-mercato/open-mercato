@@ -831,25 +831,16 @@ export function namedObjectLiteralDeclaresProperty(sourceFile: string, exportNam
  * Whether a worker module's `metadata.concurrency` cannot be statically resolved to a
  * constant number (or omitted altogether) and must therefore be evaluated at worker startup.
  *
- * Uses pure AST resolution (`resolveNamedObjectExport`), never `Function()` evaluation or
+ * Uses pure AST resolution, never `Function()` evaluation or
  * `import()`, so `process.env.*` reads or helper calls in either `.ts` sources or compiled
  * standalone `.js` modules are always detected as dynamic rather than frozen at generate time.
  */
 export function workerMetadataHasDynamicConcurrency(sourceFile: string): boolean {
-  const staticMetadata = resolveNamedObjectExport(sourceFile, 'metadata')
-  if (typeof staticMetadata?.concurrency === 'number') {
-    return false
-  }
+  const cache = new Map<string, ParsedModuleResolutionContext | null>()
+  const context = loadParsedModuleResolutionContext(sourceFile, cache)
+  if (!context) return false
 
-  let source = ''
-  try {
-    source = fs.readFileSync(sourceFile, 'utf8')
-  } catch {
-    return false
-  }
-
-  const parsed = ts.createSourceFile(sourceFile, source, ts.ScriptTarget.Latest, true, inferScriptKind(sourceFile))
-  const locals = new Map<string, ts.Expression>()
+  const { parsed, locals } = context
   const exportedAliases = new Map<string, string>()
   for (const statement of parsed.statements) {
     if (
@@ -860,13 +851,6 @@ export function workerMetadataHasDynamicConcurrency(sourceFile: string): boolean
     ) {
       for (const element of statement.exportClause.elements) {
         exportedAliases.set(element.name.text, element.propertyName?.text ?? element.name.text)
-      }
-    }
-    if (ts.isVariableStatement(statement)) {
-      for (const declaration of statement.declarationList.declarations) {
-        if (ts.isIdentifier(declaration.name) && declaration.initializer) {
-          locals.set(declaration.name.text, declaration.initializer)
-        }
       }
     }
   }
@@ -919,32 +903,18 @@ export function workerMetadataHasDynamicConcurrency(sourceFile: string): boolean
     return true
   }
 
-  let hasSpread = false
-  for (const property of objectLiteral.properties) {
-    if (ts.isSpreadAssignment(property)) {
-      hasSpread = true
-      continue
-    }
-    const name = property.name
-    if (!name) continue
-    const key = ts.isIdentifier(name) ? name.text : ts.isStringLiteral(name) ? name.text : null
-    if (key !== 'concurrency') continue
+  for (const property of [...objectLiteral.properties].reverse()) {
+    if (ts.isSpreadAssignment(property) || ts.isComputedPropertyName(property.name)) return true
+    if (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name)) continue
+    if (property.name.text !== 'concurrency') continue
 
-    if (ts.isPropertyAssignment(property)) {
-      const valueExpr = unwrapExpression(property.initializer)
-      if (ts.isNumericLiteral(valueExpr)) return false
-      if (
-        ts.isPrefixUnaryExpression(valueExpr)
-        && valueExpr.operator === ts.SyntaxKind.MinusToken
-        && ts.isNumericLiteral(valueExpr.operand)
-      ) {
-        return false
-      }
-    }
-    return true
+    const expression = ts.isPropertyAssignment(property)
+      ? property.initializer
+      : ts.isShorthandPropertyAssignment(property) ? property.name : null
+    return !expression || typeof resolveExpressionValue(expression, context, new Set(), cache) !== 'number'
   }
 
-  return hasSpread
+  return false
 }
 
 export function extractNamedObjectLiteralExport(sourceFile: string, exportName: string): Record<string, unknown> | null {

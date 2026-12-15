@@ -320,6 +320,22 @@ describe('workerMetadataHasDynamicConcurrency', () => {
     expect(workerMetadataHasDynamicConcurrency(file)).toBe(true)
   })
 
+  it('honors the last property or spread that can set concurrency', () => {
+    const override = writeSource('override.worker.ts', `
+      const defaults = { concurrency: 2 }
+      export const metadata = { queue: 'demo', ...defaults, concurrency: Number(process.env.LIMIT) }
+    `)
+    const spread = writeSource('spread.worker.ts', `
+      export const metadata = { queue: 'demo', concurrency: 2, ...runtimeOptions() }
+    `)
+    const fixed = writeSource('fixed.worker.ts', `
+      export const metadata = { queue: 'demo', ...runtimeOptions(), concurrency: 2 }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(override)).toBe(true)
+    expect(workerMetadataHasDynamicConcurrency(spread)).toBe(true)
+    expect(workerMetadataHasDynamicConcurrency(fixed)).toBe(false)
+  })
+
   it('returns false for literal numeric concurrency and static local constants', () => {
     const literalFile = writeSource('literal.worker.ts', `
       export const metadata = { queue: 'literal', concurrency: 5 }
