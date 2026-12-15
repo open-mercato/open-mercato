@@ -3,13 +3,15 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
-import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
-import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type RecordAccessMeta } from '@open-mercato/shared/lib/access/types'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { assertFound, badRequest, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { asValue } from 'awilix'
 import { E } from '#generated/entities.ids.generated'
 import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerEntity } from '../data/entities'
 import { resolveAuthActorId } from './interactionRequestContext'
@@ -30,6 +32,9 @@ type IdentifierTarget = {
   lockParent?: boolean
 }
 
+type IdentifierScope = { tenantId: string; organizationId: string }
+type AccessTarget = Pick<IdentifierTarget, 'companyEntityId' | 'id' | 'lockParent'> & { em: EntityManager }
+
 function lookupScope(ctx: CommandRuntimeContext, message: string) {
   const { auth, organizationScope } = ctx
   if (!auth?.tenantId || !auth.sub || organizationScope?.selectionRejected ||
@@ -39,7 +44,7 @@ function lookupScope(ctx: CommandRuntimeContext, message: string) {
     orgId: ctx.selectedOrganizationId ?? auth.orgId,
   })
   const allowed = organizationScope?.allowedIds
-  const ids = (organizationIds ?? ctx.organizationIds ?? allowed)?.filter((id) =>
+  const ids = (organizationScope?.filterIds ?? organizationIds ?? ctx.organizationIds ?? allowed)?.filter((id) =>
     (!allowed || allowed.includes(id)) &&
     (!organizationScope?.filterIds || organizationScope.filterIds.includes(id)) &&
     (!ctx.organizationIds || ctx.organizationIds.includes(id)))
@@ -53,10 +58,29 @@ function lookupScope(ctx: CommandRuntimeContext, message: string) {
   }
 }
 
+async function checkIdentifierRecords(
+  access: RecordReadGuard, scope: IdentifierScope, target: AccessTarget, mode: keyof typeof features, message: string,
+) {
+  const { companyEntityId, id, em } = target
+  if (!companyEntityId) return
+  if (!(await access.canRead(E.customers.customer_entity, companyEntityId, scope))) throw notFound(message)
+  if (id && !(await access.canRead(E.customers.customer_company_identifier, id, scope))) throw notFound(message)
+  const profileEntity = E.customers.customer_company_profile
+  const profileDecision = await access.decision(profileEntity)
+  const hook = access.access.fieldHook
+  if (profileDecision.kind === 'terms' || (mode === 'manage' && hook && fieldHookAppliesTo(hook, profileEntity))) {
+    const profile = await findOneWithDecryption(em, CustomerCompanyProfile,
+      { ...scope, entity: companyEntityId }, { fields: ['id'] }, scope)
+    if (!profile || !(await access.canRead(profileEntity, profile.id, scope))) throw notFound(message)
+    return profile.id
+  }
+}
+
 export async function requireCompanyIdentifierScopeAccess(
   ctx: CommandRuntimeContext,
-  scope: { tenantId: string; organizationId: string },
+  scope: IdentifierScope,
   mode: keyof typeof features = 'manage',
+  target?: AccessTarget,
 ) {
   const { auth, container, request } = ctx
   const { translate } = await resolveTranslations()
@@ -66,26 +90,32 @@ export async function requireCompanyIdentifierScopeAccess(
     (ids && !ids.includes(scope.organizationId))) throw notFound(message)
   const requiredFeatures = features[mode]
   const rbac = container.resolve<RbacService>('rbacService')
-  if (!(await rbac.userHasAllFeatures(resolveAuthActorId(auth), requiredFeatures, scope))) {
-    throw forbidden(translate('customers.errors.access_denied'))
-  }
-  const access = resolveRouteRecordReadGuard(container, {
-    auth, request, requiredFeatures, effectiveOrganizationId: scope.organizationId,
-  })
+  const actor = resolveAuthActorId(auth)
+  const transaction = target && (target.lockParent || mode === 'preview') ? target.em : ctx.transactionalEm
+  const permitted = transaction
+    ? await rbac.userHasAllFeaturesWithEntityManager(transaction, actor, requiredFeatures, scope)
+    : await rbac.userHasAllFeatures(actor, requiredFeatures, scope)
+  if (!permitted) throw forbidden(translate('customers.errors.access_denied'))
+  const accessContainer = transaction ? container.createScope().register({ em: asValue(transaction) }) : container
+  const access = resolveRouteRecordReadGuard(accessContainer, {
+    auth, requiredFeatures: getRouteFeatureContext(request)?.requireFeatures ?? requiredFeatures,
+    effectiveOrganizationId: scope.organizationId,
+  }, { organizationScope: { allowedOrganizationIds: [scope.organizationId] } })
   for (const entityId of [E.customers.customer_entity, E.customers.customer_company_profile, E.customers.customer_company_identifier]) {
     if ((await access.decision(entityId)).kind === 'deny') throw notFound(message)
   }
+  const profileId = target && await checkIdentifierRecords(access, scope, target, mode, message)
   const hook = access.access.fieldHook
   if (hook) {
     if (!access.subject) throw notFound(message)
     const fields = [
-      [E.customers.customer_entity, mode === 'preview' ? ['taxId', 'tax_id', 'displayName', 'display_name'] : ['taxId', 'tax_id']],
-      [E.customers.customer_company_profile, ['taxId', 'tax_id']],
-      [E.customers.customer_company_identifier, mode === 'preview'
-        ? ['category', 'type', 'country', 'value', 'rawValue', 'raw_value']
-        : ['value', 'rawValue', 'raw_value']],
+      [E.customers.customer_entity, target?.companyEntityId, mode === 'preview' ? ['taxId', 'tax_id', 'displayName', 'display_name'] : ['taxId', 'tax_id']],
+      [E.customers.customer_company_profile, profileId, ['taxId', 'tax_id']],
+      [E.customers.customer_company_identifier, target?.id, mode === 'view'
+        ? ['value', 'rawValue', 'raw_value']
+        : ['category', 'type', 'country', 'value', 'rawValue', 'raw_value']],
     ] as const
-    for (const [entityId, names] of fields) {
+    for (const [entityId, id, names] of fields) {
       if (!fieldHookAppliesTo(hook, entityId)) continue
       try {
         await hook.validateQuery(entityId, access.subject, {
@@ -94,6 +124,17 @@ export async function requireCompanyIdentifierScopeAccess(
       } catch (error) {
         if (isAccessFieldQueryDeniedError(error)) throw notFound(message)
         throw error
+      }
+      if (mode !== 'manage') continue
+      const [row] = await access.projectRows<Record<string, unknown> & { [RECORD_ACCESS_META_KEY]?: RecordAccessMeta }>(
+        entityId, [{ ...scope, id, ...Object.fromEntries(names.map((name) => [name, null])) }],
+      )
+      const meta = row?.[RECORD_ACCESS_META_KEY]
+      if (!row || names.some((name) => meta?.fields?.[name] === 'hidden' || meta?.fields?.[name] === 'masked')) {
+        throw notFound(message)
+      }
+      if (meta?.canEdit === false || names.some((name) => meta?.fields?.[name] === 'read_only')) {
+        throw forbidden(translate('customers.errors.access_denied'))
       }
     }
   }
@@ -119,20 +160,14 @@ export async function requireCompanyIdentifierAccess(
     ...where, id: companyEntityId, kind: 'company', deletedAt: null,
     ...(owner ? { organizationId: owner.organizationId } : {}),
   }, {
-    fields: ['id', 'tenantId', 'organizationId', 'updatedAt'],
+    fields: ['id', 'tenantId', 'organizationId', 'updatedAt', 'kind'],
     ...(target.lockParent ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
   }, owner ? { tenantId: owner.tenantId, organizationId: owner.organizationId } : decryption), message)
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
-  const access = await requireCompanyIdentifierScopeAccess(ctx, scope, target.mode)
-  if (!(await access.canRead(E.customers.customer_entity, company.id))) throw notFound(message)
-  const profileDecision = await access.decision(E.customers.customer_company_profile)
-  if (profileDecision.kind === 'terms') {
-    const profile = await findOneWithDecryption(em, CustomerCompanyProfile,
-      { ...scope, entity: company.id }, { fields: ['id'] }, scope)
-    if (!profile || !(await access.canRead(E.customers.customer_company_profile, profile.id))) throw notFound(message)
-  }
+  const access = await requireCompanyIdentifierScopeAccess(ctx, scope, target.mode, {
+    em, companyEntityId: company.id, id: owner?.id, lockParent: target.lockParent,
+  })
   if (!owner) return { company, scope, access, identifier: null }
-  if (!(await access.canRead(E.customers.customer_company_identifier, owner.id))) throw notFound(message)
   const identifier = assertFound(await findOneWithDecryption(em, CustomerCompanyIdentifier,
     { ...scope, id: owner.id, companyEntityId: company.id, ...active },
     { refresh: true, ...(target.lockParent ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {}) }, scope), message)
@@ -143,12 +178,12 @@ export async function requireIdentifierPreviewAccess(em: EntityManager, ctx: Com
   if (companyEntityId) return requireCompanyIdentifierAccess(em, ctx, { companyEntityId, mode: 'preview' })
   const { translate } = await resolveTranslations()
   const message = translate('customers.identifiers.errors.notFound')
-  const { decryption } = lookupScope(ctx, message)
+  const { ids, decryption } = lookupScope(ctx, message)
   const organizationId = ctx.organizationScope?.selectedId
-  if (!organizationId || organizationId !== decryption.organizationId) {
+  if (!organizationId || (ids && !ids.includes(organizationId))) {
     throw badRequest(translate('customers.identifiers.errors.organization'))
   }
   const scope = { tenantId: decryption.tenantId, organizationId }
-  const access = await requireCompanyIdentifierScopeAccess(ctx, scope, 'preview')
+  const access = await requireCompanyIdentifierScopeAccess(ctx, scope, 'preview', { em })
   return { access, scope }
 }

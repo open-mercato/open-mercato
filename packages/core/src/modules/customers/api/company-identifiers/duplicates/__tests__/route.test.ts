@@ -1,5 +1,6 @@
 import { IsolationLevel } from '@mikro-orm/core'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { asValue, createContainer } from 'awilix'
 import {
   DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler,
@@ -30,6 +31,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const parentOrganizationId = '44444444-4444-4444-8444-444444444444'
 const companyEntityId = '33333333-3333-4333-8333-333333333333'
 const scope = { tenantId, organizationId }
 const auth = { sub: 'api_key:key', isApiKey: true, userId: 'owner', keyId: 'key', tenantId, orgId: organizationId }
@@ -61,7 +63,7 @@ function setup(keyed = false) {
   mockAuth.mockResolvedValue(auth)
   mockOrganization.mockResolvedValue(organizationScope)
   const access = createRecordAccessFixture()
-  const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+  const userHasAllFeaturesWithEntityManager = jest.fn().mockResolvedValue(true)
   const executeQuery = jest.fn<Promise<{ rows: ReturnType<typeof candidates> }>, [CompiledQuery]>()
     .mockResolvedValue({ rows: [] })
   const driver = new DummyDriver()
@@ -73,12 +75,15 @@ function setup(keyed = false) {
       createIntrospector: (instance) => new PostgresIntrospector(instance),
     },
   })
-  const tx = { getKysely: () => database }
+  const tx = {
+    getKysely: () => database,
+    getMetadata: () => ({ find: (entity: string) => entity === 'CustomerEntity' ? { tableName: 'customer_entities' } : null }),
+  }
   const transactional = jest.fn((callback) => callback(tx))
   const container = createContainer()
   container.register({
     em: asValue({ fork: () => ({ transactional }) }),
-    rbacService: asValue({ userHasAllFeatures }),
+    rbacService: asValue({ userHasAllFeaturesWithEntityManager }),
     accessScopeFieldHook: asValue(access.fieldHook),
     accessScopeQueryHook: asValue(access.queryHook),
   })
@@ -92,20 +97,20 @@ function setup(keyed = false) {
       value: values.get(id) ?? normalized, rawValue: draft.value, valueHash: 'private',
     }
   }))
-  return { access, executeQuery, userHasAllFeatures, transactional, tx, values }
+  return { access, executeQuery, userHasAllFeaturesWithEntityManager, transactional, tx, values }
 }
 
 afterEach(() => jest.restoreAllMocks())
 
 describe('private identifier preview', () => {
   it('uses a single container, authorizes the API key and checks keyed and legacy rows in the parent scope', async () => {
-    const { userHasAllFeatures, executeQuery, transactional, tx } = setup(true)
+    const { userHasAllFeaturesWithEntityManager, executeQuery, transactional, tx } = setup(true)
     const rows = candidates(2)
     rows[0].missing_hash = false
     executeQuery.mockResolvedValue({ rows })
     const response = await POST(request({ ...draft, companyEntityId }))
     expect(metadata.POST.requireFeatures).toEqual(['customers.companies.view', 'customers.companies.manage'])
-    expect(userHasAllFeatures).toHaveBeenCalledWith(auth.sub, metadata.POST.requireFeatures, scope)
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(tx, auth.sub, metadata.POST.requireFeatures, scope)
     expect(mockContainer).toHaveBeenCalledTimes(1)
     expect(transactional).toHaveBeenCalledWith(expect.any(Function), {
       isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true,
@@ -155,6 +160,34 @@ describe('private identifier preview', () => {
     expect(mockFind).not.toHaveBeenCalled()
   })
 
+  it('uses the preview transaction for parent record terms and stops before scanning an unreadable company', async () => {
+    const { access, executeQuery } = setup()
+    access.setDecision('customers:customer_entity', {
+      kind: 'terms', terms: [{ op: 'eq', column: 'owner_user_id', value: auth.userId }], fingerprint: 'owner',
+    })
+    const response = await POST(request({ ...draft, companyEntityId }))
+    expect(response.status).toBe(404)
+    expect(executeQuery).toHaveBeenCalledTimes(1)
+    const [{ sql, parameters }] = executeQuery.mock.calls[0]
+    expect(sql).toContain('"customer_entities"')
+    expect(sql).not.toContain('customer_company_identifiers')
+    expect(parameters).toEqual([companyEntityId, auth.userId])
+    expect(mockFind).not.toHaveBeenCalled()
+  })
+
+  it('allows a read-only preview without exposing field metadata on a match', async () => {
+    const { access, executeQuery } = setup()
+    access.setFieldLevels('customers:customer_entity', { taxId: 'read_only' })
+    access.fieldHook.projectRows = async (_entityId, _subject, rows) =>
+      rows.map((row) => ({ ...row, _access: { canEdit: false } }))
+    executeQuery.mockResolvedValueOnce({ rows: candidates(1) })
+    const response = await POST(request({ ...draft, companyEntityId }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      matches: [{ companyEntityId: 'company-0', displayName: 'Name company-0' }], truncated: false,
+    })
+  })
+
   it.each([false, true])('compares case-sensitive decrypted values and advances a bounded cursor (keyed %s)', async (keyed) => {
     const { executeQuery, values } = setup(keyed)
     for (const row of candidates(100)) values.set(row.id, normalized.toUpperCase())
@@ -200,11 +233,41 @@ describe('private identifier preview', () => {
     expect(executeQuery).not.toHaveBeenCalled()
   })
 
+  it('uses the supplied company organization under all organizations even when the actor has a home organization', async () => {
+    const { executeQuery, userHasAllFeaturesWithEntityManager, tx, access } = setup()
+    mockAuth.mockResolvedValue({ ...auth, orgId: parentOrganizationId })
+    mockOrganization.mockResolvedValue({ tenantId, selectedId: null, filterIds: null, allowedIds: null })
+    access.setDecision('customers:customer_entity', { kind: 'unrestricted' })
+    const preview = request({ ...draft, companyEntityId })
+    bindRouteFeatureContext(preview, { requireFeatures: metadata.POST.requireFeatures, effectiveOrganizationId: parentOrganizationId })
+    const response = await POST(preview)
+    expect(response.status).toBe(200)
+    expect(mockFindOne.mock.calls[0][2]).toEqual({ tenantId, id: companyEntityId, kind: 'company', deletedAt: null })
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(tx, auth.sub, metadata.POST.requireFeatures, scope)
+    expect(access.decideCalls[0].subject).toMatchObject({ effectiveOrganizationId: organizationId, apiKeyId: auth.keyId })
+    expect(executeQuery.mock.calls[0][0].parameters.slice(0, 2)).toEqual([tenantId, organizationId])
+  })
+
+  it('previews drafts in the selected parent and existing companies in their own allowed descendant', async () => {
+    const { executeQuery, userHasAllFeaturesWithEntityManager, tx } = setup()
+    const ids = [parentOrganizationId, organizationId]
+    mockOrganization.mockResolvedValue({ tenantId, selectedId: parentOrganizationId, filterIds: ids, allowedIds: ids })
+    expect((await POST(request())).status).toBe(200)
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(tx, auth.sub, metadata.POST.requireFeatures,
+      { tenantId, organizationId: parentOrganizationId })
+    expect(executeQuery.mock.calls[0][0].parameters.slice(0, 2)).toEqual([tenantId, parentOrganizationId])
+    expect((await POST(request({ ...draft, companyEntityId }))).status).toBe(200)
+    expect(mockFindOne.mock.calls[0][2].organizationId).toEqual({ $in: ids })
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenLastCalledWith(tx, auth.sub, metadata.POST.requireFeatures, scope)
+    expect(executeQuery.mock.calls[1][0].parameters.slice(0, 2)).toEqual([tenantId, organizationId])
+  })
+
   it('rejects unknown parents, hidden VAT fields and unauthorized callers before candidate lookup', async () => {
-    const { executeQuery, access, userHasAllFeatures } = setup()
+    const { executeQuery, access, userHasAllFeaturesWithEntityManager } = setup()
     mockFindOne.mockResolvedValueOnce(null)
     expect((await POST(request({ ...draft, companyEntityId }))).status).toBe(404)
-    userHasAllFeatures.mockResolvedValueOnce(false)
+    userHasAllFeaturesWithEntityManager.mockResolvedValueOnce(false)
     expect((await POST(request())).status).toBe(403)
     access.setFieldLevels('customers:customer_company_profile', { taxId: 'hidden' })
     expect((await POST(request())).status).toBe(404)

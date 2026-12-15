@@ -1,5 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerCompanyIdentifier, type CustomerCompanyProfile } from '../data/entities'
@@ -7,6 +8,8 @@ import { identifierConflict, legacyTaxIdentifier, sameIdentifier } from '../lib/
 import {
   assertIdentifierAvailable,
   identifierSnapshot,
+  matchesUndoVersion,
+  requireIdentifierWriteAccess,
   restoreIdentifierValues,
   stageInitialIdentifiers,
   type IdentifierScope,
@@ -14,6 +17,12 @@ import {
 } from './companyIdentifierRecords'
 
 export type CompanyTaxChange = { before: IdentifierSnapshot | null; after: IdentifierSnapshot }
+
+export type CompanyTaxReplay = {
+  change?: CompanyTaxChange | null
+  previousTaxId?: string | null
+  undoneAt?: Date | string
+}
 
 const locked = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
 
@@ -25,7 +34,10 @@ function loadPrimary(em: EntityManager, scope: IdentifierScope) {
 
 function matchesPrimary(primary: CustomerCompanyIdentifier | null, expected: IdentifierSnapshot | null) {
   if (!expected || !primary) return expected === primary
-  return primary.id === expected.id && sameIdentifier(primary, expected) && primary.rawValue === expected.rawValue &&
+  return primary.id === expected.id && primary.companyEntityId === expected.companyEntityId &&
+    primary.tenantId === expected.tenantId && primary.organizationId === expected.organizationId &&
+    primary.isPrimary === expected.isPrimary && primary.normalizationVersion === expected.normalizationVersion &&
+    sameIdentifier(primary, expected) && primary.rawValue === expected.rawValue &&
     primary.verificationSource === expected.verificationSource &&
     (primary.verifiedAt?.getTime() ?? null) === (expected.verifiedAt ? new Date(expected.verifiedAt).getTime() : null)
 }
@@ -36,15 +48,33 @@ export async function writeCompanyTaxId(
   profile: CustomerCompanyProfile,
   taxId: string | null,
   translate: TranslateWithFallbackFn,
-  replay?: CompanyTaxChange | null,
+  ctx: CommandRuntimeContext,
+  replay?: CompanyTaxReplay,
 ): Promise<CompanyTaxChange | null> {
-  if (replay === null) return null
+  if (replay?.change === null || (!replay && (profile.taxId ?? null) === taxId)) return null
   let primary = await loadPrimary(em, scope)
+  await requireIdentifierWriteAccess(ctx, em, scope, primary?.id ?? replay?.change?.after.id)
   if (primary && primary.value !== profile.taxId) throw identifierConflict(translate)
-  if (replay && (!matchesPrimary(primary, replay.before) || (profile.taxId ?? null) !== (replay.before?.value ?? null))) {
-    throw identifierConflict(translate)
+  if (replay?.change) {
+    const { before, after } = replay.change
+    if (!matchesPrimary(primary, before) || (profile.taxId ?? null) !== (before?.value ?? null) ||
+        (after.deletedAt ? null : after.value) !== taxId ||
+        (primary && !matchesUndoVersion(primary.updatedAt, after.updatedAt, replay.undoneAt))) throw identifierConflict(translate)
+    if (!before) {
+      const row = await findOneWithDecryption(em, CustomerCompanyIdentifier, { ...scope, id: after.id }, locked, scope)
+      if (!row?.deletedAt || !matchesPrimary(row, after) || !matchesUndoVersion(row.updatedAt, after.updatedAt, replay.undoneAt)) throw identifierConflict(translate)
+      await assertIdentifierAvailable(em, scope, after, translate, row.id)
+      Object.assign(row, restoreIdentifierValues(after))
+      profile.taxId = taxId
+      await em.flush()
+      return { before: null, after: identifierSnapshot(row) }
+    }
+  } else if (replay) {
+    if ((replay.previousTaxId !== undefined && (profile.taxId ?? null) !== replay.previousTaxId) ||
+        (primary && (primary.type !== 'generic_tax' || primary.country !== null || primary.rawValue !== primary.value ||
+          primary.verifiedAt || primary.verificationSource))) throw identifierConflict(translate)
   }
-  if ((profile.taxId ?? null) === taxId && (primary || !taxId)) return null
+  if ((profile.taxId ?? null) === taxId) return null
   if (!primary && profile.taxId && profile.taxId !== taxId) {
     const prior = legacyTaxIdentifier(profile.taxId, scope.organizationId)
     await assertIdentifierAvailable(em, scope, prior, translate)
@@ -72,12 +102,15 @@ export async function restoreCompanyTaxId(
   taxId: string | null,
   change: CompanyTaxChange | undefined,
   translate: TranslateWithFallbackFn,
+  ctx: CommandRuntimeContext,
+  previousTaxId?: string | null,
 ): Promise<IdentifierSnapshot | null> {
   if (!change) {
-    const legacy = await writeCompanyTaxId(em, scope, profile, taxId, translate)
+    const legacy = await writeCompanyTaxId(em, scope, profile, taxId, translate, ctx, { previousTaxId })
     return legacy?.after ?? null
   }
   const { before, after } = change
+  await requireIdentifierWriteAccess(ctx, em, scope, after.id)
   const row = await findOneWithDecryption(em, CustomerCompanyIdentifier, { ...scope, id: after.id }, locked, scope)
   if (!row || !row.isPrimary || !matchesPrimary(row, after) ||
       row.updatedAt.getTime() !== new Date(after.updatedAt).getTime() ||

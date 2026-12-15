@@ -1,11 +1,15 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import { bindRouteFeatureContext, getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import type { RecordAccessMeta } from '@open-mercato/shared/lib/access/types'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { createCaptureDb } from '@open-mercato/shared/lib/testing/captureKysely'
 import { asValue, createContainer } from 'awilix'
-import { CustomerCompanyIdentifier, CustomerEntity } from '../../../data/entities'
-import { COMPANY_IDENTIFIER_RESOURCE_KIND, requireCompanyIdentifierAccess } from '../../../lib/companyIdentifierAccess'
+import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerEntity } from '../../../data/entities'
+import { COMPANY_IDENTIFIER_RESOURCE_KIND, requireCompanyIdentifierAccess, requireCompanyIdentifierScopeAccess } from '../../../lib/companyIdentifierAccess'
 import { DELETE, GET, metadata, openApi, POST, PUT } from '../route'
 
 const mockContainer = jest.fn()
@@ -31,6 +35,9 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const companyEntityId = '33333333-3333-4333-8333-333333333333'
 const id = '44444444-4444-4444-8444-444444444444'
 const otherId = '55555555-5555-4555-8555-555555555555'
+const parentOrganizationId = '66666666-6666-4666-8666-666666666666'
+const siblingOrganizationId = '77777777-7777-4777-8777-777777777777'
+const profileId = '88888888-8888-4888-8888-888888888888'
 const updatedAt = '2026-12-05T00:00:00.000Z'
 const auth = { sub: 'api_key:key', isApiKey: true, userId: 'owner', keyId: 'key', tenantId, orgId: organizationId }
 const scope = { tenantId, organizationId }
@@ -53,6 +60,7 @@ function setup() {
   mockOrganization.mockResolvedValue(organizationScope)
   const access = createRecordAccessFixture()
   const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+  const userHasAllFeaturesWithEntityManager = jest.fn().mockResolvedValue(true)
   const validateMutation = jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: false })
   const execute = jest.fn().mockResolvedValue({ result: { id, updatedAt: new Date(updatedAt) }, logEntry: null })
   const query = jest.fn().mockResolvedValue({
@@ -67,7 +75,7 @@ function setup() {
   const container = createContainer()
   container.register({
     em: asValue(em),
-    rbacService: asValue({ userHasAllFeatures, getGrantedFeatures: async () => ['customers.*'] }),
+    rbacService: asValue({ userHasAllFeatures, userHasAllFeaturesWithEntityManager, getGrantedFeatures: async () => ['customers.*'] }),
     crudMutationGuardService: asValue({ validateMutation, afterMutationSuccess: jest.fn() }),
     accessScopeFieldHook: asValue(access.fieldHook),
     accessScopeQueryHook: asValue(access.queryHook),
@@ -76,14 +84,20 @@ function setup() {
   })
   mockContainer.mockResolvedValue(container)
   mockFindOne.mockImplementation(async (_em, entity, where) => {
-    if (where.tenantId !== tenantId || where.organizationId !== organizationId) return null
+    if (where.tenantId !== tenantId || (where.organizationId !== organizationId && !where.organizationId?.$in?.includes(organizationId))) return null
     if (entity === CustomerEntity && where.kind === 'company' && where.id === companyEntityId && where.deletedAt === null) return company
+    if (entity === CustomerCompanyProfile && where.entity === companyEntityId) return { ...scope, id: profileId }
     if (entity === CustomerCompanyIdentifier && where.id === id &&
       (!where.companyEntityId || where.companyEntityId === companyEntityId)) return identifier
     return null
   })
   const ctx = { container, auth, organizationScope, selectedOrganizationId: organizationId, organizationIds: [organizationId] }
-  return { ctx, access, userHasAllFeatures, validateMutation, execute, query, em }
+  function restrictRecord(entityId: string, recordId: string | undefined, meta: RecordAccessMeta) {
+    access.setFieldLevels(entityId, meta.fields ?? {})
+    access.fieldHook.projectRows = async (target, _subject, rows) => rows.map((row) =>
+      target === entityId && row.id === recordId ? { ...row, _access: meta } : row)
+  }
+  return { ctx, access, restrictRecord, userHasAllFeatures, userHasAllFeaturesWithEntityManager, validateMutation, execute, query, em }
 }
 
 describe('company identifier routes', () => {
@@ -95,6 +109,8 @@ describe('company identifier routes', () => {
     expect(Object.keys(openApi.methods ?? {})).toEqual(['GET', 'POST', 'PUT', 'DELETE'])
     expect(openApi.methods.GET?.query?.safeParse({}).success).toBe(false)
     expect(openApi.methods.DELETE?.query?.safeParse({ id }).success).toBe(true)
+    expect(openApi.methods.DELETE?.query?.safeParse({}).success).toBe(false)
+    expect(openApi.methods.DELETE?.requestBody).toBeUndefined()
   })
 
   it.each([`?companyEntityId=${companyEntityId}`, `?id=${id}`])('scopes %s and returns only public fields', async (search) => {
@@ -167,6 +183,7 @@ describe('company identifier routes', () => {
     const { execute } = setup()
     expect((await POST(request('POST', '', { ...draft, companyEntityId, tenantId }))).status).toBe(400)
     expect((await PUT(request('PUT', '', { id, verifiedAt: updatedAt }))).status).toBe(400)
+    expect((await DELETE(request('DELETE', '', { id }))).status).toBe(400)
     expect((await DELETE(request('DELETE', `?id=${id}`, { id: otherId }))).status).toBe(400)
     expect(execute).not.toHaveBeenCalled()
   })
@@ -202,6 +219,97 @@ describe('company identifier routes', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it('uses the allowed descendants of a selected parent and excludes siblings even when they are otherwise allowed', async () => {
+    const { query, execute, access, userHasAllFeatures } = setup()
+    const filterIds = [parentOrganizationId, organizationId]
+    const allowedIds = [...filterIds, siblingOrganizationId]
+    mockOrganization.mockResolvedValue({ tenantId, selectedId: parentOrganizationId, filterIds, allowedIds })
+    access.setDecision('customers:customer_entity', { kind: 'unrestricted' })
+    const read = request('GET', `?id=${id}`)
+    bindRouteFeatureContext(read, { requireFeatures: metadata.GET.requireFeatures, effectiveOrganizationId: parentOrganizationId })
+    expect((await GET(read)).status).toBe(200)
+    expect(mockFindOne.mock.calls[0][2].organizationId).toEqual({ $in: filterIds })
+    expect(mockFindOne.mock.calls[1][2].organizationId).toBe(organizationId)
+    expect(access.decideCalls[0].subject).toMatchObject({ effectiveOrganizationId: organizationId })
+    expect(userHasAllFeatures).toHaveBeenCalledWith(auth.sub, metadata.GET.requireFeatures, scope)
+    expect(query.mock.calls[0][1].filters.organization_id).toEqual({ $eq: organizationId })
+    expect((await PUT(request('PUT', '', { id, value: '00-99' }))).status).toBe(200)
+    mockOrganization.mockResolvedValue({
+      tenantId, selectedId: parentOrganizationId, filterIds: [parentOrganizationId, siblingOrganizationId], allowedIds,
+    })
+    expect((await GET(request('GET', `?id=${id}`))).status).toBe(404)
+    expect((await DELETE(request('DELETE', `?id=${id}`))).status).toBe(404)
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([`?companyEntityId=${companyEntityId}`, `?id=${id}`])(
+    'uses the branch row terms and field projection for %s while HQ is selected', async (search) => {
+      const { ctx, access } = setup()
+      const ids = [parentOrganizationId, organizationId]
+      mockOrganization.mockResolvedValue({ tenantId, selectedId: parentOrganizationId, filterIds: ids, allowedIds: ids })
+      const entityId = 'customers:customer_company_identifier'
+      access.setDecision(entityId, (subject) => {
+        const category = subject.kind === 'principal' && subject.effectiveOrganizationId === organizationId ? 'tax' : 'registration'
+        return { kind: 'terms', terms: [{ op: 'eq', column: 'category', value: category }], fingerprint: category }
+      })
+      access.setFieldLevels(entityId, { verificationSource: 'hidden' })
+      const projectBranch = access.fieldHook.projectRows
+      access.fieldHook.projectRows = async (entity, subject, rows) =>
+        subject.kind === 'principal' && subject.effectiveOrganizationId === organizationId
+          ? projectBranch(entity, subject, rows) : rows
+      const tableName = 'customer_company_identifiers'
+      const row = {
+        id, ...draft, company_entity_id: companyEntityId, organization_id: organizationId, tenant_id: tenantId,
+        value: identifier.value, raw_value: identifier.rawValue, is_primary: true, normalization_version: 1,
+        verified_at: null, verification_source: 'branch-only', created_at: updatedAt, updated_at: updatedAt, deleted_at: null,
+      }
+      const capture = createCaptureDb({
+        columns: { [tableName]: Object.keys(row) },
+        rows: ({ sql }) => {
+          if (!sql.includes(`from "${tableName}"`)) return
+          if (sql.includes('__ra_root')) return [{ id }]
+          return sql.includes('count(*)') ? [{ count: '1' }] : [row]
+        },
+      })
+      const em = {
+        getKysely: () => capture.db,
+        getMetadata: () => ({ find: (name: string) => name === 'CustomerCompanyIdentifier' ? { tableName } : null }),
+      } as unknown as EntityManager
+      const engine = new BasicQueryEngine(em, undefined, undefined, () => access.queryHook, () => access.fieldHook)
+      ctx.container.register({ em: asValue(em), queryEngine: asValue(engine) })
+      const read = request('GET', search)
+      const dispatcher = { requireFeatures: metadata.GET.requireFeatures, effectiveOrganizationId: parentOrganizationId, organizationAdjusted: true }
+      bindRouteFeatureContext(read, dispatcher)
+      const response = await GET(read)
+      expect(response.status).toBe(200)
+      const payload = await response.json()
+      expect(payload).toMatchObject({ total: 1, items: [{ id, companyEntityId, value: identifier.value }] })
+      expect(payload.items[0]).not.toHaveProperty('verificationSource')
+      expect(openApi.methods.GET?.responses?.[0]?.schema?.safeParse(payload).success).toBe(true)
+      expect(getRouteFeatureContext(read)).toEqual(dispatcher)
+      const lookups = capture.queries.filter(({ sql }) => sql.includes(`from "${tableName}"`))
+      expect(lookups.some(({ sql }) => sql.includes('count(*)'))).toBe(true)
+      expect(lookups.some(({ sql }) => sql.includes('__ra_root'))).toBe(search.startsWith('?id='))
+      for (const { parameters } of lookups) {
+        expect(parameters).toContain('tax')
+        expect(parameters).not.toContain('registration')
+        expect(parameters).not.toContain(parentOrganizationId)
+      }
+      for (const { subject } of [...access.decideCalls, ...access.validateCalls, ...access.projectCalls]) {
+        expect(subject).toMatchObject({ effectiveOrganizationId: organizationId, requiredFeatures: metadata.GET.requireFeatures })
+      }
+    },
+  )
+
+  it('documents field projection while retaining the two identifiers that establish row ownership', () => {
+    const schema = openApi.methods.GET?.responses?.[0]?.schema
+    const item = { id, companyEntityId, isPrimary: '••••', verifiedAt: '••••', _access: { fields: { verifiedAt: 'masked' } } }
+    const page = { total: 1, totalPages: 1, items: [item] }
+    expect(schema?.safeParse(page).success).toBe(true)
+    expect(schema?.safeParse({ ...page, items: [{ ...item, companyEntityId: undefined }] }).success).toBe(false)
+  })
+
   it.each(['customer_entity', 'customer_company_identifier', 'customer_company_profile'])(
     'checks %s before an optimistic conflict could disclose a record', async (entity) => {
       const { access, execute, validateMutation, query } = setup()
@@ -235,15 +343,46 @@ describe('company identifier routes', () => {
     expect(validateMutation).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['customer_entity', companyEntityId, { canEdit: false }],
+    ['customer_entity', companyEntityId, { fields: { tax_id: 'read_only' } }],
+    ['customer_company_profile', profileId, { canEdit: false }],
+    ['customer_company_profile', profileId, { fields: { taxId: 'read_only' } }],
+    ['customer_company_identifier', id, { canEdit: false }],
+    ['customer_company_identifier', id, { fields: { raw_value: 'read_only' } }],
+    ['customer_company_identifier', id, { fields: { country: 'read_only' } }],
+  ] as const)('respects %s read-only metadata before optimistic guards', async (entity, recordId, meta) => {
+    const { restrictRecord, execute, validateMutation } = setup()
+    restrictRecord(`customers:${entity}`, recordId, meta)
+    const read = await GET(request('GET', `?id=${id}`))
+    expect(read.status).toBe(200)
+    if (recordId === id) expect((await read.json()).items[0]._access).toEqual(meta)
+    else expect((await POST(request('POST', '', { companyEntityId, ...draft }))).status).toBe(403)
+    expect((await PUT(request('PUT', '', { id, value: '00-99' }))).status).toBe(403)
+    expect((await DELETE(request('DELETE', `?id=${id}`))).status).toBe(403)
+    expect(validateMutation).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('checks field restrictions for new identifiers including those submitted during company creation', async () => {
+    const { ctx, restrictRecord, execute } = setup()
+    restrictRecord('customers:customer_company_identifier', undefined, { fields: { value: 'read_only' } })
+    expect((await POST(request('POST', '', { companyEntityId, ...draft }))).status).toBe(403)
+    await expect(requireCompanyIdentifierScopeAccess(ctx, scope)).rejects.toMatchObject({ status: 403 })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('locks the real parent and refreshes the scoped child under that lock for replay', async () => {
-    const { em, ctx } = setup()
+    const { em, ctx, userHasAllFeatures, userHasAllFeaturesWithEntityManager } = setup()
     const target = await requireCompanyIdentifierAccess(em, ctx, { id, includeDeleted: true, lockParent: true })
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(em, auth.sub, metadata.PUT.requireFeatures, scope)
     expect(target.identifier).toBe(identifier)
     expect(mockFindOne.mock.calls[0][2]).toEqual({ ...scope, id })
     const lock = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }
     expect(mockFindOne.mock.calls[1]).toEqual([em, CustomerEntity,
       { ...scope, id: companyEntityId, kind: 'company', deletedAt: null },
-      { ...lock, fields: ['id', 'tenantId', 'organizationId', 'updatedAt'] }, scope])
+      { ...lock, fields: ['id', 'tenantId', 'organizationId', 'updatedAt', 'kind'] }, scope])
     expect(mockFindOne.mock.calls[2]).toEqual([em, CustomerCompanyIdentifier, { ...scope, companyEntityId, id }, lock, scope])
   })
 })

@@ -1,9 +1,13 @@
+import { isDeepStrictEqual } from 'node:util'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerCompanyIdentifier, type CustomerEntity } from '../data/entities'
+import { requireCompanyIdentifierScopeAccess } from '../lib/companyIdentifierAccess'
 import { hashCompanyIdentifier } from '../lib/companyIdentifierLookup'
 import {
   duplicateIdentifier,
@@ -20,12 +24,25 @@ export type IdentifierSnapshot = Omit<CustomerCompanyIdentifier, 'valueHash'>
 type IdentifierIdentity = Pick<CustomerCompanyIdentifier, 'category' | 'type' | 'country' | 'value'>
 const snapshotDates = ['createdAt', 'updatedAt', 'deletedAt', 'verifiedAt'] as const
 
+export async function requireIdentifierWriteAccess(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: Pick<IdentifierScope, 'tenantId' | 'organizationId'> & { companyEntityId?: string },
+  id?: string,
+) {
+  if (!ctx.auth && ctx.systemActor === true) return
+  const { tenantId, organizationId, companyEntityId } = scope
+  await requireCompanyIdentifierScopeAccess(ctx, { tenantId, organizationId }, 'manage', {
+    em, companyEntityId, id, lockParent: true,
+  })
+}
+
 export function identifierScope(company: Pick<CustomerEntity, 'id' | 'tenantId' | 'organizationId'>): IdentifierScope {
   return { tenantId: company.tenantId, organizationId: company.organizationId, companyEntityId: company.id }
 }
 
 function requireReadable(value: string) {
-  if (isIdentifierCiphertext(value)) throw new Error('[internal] Company identifier decryption failed')
+  if (isIdentifierCiphertext(value)) throw new EncryptionUnavailableError()
   return value
 }
 
@@ -65,6 +82,12 @@ export function restoreIdentifierValues(snapshot: IdentifierSnapshot): Identifie
     verificationSource: row.verificationSource,
     deletedAt: row.deletedAt,
   }
+}
+
+export function matchesUndoVersion(current: Date, after: Date, undoneAt: Date | string | undefined) {
+  const logged = new Date(undoneAt ?? '').getTime()
+  const prior = new Date(after).getTime()
+  return Number.isFinite(logged) && current.getTime() > prior && current.getTime() <= Math.max(logged, prior + 1)
 }
 
 export function identifierIndexEntries(rows: readonly IdentifierSnapshot[]): QueryIndexEventEntry[] {
@@ -115,13 +138,13 @@ export async function removeCompanyIdentifiers(
   const rows = await findWithDecryption(em, CustomerCompanyIdentifier, scope, {
     lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true,
   }, scope)
+  const snapshots = rows.map(identifierSnapshot)
   if (expected) {
-    const versions = new Map(expected.map((entry) => [entry.id, new Date(entry.updatedAt).getTime()]))
-    if (rows.length !== expected.length || rows.some((row) => versions.get(row.id) !== row.updatedAt.getTime())) {
+    const originals = new Map(expected.map((entry) => [entry.id, reviveSnapshotDates(entry, snapshotDates)]))
+    if (snapshots.length !== expected.length || snapshots.some((row) => !isDeepStrictEqual(originals.get(row.id), row))) {
       throw identifierConflict(translate)
     }
   }
-  const snapshots = rows.map(identifierSnapshot)
   if (rows.length) await em.nativeDelete(CustomerCompanyIdentifier, scope)
   return snapshots
 }
@@ -133,11 +156,11 @@ export async function restoreCompanyIdentifiers(
   taxId: string | null,
   translate: TranslateWithFallbackFn,
 ): Promise<CustomerCompanyIdentifier[]> {
-  if (!snapshots?.length && !taxId) return []
   const current = await findWithDecryption(em, CustomerCompanyIdentifier, scope, {
     fields: ['id'], limit: 1, lockMode: LockMode.PESSIMISTIC_WRITE,
   }, scope)
   if (current.length) throw identifierConflict(translate)
+  if (!snapshots?.length && !taxId) return []
   const restored: CustomerCompanyIdentifier[] = []
   for (const snapshot of snapshots ?? []) {
     const row = reviveSnapshotDates(snapshot, snapshotDates)

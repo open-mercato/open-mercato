@@ -21,11 +21,11 @@ function privateResponse(body: unknown, status: number, headers?: HeadersInit) {
 export async function POST(request: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const { em, commandContext } = await resolveCustomersRequestContext(request)
+    const { em, commandContext, scope } = await resolveCustomersRequestContext(request)
     const input = companyIdentifierPreviewSchema.safeParse(await readJsonSafe(request, null))
     if (!input.success) return privateResponse({ error: translate('customers.errors.validationFailed') }, 400)
     const preview = await em.transactional(
-      (tx) => previewCompanyIdentifierDuplicates(tx, commandContext, input.data),
+      (tx) => previewCompanyIdentifierDuplicates(tx, { ...commandContext, organizationIds: scope.filterIds }, input.data),
       { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true },
     )
     return privateResponse(preview, 200)

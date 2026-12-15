@@ -1,4 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { bindRouteFeatureContext, getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -23,9 +26,9 @@ export const metadata = {
 }
 
 const deleteRequest = z.object({
-  body: companyIdentifierDeleteSchema.partial(),
-  query: companyIdentifierDeleteSchema.partial(),
-}).refine(({ body, query }) => !body.id || !query.id || body.id === query.id)
+  body: z.object({}).strict(),
+  query: companyIdentifierDeleteSchema,
+})
 
 async function authorizeMutation<T extends { id?: string; companyEntityId?: string }>(ctx: CrudCtx, input: T) {
   await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), ctx, {
@@ -55,10 +58,27 @@ function serializeIdentifier(item: Record<string, unknown>) {
   }
 }
 
+const authorizedReads = new WeakMap<CrudCtx, { tenantId: string; organizationId: string; companyEntityId: string; id?: string }>()
+
 const crud = makeCrudRoute({
   metadata,
   orm: { entity: CustomerCompanyIdentifier },
   indexer: { entityType: E.customers.customer_company_identifier },
+  hooks: {
+    beforeList: async (query: z.infer<typeof companyIdentifierListSchema>, ctx) => {
+      const { company, scope, identifier } = await requireCompanyIdentifierAccess(
+        ctx.container.resolve<EntityManager>('em'), ctx,
+        { id: query.id, companyEntityId: query.companyEntityId, mode: 'view' },
+      )
+      authorizedReads.set(ctx, { ...scope, companyEntityId: company.id, id: identifier?.id })
+      ctx.selectedOrganizationId = scope.organizationId
+      ctx.organizationIds = [scope.organizationId]
+      const bound = getRouteFeatureContext(ctx.request)
+      if (bound && bound.effectiveOrganizationId !== scope.organizationId) {
+        bindRouteFeatureContext(ctx.request, { ...bound, effectiveOrganizationId: scope.organizationId })
+      }
+    },
+  },
   list: {
     schema: companyIdentifierListSchema,
     entityId: E.customers.customer_company_identifier,
@@ -75,16 +95,14 @@ const crud = makeCrudRoute({
     },
     defaultSort: { field: 'createdAt', dir: 'asc' },
     tiebreakSortField: 'id',
-    buildFilters: async (query, ctx) => {
-      const { company, scope, identifier } = await requireCompanyIdentifierAccess(
-        ctx.container.resolve<EntityManager>('em'), ctx,
-        { id: query.id, companyEntityId: query.companyEntityId, mode: 'view' },
-      )
+    buildFilters: (_query, ctx) => {
+      const target = authorizedReads.get(ctx)
+      if (!target) throw forbidden()
       return {
-        tenant_id: { $eq: scope.tenantId },
-        organization_id: { $eq: scope.organizationId },
-        company_entity_id: { $eq: company.id },
-        ...(identifier ? { id: { $eq: identifier.id } } : {}),
+        tenant_id: { $eq: target.tenantId },
+        organization_id: { $eq: target.organizationId },
+        company_entity_id: { $eq: target.companyEntityId },
+        ...(target.id ? { id: { $eq: target.id } } : {}),
       }
     },
     transformItem: serializeIdentifier,
@@ -106,9 +124,7 @@ const crud = makeCrudRoute({
     delete: {
       commandId: 'customers.company_identifiers.delete',
       schema: deleteRequest,
-      mapInput: ({ ctx, parsed }) => authorizeMutation(ctx, companyIdentifierDeleteSchema.parse({
-        id: parsed.query.id ?? parsed.body.id,
-      })),
+      mapInput: ({ ctx, parsed }) => authorizeMutation(ctx, parsed.query),
       response: () => ({ ok: true }),
     },
   },
@@ -118,25 +134,35 @@ const { POST, PUT, DELETE } = crud
 export { POST, PUT, DELETE }
 
 export async function GET(request: Request) {
-  const response = await crud.GET(request)
-  response.headers.set('Cache-Control', 'private, no-store')
-  return response
+  const bound = getRouteFeatureContext(request)
+  try {
+    const response = await crud.GET(request)
+    response.headers.set('Cache-Control', 'private, no-store')
+    return response
+  } finally {
+    if (bound && getRouteFeatureContext(request) !== bound) bindRouteFeatureContext(request, bound)
+  }
 }
 
+const maskedField = z.string().describe('Mask token supplied by the field access policy.')
 const itemSchema = z.object({
   id: z.string().uuid(),
   companyEntityId: z.string().uuid(),
-  category: z.enum(['tax', 'registration']),
-  type: z.string(),
-  country: z.string().nullable(),
-  value: z.string(),
-  rawValue: z.string(),
-  isPrimary: z.boolean(),
-  normalizationVersion: z.number().int(),
-  verificationSource: z.string().nullable(),
-  verifiedAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  category: z.enum(['tax', 'registration']).or(maskedField).nullish(),
+  type: z.string().nullish(),
+  country: z.string().nullish(),
+  value: z.string().nullish(),
+  rawValue: z.string().nullish(),
+  isPrimary: z.boolean().or(maskedField).nullish(),
+  normalizationVersion: z.number().int().or(maskedField).nullish(),
+  verificationSource: z.string().nullish(),
+  verifiedAt: z.string().nullish(),
+  createdAt: z.string().nullish(),
+  updatedAt: z.string().nullish(),
+  [RECORD_ACCESS_META_KEY]: z.object({
+    canEdit: z.boolean().optional(),
+    fields: z.record(z.string(), z.enum(['editable', 'read_only', 'masked', 'hidden'])).optional(),
+  }).optional(),
 })
 const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 const missing = { status: 404, description: 'Company or identifier not found in scope.', schema: errorSchema }
@@ -145,7 +171,7 @@ const conflict = { status: 409, description: 'Duplicate identifier or stale chil
 
 export const openApi = createCustomersCrudOpenApi({
   resourceName: 'Company identifier',
-  description: 'List identifiers by companyEntityId or request one by id. When both are supplied the owner must match.',
+  description: 'List identifiers by companyEntityId or request one by id. When both are supplied the owner must match. Field access policies may mask or omit fields. Only two visible nulls for verifiedAt and verificationSource indicate an unverified identifier.',
   querySchema: companyIdentifierListSchema,
   listResponseSchema: createPagedListResponseSchema(itemSchema),
   create: {
@@ -160,8 +186,7 @@ export const openApi = createCustomersCrudOpenApi({
     errors: [missing, conflict, invalid],
   },
   del: {
-    schema: companyIdentifierDeleteSchema,
-    description: 'Soft-delete by id in the query or body using the identifier’s own version header.',
+    description: 'Soft-delete by query id using the identifier’s own version header.',
     errors: [missing, conflict],
   },
 })
@@ -172,5 +197,5 @@ openApi.methods.PUT = { ...openApi.methods.PUT, headers: versionHeaders }
 openApi.methods.DELETE = {
   ...openApi.methods.DELETE,
   headers: versionHeaders,
-  query: companyIdentifierDeleteSchema.partial(),
+  query: companyIdentifierDeleteSchema,
 }

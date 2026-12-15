@@ -40,6 +40,7 @@ import {
   assertIdentifierAvailable,
   identifierScope,
   identifierSnapshot,
+  matchesUndoVersion,
   restoreIdentifierValues,
   type IdentifierSnapshot,
 } from './companyIdentifierRecords'
@@ -93,9 +94,8 @@ function replayTarget(write: Extract<Write, { original: Operation }>, change: Id
     if (!isDeepStrictEqual(current, change.after)) throw identifierConflict(translate)
     return change.before
   }
-  const undoneAt = new Date(write.logEntry.updatedAt ?? '').getTime()
   const expected = change.before ?? { ...change.after, deletedAt: current.deletedAt }
-  if (!Number.isFinite(undoneAt) || current.updatedAt.getTime() > undoneAt || (!change.before && !current.deletedAt) ||
+  if (!matchesUndoVersion(current.updatedAt, change.after.updatedAt, write.logEntry.updatedAt) || (!change.before && !current.deletedAt) ||
       !isDeepStrictEqual(current, { ...expected, updatedAt: current.updatedAt })) throw identifierConflict(translate)
   return change.after
 }

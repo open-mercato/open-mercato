@@ -181,6 +181,7 @@ const crud = makeCrudRoute({
   },
   list: {
     schema: listSchema,
+    disableListCache: true,
     entityId: E.customers.customer_entity,
     fields: companyListFields,
     advancedFilterFields: companyAdvancedFilterFields,

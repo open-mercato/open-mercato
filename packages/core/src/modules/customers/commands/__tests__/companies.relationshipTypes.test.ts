@@ -66,6 +66,7 @@ function history(before = snapshot()): CommandUndoLogEntry {
 
 class CompanyStore {
   dictionaryWheres: object[] = []
+  lockWheres: object[] = []
   entity: Row | null = null
   profile: Row | null = null
   rows: CompanyRelationshipTypeRow[] = []
@@ -113,12 +114,16 @@ class CompanyStore {
     }
   }
 
-  findOne = async (model: unknown, _where: object, options?: { lockMode?: unknown }) => {
+  findOne = async (model: unknown, where: object, options?: { lockMode?: unknown }) => {
     if (model === Organization) return { id: scope.organizationId }
     if (model === CustomerEntity) {
       if (options?.lockMode) {
         expect(this.inTransaction).toBe(true)
         this.trace.push('company lock')
+        this.lockWheres.push(where)
+        expect(where).toMatchObject({ id: companyId, ...scope, kind: 'company' })
+        if (this.vanishAtLock) return null
+        if (this.lockedVersion) return { ...this.entity, updatedAt: this.lockedVersion }
       }
       return this.entity
     }
@@ -140,14 +145,6 @@ class CompanyStore {
   }
   execute = jest.fn(async (query: string, params: unknown[] = []) => {
     const sql = query.toLowerCase().replace(/\s+/g, ' ')
-    if (sql.includes('for update') && sql.includes('customer_entities')) {
-      expect(this.inTransaction).toBe(true)
-      expect(sql).toContain('select updated_at from customer_entities where id = ? and tenant_id = ? and organization_id = ?')
-      expect(sql).toContain("and kind = 'company' and deleted_at is null for update")
-      expect(params).toEqual([companyId, scope.tenantId, scope.organizationId])
-      this.trace.push('company lock')
-      return this.vanishAtLock ? [] : [{ updated_at: this.lockedVersion ?? this.entity?.updatedAt }]
-    }
     if (sql.includes('pg_advisory_xact_lock')) {
       this.trace.push('hierarchy lock')
       return []
@@ -213,6 +210,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     store.trace.push('guard')
   })
   const markOrmEntityChange = jest.fn()
+  const markUndone = jest.fn(async () => undefined)
   const logs = new Map<string, CommandUndoLogEntry>()
   const services: Record<string, unknown> = {
     em: store,
@@ -228,7 +226,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
       },
       findByUndoToken: async (token: string) => logs.get(token),
       claimForUndo: async () => true, claimForRedo: async () => true,
-      markUndone: async () => undefined, releaseUndoClaim: async () => undefined, releaseRedoClaim: async () => true,
+      markUndone, releaseUndoClaim: async () => undefined, releaseRedoClaim: async () => true,
     },
   }
   const ctx = {
@@ -237,7 +235,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     selectedOrganizationId: scope.organizationId, organizationIds: null, organizationScope: null,
     request: expected && new Request('http://localhost', { headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() } }),
   } as unknown as CommandRuntimeContext
-  return { ctx, store, guard, markOrmEntityChange, bus: new CommandBus() }
+  return { ctx, store, guard, markUndone, markOrmEntityChange, bus: new CommandBus() }
 }
 
 describe('company relationship type commands', () => {
@@ -307,6 +305,7 @@ describe('company relationship type commands', () => {
     })
     await update.execute({ id: companyId, parentCompanyId: parentId, legalName: 'Changed', relationshipType: ['supplier'] }, ctx)
     expect(store.trace.slice(0, 3)).toEqual(['hierarchy lock', 'company lock', 'guard'])
+    expect(store.lockWheres).toEqual([{ id: companyId, ...scope, kind: 'company', deletedAt: null }])
     expect(observed).toMatchObject({
       input: { resourceKind: 'customers.company', resourceId: companyId, current: originalVersion, request: ctx.request },
       inTransaction: true, flushCount: 0,
@@ -354,7 +353,7 @@ describe('company relationship type commands', () => {
     })
   })
 
-  it('skips an unchanged set, preserves omitted types without locking, and clears an explicit empty array', async () => {
+  it('skips an unchanged set, locks a profile edit without reading omitted types, and clears an explicit empty array', async () => {
     const { ctx, store } = fixture(new CompanyStore().seed(partner))
     const input = { id: companyId, relationshipType: [' PARTNER ', 'partner'] }
     const result = await update.execute(input, ctx)
@@ -364,7 +363,7 @@ describe('company relationship type commands', () => {
     expect(await update.buildLog!({ ctx, input, result, snapshots: { before: saved, after: saved } })).toMatchObject({ skipLog: true })
     store.trace = []
     await update.execute({ id: companyId, legalName: 'Other name' }, ctx)
-    expect(store.trace).toEqual([])
+    expect(store.trace).toEqual(['company lock', 'guard'])
     expect(store.rows).toEqual([partner])
     const clear = await update.execute({ id: companyId, relationshipType: [] }, ctx)
     expect(clear.relationshipTypes).toEqual({ before: [partner], after: [], changed: true })
@@ -435,6 +434,47 @@ describe('company relationship type commands', () => {
     expect(store.profile?.legalName).toBe('Updated')
     expect(store.entity?.updatedAt).toEqual(version)
     expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it.each(['company', 'profile'])('refuses update undo after another actor removed the %s', async (removed) => {
+    const { ctx, store, bus } = fixture(new CompanyStore().seed(partner))
+    const first = await bus.execute(update.id, { ctx, input: { id: companyId, legalName: 'Updated' } })
+    if (removed === 'company') store.entity = null
+    store.profile = null
+    await expect(bus.undo(first.logEntry.undoToken, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(store.profile).toBeNull()
+    if (removed === 'company') expect(store.entity).toBeNull()
+  })
+
+  it('advances the company version on a profile-only save even at the same clock tick', async () => {
+    const { ctx, store } = fixture(new CompanyStore().seed(partner))
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(originalVersion.getTime())
+    try {
+      await update.execute({ id: companyId, legalName: 'Changed' }, ctx)
+      expect(store.entity?.updatedAt).toEqual(new Date(originalVersion.getTime() + 1))
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('rolls back company replay and defers effects until the audit entry is marked undone', async () => {
+    const { ctx, store, bus, markUndone, markOrmEntityChange } = fixture(new CompanyStore().seed(partner))
+    const input = { id: companyId, legalName: 'Updated', relationshipType: ['supplier'] }
+    const first = await bus.execute(update.id, { ctx, input })
+    const assignments = [...store.rows]
+    const version = store.entity?.updatedAt
+    const failure = new Error('[internal] Audit write failed')
+    markUndone.mockRejectedValueOnce(failure)
+    markOrmEntityChange.mockClear()
+    await expect(bus.undo(first.logEntry.undoToken, ctx)).rejects.toThrow(failure)
+    expect(store.rows).toEqual(assignments)
+    expect(store.profile?.legalName).toBe('Updated')
+    expect(store.entity?.updatedAt).toEqual(version)
+    expect(markOrmEntityChange).not.toHaveBeenCalled()
+    await bus.undo(first.logEntry.undoToken, ctx)
+    expect(store.rows).toEqual([partner])
+    expect(store.profile?.legalName).toBe('Original Ltd')
+    expect(markOrmEntityChange).toHaveBeenCalled()
   })
 
   it.each(['unchanged set', 'legacy', 'name only'])('leaves later assignments intact when undoing %s', async mode => {

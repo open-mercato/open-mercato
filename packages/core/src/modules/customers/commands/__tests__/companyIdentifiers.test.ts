@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type TransactionEventArgs } from '@mikro-orm/core'
 import { asValue, createContainer } from 'awilix'
+import type { AccessScopeFieldHook } from '@open-mercato/shared/lib/access/types'
 import { CommandBus, commandRegistry, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import * as crudCache from '@open-mercato/shared/lib/crud/cache'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -47,7 +48,7 @@ function fixture(taxId: string | null = null) {
   const profile = { ...scope, id: randomUUID(), entity: company, taxId }
   const rows: CustomerCompanyIdentifier[] = []
   const effect = jest.fn((_event: Effect) => undefined)
-  const userHasAllFeatures = jest.fn(async () => true)
+  const userHasAllFeaturesWithEntityManager = jest.fn(async () => true)
   const enforce = jest.fn(async () => undefined)
   const em = {
     fork: jest.fn(),
@@ -85,7 +86,7 @@ function fixture(taxId: string | null = null) {
   container.register({
     em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange: effect }),
-    rbacService: asValue({ userHasAllFeatures }),
+    rbacService: asValue({ userHasAllFeaturesWithEntityManager }),
     commandOptimisticLockGuardService: asValue({ enforce }),
   })
   const ctx: CommandRuntimeContext = {
@@ -105,17 +106,17 @@ function fixture(taxId: string | null = null) {
     }
     const undo = async () => {
       await handler.undo!({ ctx, logEntry, input: logEntry.commandPayload })
-      logEntry.updatedAt = new Date(Math.max(Date.now(), ...rows.map((entry) => entry.updatedAt.getTime())))
+      logEntry.updatedAt = new Date()
     }
     const redo = async () => handler.redo!({ ctx, logEntry, input: metadata.redoInput })
     return { result, metadata, logEntry, undo, redo }
   }
-  return { ctx, em, effect, company, profile, rows, userHasAllFeatures, enforce, execute, logged }
+  return { ctx, em, effect, company, profile, rows, userHasAllFeaturesWithEntityManager, enforce, execute, logged }
 }
 
 describe('company identifier commands', () => {
   it('creates an authorized primary, keeps replay values private and queues all three indexes after commit', async () => {
-    const { logged, effect, em, userHasAllFeatures, ctx, rows, profile, company } = fixture()
+    const { logged, effect, em, userHasAllFeaturesWithEntityManager, ctx, rows, profile, company } = fixture()
     const { result, metadata, undo, redo } = await logged('create', tax)
     const [row] = rows
     expect(result).toEqual({ id: row.id, updatedAt: row.updatedAt })
@@ -123,7 +124,7 @@ describe('company identifier commands', () => {
     expect(profile.taxId).toBe('DE0042')
     expect(company.updatedAt.getTime()).toBeGreaterThan(originalVersion.getTime())
     expect(ctx.beforeTransactionalWrite).toHaveBeenCalledWith(em, tax)
-    expect(userHasAllFeatures).toHaveBeenCalledWith(ctx.auth?.sub, ['customers.companies.manage'], scope)
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(em, ctx.auth?.sub, ['customers.companies.manage'], scope)
     expect(em.findOne).toHaveBeenCalledWith(CustomerEntity, { ...scope, id: company.id, kind: 'company', deletedAt: null },
       expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }), scope)
     expect(em.findOne.mock.invocationCallOrder[0]).toBeLessThan(em.find.mock.invocationCallOrder[0])
@@ -259,14 +260,33 @@ describe('company identifier commands', () => {
   })
 
   it.each(['update', 'delete'] as const)('rejects stale %s and checks access ahead of version errors', async (operation) => {
-    const { execute, ctx, rows, effect, userHasAllFeatures } = fixture()
+    const { execute, ctx, rows, effect, userHasAllFeaturesWithEntityManager } = fixture()
     const { id } = await execute('create', registration)
     ctx.request = versionRequest(originalVersion)
     const input = operation === 'update' ? { id, value: 'HRB20' } : { id }
     await expect(execute(operation, input)).rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
-    userHasAllFeatures.mockResolvedValue(false)
+    userHasAllFeaturesWithEntityManager.mockResolvedValue(false)
     await expect(execute(operation, input)).rejects.toMatchObject({ status: 403 })
     expect(rows[0]).toMatchObject({ value: 'HRB42', deletedAt: null })
+    expect(effect).toHaveBeenCalledTimes(3)
+  })
+
+  it('rechecks the actual child edit policy under lock for direct commands and replay', async () => {
+    const { ctx, logged, execute, rows, effect, enforce } = fixture()
+    let restrictedId: string | null = null
+    const hook: AccessScopeFieldHook = {
+      governs: (entityId) => entityId === 'customers:customer_company_identifier',
+      validateQuery: async () => undefined,
+      projectRows: async (_entityId, _subject, records) => records.map((record) =>
+        record.id === restrictedId ? { ...record, _access: { canEdit: false } } : record),
+    }
+    ctx.container.register({ accessScopeFieldHook: asValue(hook) })
+    const { result, undo } = await logged('create', tax)
+    restrictedId = result.id
+    await expect(execute('update', { id: result.id, value: 'DE-99' })).rejects.toMatchObject({ status: 403 })
+    await expect(undo()).rejects.toMatchObject({ status: 403 })
+    expect(enforce).not.toHaveBeenCalled()
+    expect(rows[0]).toMatchObject({ value: 'DE0042', deletedAt: null })
     expect(effect).toHaveBeenCalledTimes(3)
   })
 
@@ -279,12 +299,12 @@ describe('company identifier commands', () => {
   })
 
   it('aborts replay on child drift or loss of access without overwriting current data', async () => {
-    const { execute, logged, profile, rows, userHasAllFeatures } = fixture()
+    const { execute, logged, profile, rows, userHasAllFeaturesWithEntityManager } = fixture()
     const { id } = await execute('create', tax)
     const { undo } = await logged('update', { id, value: 'DE-01' })
-    userHasAllFeatures.mockResolvedValue(false)
+    userHasAllFeaturesWithEntityManager.mockResolvedValue(false)
     await expect(undo()).rejects.toMatchObject({ status: 403 })
-    userHasAllFeatures.mockResolvedValue(true)
+    userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
     await execute('update', { id, value: 'DE-02' })
     await expect(undo()).rejects.toMatchObject({ status: 409 })
     expect(rows[0].value).toBe('DE02')
@@ -321,6 +341,23 @@ describe('company identifier commands', () => {
     expect(effect).not.toHaveBeenCalled()
   })
 
+  it('redoes an undo that incremented a future child version exactly once', async () => {
+    const { rows, logged, execute } = fixture()
+    const { id } = await execute('create', tax)
+    const previous = Date.now() + 60_000
+    rows[0].updatedAt = new Date(previous)
+    const { undo, redo, logEntry } = await logged('update', { id, value: 'DE-99' })
+    await undo()
+    expect(rows[0].updatedAt.getTime()).toBe(previous + 2)
+    expect(new Date(logEntry.updatedAt!).getTime()).toBeLessThan(previous)
+    const version = rows[0].updatedAt
+    rows[0].updatedAt = new Date(previous + 3)
+    await expect(redo()).rejects.toMatchObject({ status: 409 })
+    rows[0].updatedAt = version
+    await redo()
+    expect(rows[0].value).toBe('DE99')
+  })
+
   it('rejects redo after an edit and rejects replay outside the recorded scope', async () => {
     const { logged, execute, rows } = fixture()
     const { id } = await execute('create', registration)
@@ -334,7 +371,7 @@ describe('company identifier commands', () => {
   })
 
   it.each([true, false])('defers atomic undo effects until the audit transaction commits (success = %s)', async (success) => {
-    const { ctx, em, effect, logged } = fixture()
+    const { ctx, em, effect, logged, userHasAllFeaturesWithEntityManager } = fixture()
     const { logEntry, metadata } = await logged('create', tax)
     logEntry.contextJson = metadata.context
     effect.mockClear()
@@ -387,6 +424,7 @@ describe('company identifier commands', () => {
         expect(flush).not.toHaveBeenCalled()
       }
       expect(markUndone).toHaveBeenCalledWith(logEntry.id, expect.any(Object), tx)
+      expect(userHasAllFeaturesWithEntityManager).toHaveBeenLastCalledWith(tx, ctx.auth?.sub, ['customers.companies.manage'], scope)
       expect(tx.begin).toHaveBeenCalledTimes(1)
     } finally {
       invalidate.mockRestore()

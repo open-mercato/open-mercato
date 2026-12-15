@@ -1,10 +1,15 @@
-import { Collection, DateType, OptionalProps, type EventArgs } from '@mikro-orm/core'
+import { Collection, DateType, OptionalProps, type EntityManager, type EventArgs } from '@mikro-orm/core'
 import { BeforeCreate, BeforeUpdate, Check, Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import type { DictionaryEntrySortMode } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
 import type { InteractionBodyFormat } from './validators'
 import { hashPersonPhoneDigits } from '../lib/personPhoneLookup'
+
+function nextCompanyVersion(record: { updatedAt: Date }, em: EntityManager): Date {
+  const prior = em.getUnitOfWork().getOriginalEntityData(record)?.updatedAt
+  return new Date(Math.max(Date.now(), prior instanceof Date ? prior.getTime() + 1 : 0))
+}
 
 export type CustomerEntityKind = 'person' | 'company'
 export type CustomerAddressFormat = 'line_first' | 'street_first'
@@ -130,7 +135,10 @@ export class CustomerEntity {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  @Property({
+    name: 'updated_at', type: Date,
+    onUpdate: (record: CustomerEntity, em) => record.kind === 'company' ? nextCompanyVersion(record, em) : new Date(),
+  })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -438,7 +446,7 @@ export class CustomerCompanyIdentifier {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: nextCompanyVersion })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
