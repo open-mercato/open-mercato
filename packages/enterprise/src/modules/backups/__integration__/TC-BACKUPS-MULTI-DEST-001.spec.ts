@@ -319,10 +319,10 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
     const status = await readJsonSafe<MultiDestStatusBody>(statusRes)
     const destinations = status?.destinations ?? []
     test.skip(
-      !status?.multiDestination || destinations.length < 2,
-      'Requires a live server booted with OM_BACKUP_DESTINATIONS containing 2+ destinations',
+      process.env.OM_BACKUPS_INTEGRATION_FIXTURE !== '1' && !status?.multiDestination,
+      'Run run-configured-fixture.sh --multi-destination for the isolated two-directory server',
     )
-
+    expect(status?.multiDestination).toBe(true)
     const configuredDestinations = destinations.filter((d) => d.configured)
     expect(configuredDestinations.length).toBeGreaterThanOrEqual(2)
 
@@ -355,6 +355,7 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
 
       // Create two independent per-destination schedules via BackupScheduleDialog
       const [firstDest, secondDest] = configuredDestinations
+      if (process.env.OM_BACKUPS_INTEGRATION_FIXTURE === '1') expect(originalSchedulesBody?.schedulerAvailable).toBe(true)
       if (originalSchedulesBody?.schedulerAvailable) {
         for (const [dest, label] of [
           [firstDest, `QA Hourly ${firstDest.id}`],

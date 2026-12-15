@@ -13,6 +13,7 @@ import { Migration20261208141000_backup_deletion_claim } from '@open-mercato/ent
 import { Migration20261208143000_backup_storage_target } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208143000_backup_storage_target'
 import { Migration20261208160000_backup_storage_provider } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208160000_backup_storage_provider'
 import { Migration20261209120000_backup_storage_destination } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261209120000_backup_storage_destination'
+import { Migration20261215001104 } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261215001104_backup_execution_context'
 
 test('backup ledger migrations preserve existing data until the table migration is rolled back', async () => {
   const schema = `backup_migrate_${randomUUID().replaceAll('-', '')}`
@@ -33,6 +34,7 @@ test('backup ledger migrations preserve existing data until the table migration 
   const target = new Migration20261208143000_backup_storage_target(driver, orm.config)
   const provider = new Migration20261208160000_backup_storage_provider(driver, orm.config)
   const destination = new Migration20261209120000_backup_storage_destination(driver, orm.config)
+  const context = new Migration20261215001104(driver, orm.config)
   const apply = async (migration: Migration, direction: 'up' | 'down') => {
     migration.reset()
     await migration[direction]()
@@ -52,7 +54,7 @@ test('backup ledger migrations preserve existing data until the table migration 
   }
   const columns = () => connection.execute<{ column_name: string; data_type: string; is_nullable: string }[]>(
     `select column_name, data_type, is_nullable from information_schema.columns
-     where table_schema = current_schema() and table_name = 'backup_runs'`,
+     where table_schema = current_schema() and table_name = 'backup_runs' order by ordinal_position`,
   )
   const indexes = () => connection.execute<{ indexname: string }[]>(
     `select indexname from pg_indexes where schemaname = current_schema() and tablename = 'backup_runs'`,
@@ -121,6 +123,21 @@ test('backup ledger migrations preserve existing data until the table migration 
       [anotherRun],
     )
     expect(destRow).toEqual({ storage_destination_id: 'local-disk', enqueue_sequence: '1' })
+    const previousColumns = await columns()
+    const ledgerRows = () => connection.execute<Record<string, unknown>[]>('select * from backup_runs order by id')
+    const previousRows = await ledgerRows()
+    await apply(context, 'up')
+    expect(await columns()).toContainEqual({ column_name: 'execution_context', data_type: 'jsonb', is_nullable: 'YES' })
+    expect(await ledgerRows()).toEqual(previousRows.map((row) => ({ ...row, execution_context: null })))
+
+    const executionContext = { tenantId: randomUUID(), verifyAfter: true }
+    await connection.execute('update backup_runs set execution_context = ? where id = ?', [JSON.stringify(executionContext), anotherRun])
+    expect(await connection.execute('select execution_context from backup_runs where id = ?', [anotherRun]))
+      .toEqual([{ execution_context: executionContext }])
+
+    await apply(context, 'down')
+    expect(await columns()).toEqual(previousColumns)
+    expect(await ledgerRows()).toEqual(previousRows)
     await apply(destination, 'down')
     expect((await columns()).some((column) => column.column_name === 'storage_destination_id' || column.column_name === 'enqueue_sequence')).toBe(false)
     expect(await indexes()).not.toContainEqual({ indexname: 'backup_runs_destination_status_finished_idx' })
