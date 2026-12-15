@@ -68,6 +68,7 @@ import { buildPromotionsEffectsPhase } from '../lib/promotionContext'
 import type { CartPromotionWarning } from '../lib/promotionContext'
 import { assertCartNotLocked } from '../lib/lockGuard'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { assertCartBuyerIdentity } from '../lib/customerSession'
 import { emitCartEvent } from '../events'
 // Type-only — erased at compile time, so this carries none of the runtime circularity risk
 // a VALUE import would: `commands/cart.ts` already imports `emitVisibilityRejectedEvent`
@@ -556,8 +557,10 @@ async function recordAuthorizedCartActivity(
   cart: Cart,
   expectedTokenHash: string | undefined,
   expectedCurrencyCode: string,
+  routeContext: ResolvedCartRouteContext | undefined,
 ): Promise<void> {
   if (!await em.refresh(cart)) throw notFound('[internal] cart not found')
+  if (routeContext) assertCartBuyerIdentity(cart.customerUserId, routeContext.customerUserId)
   assertCartTokenHashUnchanged(cart, expectedTokenHash)
   assertCartNotLocked(cart)
   assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
@@ -573,10 +576,11 @@ function buildCartLineMutationGuardPhases(
   line: CartLine,
   expectedTokenHash: string | undefined,
   expectedCurrencyCode: string,
+  routeContext: ResolvedCartRouteContext | undefined,
 ): Array<() => Promise<void>> {
   return [
     async () => {
-      await recordAuthorizedCartActivity(em, cart, expectedTokenHash, expectedCurrencyCode)
+      await recordAuthorizedCartActivity(em, cart, expectedTokenHash, expectedCurrencyCode, routeContext)
       const current = await em.refresh(line)
       if (!current || line.deletedAt) throw notFound('[internal] cart line not found')
     },
@@ -981,7 +985,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     // `TC-CART-CONC-05` reproduced (a silently lost update, and a raw 500 off
     // `cart_lines_unique_line_key`).
     await withCartLineMutationLock(em, cart.id, [
-      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode),
+      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
       async () => {
         const existing = await findExistingCustomerLine(em, scope, cart.id, input.productId, variantId, input.configuration ?? null)
         const pricingContext = buildCartPricingRowFilterContext(cart)
@@ -1314,7 +1318,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
 
     try {
       await withCartLineMutationLock(em, cart.id, [
-        ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode),
+        ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
         repriceLinePhase,
         async () => {
           line.quantity = storedQuantity
@@ -1408,7 +1412,7 @@ const removeLineCommand: CommandHandler<CartLinesRemoveInput, CartLinesRemoveRes
     const promotionWarnings: CartPromotionWarning[] = []
 
     await withCartLineMutationLock(em, cart.id, [
-      ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode),
+      ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
       async () => {
         line.deletedAt = now
       },
@@ -1726,7 +1730,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // `bulkAdd`/`add` calls on this cart must serialize, not just this call's own entries
     // against each other.
     await withCartLineMutationLock(em, cart.id, [
-      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode),
+      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
       async () => {
         const existingLines = await findWithDecryption(
           em,
