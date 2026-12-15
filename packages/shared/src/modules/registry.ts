@@ -226,6 +226,14 @@ export type ModuleWorker = {
   moduleId?: string
   queue: string
   concurrency: number
+  /**
+   * Resolves the worker's `metadata.concurrency` at worker startup.
+   *
+   * Present only for workers whose `metadata.concurrency` cannot be resolved statically at
+   * generate time (for example env-driven expressions or helper calls). Keeps static
+   * `concurrency` as the fallback for manifests and older generated registries.
+   */
+  resolveConcurrency?: () => Promise<number | undefined>
   lockDuration?: number
   maxStalledCount?: number
   /**
@@ -653,5 +661,34 @@ export function createLazyModuleWorkerAbandonHook(
       throw new Error(`[registry] Worker "${id}" was registered with an abandoned-job hook but its metadata no longer declares one`)
     }
     await hook(payload, info)
+  }
+}
+
+/**
+ * Resolves a worker's `metadata.concurrency` at worker startup.
+ *
+ * The generator serializes literal worker metadata into the registry, so a worker whose
+ * `metadata.concurrency` reads `process.env` or calls a helper function gets this lazy
+ * resolver alongside the static fallback `concurrency`. Emitted only for workers with
+ * dynamic concurrency so static workers avoid eagerly importing their module at startup.
+ */
+export function createLazyModuleWorkerConcurrencyResolver(
+  loadModule: () => Promise<unknown>,
+): () => Promise<number | undefined> {
+  let concurrencyPromise: Promise<number | undefined> | null = null
+  return () => {
+    concurrencyPromise ??= loadModule()
+      .then((loaded) => {
+        const metadata = (loaded as { metadata?: { concurrency?: unknown } } | null)?.metadata
+        const value = metadata?.concurrency
+        if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+        const floored = Math.floor(value)
+        return floored > 0 ? floored : undefined
+      })
+      .catch((error) => {
+        concurrencyPromise = null
+        throw error
+      })
+    return concurrencyPromise
   }
 }

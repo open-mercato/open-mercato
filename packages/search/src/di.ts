@@ -19,6 +19,7 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import type { VectorDriver } from './vector/types'
+import type { VectorStoreResolver } from './vector/provider'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
@@ -229,8 +230,10 @@ function createSearchServices(
   if (!options?.skipVector) {
     try {
       const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-      const drivers = container.resolve<VectorDriver[]>('vectorDrivers')
-      const primaryDriver = drivers?.[0]
+      const resolver = resolveOptional<VectorStoreResolver>(container, 'vectorStoreResolver')
+      const primaryDriver = resolver
+        ? resolver.getDefaultBinding().driver
+        : container.resolve<VectorDriver[]>('vectorDrivers')?.[0]
 
       if (embeddingService && primaryDriver) {
         strategies.push(new VectorSearchStrategy(embeddingService, primaryDriver, { encryptionService }))

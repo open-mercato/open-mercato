@@ -7,7 +7,6 @@ import {
   Cell,
   Tooltip,
   ResponsiveContainer,
-  Legend,
   Label,
 } from 'recharts'
 import { ChartTooltipContent, resolveChartColor } from './ChartUtils'
@@ -21,8 +20,8 @@ const CENTER_LABEL_HOLE_SHARE = 0.8
 const GLYPH_WIDTH_RATIO = 0.62
 
 /** Ring radii as shares of the largest radius that fits the plot. */
-const OUTER_RADIUS_SHARE = 0.8
-const INNER_RADIUS_SHARE = 0.6
+const OUTER_RADIUS_SHARE = 0.88
+const INNER_RADIUS_SHARE = 0.68
 
 type LabelViewBox = { cx?: number; cy?: number; innerRadius?: number; x?: number; y?: number; width?: number; height?: number }
 
@@ -104,8 +103,11 @@ export default function PieChartImpl({
           cy="50%"
           innerRadius={innerRadius}
           outerRadius={outerRadius}
-          paddingAngle={2}
-          strokeWidth={0}
+          paddingAngle={data.length > 1 ? 3 : 0}
+          cornerRadius={4}
+          isAnimationActive={false}
+          stroke="var(--card)"
+          strokeWidth={2}
         >
           {data.map((_, idx) => (
             <Cell key={`cell-${idx}`} fill={getSliceColor(idx)} />
@@ -127,13 +129,6 @@ export default function PieChartImpl({
             }
           />
         )}
-        <Legend
-          verticalAlign="bottom"
-          height={36}
-          formatter={(value) => (
-            <span style={{ color: 'hsl(var(--muted-foreground))', fontSize: '12px' }}>{value}</span>
-          )}
-        />
       </RechartsPieChart>
     </ResponsiveContainer>
   )

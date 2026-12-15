@@ -16,6 +16,18 @@ export { generateKmsDrivers, type KmsDriversOptions } from './kms-drivers'
 export { generateOcrProviders, type OcrProvidersOptions } from './ocr-providers'
 export { generateQueueProviders } from './queue-providers'
 export { generateBackupStorageProviders, type BackupStorageProvidersOptions } from './backup-storage-providers'
+export {
+  generateStorageProviders,
+  extractStaticStorageProviderFacts,
+  type StorageProvidersOptions,
+  type StaticStorageProviderFact,
+} from './storage-providers'
 export { generateSearchTokenProviders, type SearchTokenProvidersOptions } from './search-token-providers'
 export { generateSchedulerProviders, type SchedulerProvidersOptions } from './scheduler-providers'
+export {
+  generateRateLimitAdmissionProviders,
+  type RateLimitAdmissionProvidersOptions,
+} from './rate-limit-admission-providers'
 export { generateRateLimitProviders, type RateLimitProvidersOptions } from './rate-limit-providers'
+export { generateEventTransportProviders, type EventTransportProvidersOptions } from './event-transport-providers'
+export { generateVectorProviders, type VectorProvidersOptions } from './vector-providers'

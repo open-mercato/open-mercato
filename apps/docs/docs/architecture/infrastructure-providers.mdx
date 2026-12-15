@@ -11,10 +11,14 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
 | Document OCR | `src/providers/ocr.ts` | `ocrProviders` | `OM_DOCUMENT_OCR_PROVIDER` selects a registered OCR provider or `off`; unset uses `@open-mercato/ocr-provider-openai` (the only MIT OSS OCR provider). All 8 additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages enabled only when `OM_ENABLE_ENTERPRISE_MODULES=true`. See [Document OCR providers](./document-ocr-providers). |
 | Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
+| Vector storage | `src/providers/vector.ts` | `vectorProviders` | `VECTOR_STORE_PROVIDER` selects a registered qualified vector-store provider (`open-mercato/pgvector` or `open-mercato/qdrant`); unset keeps the stock PostgreSQL pgvector provider (`open-mercato/pgvector`). |
 | Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/local`, `open-mercato/bullmq`, or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
 | Rate limiting | `src/providers/rate-limit.ts` | `rateLimitProviders` | Default MIT OSS providers `@open-mercato/rate-limit-provider-memory` (`open-mercato/memory`) and `@open-mercato/rate-limit-provider-redis` (`open-mercato/redis`) are registered and enabled by default (via `RATE_LIMIT_STRATEGY` when `OM_RATE_LIMIT_PROVIDER` is unset, or directly via `OM_RATE_LIMIT_PROVIDER` + `OM_RATE_LIMIT_NAMESPACE`). Commercial Enterprise cloud providers (`@open-mercato/enterprise-rate-limit-*`) additionally require `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_RATE_LIMIT_PROVIDERS=true`. |
+| Rate-limit admission | `src/providers/rate-limit-admission.ts` | `rateLimitAdmissionProviders` | `OM_RATE_LIMIT_ADMISSION_PROVIDER` selects an optional regional/edge admission provider (e.g. Enterprise `open-mercato/vercel-firewall` via `@open-mercato/enterprise-rate-limit-vercel-firewall`); unset disables admission with zero overhead while `RateLimiterService` continues owning full counter stores. |
+| Storage | `src/providers/storage.ts` | `storageProviders`, optional `retiredStorageProviderKeys` | Default MIT OSS provider `@open-mercato/storage-provider-local` (`open-mercato/local`, `driverKey: 'local'`) is registered and enabled by default; `@open-mercato/storage-s3` (`open-mercato/s3`, `driverKey: 's3'`) is MIT OSS opt-in (`OM_ENABLE_STORAGE_S3=true`). Commercial Enterprise cloud providers (`@open-mercato/enterprise-storage-cloudflare-r2`, `@open-mercato/enterprise-storage-gcs`, `@open-mercato/enterprise-storage-azure-blob`) require `OM_ENABLE_ENTERPRISE_MODULES=true` and fail closed otherwise. `OM_DEFAULT_STORAGE_PROVIDER` selects the default provider for `storageProviderService.forDefault()`, and attachment partitions select any active provider per partition. See [Pluggable storage providers](./storage-providers). |
+| Browser event transport | `src/providers/event-transport.ts` | `eventTransportProviders` | Default MIT OSS provider `@open-mercato/event-transport-provider-postgres` (`open-mercato/postgres`) is registered and enabled by default when `OM_BROWSER_EVENT_TRANSPORT` is unset or set to `open-mercato/postgres`. Optional OSS `@open-mercato/event-transport-provider-nats` (`open-mercato/nats`) and Enterprise `@open-mercato/enterprise-event-transport-kafka` can be registered and selected via `OM_BROWSER_EVENT_TRANSPORT` + `OM_EVENT_TRANSPORT_NAMESPACE`. Private coordination (`crossProcessBroadcast`) always remains on PostgreSQL. |
 
-The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token, scheduler trigger, and rate-limit registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token, vector storage, scheduler trigger, rate-limit, rate-limit admission, storage, and browser event transport registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -25,7 +29,7 @@ The monorepo app and standalone starter include cache, queue, KMS, document OCR,
 
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
-For concrete registrations, see [Cache providers](./cache-providers), [Document OCR providers](./document-ocr-providers), and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+For concrete registrations and module usage, see [Cache providers](./cache-providers), [Document OCR providers](./document-ocr-providers), [Pluggable storage providers](./storage-providers), and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
 
 ### Agent CLI OCR
 
@@ -43,7 +47,7 @@ Three MIT OSS trigger providers are registered in `src/providers/scheduler.ts`:
 
 - `open-mercato/local` (`@open-mercato/scheduler-provider-local`) — Single-process local database polling trigger provider for development. Requires `QUEUE_STRATEGY=local` (or unset).
 - `open-mercato/bullmq` (`@open-mercato/scheduler-provider-bullmq`) — Push-backed BullMQ job schedulers on Redis. Requires `QUEUE_STRATEGY=async` (or an async queue baseline).
-- `open-mercato/postgres` (`@open-mercato/scheduler-provider-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims, worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Requires `QUEUE_STRATEGY=async` (or an async queue baseline) and at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
+- `open-mercato/postgres` (`@open-mercato/scheduler-provider-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims (including durable manual triggers from HTTP and CLI), worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Supports both stock `QUEUE_STRATEGY=async` and externally routed `scheduler-execution` queues (such as Apache Kafka) with zero Redis dependency, and requires at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
 
 #### Cutover and rollback
 
@@ -58,4 +62,34 @@ Switching `OM_SCHEDULER_TRIGGER_PROVIDER` is an explicit quiesced cutover:
 
 - `scheduled_job_occurrences` (`mixed`, `tenantNullable: true`): settled rows (`completed`, `failed`, `skipped`) are automatically pruned in bounded materialized-PK batches after `OM_SCHEDULER_PG_SETTLED_RETENTION_MS` (default 7 days). Rows in `attention_required` are retained until resolved by an operator.
 - `scheduler_trigger_heartbeats` (`global`): expired controller instances are automatically pruned in bounded batches after `OM_SCHEDULER_PG_HEARTBEAT_EXPIRY_MS` (default 1 hour).
+
+### Vector storage providers
+
+Two MIT OSS vector-store providers are registered in `src/providers/vector.ts`:
+
+- `open-mercato/pgvector` (`@open-mercato/vector-store-pgvector`) — Default PostgreSQL `pgvector` provider used when `VECTOR_STORE_PROVIDER` is unset. Shares the host-managed PostgreSQL pool lifecycle and supports SQL-coupled filter hooks (`indexDocFilter` and `accessTerms`).
+- `open-mercato/qdrant` (`@open-mercato/vector-store-qdrant`) — Qualified Qdrant HTTP provider using deterministic RFC 4122 UUIDv5 point IDs, tenant/organization pre-limit payload filtering, durable writes, and live collection dimension checks. Configure `QDRANT_URL` (and optional `QDRANT_API_KEY`, `QDRANT_COLLECTION`, `QDRANT_DIMENSION`, `QDRANT_DISTANCE`).
+
+#### Cutover and rollback
+
+Switching `VECTOR_STORE_PROVIDER` is an explicit deployment-level cutover:
+
+1. Provision the target store (for Qdrant: configure `QDRANT_URL` and optional `QDRANT_API_KEY` / `QDRANT_COLLECTION`) and ensure the embedding dimension matches the target collection or table.
+2. Update `VECTOR_STORE_PROVIDER` consistently across web, worker, and CLI processes so every process reads and writes the same vector store.
+3. Run a full vector reindex from **Settings → Search → Vector Search → Index Management** or via `yarn mercato search reindex-vector`.
+4. Verify sanitized status and capabilities in `yarn mercato search status` or `GET /api/search/settings/vector-store`. To roll back, restore the previous `VECTOR_STORE_PROVIDER` across all processes and reindex if records changed during the cutover window.
+
+### Browser event transport providers
+
+Two MIT OSS providers implement `@open-mercato/events/transport` contract version `1`:
+
+- `open-mercato/postgres` (`@open-mercato/event-transport-provider-postgres`) — Default PostgreSQL `LISTEN/NOTIFY` provider (`om_event_bridge`), installed and registered in `src/providers/event-transport.ts` by default. Handles both browser SSE fan-out (when `OM_BROWSER_EVENT_TRANSPORT` is unset or `open-mercato/postgres`) and private cross-process coordination (`crossProcessBroadcast`, including the Documents collaboration sidecar).
+- `open-mercato/nats` (`@open-mercato/event-transport-provider-nats`) — Optional Core NATS browser-lane provider for multi-replica deployments. Maps one validated deployment namespace (`OM_EVENT_TRANSPORT_NAMESPACE`) to one exact NATS subject (`om.events.browser.<namespace>`), enforces TLS for non-loopback brokers, avoids queue groups so every web replica receives every broadcast, bounds disconnected buffering, and never silently falls back to PostgreSQL.
+
+#### Cutover and rollback
+
+1. Deploy the build with the provider registered in `src/providers/event-transport.ts` to all web, worker, scheduler, and CLI processes before enabling `OM_BROWSER_EVENT_TRANSPORT`.
+2. Verify broker readiness and sanitized lane diagnostics via `yarn mercato events transport-status --json`.
+3. Switch `OM_BROWSER_EVENT_TRANSPORT` (and `OM_EVENT_TRANSPORT_NAMESPACE`) across all participating processes as a coordinated rollout — processes on an alternate browser transport ignore browser envelopes from PostgreSQL.
+4. Roll back by unsetting `OM_BROWSER_EVENT_TRANSPORT` (or setting `open-mercato/postgres`) across all processes; browser `EventSource` hooks automatically reconnect and trigger their scoped refetch handlers. Private coordination (`crossProcessBroadcast`) and durable `events` queues remain independent on PostgreSQL / the configured queue baseline.
 

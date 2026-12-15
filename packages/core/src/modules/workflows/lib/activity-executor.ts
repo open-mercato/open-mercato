@@ -88,6 +88,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { ExternalRuntimeNotDeferrableError } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows')
 
@@ -1638,6 +1639,8 @@ type AgentWorkflowBridgeLike = {
       review?: AgentDispositionReview
       // Optional per-call model settings (invokeAgentConfigSchema.callSettings).
       callSettings?: InvokeAgentCallSettings
+      // Set only by the queued path, which can wait for a deferred outcome.
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -1649,6 +1652,8 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run. Only a deferrable caller may receive it.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -1756,6 +1761,9 @@ export async function executeInvokeAgent(
         ...(callSettings ? { callSettings } : {}),
       },
     })
+    if (outcome.kind === 'pending') {
+      throw new ExternalRuntimeNotDeferrableError()
+    }
     if (outcome.kind === 'research') {
       return { kind: 'research', agentId, data: outcome.data }
     }
@@ -1918,14 +1926,16 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
-  //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
+  //     1. Honor the workflow definition's explicit grant. Event-triggered
+  //        instances with a trigger marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
-  //     2. Fall back to the workflow definition's `createdBy` (author) only
-  //        when the instance was started by an event trigger with no user.
-  //     3. If no traceable principal exists, the activity refuses to run —
+  //     3. Fall back to the workflow definition's `createdBy` (author) only
+  //        for legacy instances with no initiator recorded.
+  //     4. If no traceable principal exists, the activity refuses to run —
   //        there is no "system" fallback that bypasses RBAC.
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
@@ -2100,11 +2110,12 @@ export async function resolveCallApiRoleIds(
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return []
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
-  // 2. Event-triggered instance with no human initiator: fall back to the
+  // 2. Legacy instance with no recorded initiator: fall back to the
   //    definition author. Soft-deleted definitions must not mint keys.
   const authorUserId = definition?.deletedAt ? null : definition?.createdBy
   if (!authorUserId) return []

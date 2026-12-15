@@ -60,6 +60,7 @@ export type EvalCaseRunRow = {
   score: number | null
   latencyMs: number | null
   costMinor: number | null
+  currency: string | null
   errorMessage: string | null
   createdAt: string | null
 }
@@ -190,6 +191,7 @@ export function mapEvalCaseRun(item: Record<string, unknown>): EvalCaseRunRow | 
     score: readNumber(item, 'score'),
     latencyMs: readNumber(item, 'latency_ms'),
     costMinor: readNumber(item, 'cost_minor'),
+    currency: readString(item, 'currency'),
     errorMessage: readString(item, 'error_message'),
     createdAt: readString(item, 'created_at'),
   }
@@ -338,13 +340,13 @@ export function formatPassScore(score: number | null): string | null {
 }
 
 /**
- * A case run records `cost_minor` but NOT a currency (unlike `AgentRun`), so the
- * amount is rendered without a code rather than asserting a currency the API
- * never returned.
+ * Formats a case run's `cost_minor`, appending its ISO currency code when the
+ * underlying `AgentRun` recorded one.
  */
-export function formatCaseRunCost(costMinor: number | null): string | null {
+export function formatCaseRunCost(costMinor: number | null, currency?: string | null): string | null {
   if (costMinor == null) return null
-  return (costMinor / 100).toFixed(2)
+  const amount = (costMinor / 100).toFixed(2)
+  return currency ? `${amount} ${currency}` : amount
 }
 
 export function formatScoreVariance(variance: number | null): string | null {

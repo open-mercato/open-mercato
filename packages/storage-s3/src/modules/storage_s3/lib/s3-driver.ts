@@ -14,8 +14,18 @@ import {
   DeleteObjectCommand,
   ListMultipartUploadsCommand,
   ListObjectsV2Command,
+  HeadBucketCommand,
+  type GetObjectCommandOutput,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import {
+  StorageDriverError,
+  isStorageDriverError,
+  scrubStorageSecrets,
+  type StorageCapabilities,
+  type StorageDriverErrorCode,
+  type StorageDriverInstance,
+} from '@open-mercato/shared/lib/storage/storage-driver'
 import type {
   DownloadUrlOptions,
   PrepareFilePayload,
@@ -60,6 +70,112 @@ export type S3DriverConfig = {
   sessionToken?: string
   organizationId?: string | null
   tenantId?: string | null
+  /** Optional env map override for credentialsEnvPrefix resolution */
+  env?: Record<string, string | undefined>
+}
+
+export const S3_STORAGE_PROVIDER_ID = 'open-mercato/s3' as const
+
+export const S3_STORAGE_CAPABILITIES: StorageCapabilities = Object.freeze({
+  streamingUpload: true,
+  streamingDownload: true,
+  conditionalCreateOnly: true,
+  signedUrls: true,
+  listObjects: true,
+  pendingUploadCleanup: true,
+})
+
+function mapS3Error(error: unknown, operation: 'read' | 'write'): unknown {
+  if (isStorageDriverError(error)) return error
+  if (!error || typeof error !== 'object') return error
+  const errObj = error as {
+    name?: unknown
+    code?: unknown
+    Code?: unknown
+    message?: unknown
+    $metadata?: { httpStatusCode?: number }
+  }
+  const name = typeof errObj.name === 'string' ? errObj.name : undefined
+  const awsCode = typeof errObj.Code === 'string'
+    ? errObj.Code
+    : (typeof errObj.code === 'string' ? errObj.code : undefined)
+  const status = errObj.$metadata?.httpStatusCode
+  const rawMessage = typeof errObj.message === 'string' && errObj.message.length > 0
+    ? errObj.message
+    : name ?? awsCode ?? 'S3 operation failed'
+
+  if (
+    operation === 'read' &&
+    (name === 'NoSuchKey' ||
+      name === 'NotFound' ||
+      awsCode === 'NoSuchKey' ||
+      awsCode === 'NotFound' ||
+      status === 404)
+  ) {
+    const mapped = new StorageDriverError('object_not_found', rawMessage, { cause: error })
+    if (name === 'NoSuchKey' || name === 'NotFound') {
+      mapped.name = name
+    }
+    if (awsCode) {
+      Object.defineProperty(mapped, 'Code', { value: awsCode, enumerable: true, configurable: true })
+    }
+    if (errObj.$metadata) {
+      Object.defineProperty(mapped, '$metadata', { value: errObj.$metadata, enumerable: true, configurable: true })
+    }
+    return mapped
+  }
+
+  if (
+    operation === 'write' &&
+    (name === 'PreconditionFailed' ||
+      name === 'ConditionalRequestConflict' ||
+      awsCode === 'PreconditionFailed' ||
+      awsCode === 'ConditionalRequestConflict' ||
+      status === 412)
+  ) {
+    const mapped = new StorageDriverError('object_already_exists', rawMessage, { cause: error })
+    if (name === 'PreconditionFailed' || name === 'ConditionalRequestConflict') {
+      mapped.name = name
+    }
+    if (awsCode) {
+      Object.defineProperty(mapped, 'Code', { value: awsCode, enumerable: true, configurable: true })
+    }
+    if (errObj.$metadata) {
+      Object.defineProperty(mapped, '$metadata', { value: errObj.$metadata, enumerable: true, configurable: true })
+    }
+    return mapped
+  }
+
+  return error
+}
+
+function classifyS3ProbeError(error: unknown, signal?: AbortSignal): StorageDriverErrorCode {
+  if (signal?.aborted) return 'timeout'
+  if (isStorageDriverError(error)) return error.code
+  const errObj = error && typeof error === 'object'
+    ? (error as { name?: unknown; code?: unknown; Code?: unknown; $metadata?: { httpStatusCode?: number } })
+    : null
+  const name = typeof errObj?.name === 'string' ? errObj.name : ''
+  const code = typeof errObj?.Code === 'string'
+    ? errObj.Code
+    : (typeof errObj?.code === 'string' ? errObj.code : '')
+  const status = errObj?.$metadata?.httpStatusCode
+  if (name === 'AbortError' || name === 'TimeoutError' || code === 'TimeoutError') return 'timeout'
+  if (
+    status === 401 ||
+    name === 'InvalidAccessKeyId' ||
+    name === 'SignatureDoesNotMatch' ||
+    name === 'ExpiredToken' ||
+    name === 'CredentialsProviderError' ||
+    code === 'InvalidAccessKeyId' ||
+    code === 'SignatureDoesNotMatch'
+  ) {
+    return 'auth_failed'
+  }
+  if (status === 403 || name === 'AccessDenied' || name === 'Forbidden' || code === 'AccessDenied') {
+    return 'permission_denied'
+  }
+  return 'probe_failed'
 }
 
 function sanitizeFileName(fileName: string): string {
@@ -109,8 +225,10 @@ async function* fixedSizeChunks(stream: Readable, size: number): AsyncGenerator<
   if (pendingBytes > 0) yield Buffer.concat(pending)
 }
 
-export class S3StorageDriver implements StorageDriver {
+export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
   readonly key = 's3'
+  readonly providerId = S3_STORAGE_PROVIDER_ID
+  readonly capabilities: StorageCapabilities = S3_STORAGE_CAPABILITIES
   private readonly client: S3Client
   private readonly bucket: string
   private readonly endpoint?: string
@@ -119,6 +237,7 @@ export class S3StorageDriver implements StorageDriver {
 
   constructor(config: Record<string, unknown>) {
     const cfg = config as S3DriverConfig
+    const env = cfg.env ?? process.env
     this.bucket = cfg.bucket
     this.endpoint = cfg.endpoint
     this.pathPrefix = cfg.pathPrefix ?? ''
@@ -138,9 +257,9 @@ export class S3StorageDriver implements StorageDriver {
     if (shouldUseAccessKeys) {
       if (cfg.credentialsEnvPrefix) {
         const prefix = cfg.credentialsEnvPrefix
-        const accessKeyId = process.env[`${prefix}_ACCESS_KEY_ID`]
-        const secretAccessKey = process.env[`${prefix}_SECRET_ACCESS_KEY`]
-        const sessionToken = process.env[`${prefix}_SESSION_TOKEN`]
+        const accessKeyId = env[`${prefix}_ACCESS_KEY_ID`]
+        const secretAccessKey = env[`${prefix}_SECRET_ACCESS_KEY`]
+        const sessionToken = env[`${prefix}_SESSION_TOKEN`]
         if (accessKeyId && secretAccessKey) {
           credentials = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }
         }
@@ -165,6 +284,13 @@ export class S3StorageDriver implements StorageDriver {
     })
   }
 
+  private assertSafePath(storagePath: string): void {
+    const segments = storagePath.replace(/\\/g, '/').split('/')
+    if (segments.some((seg) => seg === '..')) {
+      throw new StorageDriverError('path_traversal', 'S3 storage path contains disallowed traversal segment.')
+    }
+  }
+
   private assertKeyScoped(storagePath: string, scope?: S3TenantScope | null): void {
     assertS3KeyScopedToTenant(storagePath, scope ?? this.scope, this.pathPrefix)
   }
@@ -178,8 +304,12 @@ export class S3StorageDriver implements StorageDriver {
     const prefix = this.pathPrefix && storagePath.startsWith(this.pathPrefix)
       ? storagePath.slice(this.pathPrefix.length).replace(/^\/+/, '')
       : storagePath.replace(/^\/+/, '')
-    const firstSegment = prefix.split('/').filter(Boolean)[0]
-    if (firstSegment !== partitionCode) {
+    const segments = prefix.split('/').filter(Boolean)
+    const firstSegment = segments[0]
+    const matchesPartition =
+      firstSegment === partitionCode ||
+      (firstSegment === 'public' && segments[1] === partitionCode)
+    if (!matchesPartition) {
       throw new Error('[internal] S3 key is not scoped to the requested partition')
     }
   }
@@ -193,27 +323,34 @@ export class S3StorageDriver implements StorageDriver {
     return `${this.pathPrefix}${payload.partitionCode}/${orgSegment}/${tenantSegment}/${storedName}`
   }
 
-  async store(payload: StoreFilePayload): Promise<StoredFile> {
+  async store(payload: StoreFilePayload & { contentType?: string }): Promise<StoredFile> {
     const key = payload.storagePath ?? this.prepareStoragePath(payload)
+    this.assertSafePath(key)
     this.assertPartitionScoped(payload.partitionCode, key)
     this.assertKeyScoped(key)
     await this.assertEndpointSafe()
 
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-        Body: payload.buffer,
-        ContentLength: payload.buffer.length,
-        IfNoneMatch: '*',
-      }),
-    )
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: payload.buffer,
+          ...(payload.contentType ? { ContentType: payload.contentType } : {}),
+          ContentLength: payload.buffer.length,
+          IfNoneMatch: '*',
+        }),
+      )
+    } catch (error) {
+      throw mapS3Error(error, 'write')
+    }
 
     return { storagePath: key }
   }
 
   async storeStream(payload: StoreFileStreamPayload): Promise<StoredFile> {
     const key = payload.storagePath ?? this.prepareStoragePath(payload)
+    this.assertSafePath(key)
     this.assertPartitionScoped(payload.partitionCode, key)
     this.assertKeyScoped(key)
     await this.assertEndpointSafe()
@@ -259,18 +396,24 @@ export class S3StorageDriver implements StorageDriver {
       await this.client
         .send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId }))
         .catch(() => undefined)
-      throw error
+      throw mapS3Error(error, 'write')
     }
     return { storagePath: key }
   }
 
   async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    this.assertSafePath(storagePath)
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
     await this.assertEndpointSafe()
-    const response = await this.client.send(
-      new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
-    )
+    let response: GetObjectCommandOutput
+    try {
+      response = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
+      )
+    } catch (error) {
+      throw mapS3Error(error, 'read')
+    }
     if (!response.Body) {
       throw new Error(`[internal] S3 object body is empty for key: ${storagePath}`)
     }
@@ -280,12 +423,18 @@ export class S3StorageDriver implements StorageDriver {
   }
 
   async read(partitionCode: string, storagePath: string): Promise<ReadFileResult> {
+    this.assertSafePath(storagePath)
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
     await this.assertEndpointSafe()
-    const response = await this.client.send(
-      new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
-    )
+    let response: GetObjectCommandOutput
+    try {
+      response = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
+      )
+    } catch (error) {
+      throw mapS3Error(error, 'read')
+    }
     if (!response.Body) {
       throw new Error(`[internal] S3 object body is empty for key: ${storagePath}`)
     }
@@ -308,6 +457,7 @@ export class S3StorageDriver implements StorageDriver {
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {
+    this.assertSafePath(storagePath)
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
     try {
@@ -318,6 +468,7 @@ export class S3StorageDriver implements StorageDriver {
   }
 
   async deleteStrict(partitionCode: string, storagePath: string): Promise<void> {
+    this.assertSafePath(storagePath)
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
     await this.assertEndpointSafe()
@@ -325,6 +476,7 @@ export class S3StorageDriver implements StorageDriver {
   }
 
   async deletePendingUpload(partitionCode: string, storagePath: string): Promise<void> {
+    this.assertSafePath(storagePath)
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
     await this.assertEndpointSafe()
@@ -381,35 +533,63 @@ export class S3StorageDriver implements StorageDriver {
    * Put an object directly at a specific S3 key (for standalone usage).
    */
   async putObject(key: string, buffer: Buffer, contentType?: string): Promise<void> {
+    this.assertSafePath(key)
     this.assertKeyScoped(key)
     await this.assertEndpointSafe()
-    await this.client.send(
-      new PutObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-        Body: buffer,
-        ContentType: contentType,
-        ContentLength: buffer.length,
-        IfNoneMatch: '*',
-      }),
-    )
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: buffer,
+          ContentType: contentType,
+          ContentLength: buffer.length,
+          IfNoneMatch: '*',
+        }),
+      )
+    } catch (error) {
+      throw mapS3Error(error, 'write')
+    }
   }
 
   getBucket(): string {
     return this.bucket
   }
 
+  async listObjects(input: {
+    prefix: string
+    maxKeys?: number
+    continuationToken?: string
+  }): Promise<{
+    files: Array<{ key: string; size: number; lastModified: Date }>
+    truncated: boolean
+    nextContinuationToken?: string
+  }>
   async listObjects(
     prefix: string,
-    maxKeys = 100,
+    maxKeys?: number,
     continuationToken?: string,
     scope?: S3TenantScope | null,
   ): Promise<{
     files: Array<{ key: string; size: number; lastModified: Date }>
     truncated: boolean
     nextContinuationToken?: string
+  }>
+  async listObjects(
+    prefixOrInput: string | { prefix: string; maxKeys?: number; continuationToken?: string },
+    maxKeysArg = 100,
+    continuationTokenArg?: string,
+    scopeArg?: S3TenantScope | null,
+  ): Promise<{
+    files: Array<{ key: string; size: number; lastModified: Date }>
+    truncated: boolean
+    nextContinuationToken?: string
   }> {
-    const activeScope = scope ?? this.scope
+    const isObjectInput = typeof prefixOrInput === 'object' && prefixOrInput !== null
+    const prefix = isObjectInput ? prefixOrInput.prefix : prefixOrInput
+    const maxKeys = isObjectInput ? (prefixOrInput.maxKeys ?? 100) : maxKeysArg
+    const continuationToken = isObjectInput ? prefixOrInput.continuationToken : continuationTokenArg
+    const activeScope = (isObjectInput ? undefined : scopeArg) ?? this.scope
     assertS3ListPrefixScopedToTenant(prefix, activeScope, this.pathPrefix)
     await this.assertEndpointSafe()
     const response = await this.client.send(
@@ -435,6 +615,14 @@ export class S3StorageDriver implements StorageDriver {
   /**
    * Generate a pre-signed URL for direct browser upload or download.
    */
+  async getSignedUrl(input: {
+    storagePath: string
+    operation: 'upload' | 'download'
+    expiresInSeconds?: number
+    contentType?: string
+    contentLength?: number
+    createOnly?: boolean
+  }): Promise<string>
   async getSignedUrl(
     storagePath: string,
     operation: 'upload' | 'download',
@@ -452,16 +640,37 @@ export class S3StorageDriver implements StorageDriver {
     scope?: S3TenantScope | null,
   ): Promise<string>
   async getSignedUrl(
-    storagePath: string,
-    operation: 'upload' | 'download',
-    expiresIn = 3600,
-    contentType?: string,
+    storagePathOrInput:
+      | string
+      | {
+          storagePath: string
+          operation: 'upload' | 'download'
+          expiresInSeconds?: number
+          contentType?: string
+          contentLength?: number
+          createOnly?: boolean
+        },
+    operationArg?: 'upload' | 'download',
+    expiresInArg = 3600,
+    contentTypeArg?: string,
     contentLengthOrScope?: number | S3TenantScope | null,
-    createOnly = false,
+    createOnlyArg = false,
     explicitScope?: S3TenantScope | null,
   ): Promise<string> {
-    const contentLength = typeof contentLengthOrScope === 'number' ? contentLengthOrScope : undefined
-    const scope = typeof contentLengthOrScope === 'number' ? explicitScope : contentLengthOrScope
+    const isObjectInput = typeof storagePathOrInput === 'object' && storagePathOrInput !== null
+    const storagePath = isObjectInput ? storagePathOrInput.storagePath : storagePathOrInput
+    const operation = isObjectInput ? storagePathOrInput.operation : operationArg!
+    const expiresIn = isObjectInput ? (storagePathOrInput.expiresInSeconds ?? 3600) : expiresInArg
+    const contentType = isObjectInput ? storagePathOrInput.contentType : contentTypeArg
+    const contentLength = isObjectInput
+      ? storagePathOrInput.contentLength
+      : (typeof contentLengthOrScope === 'number' ? contentLengthOrScope : undefined)
+    const createOnly = isObjectInput ? Boolean(storagePathOrInput.createOnly) : createOnlyArg
+    const scope = isObjectInput
+      ? undefined
+      : (typeof contentLengthOrScope === 'number' ? explicitScope : contentLengthOrScope)
+
+    this.assertSafePath(storagePath)
     if (operation === 'upload') {
       this.assertKeyScoped(storagePath, scope)
     } else {
@@ -480,6 +689,42 @@ export class S3StorageDriver implements StorageDriver {
     }
     const command = new GetObjectCommand({ Bucket: this.bucket, Key: storagePath })
     return getSignedUrl(this.client, command, { expiresIn })
+  }
+
+  async probe(signal?: AbortSignal): Promise<{ ok: boolean; code?: StorageDriverErrorCode; detail?: string }> {
+    try {
+      await this.assertEndpointSafe()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return {
+        ok: false,
+        code: 'unsafe_endpoint',
+        detail: scrubStorageSecrets(message),
+      }
+    }
+
+    try {
+      const command = new HeadBucketCommand({ Bucket: this.bucket })
+      if (signal) {
+        await this.client.send(command, { abortSignal: signal })
+      } else {
+        await this.client.send(command)
+      }
+      return { ok: true }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return {
+        ok: false,
+        code: classifyS3ProbeError(error, signal),
+        detail: scrubStorageSecrets(message),
+      }
+    }
+  }
+
+  async close(): Promise<void> {
+    if (typeof this.client.destroy === 'function') {
+      this.client.destroy()
+    }
   }
 
   private async assertEndpointSafe(): Promise<void> {

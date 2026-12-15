@@ -211,7 +211,10 @@ describe('module-facts BC resolve guard (T2)', () => {
     // schedules, AI tools) merged with `main`: legacy delta 2,799,670. The delta cap
     // keeps the usual ~15% headroom over that measurement.
     expect(Buffer.byteLength(completeJson)).toBeLessThan(7_650_000)
-    expect(Buffer.byteLength(completeJson) - Buffer.byteLength(legacyJson)).toBeLessThan(3_220_000)
+    // Staff sign-in activity adds 16,455 bytes across auth and security. With the
+    // reports module and current `main` (Dec 15) the legacy delta is 2,853,317 bytes.
+    // Keep ~15% headroom.
+    expect(Buffer.byteLength(completeJson) - Buffer.byteLength(legacyJson)).toBeLessThan(3_290_000)
     // Markdown cap raised with the source-link contract and the Phase 3–4 GDPR
     // privacy coverage rollout (`## Privacy` sections across all 93 platform
     // modules; measured ~2,453,204 bytes markdown / ~2,650,000 bytes directory
