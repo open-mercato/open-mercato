@@ -16,6 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { isRateLimit403 } from '@open-mercato/google-auth'
 import { fetchWithTimeout, FetchTimeoutError } from '@open-mercato/shared/lib/http/fetchWithTimeout'
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1'
@@ -414,9 +415,7 @@ class FetchGmailApiClient implements GmailApiClient {
  * transient so the backoff/retry path applies; a genuine permission 403 (no
  * rate-limit reason) stays non-retryable.
  */
-function isRateLimit403(body: string): boolean {
-  return /rateLimitExceeded|userRateLimitExceeded/i.test(body)
-}
+export { isRateLimit403 }
 
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null
