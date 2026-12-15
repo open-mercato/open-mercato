@@ -1,0 +1,254 @@
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { getChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/registry'
+import { refreshCredentialsIfNeeded } from '@open-mercato/core/modules/communication_channels/lib/credential-refresh'
+import { markChannelRequiresReauth } from '@open-mercato/core/modules/communication_channels/lib/channel-reauth'
+import { pushRegister } from '@open-mercato/core/modules/communication_channels/commands/push-register'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { CALENDAR_SYNC_BACKSTOP_GRACE_MS, readCalendarSyncConfig } from './config'
+import { CalendarProviderUnavailableError, type CalendarProviderAuthContext, type CalendarProviderContext } from './provider'
+
+const logger = createLogger('calendar_sync').child({ component: 'channel-reader' })
+
+export type ChannelRowSnapshot = {
+  id: string
+  tenantId: string
+  organizationId: string | null
+  userId: string | null
+  providerKey: string
+  channelType: string
+  externalIdentifier: string | null
+  status: string
+  isActive: boolean
+  lifecycleGeneration: string
+  channelState: Record<string, unknown> | null
+  deletedAt: Date | null
+}
+
+function toSnapshot(row: CommunicationChannel): ChannelRowSnapshot {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    organizationId: row.organizationId ?? null,
+    userId: row.userId ?? null,
+    providerKey: row.providerKey,
+    channelType: row.channelType,
+    externalIdentifier: row.externalIdentifier ?? null,
+    status: row.status,
+    isActive: row.isActive,
+    lifecycleGeneration: String(row.lifecycleGeneration ?? '0'),
+    channelState: (row.channelState as Record<string, unknown> | null) ?? null,
+    deletedAt: row.deletedAt ?? null,
+  }
+}
+
+export async function readChannelRow(
+  em: EntityManager,
+  channelId: string,
+  tenantId: string,
+  lockMode?: LockMode,
+): Promise<ChannelRowSnapshot | null> {
+  const row = await em.findOne(
+    CommunicationChannel,
+    { id: channelId, tenantId },
+    lockMode ? { lockMode } : undefined,
+  )
+  return row ? toSnapshot(row) : null
+}
+
+export async function readChannelRowsByIds(
+  em: EntityManager,
+  channelIds: string[],
+  tenantId: string,
+): Promise<Map<string, ChannelRowSnapshot>> {
+  const unique = Array.from(new Set(channelIds.filter(Boolean)))
+  const map = new Map<string, ChannelRowSnapshot>()
+  if (unique.length === 0) return map
+  const rows = await findWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: { $in: unique }, tenantId },
+    undefined,
+    { tenantId, organizationId: null },
+  )
+  for (const row of rows) {
+    map.set(row.id, toSnapshot(row))
+  }
+  return map
+}
+
+export async function resolveUserHomeOrganizationId(
+  em: EntityManager,
+  userId: string,
+  tenantId: string,
+): Promise<string | null> {
+  if (!userId || !tenantId) return null
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: userId, tenantId, deletedAt: null },
+    { fields: ['id', 'organizationId'] },
+    { tenantId, organizationId: null },
+  )
+  return (user?.organizationId as string | null | undefined) ?? null
+}
+
+export async function markBackingChannelRequiresReauth(
+  em: EntityManager,
+  input: { channelId: string; tenantId: string; organizationId: string | null; reason: string },
+): Promise<{ updated: boolean; generation: string | null }> {
+  return markChannelRequiresReauth(em, input)
+}
+
+export type CredentialsServiceLike = {
+  resolve: (
+    integrationId: string,
+    scope: { organizationId: string | null; tenantId: string; userId?: string | null },
+  ) => Promise<Record<string, unknown> | null>
+  save: (
+    integrationId: string,
+    credentials: Record<string, unknown>,
+    scope: { organizationId: string | null; tenantId: string; userId?: string | null },
+  ) => Promise<void>
+  resolveUpdatedAt?: (
+    integrationId: string,
+    scope: { organizationId: string | null; tenantId: string; userId?: string | null },
+  ) => Promise<Date | null>
+}
+
+export async function buildCalendarProviderAuthContext(params: {
+  em: EntityManager
+  credentialsService: CredentialsServiceLike
+  channel: ChannelRowSnapshot
+  timeoutMs?: number
+}): Promise<{
+  authCtx: CalendarProviderAuthContext
+  credentialsUpdatedAt: Date | null
+  cleanup: () => void
+}> {
+  const { em, credentialsService, channel } = params
+  const config = readCalendarSyncConfig()
+  const timeoutMs = params.timeoutMs ?? config.adapterCallTimeoutMs
+  const channelAdapter = getChannelAdapter(channel.providerKey)
+  const integrationId = channelAdapter?.integrationId ?? `channel_${channel.providerKey}`
+  const credScope = {
+    tenantId: channel.tenantId,
+    organizationId: channel.organizationId,
+    userId: channel.userId,
+  }
+
+  let credentials: Record<string, unknown> = {}
+  let accessToken: string | null = null
+
+  if (channelAdapter?.authType === 'oauth2') {
+    const refreshed = await refreshCredentialsIfNeeded(
+      credentialsService as never,
+      channelAdapter,
+      {
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId ?? '',
+        userId: channel.userId,
+        channelId: channel.id,
+      } as never,
+      em,
+    )
+    if (refreshed && typeof refreshed === 'object') {
+      credentials = refreshed as Record<string, unknown>
+      accessToken = typeof credentials.accessToken === 'string'
+        ? credentials.accessToken
+        : typeof credentials.access_token === 'string'
+          ? credentials.access_token
+          : null
+    }
+  } else {
+    const resolved = await credentialsService.resolve(integrationId, credScope)
+    if (resolved && typeof resolved === 'object') {
+      credentials = resolved
+      accessToken = typeof resolved.accessToken === 'string' ? resolved.accessToken : null
+    }
+  }
+
+  const credentialsUpdatedAt = typeof credentialsService.resolveUpdatedAt === 'function'
+    ? await credentialsService.resolveUpdatedAt(integrationId, credScope)
+    : null
+
+  const deadline = Date.now() + timeoutMs
+  const controller = new AbortController()
+  const backstopTimer = setTimeout(() => {
+    controller.abort(new CalendarProviderUnavailableError('Adapter call backstop timeout exceeded'))
+  }, timeoutMs + CALENDAR_SYNC_BACKSTOP_GRACE_MS)
+
+  return {
+    authCtx: {
+      accessToken,
+      credentials,
+      accountIdentifier: channel.externalIdentifier,
+      signal: controller.signal,
+      deadline,
+    },
+    credentialsUpdatedAt,
+    cleanup: () => clearTimeout(backstopTimer),
+  }
+}
+
+export async function buildCalendarProviderContext(params: {
+  em: EntityManager
+  credentialsService: CredentialsServiceLike
+  channel: ChannelRowSnapshot
+  externalCalendarId: string
+  timeoutMs?: number
+}): Promise<{
+  ctx: CalendarProviderContext
+  credentialsUpdatedAt: Date | null
+  cleanup: () => void
+}> {
+  const { authCtx, credentialsUpdatedAt, cleanup } = await buildCalendarProviderAuthContext(params)
+  return {
+    ctx: {
+      ...authCtx,
+      externalCalendarId: params.externalCalendarId,
+    },
+    credentialsUpdatedAt,
+    cleanup,
+  }
+}
+
+/**
+ * Ensures push registration is active via the provider-agnostic `communication_channels`
+ * push lifecycle (`pushRegister`), skipping cleanly if the adapter has no push support or
+ * `resolvePushNotificationUrl` returns null.
+ */
+export async function ensureCalendarPushRegistered(params: {
+  em: EntityManager
+  credentialsService: CredentialsServiceLike
+  channel: ChannelRowSnapshot
+  organizationId: string
+}): Promise<void> {
+  const { em, credentialsService, channel, organizationId } = params
+  const channelAdapter = getChannelAdapter(channel.providerKey)
+  if (!channelAdapter?.capabilities.realtimePush || typeof channelAdapter.registerPush !== 'function') {
+    return
+  }
+  const pushStatus = channel.channelState?.pushStatus
+  if (pushStatus === 'active') return
+
+  try {
+    await pushRegister(
+      { em, credentialsService: credentialsService as never },
+      {
+        channelId: channel.id,
+        tenantId: channel.tenantId,
+        organizationId,
+      },
+    )
+  } catch (err) {
+    logger.warn('Calendar push registration failed (polling remains active)', {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      err,
+    })
+  }
+}
