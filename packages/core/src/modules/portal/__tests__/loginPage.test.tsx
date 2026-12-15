@@ -122,6 +122,20 @@ describe('PortalLoginPage', () => {
     expect(queryByText(/account locked/i)).toBeNull()
   })
 
+  it('renders the service-unavailable message, not invalid credentials, when the login API is overloaded (503)', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      result: { ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' },
+    })
+
+    const { findByText, queryByText } = await submitLogin()
+
+    await findByText('Service temporarily unavailable. Please try again in a moment.')
+    expect(queryByText(/invalid email or password/i)).toBeNull()
+    expect(navigateWithPageReloadMock).not.toHaveBeenCalled()
+  })
+
   it('shows the org-not-found guard when tenantId is missing and never calls the API', async () => {
     portalContextState.tenant = { tenantId: undefined, organizationId: undefined, organizationName: undefined, loading: false, error: null }
 

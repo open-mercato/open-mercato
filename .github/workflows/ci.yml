@@ -882,6 +882,60 @@ jobs:
         # getTelemetryRuntime()?.reportError silently drops the error.
         run: yarn telemetry:check-client
 
+  # ── Design showcase ─────────────────────────────────────────────────────────
+  # apps/design is a statically exported Next.js app that reads packages/ui,
+  # packages/core and packages/shared from source. The Mercato build never
+  # compiles it, and its next.config disables build-time type checking, so an
+  # unresolved showcase-only import or a broken static route would otherwise
+  # reach main unnoticed. This job type-checks the workspace and runs the
+  # production export.
+  design-showcase:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    needs: prepare
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Typecheck the showcase
+        run: yarn workspace @open-mercato/design typecheck
+
+      - name: Build the showcase
+        run: yarn design:build
+
   # ── DS lint (advisory) ──────────────────────────────────────────────────────
   # Reports per-rule DS lint counts and the delta vs the base branch on every
   # PR. Advisory by construction: joins no `needs` chain and is not a required
@@ -1194,6 +1248,11 @@ jobs:
       - name: Check agent instruction budget
         # The root AGENTS.md must fit Codex's default 32 KiB project-instruction budget,
         # and the already-oversized root-to-module chains may only shrink (#4484).
+        #
+        # Deliberately the NON-strict variant: headroom, per-file size and module-coverage
+        # findings print here but do not fail the build (#5866). Swap in
+        # `yarn agents:check-budget:ci` to make them blocking — the criterion for doing so is
+        # in .ai/docs/agent-instructions.md § "Escalating the advisory findings".
         run: yarn agents:check-budget
 
       - name: Check upgrade notes fragments
@@ -1816,6 +1875,7 @@ jobs:
       DOCUMENTS_COLLAB_JWT_SECRET_V2: 'ci-documents-collaboration-v2-secret-32-bytes'
       JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
       OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
+      OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true'
       # The forms module refuses its DEV-ONLY deterministic KMS adapter under
       # NODE_ENV=production, which is how the ephemeral harness runs the app.
       # Without a master key `formsEncryptionService` does not resolve and every

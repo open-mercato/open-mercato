@@ -117,3 +117,17 @@ export async function readCodeUsageRevertedAtForOrder(input: { codeId: string; o
     return result.rows.map((row) => row.reverted_at);
   });
 }
+
+export async function readSalesOrderStatusInDb(orderId: string): Promise<string | null> {
+  return withClient(async (client) => {
+    const result = await client.query<{ status: string | null }>('select status from sales_orders where id = $1', [orderId]);
+    return result.rows[0]?.status ?? null;
+  });
+}
+
+export async function deleteNotificationsForSourceInDb(input: { type: string; sourceEntityId: string | null }): Promise<void> {
+  if (!input.sourceEntityId) return;
+  await withClient(async (client) => {
+    await client.query('delete from notifications where type = $1 and source_entity_id = $2', [input.type, input.sourceEntityId]);
+  });
+}

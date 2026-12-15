@@ -4,6 +4,7 @@ import type {
   PhoneCallDirection,
   PhoneCallStatus,
   PhoneCallParticipantRole,
+  PhoneCallTranscriptSegment,
 } from '@open-mercato/shared/modules/phone_calls/types'
 
 export type PhoneCallIngestStatus = 'pending' | 'complete' | 'failed'
@@ -141,4 +142,62 @@ export class PhoneCallParticipant {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+export type PhoneCallTranscriptSource = 'provider' | 'manual'
+
+@Entity({ tableName: 'phone_call_transcript_versions' })
+@Index({ name: 'phone_call_transcript_versions_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({ name: 'phone_call_transcript_versions_call_idx', properties: ['phoneCallId'] })
+@Unique({ name: 'phone_call_transcript_versions_call_version_uq', properties: ['phoneCallId', 'version'] })
+export class PhoneCallTranscriptVersion {
+  [OptionalProps]?: 'source' | 'createdAt' | 'updatedAt' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'phone_call_id', type: 'uuid' })
+  phoneCallId!: string
+
+  @Property({ name: 'version', type: 'integer' })
+  version!: number
+
+  @Property({ name: 'source', type: 'text', default: 'provider' })
+  source: PhoneCallTranscriptSource = 'provider'
+
+  @Property({ name: 'provider_key', type: 'text' })
+  providerKey!: string
+
+  @Property({ name: 'language', type: 'text', nullable: true })
+  language?: string | null
+
+  @Property({ name: 'segments', type: 'jsonb' })
+  segments!: PhoneCallTranscriptSegment[]
+
+  @Property({ name: 'text', type: 'text' })
+  text!: string
+
+  @Property({ name: 'segment_count', type: 'integer' })
+  segmentCount!: number
+
+  @Property({ name: 'content_hash', type: 'text' })
+  contentHash!: string
+
+  @Property({ name: 'metadata', type: 'jsonb', nullable: true })
+  metadata?: Record<string, unknown> | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }

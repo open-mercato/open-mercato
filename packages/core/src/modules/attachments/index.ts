@@ -19,6 +19,7 @@ export {
   type DescribedScopedAttachment,
   type DescribeManyScopedAttachmentsInput,
   type DescribeScopedAttachmentInput,
+  type ReadScopedAttachmentForOwnerInput,
   type OpenedScopedAttachment,
   type ReadScopedAttachmentInput,
   type ReadScopedAttachmentResult,

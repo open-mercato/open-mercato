@@ -97,4 +97,23 @@ export class OnboardingRequest {
   deletedAt?: Date | null
 }
 
+@Entity({ tableName: 'onboarding_existing_account_notices' })
+@Unique({ properties: ['emailHash'] })
+export class OnboardingExistingAccountNotice {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'email_hash', type: 'text' })
+  emailHash!: string
+
+  @Property({ name: 'last_notice_sent_at', type: Date, nullable: true })
+  lastNoticeSentAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date
+}
+
 export type { OnboardingStatus }
