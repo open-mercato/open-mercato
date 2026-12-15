@@ -11,7 +11,7 @@ import {
 
 /**
  * Spec 4 Phase 4 (content correctness): proposal summaries come from the
- * canonical `{actions}` payload — never rationale prose — and edits target
+ * canonical `{ options[] }` payload — never rationale prose — and edits target
  * `actions[n].payload` fields (raw hatch scoped to the actions array), with
  * confidence/rationale preserved verbatim as agent testimony.
  */
@@ -39,6 +39,7 @@ describe('summarizeProposalActions', () => {
     expect(summarizeProposalActions('text')).toBeNull()
     expect(summarizeProposalActions({ actions: [] })).toBeNull()
     expect(summarizeProposalActions({ actions: [{ payload: {} }] })).toBeNull()
+    expect(summarizeProposalActions({ actions: [{ type: 'set_stage', payload: {} }] })).toBeNull()
   })
 
   it('summarizes an encrypted payload delivered as a decrypted JSON string', () => {
@@ -53,8 +54,9 @@ describe('summarizeProposalActions', () => {
   })
 
   it('humanizes snake_case and camelCase types, non-Latin-safe', () => {
-    expect(summarizeProposalActions({ actions: [{ type: 'ustaw_etap', payload: {} }] })?.typeLabel).toBe('Ustaw etap')
-    expect(summarizeProposalActions({ actions: [{ type: 'setStage', payload: {} }] })?.typeLabel).toBe('Set Stage')
+    const envelope = (type: string) => ({ options: [{ id: 'primary', actions: [{ type, payload: {} }] }] })
+    expect(summarizeProposalActions(envelope('ustaw_etap'))?.typeLabel).toBe('Ustaw etap')
+    expect(summarizeProposalActions(envelope('setStage'))?.typeLabel).toBe('Set Stage')
   })
 
   it('keeps the exported shaped summary for the facts path', () => {
