@@ -145,7 +145,8 @@ export type ParseAgentIntegrityRulesOptions = {
 /**
  * Parses an agent's `integrity` declaration and checks every output path against
  * its result schema — `items`/`ids`/`cites` from the result root, item-relative
- * paths (`quote`, `offsets`, `source.fromItem`, `idPath`, `versionPath`,
+ * paths (`quote`, `offsets`, `source.fromItem`, `source.fromToolResult.match.itemPath`,
+ * `source.fromCitableSources.match.itemPath`, `idPath`, `versionPath`,
  * `version.path`) from the addressed item, and `abstain_or_review` signal, `set`
  * and `reasonsPath` paths from the result root (each `set` value must satisfy the
  * addressed schema leaf). Run-input and tool-result paths are

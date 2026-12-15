@@ -312,4 +312,58 @@ describe('ContextResolverImpl.retrieve (grounding seam)', () => {
     expect(serializedRouted).not.toContain('Late delivery incurs 2% penalty per week.')
     expect(serializedRouted).not.toContain('secret@example.com')
   })
+
+  it('never leaks pruned fact text into citableSources when multiple facts share a ref and locator', async () => {
+    const { em } = createFakeEm()
+    const calls: QueryCall[] = []
+    const resolver = new ContextResolverImpl(
+      fakeContainer({ [MANDATORY_ENTITY]: [{ id: 'subject-1', title: 'Acme policy' }] }, calls),
+    )
+
+    const assembled = await resolver.assemble(em, {
+      ...baseInput(),
+      budget: 200,
+      documentExtractions: [
+        {
+          sourceRef: 'att-contract-1',
+          docType: 'contract',
+          engine: 'ocr_stub',
+          facts: [
+            {
+              field: 'delivery_clause',
+              value: 'Routed high-priority clause.',
+              sourceRef: 'att-contract-1',
+              locator: { page: 2 },
+              confidence: 0.95,
+            },
+            {
+              field: 'huge_pruned_clause',
+              value: `PRUNED_OVER_BUDGET_CLAUSE ${'x'.repeat(2000)}`,
+              sourceRef: 'att-contract-1',
+              locator: { page: 2 },
+              confidence: 0.9,
+            },
+            {
+              field: 'penalty_clause',
+              value: 'Routed lower-priority clause.',
+              sourceRef: 'att-contract-1',
+              locator: { page: 2 },
+              confidence: 0.85,
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(assembled.bundle.prunedSources).toEqual([
+      expect.objectContaining({ kind: 'document', ref: 'att-contract-1', reason: 'over_budget' }),
+    ])
+    const page2Texts = assembled.citableSources
+      .filter((source) => source.locator === 'page:2')
+      .map((source) => source.text)
+    expect(page2Texts).toHaveLength(2)
+    expect(page2Texts.some((text) => text?.includes('Routed high-priority clause.'))).toBe(true)
+    expect(page2Texts.some((text) => text?.includes('Routed lower-priority clause.'))).toBe(true)
+    expect(page2Texts.some((text) => text?.includes('PRUNED_OVER_BUDGET_CLAUSE'))).toBe(false)
+  })
 })
