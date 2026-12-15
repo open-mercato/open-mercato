@@ -7,6 +7,7 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { resolveInitSuperadminCredentials } from '../../init-secrets'
 import { checkVercelDatabaseIsolation } from './production-config'
+import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
 import { fingerprintVercelSource } from './production-stage'
 import { verifyDeploymentHealth } from './health'
 import { prepareVercelBuildProfile } from './build-profile'
@@ -160,7 +161,7 @@ const deploymentSchema = z.object({
   url: z.string(), readyState: z.literal('READY'), target: z.literal('preview').nullable(), environment: z.literal('preview').optional(),
 }).refine(value => value.target === 'preview' || value.environment === 'preview')
 const resourceSchema = z.object({ id: z.string(), name: z.string(), projects: z.array(z.string()).optional() })
-const variablesSchema = z.object({ envs: z.array(z.object({ key: z.string(), gitBranch: z.string().nullish(), target: z.array(z.string()).optional() })) })
+const variablesSchema = z.object({ envs: z.array(z.object({ key: z.string(), type: z.string().optional(), gitBranch: z.string().nullish(), target: z.array(z.string()).optional(), customEnvironmentIds: z.array(z.string()).nullish() })) })
 const databaseKeys = ['DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL', 'POSTGRES_URL_NON_POOLING', 'POSTGRES_PRISMA_URL', 'PGHOST', 'PGHOST_UNPOOLED']
 const stableKeys = ['JWT_SECRET', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'LOOKUP_HASH_PEPPER'] as const
 
@@ -362,6 +363,20 @@ export async function runVercelPreview(options: Options, dependencies = {
       }
     }
     const runtimeEnv = await pull('preview')
+    if (keys.has('CACHE_PROVIDER') && !runtimeEnv.CACHE_PROVIDER?.trim()) {
+      throw new Error('The Preview release needs a readable CACHE_PROVIDER selection.')
+    }
+    if (runtimeEnv.CACHE_PROVIDER?.trim() === REDIS_CACHE_PROVIDER_ID) {
+      for (const key of ['CACHE_PROVIDER', 'CACHE_PROVIDER_NAMESPACE', 'REDIS_URL']) {
+        const matches = records.filter(record => record.key === key)
+        if (matches.length !== 1 || matches[0].target?.length !== 1 || matches[0].target[0] !== 'preview' || matches[0].customEnvironmentIds?.length) {
+          throw new Error(`Configure one dedicated Preview binding for ${key} before deploying the Redis cache provider.`)
+        }
+        if (key === 'REDIS_URL' && matches[0].type !== 'encrypted') {
+          throw new Error('Configure REDIS_URL as a readable, encrypted Preview secret for the Redis cache preflight.')
+        }
+      }
+    }
     const databaseUrl = runtimeEnv.DATABASE_URL
     const directDatabaseUrl = runtimeEnv.DATABASE_URL_UNPOOLED || runtimeEnv.POSTGRES_URL_NON_POOLING
     const dbEndpoint = endpoint(directDatabaseUrl)

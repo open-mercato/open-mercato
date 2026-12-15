@@ -31,6 +31,7 @@ function setup(fresh = false, exists = true) {
   const provision = { interrupted: false }
   const bindings: Record<string, string> = fresh ? {} : { ...database, ...secrets }
   const prod: string[] = []
+  const previewRecords: Record<string, { target?: string[]; type?: string; customEnvironmentIds?: string[] }> = {}
   const resources: { name: string; id: string; projects: string[] }[] = []
   const deployment: { url: string; readyState: string; target: string | null; environment?: string } = { url, readyState: 'READY', target: null, environment: 'preview' }
   const release = jest.fn(async () => {})
@@ -48,7 +49,9 @@ function setup(fresh = false, exists = true) {
       return JSON.stringify({ deployments: history })
     }
     if (verb === 'env' && sub === 'ls') return JSON.stringify({
-      envs: (args.includes('production') ? prod : Object.keys(bindings)).map(key => ({ key })),
+      envs: (args.includes('production') ? prod : Object.keys(bindings)).map(key => ({
+        key, type: 'encrypted', target: [args.includes('production') ? 'production' : 'preview'], ...previewRecords[key],
+      })),
     })
     if (verb === 'env' && sub === 'pull') {
       expect(args).toContain('preview')
@@ -95,8 +98,31 @@ function setup(fresh = false, exists = true) {
   })
   const deps = { run, release, fetch, stageSource }
   const opts = { cwd, project: 'shop', scope: 'commerce', expectedNeonEndpointId: fresh ? undefined : ep }
-  return { deps, opts, bindings, prod, resources, deployment, provision, history }
+  return { deps, opts, bindings, prod, previewRecords, resources, deployment, provision, history }
 }
+
+it('releases with the explicit Preview Redis profile and keeps the URL out of deployment arguments', async () => {
+  const { deps, opts, bindings } = setup()
+  const profile = { CACHE_PROVIDER: 'open-mercato/redis', CACHE_PROVIDER_NAMESPACE: 'shop-preview', REDIS_URL: 'rediss://default:private@cache.test' }
+  Object.assign(bindings, profile)
+  await runVercelPreview(opts, deps)
+  expect(deps.release).toHaveBeenCalledWith(expect.objectContaining({ runtimeEnv: expect.objectContaining(profile) }))
+  expect(JSON.stringify(deps.run.mock.calls)).not.toContain(profile.REDIS_URL)
+})
+
+it.each([
+  { target: ['preview', 'production'] },
+  { customEnvironmentIds: ['env_test'] },
+  { type: 'plain' },
+  { type: 'sensitive' },
+])('stops before database release if the Redis credential has incompatible scope or visibility %j', async override => {
+  const { deps, opts, bindings, previewRecords } = setup()
+  Object.assign(bindings, { CACHE_PROVIDER: 'open-mercato/redis', CACHE_PROVIDER_NAMESPACE: 'shop-preview', REDIS_URL: 'rediss://default:private@cache.test' })
+  previewRecords.REDIS_URL = override
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow(/Preview binding|encrypted Preview secret/)
+  expect(deps.release).not.toHaveBeenCalled()
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('deploy'))).toBe(false)
+})
 
 it('does not provision a different project for an existing endpoint', async () => {
   const { deps, opts } = setup(true, false)

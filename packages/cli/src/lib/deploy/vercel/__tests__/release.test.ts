@@ -26,6 +26,19 @@ it('uses only Preview release secrets, the direct TLS connection and production-
   for (const name of ['JWT_SECRET', 'NODE_OPTIONS', 'PGHOST', 'VERCEL_TOKEN']) expect(env[name]).toBeUndefined()
 })
 
+it('passes the namespaced Redis provider binding into the isolated Preview release', () => {
+  const input = options()
+  const profile = { CACHE_PROVIDER: 'open-mercato/redis', CACHE_PROVIDER_NAMESPACE: 'shop-preview', REDIS_URL: 'rediss://default:fixture@cache.test:6379' }
+  input.runtimeEnv = { ...input.runtimeEnv, ...profile, UNRELATED_SECRET: 'ignored' }
+  const release = previewReleaseEnvironment(input)
+  expect(release).toMatchObject(profile)
+  expect(release.UNRELATED_SECRET).toBeUndefined()
+  for (const key of ['CACHE_PROVIDER_NAMESPACE', 'REDIS_URL']) {
+    expect(() => previewReleaseEnvironment({ ...input, runtimeEnv: { ...input.runtimeEnv, [key]: '' } })).toThrow(/REDIS_URL and CACHE_PROVIDER_NAMESPACE/)
+    expect(() => previewReleaseEnvironment({ ...input, runtimeEnv: { ...input.runtimeEnv, [key]: '[SENSITIVE]' } })).toThrow(/actual value/)
+  }
+})
+
 it.each([
   ['different endpoint with the same database name', (input: VercelPreviewReleaseOptions) => { input.databaseUrl = input.databaseUrl.replace('ep-preview', 'ep-another') }],
   ['unconfirmed endpoint', (input: VercelPreviewReleaseOptions) => { input.expectedNeonEndpointId = 'ep-another-a123' }],

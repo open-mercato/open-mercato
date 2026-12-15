@@ -1,5 +1,5 @@
 import { fork } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client } from 'pg'
@@ -41,11 +41,11 @@ postgresTests('Vercel Preview release worker', () => {
     }
   })
 
-  function runWorker(credentials = true) {
+  function runWorker(credentials = true, cacheEnv: NodeJS.ProcessEnv = {}) {
     const stages: string[] = []
     const worker = fork(resolve(__dirname, '../release-worker.ts'), [], {
       cwd, execArgv: ['--import', require.resolve('tsx')], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      env: { DATABASE_URL: databaseUrl, ...(credentials ? { OM_INIT_SUPERADMIN_EMAIL: 'owner@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'fixture' } : {}) },
+      env: { DATABASE_URL: databaseUrl, ...cacheEnv, ...(credentials ? { OM_INIT_SUPERADMIN_EMAIL: 'owner@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'fixture' } : {}) },
     })
     worker.on('message', (message) => stages.push(String(message)))
     return new Promise<{ code: number | null; stages: string[] }>((resolveWorker, reject) => {
@@ -85,6 +85,38 @@ postgresTests('Vercel Preview release worker', () => {
     await database.query('update app_initializations set completed_at=now()')
     await writeFile(mockCli, 'process.exit(17)')
     expect(await runWorker(false)).toMatchObject({ code: 17, stages: expect.arrayContaining(['migration']) })
+  }, 30_000)
+
+  it('probes the installed app cache registration and aborts unreachable or mismatched bindings before touching the database', async () => {
+    const generated = join(cwd, '.mercato', 'generated')
+    await mkdir(generated, { recursive: true })
+    await writeFile(join(cwd, 'tsconfig.json'), '{}')
+    const modulesDir = resolve(__dirname, '../../../../../../../packages')
+    for (const name of ['shared', 'cache']) {
+      await symlink(join(modulesDir, name), join(cwd, 'node_modules', '@open-mercato', name), 'junction')
+    }
+    await writeFile(join(generated, 'cache-providers.generated.ts'), `
+      export const cacheProviders = [{
+        id: 'open-mercato/redis',
+        settings: () => ({ host: 'cache.test', port: 6379, db: 0, password: 'fixture', tls: { rejectUnauthorized: true } }),
+        load: async () => ({
+          apiVersion: 1, id: 'open-mercato/redis',
+          settings: { safeParse: (data) => ({ success: true, data }) },
+          capability: () => ({ placement: 'shared' }),
+          create: () => ({
+            get() {}, set() {}, has() {}, delete() {}, deleteByTags() {}, keys() {}, stats() {}, clear() {},
+            healthcheck() { if (process.env.TEST_REDIS_UNREACHABLE) throw new Error('redacted') },
+            close() {},
+          }),
+        }),
+      }]
+    `)
+    const selected = { CACHE_PROVIDER: 'open-mercato/redis', CACHE_PROVIDER_NAMESPACE: 'shop-preview', REDIS_URL: 'rediss://:fixture@cache.test' }
+    for (const override of [{ REDIS_URL: 'redis://:fixture@cache.test' }, { REDIS_URL: 'rediss://:fixture@wrong.test' }, { TEST_REDIS_UNREACHABLE: '1' }]) {
+      expect(await runWorker(true, { ...selected, ...override })).toEqual({ code: 1, stages: ['cache'] })
+    }
+    await writeFile(mockCli, 'process.exit(0)')
+    expect(await runWorker(true, selected)).toEqual({ code: 0, stages: ['cache', 'connection', 'lock', 'state', 'credentials', 'preflight', 'init'] })
   }, 30_000)
 
   it('refuses another release after legacy init created users and exited before seeding completed', async () => {

@@ -5,7 +5,7 @@ description: Deploy a standalone Open Mercato app to Vercel Functions with a ded
 
 # Deploy a preview to Vercel
 
-From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. Background workers, shared cache, durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
+From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. For shared cache, connect a dedicated Redis endpoint as described below. Background workers, durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
 
 ## Before the first deployment
 
@@ -53,6 +53,39 @@ The release process acquires a PostgreSQL advisory lock on the direct connection
 If the initializer starts and exits before the provider records success, the provider leaves an empty PostgreSQL schema named `open_mercato_vercel_pending_init` in that database. Subsequent deployments stop, even from a new checkout. A superadmin account can exist before role, encryption and search setup finish. Preserve the interrupted database for diagnosis. To retry from scratch, use a separate dedicated Preview project and fresh database with the original keys retained in your secret manager. For recovery of existing data, validate a restored copy in isolation before reconnecting it to Preview.
 
 On success the command prints the deployment URL after checking `/api/healthz`. If Deployment Protection intercepts the health check, add `--allow-protection-bypass` to authorize the Vercel CLI to use or create a persistent automation bypass secret for this project. You can revoke it in Vercel’s Deployment Protection settings. [Vercel CLI](https://vercel.com/docs/cli/deploy) · [Neon integration](https://neon.com/docs/guides/vercel-managed-integration)
+
+## Share a Redis cache across Preview instances
+
+Install `@open-mercato/cache-provider-redis` at a version compatible with the standalone app's `@open-mercato/cache`. In `src/providers/cache.ts`, add this registration to the existing `cacheProviders` array. The app reads its connection details at runtime.
+
+```ts
+{
+  id: 'open-mercato/redis',
+  load: () => import('@open-mercato/cache-provider-redis').then(({ provider }) => provider),
+  settings: () => {
+    const url = new URL(process.env.REDIS_URL ?? '')
+    if (url.protocol !== 'rediss:') throw new Error('Redis requires TLS')
+    return {
+      host: url.hostname,
+      port: Number(url.port || 6379),
+      db: Number(url.pathname.slice(1) || 0),
+      username: url.username ? decodeURIComponent(url.username) : undefined,
+      password: decodeURIComponent(url.password),
+      tls: { rejectUnauthorized: true },
+    }
+  },
+}
+```
+
+Connect a writable, TLS-enabled Redis endpoint and set these project variables for **Preview**. The release runner and Vercel Functions must both be able to reach it.
+
+| Variable | Value |
+| --- | --- |
+| `CACHE_PROVIDER` | `open-mercato/redis` |
+| `CACHE_PROVIDER_NAMESPACE` | A unique namespace for this Preview environment, shared by its instances |
+| `REDIS_URL` | An encrypted, release-readable `rediss://[username]:password@host:port[/db]` binding. Percent-encode reserved characters in credentials. |
+
+Run the normal Preview deploy command. The CLI checks the generated registration and the selected provider's health before the database release. An invalid registration or unavailable Redis endpoint stops the release. The deployed application's `/api/healthz` also probes the selected cache. Production cache selection is configured independently. Reserve a separate namespace and credentials for each environment.
 
 ## Verify an existing Preview
 
