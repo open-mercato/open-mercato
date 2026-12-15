@@ -3,13 +3,8 @@ import { join } from 'node:path'
 import { subset, validRange } from 'semver'
 
 const hostedBuild = 'corepack yarn generate && NODE_OPTIONS=--max-old-space-size=5120 corepack yarn next build'
+const verifiedCiBuild = 'corepack yarn generate && OM_SKIP_NEXT_BUILD_TYPECHECK="$OM_TYPES_VERIFIED" NODE_OPTIONS=--max-old-space-size=4096 corepack yarn next build'
 const pilotBuild = hostedBuild.replace('NODE_OPTIONS=', 'OM_TYPES_VERIFIED=1 NODE_OPTIONS=')
-const settings = {
-  framework: 'nextjs',
-  installCommand: 'corepack yarn install --immutable',
-  buildCommand: hostedBuild,
-  outputDirectory: '.mercato/next',
-}
 const resolverStart = 'export default function resolveNextConfig(phase: string): typeof nextConfig {'
 const productionReturn = '  if (phase !== PHASE_DEVELOPMENT_SERVER) return nextConfig'
 const hostedNextConfig = `  if (process.env.VERCEL === '1' && phase !== PHASE_DEVELOPMENT_SERVER) {
@@ -45,7 +40,16 @@ function withNextProfile(source: string): string {
   return source.replace(original + newline, upgraded + newline)
 }
 
-function withVercelSettings(source: string | null): string {
+function supportsCiBuildProfile(nextConfig: string): boolean {
+  const lines = new Set(nextConfig.split(/\r?\n/).map(line => line.trim()))
+  return [
+    "const isCiGateBuild = process.env.OM_SKIP_NEXT_BUILD_TYPECHECK === '1'",
+    'typescript: { ignoreBuildErrors: isCiGateBuild },',
+    '...(isCiGateBuild ? { turbopackFileSystemCacheForBuild: false } : {}),',
+  ].every(line => lines.has(line))
+}
+
+function withVercelSettings(source: string | null, nextConfig: string): string {
   const config: unknown = source === null ? {} : JSON.parse(source)
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected an object in vercel.json.')
   const record = config as Record<string, unknown>
@@ -55,9 +59,11 @@ function withVercelSettings(source: string | null): string {
     record.regions = ['iad1']
     updated = true
   }
+  const buildCommand = supportsCiBuildProfile(nextConfig) ? verifiedCiBuild : hostedBuild
+  const settings = { framework: 'nextjs', installCommand: 'corepack yarn install --immutable', buildCommand, outputDirectory: '.mercato/next' }
   for (const [name, value] of Object.entries(settings)) {
     if (record[name] === value) continue
-    if (name in record && !(name === 'buildCommand' && record[name] === pilotBuild)) {
+    if (name in record && !(name === 'buildCommand' && (record[name] === pilotBuild || record[name] === hostedBuild))) {
       throw new Error(`The Vercel profile conflicts with the configured ${name} in vercel.json. Expected: ${value}`)
     }
     record[name] = value
@@ -114,7 +120,7 @@ export async function prepareVercelBuildProfile(appDir: string): Promise<void> {
   if (next === null) throw new Error('The standalone Vercel profile requires next.config.ts.')
   if (manifest === null) throw new Error('The standalone Vercel profile requires package.json.')
   const original = [next, vercel, ignore, manifest]
-  const updated = [withNextProfile(next), withVercelSettings(vercel), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
+  const updated = [withNextProfile(next), withVercelSettings(vercel, next), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
   for (const [index, name] of names.entries()) {
     if (original[index] !== updated[index]) await writeFile(join(appDir, name), updated[index], { flag: original[index] === null ? 'wx' : 'w' })
   }

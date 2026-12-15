@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -5,6 +6,7 @@ import { prepareVercelBuildProfile } from '../build-profile'
 
 const template = resolve(__dirname, '../../../../../../create-app/template/next.config.ts')
 const key = '  if (phase !== PHASE_DEVELOPMENT_SERVER) return nextConfig'
+const legacyBuild = 'corepack yarn generate && NODE_OPTIONS=--max-old-space-size=5120 corepack yarn next build'
 const pilotBuild = 'corepack yarn generate && OM_TYPES_VERIFIED=1 NODE_OPTIONS=--max-old-space-size=5120 corepack yarn next build'
 
 describe('the staged Vercel build profile', () => {
@@ -34,8 +36,41 @@ describe('the staged Vercel build profile', () => {
     expect(JSON.parse(await readFile(join(appDir, 'package.json'), 'utf8'))).toEqual({ name: 'store', engines: { node: '24.x', yarn: '4.x' } })
     expect(config.regions).toEqual(['iad1'])
     expect(config.outputDirectory).toBe('.mercato/next')
-    expect(config.buildCommand).not.toContain('OM_TYPES_VERIFIED')
+    expect(config.buildCommand).toContain('OM_SKIP_NEXT_BUILD_TYPECHECK="$OM_TYPES_VERIFIED"')
+    expect(config.buildCommand).toContain('--max-old-space-size=4096')
+    if (process.platform !== 'win32') {
+      const probe = 'corepack() { if [ "$2" = next ]; then printf "%s" "$OM_SKIP_NEXT_BUILD_TYPECHECK"; fi; }'
+      for (const verified of ['', '0', '1']) {
+        const selected = execFileSync('sh', ['-c', probe + '\n' + config.buildCommand], {
+          env: { ...process.env, OM_TYPES_VERIFIED: verified, OM_SKIP_NEXT_BUILD_TYPECHECK: '1' }, encoding: 'utf8',
+        })
+        expect(selected).toBe(verified)
+      }
+    }
     expect(config.installCommand).toContain('--immutable')
+  })
+
+  it('preserves the prior staged settings byte-for-byte for scaffolds without the CI cache gate', async () => {
+    await writeFile(join(appDir, 'next.config.ts'), next.replace('turbopackFileSystemCacheForBuild: false', 'turbopackFileSystemCacheForBuild: true'))
+    await prepareVercelBuildProfile(appDir)
+    const previous = JSON.stringify({
+      regions: ['iad1'], framework: 'nextjs', installCommand: 'corepack yarn install --immutable',
+      buildCommand: legacyBuild, outputDirectory: '.mercato/next',
+    }, null, 2) + '\n'
+    expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(previous)
+    const previousNext = await readFile(join(appDir, 'next.config.ts'), 'utf8')
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(previous)
+    expect(await readFile(join(appDir, 'next.config.ts'), 'utf8')).toBe(previousNext)
+  })
+
+  it('upgrades the prior hosted command on a compatible scaffold and preserves custom settings', async () => {
+    await writeFile(join(appDir, 'vercel.json'), JSON.stringify({ regions: ['fra1'], buildCommand: legacyBuild }))
+    await prepareVercelBuildProfile(appDir)
+    const content = await readFile(join(appDir, 'vercel.json'), 'utf8')
+    expect(JSON.parse(content)).toMatchObject({ regions: ['fra1'], buildCommand: expect.stringContaining('--max-old-space-size=4096') })
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(join(appDir, 'vercel.json'), 'utf8')).toBe(content)
   })
 
   it('keeps an existing Node 24 pin byte-for-byte', async () => {
