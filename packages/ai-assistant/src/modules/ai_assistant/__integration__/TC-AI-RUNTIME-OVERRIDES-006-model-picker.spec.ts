@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers';
 
 /**
  * TC-AI-RUNTIME-OVERRIDES-006: Phase 4b — runtime model overrides (ModelPicker,
@@ -208,26 +211,31 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
       await expect(catalogClear).not.toBeVisible();
     });
 
-    test('save override calls PUT /api/ai_assistant/settings', async ({ page }) => {
+    test('stale save sends its loaded version and preserves the edited model', async ({ page }) => {
       test.setTimeout(120_000);
       await login(page, 'superadmin');
 
-      let putCalls = 0;
+      const version = '2026-11-29T00:00:00.000Z';
+      const settingsWithOverride = {
+        ...settingsPayload,
+        tenantOverride: {
+          providerId: 'anthropic',
+          modelId: 'claude-haiku-4-5',
+          baseURL: null,
+          agentId: null,
+          updatedAt: version,
+        },
+      };
       await page.route('**/api/ai_assistant/settings', async (route) => {
         if (route.request().method() === 'PUT') {
-          putCalls += 1;
           await route.fulfill({
-            status: 200,
+            status: 409,
             contentType: 'application/json',
             body: JSON.stringify({
-              id: 'row-1',
-              tenantId: 'tenant-1',
-              organizationId: 'org-1',
-              agentId: null,
-              providerId: 'anthropic',
-              modelId: 'claude-sonnet-4-5',
-              baseUrl: null,
-              updatedAt: new Date().toISOString(),
+              error: 'record_modified',
+              code: 'optimistic_lock_conflict',
+              expectedUpdatedAt: version,
+              currentUpdatedAt: '2026-11-29T00:00:05.000Z',
             }),
           });
           return;
@@ -235,7 +243,7 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify(settingsPayload),
+          body: JSON.stringify(settingsWithOverride),
         });
       });
 
@@ -266,13 +274,17 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
 
       // Save
       const saveButton = page.locator('[data-ai-settings-save-override]');
+      const saved = page.waitForRequest((request) =>
+        request.url().endsWith('/api/ai_assistant/settings') && request.method() === 'PUT',
+      );
       await saveButton.click();
 
-      await page.waitForTimeout(500);
-      expect(putCalls).toBeGreaterThanOrEqual(1);
+      expect(await (await saved).headerValue(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(version);
+      await expect(page.getByTestId('record-conflict-banner')).toBeVisible();
+      await expect(modelSelect).toHaveText('Claude Sonnet 4.5');
     });
 
-    test('clear override calls DELETE /api/ai_assistant/settings', async ({ page }) => {
+    test('stale clear sends its loaded version and surfaces the conflict', async ({ page }) => {
       test.setTimeout(120_000);
       await login(page, 'superadmin');
 
@@ -287,14 +299,17 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
         },
       };
 
-      let deleteCalls = 0;
       await page.route('**/api/ai_assistant/settings', async (route) => {
         if (route.request().method() === 'DELETE') {
-          deleteCalls += 1;
           await route.fulfill({
-            status: 200,
+            status: 409,
             contentType: 'application/json',
-            body: JSON.stringify({ cleared: true }),
+            body: JSON.stringify({
+              error: 'record_modified',
+              code: 'optimistic_lock_conflict',
+              expectedUpdatedAt: settingsWithOverride.tenantOverride.updatedAt,
+              currentUpdatedAt: new Date(Date.now() + 5000).toISOString(),
+            }),
           });
           return;
         }
@@ -318,10 +333,76 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
       // The "Clear override" button for the active override
       const clearButton = page.locator('[data-ai-settings-clear-override]');
       await expect(clearButton).toBeVisible({ timeout: 30_000 });
+      const cleared = page.waitForRequest((request) =>
+        request.url().endsWith('/api/ai_assistant/settings') && request.method() === 'DELETE',
+      );
       await clearButton.click();
 
-      await page.waitForTimeout(500);
-      expect(deleteCalls).toBeGreaterThanOrEqual(1);
+      expect(await (await cleared).headerValue(OPTIMISTIC_LOCK_HEADER_NAME))
+        .toBe(settingsWithOverride.tenantOverride.updatedAt);
+      await expect(page.getByTestId('record-conflict-banner')).toBeVisible();
+      await expect(clearButton).toBeVisible();
+    });
+
+    test('rejects stale saved settings and stale clears in the real API', async ({ request }) => {
+      const token = await getAuthToken(request, 'admin');
+
+      const endpoint = '/api/ai_assistant/settings';
+      const agentId = `integration.runtime_override_${randomUUID().replaceAll('-', '')}`;
+      const initial = await apiRequest(request, 'PUT', endpoint, {
+        token,
+        data: { agentId, modelId: 'fixture-initial' },
+      });
+      expect(initial.status()).toBe(200);
+
+      try {
+        const loaded = await initial.json() as { updatedAt: string };
+        expect(loaded.updatedAt).toBeTruthy();
+        const staleVersion = { [OPTIMISTIC_LOCK_HEADER_NAME]: loaded.updatedAt };
+
+        const winningSave = await apiRequest(request, 'PUT', endpoint, {
+          token,
+          headers: staleVersion,
+          data: { agentId, modelId: 'fixture-winning' },
+        });
+        expect(winningSave.status()).toBe(200);
+        const winner = await winningSave.json() as { modelId: string; updatedAt: string };
+        expect(winner.modelId).toBe('fixture-winning');
+        expect(winner.updatedAt).not.toBe(loaded.updatedAt);
+
+        const staleSave = await apiRequest(request, 'PUT', endpoint, {
+          token,
+          headers: staleVersion,
+          data: { agentId, modelId: 'fixture-stale' },
+        });
+        expect(staleSave.status()).toBe(409);
+        expect(await staleSave.json()).toMatchObject({
+          code: 'optimistic_lock_conflict',
+          currentUpdatedAt: winner.updatedAt,
+        });
+
+        const staleClear = await apiRequest(request, 'DELETE', endpoint, {
+          token,
+          headers: staleVersion,
+          data: { agentId },
+        });
+        expect(staleClear.status()).toBe(409);
+        expect(await staleClear.json()).toMatchObject({
+          code: 'optimistic_lock_conflict',
+          currentUpdatedAt: winner.updatedAt,
+        });
+
+        const currentClear = await apiRequest(request, 'DELETE', endpoint, {
+          token,
+          headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: winner.updatedAt },
+          data: { agentId },
+        });
+        expect(currentClear.status()).toBe(200);
+        expect(await currentClear.json()).toMatchObject({ cleared: true });
+      } finally {
+        const cleanup = await apiRequest(request, 'DELETE', endpoint, { token, data: { agentId } });
+        expect(cleanup.status()).toBe(200);
+      }
     });
   });
 

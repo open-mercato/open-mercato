@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { setOnboardingStatusCookie } from './status-authorization'
 
 const TENANT_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 14
 
@@ -29,12 +30,13 @@ export function redirectWithStatus(baseUrl: string, status: string) {
   return NextResponse.redirect(`${baseUrl}/onboarding?status=${encodeURIComponent(status)}`)
 }
 
-export function redirectToPreparing(baseUrl: string, tenantId: string | null) {
+export function redirectToPreparing(baseUrl: string, tenantId: string | null, requestId?: string) {
   const tenantParam = tenantId ? `?tenant=${encodeURIComponent(tenantId)}` : ''
   const response = NextResponse.redirect(`${baseUrl}/onboarding/preparing${tenantParam}`)
   clearAuthCookies(response)
   if (tenantId) {
     setTenantCookie(response, tenantId)
+    if (requestId) setOnboardingStatusCookie(response, tenantId, requestId)
   }
   return response
 }

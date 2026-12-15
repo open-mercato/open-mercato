@@ -12,6 +12,8 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-007: No-channel UX lives in the Person Emails TAB.
  *

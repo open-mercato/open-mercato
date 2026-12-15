@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isTransientDbError } from '../db/pg-errors'
 import { resolveTranslations } from '../i18n/server'
 import type { TranslateWithFallbackFn } from '../i18n/translate'
 import { getTelemetryRuntime } from '../telemetry/runtime'
@@ -15,6 +16,17 @@ export function resolveRequestId(request?: Request): string {
   return randomUUID()
 }
 
+export function buildTransientDbErrorResponse(
+  requestId: string,
+  translate: TranslateWithFallbackFn,
+): Response {
+  const message = translate('api.errors.databaseUnavailable', 'Service temporarily unavailable')
+  return Response.json(
+    { error: message, code: 'DATABASE_UNAVAILABLE', requestId },
+    { status: 503, headers: { 'Retry-After': '2', 'x-request-id': requestId } },
+  )
+}
+
 type RouteErrorOptions = {
   request: Request
   module: string
@@ -29,9 +41,17 @@ export async function toRouteErrorResponse(
   { request, module, code, status = 500, translate, body }: RouteErrorOptions,
 ): Promise<Response> {
   const requestId = resolveRequestId(request)
+  const translateError = translate ?? (await resolveTranslations()).translate
+  if (isTransientDbError(error)) {
+    getTelemetryRuntime()?.reportError(error, {
+      module,
+      code,
+      attributes: { requestId, errorCode: 'DATABASE_UNAVAILABLE' },
+    })
+    return buildTransientDbErrorResponse(requestId, translateError)
+  }
   getTelemetryRuntime()?.reportError(error, { module, code, attributes: { requestId } })
 
-  const translateError = translate ?? (await resolveTranslations()).translate
   const message = translateError('api.errors.internal', 'Internal server error')
   return Response.json(
     { ...(body ? body(message) : { error: message }), requestId },

@@ -168,7 +168,7 @@ const updateTransactionStatusCommand: CommandHandler<Record<string, unknown>, { 
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
       })
-      if (!transaction) throw new CrudHttpError(404, { error: 'Transaction not found' })
+      if (!transaction) throw new CrudHttpError(404, { error: 'Transaction not found', code: 'checkout_transaction_not_found' })
       const link = await tx.findOne(CheckoutLink, {
         id: transaction.linkId,
         organizationId: scope.organizationId,

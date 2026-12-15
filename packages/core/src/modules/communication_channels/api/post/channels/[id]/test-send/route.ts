@@ -1,6 +1,7 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -19,6 +20,7 @@ import {
   validateOutboundRecipient,
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
+import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
 
 type RbacServiceLike = {
   loadAcl: (
@@ -160,8 +162,27 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   }
   if (!channel.isActive || channel.status !== 'connected') {
+    const { t } = await resolveTranslations()
+    if (!channel.isActive) {
+      return NextResponse.json(
+        { error: t('communication_channels.errors.pollNowDisabled', 'Channel is disabled') },
+        { status: 409 },
+      )
+    }
+    const statusKeys: Record<string, string> = {
+      connected: 'communication_channels.status.connected',
+      disconnected: 'communication_channels.status.disconnected',
+      error: 'communication_channels.status.error',
+      requires_reauth: 'communication_channels.status.requiresReauth',
+    }
+    const statusKey = statusKeys[channel.status]
+    const statusLabel = statusKey ? t(statusKey, channel.status) : channel.status
     return NextResponse.json(
-      { error: `Channel is in status '${channel.status}' (not connected)` },
+      { error: t(
+        'communication_channels.errors.sendNotConnected',
+        "Channel is in status '{status}' (not connected)",
+        { status: statusLabel },
+      ) },
       { status: 409 },
     )
   }
@@ -210,13 +231,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const resolvesCredentials = Boolean(channel.credentialsRef) || !channel.userId
   if (resolvesCredentials && credentialsService) {
     credentials =
-      (await credentialsService
-        .resolve(`channel_${channel.providerKey}`, {
-          tenantId: auth.tenantId as string,
-          organizationId: channelCredentialsOrg,
-          userId: channel.userId ?? null,
-        })
-        .catch(() => null)) ?? {}
+      (await resolveChannelCredentials(credentialsService, channel, {
+        tenantId: auth.tenantId as string,
+        organizationId: channelCredentialsOrg,
+        userId: channel.userId ?? null,
+      }).catch(() => null)) ?? {}
   }
   const credentialScope = {
     tenantId: auth.tenantId as string,
@@ -227,6 +246,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       adapter,
       channelId: channel.id,
+      credentialsRef: channel.credentialsRef,
       credentials,
       scope: credentialScope,
     },

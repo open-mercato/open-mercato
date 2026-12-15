@@ -1,3 +1,6 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { loadSalesSettings } from '../../../commands/settings'
+import { normalizeQuoteValidityDays } from '../../../lib/quoteValidity'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -12,11 +15,16 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import crypto from 'node:crypto'
+import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { withScopedPayload } from '../../utils'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { SalesQuote } from '../../../data/entities'
+import { SalesQuote, SalesQuoteLine } from '../../../data/entities'
+import { loadQuoteRecurrenceSnapshot } from '../../../lib/recurrenceStore'
+import { lockSalesDocumentRow } from '../../../commands/shared'
+import { assertRecurringQuoteConvertible } from '../../../lib/recurringOrderGuard'
+import { formatRecurrenceSchedule, formatRecurringTotalLabel } from '../../../lib/recurrenceLabel'
 import { quoteSendSchema } from '../../../data/validators'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { resolveStatusEntryIdByValue } from '../../../lib/statusHelpers'
@@ -25,6 +33,14 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+
+function reportQuoteSendError(error: unknown, code: 'sales.quote_email_failed' | 'sales.quote_send_failed'): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'sales', code })
+  } catch (reportFailure) {
+    logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
+  }
+}
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['sales.quotes.manage'] },
@@ -210,9 +226,18 @@ export async function POST(req: Request) {
   try {
     const { ctx } = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
-    const payload = await req.json().catch(() => ({}))
+    const payload = await readJsonSafe<Record<string, unknown>>(req, {})
     const scoped = withScopedPayload(payload ?? {}, ctx, translate)
-    let input = quoteSendSchema.parse(scoped)
+    const parsedInput = quoteSendSchema.parse(scoped)
+    let input = scoped.validForDays === undefined
+      ? {
+          ...parsedInput,
+          validForDays: normalizeQuoteValidityDays((await loadSalesSettings(ctx.container.resolve('em') as EntityManager, {
+            tenantId: ctx.auth!.tenantId!,
+            organizationId: ctx.selectedOrganizationId!,
+          }))?.defaultQuoteValidityDays),
+        }
+      : parsedInput
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
@@ -239,34 +264,44 @@ export async function POST(req: Request) {
     const tenantScope = ctx.auth?.tenantId
       ? { tenantId: ctx.auth.tenantId, organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null }
       : undefined
-    const quote = await findOneWithDecryption(em, SalesQuote, { id: input.quoteId, deletedAt: null }, {}, tenantScope)
-    if (!quote) {
+    const initialQuote = await findOneWithDecryption(em, SalesQuote, { id: input.quoteId, deletedAt: null }, {}, tenantScope)
+    if (!initialQuote) {
       throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
     }
-    if (quote.tenantId !== ctx.auth?.tenantId || quote.organizationId !== ctx.selectedOrganizationId) {
+    if (initialQuote.tenantId !== ctx.auth?.tenantId || initialQuote.organizationId !== ctx.selectedOrganizationId) {
       throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
     }
 
-    if ((quote.status ?? null) === 'canceled') {
-      throw new CrudHttpError(400, { error: translate('sales.quotes.send.canceled', 'Canceled quotes cannot be sent.') })
-    }
-
-    const email = resolveQuoteEmail(quote)
-    if (!email) {
-      throw new CrudHttpError(400, { error: translate('sales.quotes.send.missingEmail', 'Customer email is required to send a quote.') })
-    }
-    const cc = resolveCcRecipients(input.cc, email)
-
-    const now = new Date()
-    const validUntil = new Date(now)
-    validUntil.setUTCDate(validUntil.getUTCDate() + input.validForDays)
-
     const rawAcceptanceToken = crypto.randomUUID()
 
-    // Persist the send state (status/token/sentAt) atomically and commit it
-    // BEFORE the email goes out, so a customer never receives a link whose
-    // acceptance token was not durably stored.
-    await em.transactional(async (tx) => {
+    // Persist send state before delivering a link to the recipients of the committed quote.
+    const { quote, email, cc, recurrence, validUntil } = await em.transactional(async (tx) => {
+      const scope = { tenantId: initialQuote.tenantId, organizationId: initialQuote.organizationId }
+      if (!(await lockSalesDocumentRow(tx, 'sales_quotes', initialQuote.id, scope))) {
+        throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
+      }
+      const quote = await findOneWithDecryption(tx, SalesQuote, {
+        id: initialQuote.id, ...scope, deletedAt: null,
+      }, { refresh: true }, scope)
+      if (!quote) {
+        throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
+      }
+      if ((quote.status ?? null) === 'canceled') {
+        throw new CrudHttpError(400, { error: translate('sales.quotes.send.canceled', 'Canceled quotes cannot be sent.') })
+      }
+      const email = resolveQuoteEmail(quote)
+      if (!email) {
+        throw new CrudHttpError(400, { error: translate('sales.quotes.send.missingEmail', 'Customer email is required to send a quote.') })
+      }
+      const cc = resolveCcRecipients(input.cc, email)
+      const now = new Date()
+      const validUntil = new Date(now)
+      validUntil.setUTCDate(validUntil.getUTCDate() + input.validForDays)
+      const recurrence = await loadQuoteRecurrenceSnapshot(tx, quote)
+      if (recurrence) {
+        const lineCount = await tx.count(SalesQuoteLine, { quote: quote.id, ...scope, deletedAt: null })
+        await assertRecurringQuoteConvertible(recurrence, lineCount)
+      }
       quote.validUntil = validUntil
       quote.acceptanceToken = hashAuthToken(rawAcceptanceToken)
       quote.sentAt = now
@@ -279,6 +314,7 @@ export async function POST(req: Request) {
       quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
       quote.updatedAt = now
       tx.persist(quote)
+      return { quote, email, cc, recurrence, validUntil }
     })
 
     // Started alongside delivery instead of ahead of it: the primary e-mail never waits on
@@ -298,11 +334,20 @@ export async function POST(req: Request) {
     const copy: QuoteSentEmailCopy = {
       preview: translate('sales.quotes.email.preview', 'Quote {quoteNumber} is ready for review', { quoteNumber: quote.quoteNumber }),
       heading: translate('sales.quotes.email.heading', 'Quote {quoteNumber}', { quoteNumber: quote.quoteNumber }),
-      total: translate('sales.quotes.email.total', 'Total: {amount} {currency}', {
-        amount: quote.grandTotalGrossAmount ?? quote.grandTotalNetAmount ?? '0',
-        currency: quote.currencyCode,
-      }),
+      total: formatRecurringTotalLabel(
+        translate('sales.quotes.email.total', 'Total: {amount} {currency}', {
+          amount: quote.grandTotalGrossAmount ?? quote.grandTotalNetAmount ?? '0',
+          currency: quote.currencyCode,
+        }),
+        recurrence?.frequency,
+        translate,
+      ),
       validUntil: translate('sales.quotes.email.validUntil', 'Valid until: {date}', { date: validUntilFormatted }),
+      schedule: recurrence
+        ? translate('sales.quotes.email.schedule', 'Billing: {schedule}', {
+            schedule: formatRecurrenceSchedule(recurrence, translate, locale),
+          })
+        : null,
       cta: translate('sales.quotes.email.cta', 'View quote'),
       footer: translate('sales.quotes.email.footer', 'Open Mercato'),
     }
@@ -317,10 +362,21 @@ export async function POST(req: Request) {
         react: QuoteSentEmail({ url, copy }),
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,
+        delivery: 'sync',
       })
-    } finally {
+    } catch (err) {
+      logger.error('sales.quotes.send email failed', { err })
+      reportQuoteSendError(err, 'sales.quote_email_failed')
       await listCacheFlush
+      // The send state is committed, so guard bookkeeping must still run even though delivery failed.
+      await guardResult.runAfterSuccess()
+      return NextResponse.json({
+        error: translate('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'),
+        quoteSent: true,
+      }, { status: 400 })
     }
+
+    await listCacheFlush
 
     const ccNotice = translate(
       'sales.quotes.email.ccNotice',
@@ -337,6 +393,7 @@ export async function POST(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('sales.quotes.send failed', { err })
+    reportQuoteSendError(err, 'sales.quote_send_failed')
     return NextResponse.json(
       { error: translate('sales.quotes.send.failed', 'Failed to send quote.') },
       { status: 400 }
@@ -356,11 +413,16 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Email queued', schema: z.object({ ok: z.literal(true) }) },
-        { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid send request or email delivery failed after saving the quote', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Not found', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Conflict detected', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        {
+          status: 422,
+          description: 'Recurring quote has no lines or its start date has passed',
+          schema: recurringQuoteConversionErrorSchema,
+        },
         { status: 423, description: 'Record locked', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },

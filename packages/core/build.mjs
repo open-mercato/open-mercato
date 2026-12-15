@@ -58,6 +58,7 @@ if (generatedEntryPoints.length > 0) {
     entryPoints: generatedEntryPoints,
     outbase: 'generated',
     outdir: 'dist/generated',
+    clearDist: true,
     rewriteOptions,
   })
 }

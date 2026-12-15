@@ -320,10 +320,10 @@ function sortStageRows(a: RangeModuleSummary, b: RangeModuleSummary): number {
 
 function groupRangeModules(modules: RangeModuleSummary[]): RangeModuleGroup[] {
   const groups = new Map<string, RangeModuleSummary[]>()
-  for (const module of modules) {
-    const group = groups.get(module.moduleId) ?? []
-    group.push(module)
-    groups.set(module.moduleId, group)
+  for (const moduleEntry of modules) {
+    const group = groups.get(moduleEntry.moduleId) ?? []
+    group.push(moduleEntry)
+    groups.set(moduleEntry.moduleId, group)
   }
 
   return Array.from(groups.entries()).map(([moduleId, stages]) => {
@@ -369,8 +369,8 @@ function buildCandidateReasonsForModule(
 
 function mergeRangeOperations(modules: ModuleResourceUsageTimeBucketModule[]) {
   const operations = new Map<string, ModuleResourceUsageTimeBucketModule['topOperations'][number]>()
-  for (const module of modules) {
-    for (const operation of module.topOperations) {
+  for (const moduleEntry of modules) {
+    for (const operation of moduleEntry.topOperations) {
       const key = `${operation.surface}\u0000${operation.operation}\u0000${operation.resourceId ?? ''}`
       const existing = operations.get(key)
       if (!existing) {
@@ -406,8 +406,8 @@ function mergeRangeOperations(modules: ModuleResourceUsageTimeBucketModule[]) {
 
 function mergeRangeSurfaces(modules: ModuleResourceUsageTimeBucketModule[]): ModuleResourceUsageTimeBucketModule['surfaces'] {
   const surfaces = new Map<string, ModuleResourceUsageTimeBucketModule['surfaces'][number]>()
-  for (const module of modules) {
-    for (const surface of module.surfaces) {
+  for (const moduleEntry of modules) {
+    for (const surface of moduleEntry.surfaces) {
       const existing = surfaces.get(surface.surface)
       if (!existing) {
         surfaces.set(surface.surface, { ...surface })
@@ -439,10 +439,10 @@ function aggregateRangeModules(
     bucketKeys: Set<string>
   }>()
   for (const bucket of buckets) {
-    for (const module of bucket.modules) {
-      const key = `${module.moduleId}\u0000${bucket.stage}`
-      const group = grouped.get(key) ?? { moduleId: module.moduleId, stage: bucket.stage, modules: [], bucketKeys: new Set<string>() }
-      group.modules.push(module)
+    for (const moduleEntry of bucket.modules) {
+      const key = `${moduleEntry.moduleId}\u0000${bucket.stage}`
+      const group = grouped.get(key) ?? { moduleId: moduleEntry.moduleId, stage: bucket.stage, modules: [], bucketKeys: new Set<string>() }
+      group.modules.push(moduleEntry)
       group.bucketKeys.add(bucket.bucketStart)
       grouped.set(key, group)
     }

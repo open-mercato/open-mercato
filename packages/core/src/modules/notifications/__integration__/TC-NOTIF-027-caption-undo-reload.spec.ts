@@ -6,6 +6,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 const shortLabelKey = 'notifications.actions.markRead'
 const longLabelKey = 'notifications.settings.types.description'
 

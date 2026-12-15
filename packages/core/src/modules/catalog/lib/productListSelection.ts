@@ -5,7 +5,6 @@ import type { SortingState } from '@tanstack/react-table'
 type ProductRow = {
   id: string
 }
-
 const FILTERED_IDS_PAGE_SIZE = 100
 const FILTERED_IDS_MAX_PAGES = 1000
 
@@ -136,4 +135,3 @@ export async function fetchFilteredProductIds(
 
   return Array.from(productIds)
 }
-

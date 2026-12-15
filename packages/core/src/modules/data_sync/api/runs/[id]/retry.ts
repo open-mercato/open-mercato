@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { IntegrationStateService } from '../../../../integrations/lib/state-service'
@@ -12,10 +13,7 @@ import { retrySyncSchema } from '../../../data/validators'
 import { startDataSyncRun } from '../../../lib/start-run'
 import { normalizeRunParameters } from '../../../lib/run-parameters'
 import { resolveAdapterForIntegration, resolveStartCursor } from '../../../lib/start-cursor'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
@@ -28,12 +26,17 @@ export const openApi = {
   summary: 'Retry a failed sync run',
 }
 
+function invalidPayloadResponse(error: z.ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 422 })
+}
+
 export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }> | { id?: string } }) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -49,11 +52,8 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
 
   const payload = await readJsonSafe(req)
   const parsedBody = retrySyncSchema.safeParse(payload ?? {})
-  if (!parsedBody.success) {
-    return NextResponse.json({ error: 'Invalid payload', details: parsedBody.error.flatten() }, { status: 422 })
-  }
+  if (!parsedBody.success) return invalidPayloadResponse(parsedBody.error)
 
-  const container = await createRequestContainer()
   const syncRunService = container.resolve('dataSyncRunService') as SyncRunService
   const progressService = resolveProgressService(container)
   const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
@@ -87,19 +87,29 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
     return NextResponse.json({ error: 'A sync run is already in progress for this integration and entity direction' }, { status: 409 })
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: scope.organizationId,
-    userId: auth.sub,
-    resourceKind: 'data_sync.run',
-    resourceId: previous.id,
-    operation: 'custom',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { action: 'retry', ...parsedBody.data },
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: scope.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: 'data_sync.run',
+      resourceId: previous.id,
+      operation: 'create',
+      mutationPayload: { action: 'retry', ...parsedBody.data },
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = retrySyncSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsedBody.data = updated.data
   }
 
   // A retry replays the stored parameters, but the adapter's declaration may
@@ -155,7 +165,9 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
       direction: previous.direction,
       cursor,
       triggeredBy: auth.sub,
-      batchSize: 100,
+      // No page size: the run row does not record the one the original run used,
+      // so a hardcoded value here was only ever core's default wearing a retry's
+      // clothes. Left out, the adapter's declared default applies.
       parameters: retryParameters,
       progressJob: {
         name: `Retry data sync ${previous.integrationId} — ${previous.entityType}`,
@@ -163,19 +175,7 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
     },
   })
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: scope.organizationId,
-      userId: auth.sub,
-      resourceKind: 'data_sync.run',
-      resourceId: run.id,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess(run.id)
 
   return NextResponse.json({ id: run.id, progressJobId: progressJob?.id ?? null }, { status: 201 })
 }

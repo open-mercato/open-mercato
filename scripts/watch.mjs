@@ -21,7 +21,7 @@ function resolvePackageWatchMode() {
  * Start watching a package for changes and rebuild dist output.
  * @param {string} packageDir - Absolute path to the package directory
  */
-export async function watch(packageDir) {
+export async function watch(packageDir, { target = 'node18' } = {}) {
   const packageName = basename(packageDir)
   const watchMode = resolvePackageWatchMode()
   const generatedDirs = discoverAppGeneratedDirs(findRepoRoot(packageDir))
@@ -54,7 +54,7 @@ export async function watch(packageDir) {
     outbase: join(packageDir, 'src'),
     format: 'esm',
     platform: 'node',
-    target: 'node18',
+    target,
     sourcemap: true,
     jsx: 'automatic',
     write: false,

@@ -1,3 +1,4 @@
+import { translationEditorVersion } from '../../lib/editor-version'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 const registerCommand = jest.fn()
@@ -129,8 +130,9 @@ class FakeDb {
   }
 }
 
-type SaveHandler = CommandHandler<typeof KEY & { translations: Translations }, { rowId: string }>
-type DeleteHandler = CommandHandler<typeof KEY, { deleted: boolean }>
+type EditorInput = { editorVersion?: string; editableFields?: string[] }
+type SaveHandler = CommandHandler<typeof KEY & EditorInput & { translations: Translations }, { rowId: string }>
+type DeleteHandler = CommandHandler<typeof KEY & EditorInput, { deleted: boolean }>
 type LogEntry = Record<string, unknown>
 
 function loadHandlers(): { save: SaveHandler; remove: DeleteHandler } {
@@ -217,6 +219,43 @@ describe('translations undo refuses to overwrite later changes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.resetModules()
+  })
+
+  it('returns an editor conflict if another first save wins the scoped unique constraint race', async () => {
+    const { save } = loadHandlers()
+    const db = new FakeDb()
+    db.failNextInsertWithUniqueViolation = true
+    await expect(save.execute({ ...KEY, translations: { en: { title: 'Draft' } },
+      editorVersion: 'absent', editableFields: ['title'] }, makeCtx(db))).rejects.toMatchObject({
+      status: 409, body: { code: 'translation_editor_conflict' },
+    })
+  })
+
+  it('preserves hidden fields when all visible fields are removed and refuses stale saves and deletes', async () => {
+    const { save, remove } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    insertRow(db, { en: { title: 'Original', hidden: null }, de: { title: 'Schuh' } })
+    const editor = { ...KEY, editorVersion: translationEditorVersion(db.rows[0]), editableFields: ['title'] }
+    await expect(remove.execute(editor, ctx)).rejects.toMatchObject({ status: 409 })
+    await save.execute({ ...editor, translations: {} }, ctx)
+    expect(db.rows[0].translations).toEqual({ en: { hidden: null } })
+    await expect(save.execute({ ...editor, translations: { en: { title: 'Stale' } } }, ctx)).rejects.toMatchObject({ status: 409 })
+    await expect(remove.execute(editor, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(db.rows[0].translations).toEqual({ en: { hidden: null } })
+  })
+
+  it('lets a valid edit overwrite a legacy non-string value and ignores malformed locale entries', async () => {
+    const { save } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    insertRow(db, {
+      en: { title: { legacy: 1 }, secret: 'keep' },
+      de: null,
+    } as unknown as Translations)
+    const editor = { ...KEY, editorVersion: translationEditorVersion(db.rows[0]), editableFields: ['title'] }
+    await save.execute({ ...editor, translations: { en: { title: 'Fixed title' } } }, ctx)
+    expect(db.rows[0].translations).toEqual({ en: { title: 'Fixed title', secret: 'keep' } })
   })
 
   it('restores the previous translations when nothing changed after the save', async () => {

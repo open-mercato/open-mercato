@@ -11,15 +11,12 @@ import { isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import { CustomerInteraction, CustomerTodoLink } from '../../data/entities'
-import { todoLinkWithTodoCreateSchema } from '../../data/validators'
+import { interactionInjectedFieldsSchema, todoLinkWithTodoCreateSchema } from '../../data/validators'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
 import { resolveCustomersRequestContext } from '../../lib/interactionRequestContext'
@@ -35,8 +32,12 @@ import {
   paginateTodoRows,
   sortTodoRows,
   resolveLegacyTodoDetails,
+  type CustomerTodoRow,
 } from '../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
+import { E } from '#generated/entities.ids.generated'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('customers')
@@ -52,7 +53,7 @@ const querySchema = z.object({
 const todoCreateBodySchema = todoLinkWithTodoCreateSchema.omit({
   tenantId: true,
   organizationId: true,
-}).passthrough()
+}).extend({ injectedFields: interactionInjectedFieldsSchema }).passthrough()
 
 const todoUpdateBodySchema = z
   .object({
@@ -61,6 +62,7 @@ const todoUpdateBodySchema = z
     title: z.string().trim().min(1).max(200).optional(),
     isDone: z.boolean().optional(),
     is_done: z.boolean().optional(),
+    injectedFields: interactionInjectedFieldsSchema,
     customFields: z.record(z.string(), z.unknown()).optional(),
     customValues: z.record(z.string(), z.unknown()).optional(),
   })
@@ -72,7 +74,7 @@ const todoDeleteBodySchema = z.object({
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.view'] },
+  GET: { requireAuth: true, requireFeatures: ['customers.interactions.view'], legacyRequireFeatures: [['customers.view']] },
   POST: { requireAuth: true, requireFeatures: ['customers.interactions.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['customers.interactions.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['customers.interactions.manage'] },
@@ -266,6 +268,9 @@ export async function GET(request: Request): Promise<Response> {
     }
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     const search = normalizeTodoSearch(query.search)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
+    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
 
     if (flags.unified) {
       const canonical = await listCanonicalTodoRows(
@@ -279,15 +284,27 @@ export async function GET(request: Request): Promise<Response> {
           pagination: exportAll ? null : { page: query.page, pageSize: query.pageSize },
           searchText: search,
           isUnrestricted,
+          accessScope: interactionAccessScope,
         },
       )
-      const total = canonical.total
+      const readableItems = await filterRowsByCustomerParents(
+        recordAccess,
+        await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          E.customers.customer_interaction,
+          canonical.items,
+          (row) => row.todoId,
+        ),
+        readTodoParents,
+      )
+      const total = canonical.total - (canonical.items.length - readableItems.length)
       return withAdapterHeaders(
         NextResponse.json({
-          items: canonical.items,
+          items: readableItems,
           total,
           page: exportAll ? 1 : query.page,
-          pageSize: exportAll ? canonical.items.length : query.pageSize,
+          pageSize: exportAll ? readableItems.length : query.pageSize,
           totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
         }),
       )
@@ -320,7 +337,12 @@ export async function GET(request: Request): Promise<Response> {
       ...legacyRows.filter((row) => !canonicalRows.bridgeIds.has(row.todoId)),
       ...canonicalRows.items,
     ]
-    const filteredRows = filterTodoRows(sortTodoRows(mergedRows), search)
+    const readableRows = await filterRowsByCustomerParents(
+      recordAccess,
+      await filterReadableCanonicalTodoRows(recordAccess, mergedRows),
+      readTodoParents,
+    )
+    const filteredRows = filterTodoRows(sortTodoRows(readableRows), search)
     const paged = paginateTodoRows(filteredRows, query.page, query.pageSize, exportAll)
 
     return withAdapterHeaders(
@@ -356,21 +378,29 @@ export async function POST(request: Request): Promise<Response> {
       return await legacyAdaptersDisabledResponse()
     }
     const commandBus = container.resolve('commandBus') as CommandBus
-    const body = todoCreateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
+    let body = todoCreateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.todoLink',
-      resourceId: body.entityId,
-      operation: 'create',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.todoLink',
+        resourceId: body.entityId,
+        operation: 'create',
+        mutationPayload: body,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      body = todoCreateBodySchema.parse({ ...guardResult.modifiedPayload, entityId: body.entityId })
     }
     const customValues = collectTodoCustomValues(body as Record<string, unknown>)
 
@@ -383,6 +413,7 @@ export async function POST(request: Request): Promise<Response> {
         title: body.title,
         status: body.is_done === true || body.isDone === true ? 'done' : 'planned',
         source: CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
+        ...(body.injectedFields !== undefined ? { injectedFields: body.injectedFields } : {}),
         ...(customValues ? {
           customValues,
           priority: typeof customValues.priority === 'number' ? customValues.priority : null,
@@ -397,19 +428,7 @@ export async function POST(request: Request): Promise<Response> {
       },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.todoLink',
-        resourceId: body.entityId,
-        operation: 'create',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const interactionId =
       result &&
@@ -465,21 +484,28 @@ export async function PUT(request: Request): Promise<Response> {
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const queryEngine = container.resolve('queryEngine') as QueryEngine
-    const body = todoUpdateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
+    let body = todoUpdateBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.todoLink',
-      resourceId: body.linkId ?? body.id,
-      operation: 'update',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.todoLink',
+        resourceId: body.linkId ?? body.id,
+        operation: 'update',
+        mutationPayload: body,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      body = todoUpdateBodySchema.parse({ ...guardResult.modifiedPayload, id: body.id, linkId: body.linkId })
     }
     const interactionId = flags.unified
       ? body.id
@@ -500,6 +526,7 @@ export async function PUT(request: Request): Promise<Response> {
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
+        ...(body.injectedFields !== undefined ? { injectedFields: body.injectedFields } : {}),
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(nextDone !== undefined ? { status: nextDone ? 'done' : 'planned' } : {}),
         ...(customValues ? {
@@ -524,19 +551,7 @@ export async function PUT(request: Request): Promise<Response> {
       },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.todoLink',
-        resourceId: body.linkId ?? body.id,
-        operation: 'update',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return withAdapterHeaders(
       withOperationMetadata(
@@ -576,19 +591,23 @@ export async function DELETE(request: Request): Promise<Response> {
     const queryEngine = container.resolve('queryEngine') as QueryEngine
     const body = todoDeleteBodySchema.parse(await readJsonSafe<Record<string, unknown>>(request, {}))
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.todoLink',
-      resourceId: body.id,
-      operation: 'delete',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.todoLink',
+        resourceId: body.id,
+        operation: 'delete',
+        mutationPayload: body,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
     }
     const interactionId = flags.unified
       ? body.todoId ?? body.id
@@ -608,19 +627,7 @@ export async function DELETE(request: Request): Promise<Response> {
       input: { id: interactionId },
       ctx: commandContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.todoLink',
-        resourceId: body.id,
-        operation: 'delete',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return withAdapterHeaders(
       withOperationMetadata(

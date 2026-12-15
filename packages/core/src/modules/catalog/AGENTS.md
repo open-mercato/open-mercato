@@ -62,6 +62,8 @@ When multiple price rows match the same context, `selectBestPrice` resolves ties
 
 Per-line resolver (`resolveLinePrice`) for `cart`/`sales` call sites — winning row, derived net/gross, quantity tiers, `priceIsPromotional`. **`ecommerce/lib/storefrontPricing.ts` deliberately does NOT call this**: it has no shared cache across a page's targets, and calling it once per product/variant regressed the Storefront Public API's O(1)-queries-per-page invariant (3.4 Part A, owner decision 2026-10-16, permanent exemption — see that file's header comment).
 
+Both paths MUST derive a missing net/gross side (`deriveBuyerPriceSide`) and select a fallback tax rate (`selectBuyerTaxRate`) through `lib/buyerPriceDerivation.ts`. Callers pass precision explicitly and keep their own query, caching, and error contracts: the storefront gates on `hasPositiveBuyerTaxFactor` and returns `null` for an unusable rate or out-of-range result, while `resolveLinePrice` does not gate and lets those errors throw. Changing either contract is a behavior change, not a refactor. Never reimplement this math in a caller.
+
 ### Resolver-chain tie-break
 
 `registerCatalogPricingResolver`'s chain is sorted by `priority` (descending) using a stable sort, so two resolvers registered at the **same priority** run in **registration order** — the first-registered resolver is asked first. This is deterministic and tested (`lib/__tests__/pricing.test.ts`), not an accident of array order; a resolver depending on running before/after a same-priority peer should still set an explicit, distinct `priority` rather than relying on load order.

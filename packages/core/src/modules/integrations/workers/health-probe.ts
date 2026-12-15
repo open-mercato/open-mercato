@@ -9,6 +9,7 @@ import { getAllIntegrations, type IntegrationScope } from '@open-mercato/shared/
 import type { IntegrationHealthService } from '../lib/health-service'
 import type { IntegrationStateService } from '../lib/state-service'
 import { getEffectiveHealthCheckConfig } from '../lib/health-service'
+import { isCredentialsEncryptionUnavailableError } from '../lib/credentials-service'
 import { getCrudFormSectionOutboxRuntimes, sweepCrudFormSectionOutbox } from '../lib/crud-form-outbox'
 
 type HealthProbePayload = {
@@ -75,6 +76,20 @@ export default async function handle(job: QueuedJob<HealthProbePayload>, ctx: Ha
   }
 
   await mapInChunks(candidates, CHUNK, async (integrationId) => {
-    await healthService.runHealthCheck(integrationId, scope)
+    try {
+      await healthService.runHealthCheck(integrationId, scope)
+    } catch (error) {
+      if (!isCredentialsEncryptionUnavailableError(error)) throw error
+      reportTelemetryError(error, {
+        module: 'integrations',
+        code: 'integrations.health_probe_credentials_unavailable',
+        attributes: { integrationId, tenantId: scope.tenantId, reason: error.reason },
+      })
+      logger.warn('Health probe skipped: integration credentials cannot be opened', {
+        integrationId,
+        tenantId: scope.tenantId,
+        reason: error.reason,
+      })
+    }
   })
 }

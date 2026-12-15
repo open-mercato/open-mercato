@@ -32,9 +32,9 @@ describe('flat price-rule monetary input', () => {
     ['999999999999.12345', '999999999999.12345'],
     ['999999999999,12345', '999999999999.12345'],
     ['0.00001', '0.00001'],
-  ])('accepts %s without a digit limit and keeps it exact', (raw, expected) => {
+  ])('preserves %s as the exact amount %s', (raw, exact) => {
     expect(normalizePriceFormAmounts({ unitPriceNet: raw, unitPriceGross: raw }, 'pl', t))
-      .toEqual({ unitPriceNet: expected, unitPriceGross: expected })
+      .toEqual({ unitPriceNet: exact, unitPriceGross: exact })
   })
 
   it.each(['pl', 'en'])('preserves exact decimal text and grouped input under %s', (locale) => {

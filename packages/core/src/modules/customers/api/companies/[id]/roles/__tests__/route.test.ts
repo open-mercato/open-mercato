@@ -16,6 +16,7 @@ const mockRbacService = {
 const mockContext = {
   container: {
     resolve: jest.fn((token: string) => {
+      if (token === 'crudMutationGuardService') return mutationGuard
       if (token === 'commandBus') return mockCommandBus
       if (token === 'rbacService') return mockRbacService
       throw new Error(`Unexpected token: ${token}`)
@@ -59,8 +60,7 @@ const mockContext = {
 }
 mockContext.commandContext.container = mockContext.container
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const isOrganizationReadAccessAllowedMock = jest.fn(() => true)
@@ -68,11 +68,6 @@ const isOrganizationReadAccessAllowedMock = jest.fn(() => true)
 jest.mock('../../../../../lib/interactionRequestContext', () => ({
   resolveCustomersRequestContext: jest.fn(async () => mockContext),
   resolveAuthActorId: jest.fn(() => mockContext.auth.sub),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -98,12 +93,12 @@ describe('/api/customers/companies/[id]/roles', () => {
       result: { roleId },
       logEntry: null,
     })
-    validateCrudMutationGuardMock.mockResolvedValue({
+    mutationGuard.validateMutation.mockResolvedValue({
       ok: true,
       shouldRunAfterSuccess: true,
       metadata: { token: 'guard' },
     })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     findOneWithDecryptionMock.mockResolvedValue({
       id: companyId,
       kind: 'company',
@@ -140,8 +135,7 @@ describe('/api/customers/companies/[id]/roles', () => {
         organizationId: null,
       },
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      mockContext.container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -166,8 +160,7 @@ describe('/api/customers/companies/[id]/roles', () => {
         }),
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      mockContext.container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,

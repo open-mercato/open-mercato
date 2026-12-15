@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -41,14 +42,10 @@ const MAX_SYNCHRONOUS_CASE_RUNS = 5
 
 const errorSchema = z.object({ error: z.string() })
 
-function toScope(auth: { tenantId?: string | null; orgId?: string | null }) {
-  return { tenantId: auth.tenantId as string, organizationId: auth.orgId as string }
-}
-
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  if (!auth.tenantId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
 
   const url = new URL(req.url)
   const parsed = evalRunListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
@@ -56,9 +53,11 @@ export async function GET(req: Request) {
   const query = parsed.data
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   const em = (container.resolve('em') as EntityManager).fork()
 
-  const scope = toScope(auth)
+  const scope = { tenantId: auth.tenantId, organizationId }
   const where: Record<string, unknown> = { ...scope }
   if (query.agentDefinitionId) where.agentDefinitionId = query.agentDefinitionId
   if (query.status) where.status = query.status
@@ -104,7 +103,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId || !auth.sub) {
+  if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -118,14 +117,18 @@ export async function POST(req: Request) {
   const requested = input.evalCaseIds ? input.evalCaseIds.length * input.repeatCount : null
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
   const commandBus = container.resolve('commandBus') as CommandBus
-  const scope = toScope(auth)
+  const scope = { tenantId: auth.tenantId, organizationId }
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth: { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId } as CommandRuntimeContext['auth'],
+    auth: { sub: auth.sub, tenantId: auth.tenantId, orgId: organizationId } as CommandRuntimeContext['auth'],
     organizationScope: null,
-    selectedOrganizationId: auth.orgId,
-    organizationIds: [auth.orgId],
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
     request: req,
   }
 

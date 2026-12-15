@@ -443,6 +443,76 @@ describe('isAuthContextValid', () => {
     })).resolves.toBeNull()
   })
 
+  it('uses the canonical email once a normalized sign-in address is readable again', async () => {
+    const email = 'Current@example.test'
+    mockFindOneByEntity({
+      session: validSession,
+      user: { id: userId, tenantId, organizationId, email },
+    })
+
+    await expect(resolveCanonicalStaffAuthContext(em, {
+      sub: userId, sid: sessionId, tenantId, orgId: organizationId, email: email.toLowerCase(), roles: [],
+    })).resolves.toMatchObject({ sub: userId, email })
+  })
+
+  describe('a credential minted while the tenant key was unavailable', () => {
+    const email = 'current@example.test'
+    const storedEmail = encryptWithAesGcm(email, generateDek()).value
+    const auth = { sub: userId, sid: sessionId, tenantId, orgId: organizationId, email: storedEmail, roles: [] }
+
+    function emWithStoredEmail(stored: string | null) {
+      const executeTakeFirst = jest.fn().mockResolvedValue(stored === null ? undefined : { email: stored })
+      const query = { select: () => query, where: () => query, executeTakeFirst }
+      const selectFrom = jest.fn(() => query)
+      return {
+        em: { getKysely: () => ({ selectFrom }) } as unknown as import('@mikro-orm/postgresql').EntityManager,
+        selectFrom,
+      }
+    }
+
+    it('stays valid while withholding the unreadable email', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email: storedEmail, emailHash: computeEmailHash(email) },
+      })
+      const { em: probeEm, selectFrom } = emWithStoredEmail(storedEmail)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toMatchObject({ sub: userId, email: undefined })
+      expect(selectFrom).not.toHaveBeenCalled()
+    })
+
+    it('stays valid once the key is back and carries the decrypted e-mail', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email, emailHash: computeEmailHash(email) },
+      })
+      const { em: probeEm, selectFrom } = emWithStoredEmail(storedEmail)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toMatchObject({ sub: userId, email })
+      expect(selectFrom).toHaveBeenCalledWith('users')
+    })
+
+    it('is rejected when the stored e-mail changed since it was minted', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email: 'renamed@example.test' },
+      })
+      const { em: probeEm } = emWithStoredEmail(encryptWithAesGcm('renamed@example.test', generateDek()).value)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toBeNull()
+    })
+
+    it('is rejected when the user row cannot be read back', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email },
+      })
+      const { em: probeEm } = emWithStoredEmail(null)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toBeNull()
+    })
+  })
+
   it.each([true, false])('honors the injected SSO session eligibility result (%s)', async (eligible) => {
     const user = { id: userId, tenantId, organizationId }
     const session = {

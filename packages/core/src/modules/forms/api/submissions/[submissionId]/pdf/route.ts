@@ -22,7 +22,7 @@ import { FormSubmission } from '../../../../data/entities'
 import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../services/access-audit-logger'
 import {
   PdfSnapshotService,
-  PdfSnapshotServiceError,
+  isPdfSnapshotServiceError,
 } from '../../../../services/pdf-snapshot-service'
 
 export const metadata = {
@@ -75,7 +75,7 @@ export async function GET(
       submissionId,
     })
   } catch (error) {
-    if (error instanceof PdfSnapshotServiceError) {
+    if (isPdfSnapshotServiceError(error)) {
       return NextResponse.json({ error: 'forms.errors.snapshot_pending', message: error.message }, { status: 404 })
     }
     throw error

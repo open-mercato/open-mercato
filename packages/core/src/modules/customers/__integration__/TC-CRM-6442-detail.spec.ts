@@ -6,6 +6,8 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 
+export const integrationMeta = { optionalModules: ['staff'] }
+
 const OPTIMISTIC_LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at';
 
 /**

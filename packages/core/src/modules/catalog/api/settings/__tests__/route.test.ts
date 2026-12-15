@@ -2,8 +2,7 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const getValueMock = jest.fn()
 const setValueMock = jest.fn()
 
@@ -11,6 +10,7 @@ let configsEnabled = true
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'moduleConfigService' && configsEnabled) {
       return {
         getValue: (...args: unknown[]) => getValueMock(...args),
@@ -29,11 +29,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -56,8 +51,8 @@ describe('catalog settings route', () => {
     jest.clearAllMocks()
     authValue = { tenantId, sub: userId, orgId: organizationId }
     configsEnabled = true
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     getValueMock.mockResolvedValue(undefined)
     setValueMock.mockResolvedValue(undefined)
   })
@@ -90,8 +85,7 @@ describe('catalog settings route', () => {
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({ unitPriceDisplayEnabled: false })
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -103,21 +97,20 @@ describe('catalog settings route', () => {
       }),
     )
     expect(setValueMock).toHaveBeenCalledWith('catalog', 'unit_price_display_enabled', false, { tenantId })
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'catalog.settings', metadata: { token: 'guard' } }),
     )
   })
 
   it('aborts the write before persisting when the guard blocks it', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
 
     const response = await PUT(makePutRequest(true))
 
     expect(response.status).toBe(409)
     await expect(response.json()).resolves.toEqual({ error: 'Conflict' })
     expect(setValueMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   describe('without the configs module', () => {
@@ -137,8 +130,8 @@ describe('catalog settings route', () => {
       await expect(response.json()).resolves.toEqual({
         error: 'Catalog settings cannot be saved because the configs module is not enabled.',
       })
-      expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
-      expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+      expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+      expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
       expect(setValueMock).not.toHaveBeenCalled()
     })
   })

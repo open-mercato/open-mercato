@@ -38,13 +38,19 @@ export interface WorkflowExampleAuthoring {
   ): Promise<CreateExampleWorkflowDefinitionResult>
 }
 
-const WORKFLOW_VERSION_CONSTRAINT = 'workflow_definitions_workflow_id_version_tenant_id_unique'
+const WORKFLOW_VERSION_CONSTRAINTS = [
+  'workflow_definitions_workflow_version_tenant_org_unique',
+  'workflow_definitions_workflow_id_version_tenant_id_unique',
+] as const
 
 function isWorkflowVersionConflict(error: unknown): boolean {
-  return readPgSqlState(error) === '23505'
-    && error instanceof Error
-    && (('constraint' in error && error.constraint === WORKFLOW_VERSION_CONSTRAINT)
-      || error.message.includes(`duplicate key value violates unique constraint "${WORKFLOW_VERSION_CONSTRAINT}"`))
+  if (readPgSqlState(error) !== '23505' || !(error instanceof Error)) {
+    return false
+  }
+  const constraint = 'constraint' in error ? error.constraint : undefined
+  return WORKFLOW_VERSION_CONSTRAINTS.some(
+    (name) => constraint === name || error.message.includes(`duplicate key value violates unique constraint "${name}"`),
+  )
 }
 
 async function validateSetupOrganization(container: AwilixContainer, em: EntityManager, scope: ExampleScope): Promise<void> {

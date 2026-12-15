@@ -55,7 +55,8 @@ function createCtx(em: ReturnType<typeof createEm>) {
 
 describe('wms sales order warehouse assignment commands', () => {
   beforeAll(async () => {
-    await import('../sales-order-assignment')
+    const { registerSalesOrderWarehouseAssignmentCommands } = await import('../sales-order-assignment')
+    registerSalesOrderWarehouseAssignmentCommands()
   })
 
   it('assigns a warehouse to a sales order', async () => {
@@ -122,5 +123,228 @@ describe('wms sales order warehouse assignment commands', () => {
     expect(result).toEqual({ ok: true })
     expect(existing.deletedAt).toBeInstanceOf(Date)
     expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('restores the previous warehouse when undoing a warehouse reassignment (#11525)', async () => {
+    const warehouseA = { id: 'warehouse-a', tenantId: TENANT, organizationId: ORG, isActive: true }
+    const warehouseB = { id: 'warehouse-b', tenantId: TENANT, organizationId: ORG, isActive: true }
+    const assignment = {
+      id: 'assignment-1',
+      salesOrderId: 'order-1',
+      warehouse: warehouseA as { id: string },
+      notes: 'original note' as string | null,
+      organizationId: ORG,
+      tenantId: TENANT,
+      assignedBy: 'user-1' as string | null,
+      deletedAt: null as Date | null,
+      updatedAt: new Date(),
+    }
+
+    const em = createEm()
+    const deleteByTags = jest.fn(async () => 1)
+    const ctx = {
+      ...createCtx(em),
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+          if (name === 'cache') return { deleteByTags }
+          throw new Error(`Unexpected resolve: ${name}`)
+        },
+      },
+    }
+
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+    const input = {
+      salesOrderId: 'order-1',
+      warehouseId: 'warehouse-b',
+      notes: 'reassigned note',
+      tenantId: TENANT,
+      organizationId: ORG,
+    }
+
+    em.findOne
+      .mockResolvedValueOnce(assignment) // prepare -> loadAssignment (currently warehouseA)
+      .mockResolvedValueOnce(warehouseB) // execute -> load Warehouse B
+      .mockResolvedValueOnce(assignment) // execute -> loadAssignment
+      .mockResolvedValueOnce(assignment) // captureAfter -> loadAssignment (now warehouseB)
+      .mockResolvedValueOnce(assignment) // undo -> loadAssignment by id
+      .mockResolvedValueOnce(warehouseA) // undo -> load Warehouse A
+
+    const prepared = await handler.prepare!(input, ctx as never)
+    const result = await handler.execute!(input, ctx as never)
+    expect(assignment.warehouse).toBe(warehouseB)
+
+    const afterSnapshot = await handler.captureAfter!(input, result, ctx as never)
+    // Mirrors CommandBus.execute: snapshotsWithAfter = { ...snapshots, after: afterSnapshot }
+    const logMeta = await handler.buildLog!({
+      input,
+      result,
+      ctx: ctx as never,
+      snapshots: { ...(prepared as Record<string, unknown>), after: afterSnapshot },
+    })
+
+    const undoPayload = (logMeta?.payload as { undo?: Record<string, unknown> })?.undo
+    expect(undoPayload).toEqual({
+      before: expect.objectContaining({ id: 'assignment-1', warehouseId: 'warehouse-a', notes: 'original note' }),
+      after: expect.objectContaining({ id: 'assignment-1', warehouseId: 'warehouse-b', notes: 'reassigned note' }),
+    })
+
+    await handler.undo!({
+      input,
+      logEntry: { commandPayload: logMeta?.payload },
+      ctx: ctx as never,
+    } as never)
+
+    expect(assignment.warehouse).toBe(warehouseA)
+    expect(assignment.notes).toBe('original note')
+    expect(assignment.deletedAt).toBeNull()
+    expect(deleteByTags).toHaveBeenCalled()
+  })
+
+  it('also restores legacy double-nested after snapshots on undo (#11525)', async () => {
+    const warehouseA = { id: 'warehouse-a', tenantId: TENANT, organizationId: ORG, isActive: true }
+    const warehouseB = { id: 'warehouse-b', tenantId: TENANT, organizationId: ORG, isActive: true }
+    const assignment = {
+      id: 'assignment-1',
+      salesOrderId: 'order-1',
+      warehouse: warehouseB as { id: string },
+      notes: 'reassigned' as string | null,
+      organizationId: ORG,
+      tenantId: TENANT,
+      deletedAt: null as Date | null,
+      updatedAt: new Date(),
+    }
+
+    const em = createEm()
+    em.findOne
+      .mockResolvedValueOnce(assignment)
+      .mockResolvedValueOnce(warehouseA)
+
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+    await handler.undo!({
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-a',
+              notes: 'before note',
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+            after: {
+              after: {
+                id: 'assignment-1',
+                salesOrderId: 'order-1',
+                warehouseId: 'warehouse-b',
+                notes: 'reassigned',
+                organizationId: ORG,
+                tenantId: TENANT,
+              },
+            },
+          },
+        },
+      },
+      ctx: createCtx(em) as never,
+    } as never)
+
+    expect(assignment.warehouse).toBe(warehouseA)
+    expect(assignment.notes).toBe('before note')
+  })
+
+  it('soft-deletes an initial assignment on undo when before is null or previous warehouse was deleted', async () => {
+    const em = createEm()
+    const assignment = {
+      id: 'assignment-1',
+      salesOrderId: 'order-1',
+      warehouse: { id: 'warehouse-b' },
+      notes: null as string | null,
+      organizationId: ORG,
+      tenantId: TENANT,
+      deletedAt: null as Date | null,
+    }
+    em.findOne.mockResolvedValueOnce(assignment)
+
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+    await handler.undo!({
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: null,
+            after: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-b',
+              notes: null,
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+          },
+        },
+      },
+      ctx: createCtx(em) as never,
+    } as never)
+
+    expect(assignment.deletedAt).toBeInstanceOf(Date)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+
+    const missingPrevAssignment = { ...assignment, deletedAt: null as Date | null }
+    em.findOne.mockResolvedValueOnce(missingPrevAssignment).mockResolvedValueOnce(null)
+    await handler.undo!({
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-deleted',
+              notes: null,
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+            after: {
+              id: 'assignment-1',
+              salesOrderId: 'order-1',
+              warehouseId: 'warehouse-b',
+              notes: null,
+              organizationId: ORG,
+              tenantId: TENANT,
+            },
+          },
+        },
+      },
+      ctx: createCtx(em) as never,
+    } as never)
+
+    expect(missingPrevAssignment.deletedAt).toBeInstanceOf(Date)
+    expect(em.flush).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects cross-organization assignment undo with 403 before querying', async () => {
+    const em = createEm()
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+    await expect(
+      handler.undo!({
+        logEntry: {
+          commandPayload: {
+            undo: {
+              before: null,
+              after: {
+                id: 'assignment-1',
+                salesOrderId: 'order-1',
+                warehouseId: 'warehouse-b',
+                notes: null,
+                organizationId: 'org-other',
+                tenantId: TENANT,
+              },
+            },
+          },
+        },
+        ctx: createCtx(em) as never,
+      } as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(em.findOne).not.toHaveBeenCalled()
   })
 })

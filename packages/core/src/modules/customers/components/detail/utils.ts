@@ -1,7 +1,8 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
-import type { CustomerDictionaryKind } from '../../lib/dictionaries'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE, type CustomerDictionaryKind } from '../../lib/dictionaries'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, CUSTOMER_INTERACTION_TASK_TYPE } from '../../lib/interactionCompatibility'
 import { WORKFLOW_TASK_TODO_SOURCE, workflowTaskHref } from '../../lib/workflowTaskLink'
 
@@ -46,6 +47,7 @@ export function resolveTodoHref(source: string, todoId: string | null | undefine
   const [module] = source.split(':')
   if (!module) return null
   if (module === 'example') {
+    if (isClientModuleEnabled('example') === false) return null
     return `/backend/todos/${encodeURIComponent(todoId)}/edit`
   }
   if (source === WORKFLOW_TASK_TODO_SOURCE) return workflowTaskHref(todoId)
@@ -67,6 +69,23 @@ export function resolveTodoApiPath(source: string): string | null {
   const [module] = source.split(':')
   if (!module) return null
   return `/api/${module}/todos`
+}
+
+export function isCustomerDictionaryOrganizationRequired(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    error.code === CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE
+}
+
+export function getDealTypeFilterOptions(
+  entries: readonly { value: string; label: string }[],
+  loadedTokens: Iterable<string | null | undefined>,
+  notInList: string,
+): { value: string; label: string }[] {
+  const options = new Map(entries.map(({ value, label }) => [value, label]))
+  for (const token of loadedTokens) {
+    if (token && !options.has(token)) options.set(token, `${token} (${notInList})`)
+  }
+  return Array.from(options, ([value, label]) => ({ value, label }))
 }
 
 export function createDictionarySelectLabels(
@@ -133,6 +152,14 @@ export function createDictionarySelectLabels(
         addPrompt: translate('customers.deals.form.dictionary.promptStatus', 'Name the deal status'),
         dialogTitle: translate('customers.deals.form.dictionary.dialogTitleStatus', 'Add deal status'),
       }
+    case 'deal_types':
+      return {
+        ...base,
+        placeholder: translate('customers.deals.form.dealType.placeholder', 'Select a deal type'),
+        addLabel: translate('customers.deals.form.dictionary.addDealType', 'Add deal type'),
+        addPrompt: translate('customers.deals.form.dictionary.promptDealType', 'Name the deal type'),
+        dialogTitle: translate('customers.deals.form.dictionary.addDealType', 'Add deal type'),
+      }
     case 'pipeline-stages':
       return {
         ...base,
@@ -168,14 +195,15 @@ export function createDictionarySelectLabels(
  * assertable in tests.
  */
 export function formatCurrency(amount: number, currency?: string | null, locale?: string): string {
+  if (!currency) return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(amount)
   try {
     return new Intl.NumberFormat(locale, {
       style: 'currency',
-      currency: currency || 'PLN',
+      currency,
       maximumFractionDigits: 0,
     }).format(amount)
   } catch {
-    return `${amount.toLocaleString(locale)} ${currency || 'PLN'}`
+    return `${amount.toLocaleString(locale)} ${currency}`
   }
 }
 

@@ -11,6 +11,8 @@ import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../..
 import { pushRegister } from '../../../../../../commands/push-register'
 import { validateRouteMutationGuard } from '../../../../../../lib/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('communication_channels').child({ component: 'push-register' })
 
@@ -124,6 +126,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     await guard.afterSuccess()
     return NextResponse.json({ ok: true, ...result }, { status: 202 })
   } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const candidate = err as CrudFormError
     if (typeof candidate?.status === 'number') {
       if (candidate.status >= 500) {

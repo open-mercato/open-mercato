@@ -1,4 +1,4 @@
-import type { AutoDispositionBlock, ProposalOption } from '../../data/validators'
+import type { AutoDispositionBlock, ProposalOption, ProposedAction } from '../../data/validators'
 import { rankProposalOptions } from '../../data/proposalEnvelope'
 
 /**
@@ -24,8 +24,12 @@ import { rankProposalOptions } from '../../data/proposalEnvelope'
  * Declared, never inferred from a command id: guessing "delete" is high-risk from
  * a substring gets the interesting cases exactly backwards — a `notify` that
  * emails ten thousand customers is not low risk, and a `deleteDraft` is not high.
- * An undeclared risk is `medium`, which is the conservative reading of "nobody
- * said".
+ *
+ * Two declarations exist and only one is trusted. The agent writes a `risk` into
+ * its own output, which is model-authored and can be steered by the data the agent
+ * read, so it may only RAISE the tier. The tier that bounds auto-approval is the
+ * SERVER-side one (`trustedActionRisk`), declared by the module that owns the
+ * effect; an action type nobody declared on the server is `high`.
  */
 export const ACTION_RISK_TIERS = ['low', 'medium', 'high'] as const
 export type ActionRisk = (typeof ACTION_RISK_TIERS)[number]
@@ -33,6 +37,16 @@ export type ActionRisk = (typeof ACTION_RISK_TIERS)[number]
 const RISK_ORDER: Record<ActionRisk, number> = { low: 0, medium: 1, high: 2 }
 
 export const DEFAULT_ACTION_RISK: ActionRisk = 'medium'
+
+/** The server-side tier of an action type nobody declared: never auto-approvable by default. */
+export const UNDECLARED_SERVER_ACTION_RISK: ActionRisk = 'high'
+
+/** Resolves an action's risk from a trusted, server-side declaration. */
+export type TrustedActionRiskResolver = (action: ProposedAction) => ActionRisk | null | undefined
+
+function maxRisk(left: ActionRisk, right: ActionRisk): ActionRisk {
+  return RISK_ORDER[left] >= RISK_ORDER[right] ? left : right
+}
 
 /**
  * The tenant's standing decision about unattended action.
@@ -66,10 +80,15 @@ export type AutoApprovalInput = {
   options: readonly ProposalOption[]
   onResult: DispositionOnResult
   /**
-   * Overrides the risk declared on the leading option's actions. For a caller
-   * that knows more than the declaration; absent means the option's own.
+   * Raises the risk of the leading option. For a caller that knows more than the
+   * declarations; it can never lower the tier the option already carries.
    */
   actionRisk?: ActionRisk
+  /**
+   * The server-side tier of each action. Absent, or answering nothing for an
+   * action, means the action type is undeclared and counts as `high`.
+   */
+  trustedActionRisk?: TrustedActionRiskResolver
   /** False when any guardrail check on this run did not pass. */
   guardrailsPassed?: boolean
   /**
@@ -87,12 +106,17 @@ export type AutoApprovalInput = {
  * A plan is a conjunction: every action in the chosen option happens, so the
  * option is exactly as dangerous as its most dangerous step. Taking the lowest,
  * or an average, would let one safe action launder an unsafe one.
+ *
+ * Each action counts at the higher of its server-side tier and the agent's own
+ * declaration: the agent can make an action look MORE dangerous, never less.
+ * Without a resolver every action is server-undeclared, so `high`.
  */
-export function optionActionRisk(option: ProposalOption): ActionRisk {
+export function optionActionRisk(option: ProposalOption, trustedActionRisk?: TrustedActionRiskResolver): ActionRisk {
   let highest: ActionRisk = 'low'
   for (const action of option.actions) {
-    const risk = (action as { risk?: ActionRisk }).risk ?? DEFAULT_ACTION_RISK
-    if (RISK_ORDER[risk] > RISK_ORDER[highest]) highest = risk
+    const declared = (action as { risk?: ActionRisk }).risk ?? DEFAULT_ACTION_RISK
+    const trusted = trustedActionRisk?.(action) ?? UNDECLARED_SERVER_ACTION_RISK
+    highest = maxRisk(highest, maxRisk(declared, trusted))
   }
   return option.actions.length === 0 ? DEFAULT_ACTION_RISK : highest
 }
@@ -138,11 +162,8 @@ export function evaluateAutoApproval(input: AutoApprovalInput): AutoApprovalDeci
   const ranked = rankProposalOptions(options)
   const [top, runnerUp] = ranked
 
-  // Risk is a property of the OPTION that would actually run, so it is weighed
-  // against the leading one rather than the set. An explicit `actionRisk` from
-  // the caller wins — it is how a caller that knows more than the declaration
-  // (a resolved command catalogue, say) raises the tier.
-  const risk = input.actionRisk ?? optionActionRisk(top)
+  const optionRisk = optionActionRisk(top, input.trustedActionRisk)
+  const risk = input.actionRisk ? maxRisk(input.actionRisk, optionRisk) : optionRisk
   if (RISK_ORDER[risk] > RISK_ORDER[policy.maxAutoApproveRisk]) {
     return { kind: 'review', block: 'risk' }
   }

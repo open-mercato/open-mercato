@@ -148,7 +148,7 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
   // `em` needs a `fork()` because the runner forks it for the (mocked) trace ingest.
   const em = { fork: () => ({}) }
   const agentRunSessionStore = new InMemoryAgentRunSessionStore()
-  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore }
+  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore, tenantEncryptionService: {} }
   if (options.capturePolicy !== undefined) {
     registrations.moduleConfigService = { getRecord: async () => ({ value: options.capturePolicy }) }
   }

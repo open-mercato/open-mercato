@@ -11,6 +11,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { isRuntimeOverrideConflict, writeRuntimeOverride } from '../lib/runtime-override-client'
 import { useAiAssistantVisibility } from '../../../frontend/hooks/useAiAssistantVisibility'
 import McpConfigDialog from './McpConfigDialog'
 import SessionKeyDialog from './SessionKeyDialog'
@@ -73,6 +74,7 @@ type AgentResolution = {
   modelId: string
   baseURL: string | null
   source: string
+  override?: { updatedAt: string } | null
 }
 
 type ToolInfo = {
@@ -114,15 +116,17 @@ function GlobalOverrideForm({
 }: {
   availableProviders: ProviderConfig[]
   tenantOverride: TenantOverride | null
-  onSaved: () => void
+  onSaved: () => Promise<void>
 }) {
   const t = useT()
-  const [selectedProviderId, setSelectedProviderId] = React.useState<string>(
-    tenantOverride?.providerId ?? '',
-  )
-  const [selectedModelId, setSelectedModelId] = React.useState<string>(
-    tenantOverride?.modelId ?? '',
-  )
+  const [draft, setDraft] = React.useState<{
+    providerId: string
+    modelId: string
+    updatedAt: string | null
+  } | null>(null)
+  const selectedProviderId = draft?.providerId ?? tenantOverride?.providerId ?? ''
+  const selectedModelId = draft?.modelId ?? tenantOverride?.modelId ?? ''
+  const expectedUpdatedAt = draft ? draft.updatedAt : tenantOverride?.updatedAt ?? null
 
   const selectedProvider = availableProviders.find((p) => p.id === selectedProviderId)
 
@@ -135,54 +139,46 @@ function GlobalOverrideForm({
     setIsSaving(true)
     try {
       await runSaveMutation({
-        operation: async () => {
-          const result = await apiCall('/api/ai_assistant/settings', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              providerId: selectedProviderId || null,
-              modelId: selectedModelId || null,
-            }),
-          })
-          if (!result.ok) {
-            const err = (result.result as { error?: string } | null)?.error
-            throw new Error(err ?? t('ai_assistant.settings.saveError', 'Failed to save override.'))
-          }
-        },
+        operation: () => writeRuntimeOverride(
+          'PUT',
+          { providerId: selectedProviderId || null, modelId: selectedModelId || null },
+          expectedUpdatedAt,
+          t('ai_assistant.settings.saveError', 'Failed to save override.'),
+        ),
         context: {},
       })
       flash(t('ai_assistant.settings.saveSuccess', 'Default model override saved.'), 'success')
-      onSaved()
+      await onSaved()
+      setDraft(null)
+    } catch (error) {
+      if (!isRuntimeOverrideConflict(error)) {
+        flash(error instanceof Error ? error.message : t('ai_assistant.settings.saveError', 'Failed to save override.'), 'error')
+      }
     } finally {
       setIsSaving(false)
     }
-  }, [onSaved, runSaveMutation, selectedModelId, selectedProviderId, t])
+  }, [expectedUpdatedAt, onSaved, runSaveMutation, selectedModelId, selectedProviderId, t])
 
   const handleClear = React.useCallback(async () => {
     setIsClearing(true)
     try {
       await runClearMutation({
-        operation: async () => {
-          const result = await apiCall('/api/ai_assistant/settings', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-          })
-          if (!result.ok) {
-            const err = (result.result as { error?: string } | null)?.error
-            throw new Error(err ?? t('ai_assistant.settings.clearError', 'Failed to clear override.'))
-          }
-        },
+        operation: () => writeRuntimeOverride(
+          'DELETE', {}, expectedUpdatedAt, t('ai_assistant.settings.clearError', 'Failed to clear override.'),
+        ),
         context: {},
       })
       flash(t('ai_assistant.settings.clearSuccess', 'Default model override cleared.'), 'success')
-      setSelectedProviderId('')
-      setSelectedModelId('')
-      onSaved()
+      await onSaved()
+      setDraft(null)
+    } catch (error) {
+      if (!isRuntimeOverrideConflict(error)) {
+        flash(error instanceof Error ? error.message : t('ai_assistant.settings.clearError', 'Failed to clear override.'), 'error')
+      }
     } finally {
       setIsClearing(false)
     }
-  }, [runClearMutation, onSaved, t])
+  }, [expectedUpdatedAt, onSaved, runClearMutation, t])
 
   const isBusy = isSaving || isClearing
 
@@ -228,10 +224,7 @@ function GlobalOverrideForm({
           </span>
           <Select
             value={selectedProviderId}
-            onValueChange={(val) => {
-              setSelectedProviderId(val)
-              setSelectedModelId('')
-            }}
+            onValueChange={(providerId) => setDraft({ providerId, modelId: '', updatedAt: expectedUpdatedAt })}
             disabled={isBusy}
           >
             <SelectTrigger
@@ -255,7 +248,11 @@ function GlobalOverrideForm({
           </span>
           <Select
             value={selectedModelId}
-            onValueChange={setSelectedModelId}
+            onValueChange={(modelId) => setDraft({
+              providerId: selectedProviderId,
+              modelId,
+              updatedAt: expectedUpdatedAt,
+            })}
             disabled={isBusy || !selectedProviderId}
           >
             <SelectTrigger
@@ -295,32 +292,31 @@ function PerAgentOverrideList({
   onCleared,
 }: {
   agents: AgentResolution[]
-  onCleared: () => void
+  onCleared: () => Promise<void>
 }) {
   const t = useT()
   const { runMutation: runClearAgentMutation } = useGuardedMutation({ contextId: 'ai-settings-clear-agent-override' })
   const [clearingAgentId, setClearingAgentId] = React.useState<string | null>(null)
 
   const handleClearAgentOverride = React.useCallback(
-    async (agentId: string) => {
-      setClearingAgentId(agentId)
+    async (agent: AgentResolution) => {
+      setClearingAgentId(agent.agentId)
       try {
         await runClearAgentMutation({
-          operation: async () => {
-            const result = await apiCall('/api/ai_assistant/settings', {
-              method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ agentId }),
-            })
-            if (!result.ok) {
-              const err = (result.result as { error?: string } | null)?.error
-              throw new Error(err ?? t('ai_assistant.settings.clearAgentError', 'Failed to clear agent override.'))
-            }
-          },
+          operation: () => writeRuntimeOverride(
+            'DELETE',
+            { agentId: agent.agentId },
+            agent.override?.updatedAt,
+            t('ai_assistant.settings.clearAgentError', 'Failed to clear agent override.'),
+          ),
           context: {},
         })
         flash(t('ai_assistant.settings.clearAgentSuccess', 'Agent override cleared.'), 'success')
-        onCleared()
+        await onCleared()
+      } catch (error) {
+        if (!isRuntimeOverrideConflict(error)) {
+          flash(error instanceof Error ? error.message : t('ai_assistant.settings.clearAgentError', 'Failed to clear agent override.'), 'error')
+        }
       } finally {
         setClearingAgentId(null)
       }
@@ -383,7 +379,7 @@ function PerAgentOverrideList({
                         size="sm"
                         className="h-6 gap-1 text-xs"
                         disabled={clearingAgentId !== null}
-                        onClick={() => void handleClearAgentOverride(agent.agentId)}
+                        onClick={() => void handleClearAgentOverride(agent)}
                         data-ai-settings-clear-agent-override={agent.agentId}
                       >
                         <X className="size-3" aria-hidden />
@@ -496,9 +492,10 @@ function AiAssistantSettingsContent({
     staleTime: 60000,
   })
 
-  const handleOverrideSaved = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['ai-assistant', 'settings'] })
-  }, [queryClient])
+  const handleOverrideSaved = React.useCallback(
+    () => queryClient.invalidateQueries({ queryKey: ['ai-assistant', 'settings'] }),
+    [queryClient],
+  )
 
   const isLoading = healthQuery.isLoading || settingsQuery.isLoading || toolsQuery.isLoading
 

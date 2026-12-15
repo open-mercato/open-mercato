@@ -60,10 +60,10 @@ const BASE_DASHBOARD_FEATURES = [
   'dashboards.view',
   'analytics.view',
   'sales.orders.view',
-  'customers.view',
   'customers.people.view',
+  'customers.companies.view',
   'customers.deals.view',
-  'catalog.view',
+  'catalog.products.view',
 ]
 
 const CONFIGURE_FEATURES = [...BASE_DASHBOARD_FEATURES, 'dashboards.configure']
@@ -95,26 +95,34 @@ async function createActorWithFeatures(
   const email = `${id}@dashboards.example.com`
   const password = 'QaValid1!Pass'
 
-  const roleId = await createRoleFixture(request, input.superadminToken, {
-    name: roleName,
-    tenantId: input.scope.tenantId,
-  })
-  await setRoleAclFeatures(request, input.superadminToken, {
-    roleId,
-    features: input.features,
-    organizations: null,
-  })
+  let roleId: string | null = null
+  let userId: string | null = null
+  try {
+    roleId = await createRoleFixture(request, input.superadminToken, {
+      name: roleName,
+      tenantId: input.scope.tenantId,
+    })
+    await setRoleAclFeatures(request, input.superadminToken, {
+      roleId,
+      features: input.features,
+      organizations: null,
+    })
 
-  const userId = await createUserFixture(request, input.superadminToken, {
-    email,
-    password,
-    organizationId: input.scope.organizationId,
-    roles: [roleName],
-    name: `QA Dash ${input.prefix}`,
-  })
+    userId = await createUserFixture(request, input.superadminToken, {
+      email,
+      password,
+      organizationId: input.scope.organizationId,
+      roles: [roleName],
+      name: `QA Dash ${input.prefix}`,
+    })
 
-  const token = await getAuthToken(request, email, password)
-  return { roleId, userId, token }
+    const token = await getAuthToken(request, email, password)
+    return { roleId, userId, token }
+  } catch (error) {
+    await deleteUserIfExists(request, input.superadminToken, userId)
+    await deleteRoleIfExists(request, input.superadminToken, roleId)
+    throw error
+  }
 }
 
 async function cleanupActor(request: APIRequestContext, superadminToken: string | null, actor: TestActor | null): Promise<void> {
@@ -566,4 +574,89 @@ test.describe('TC-DASH-001..008: Dashboard API integration coverage', () => {
       expect.objectContaining({ ok: false, error: expect.stringContaining('Invalid metric field') }),
     )
   })
+
+  for (const { name, features, customerAccess, productAccess, growthWidgetAccess } of [
+    {
+      name: 'all-entity-views',
+      features: ['customers.people.view', 'customers.companies.view', 'catalog.products.view'],
+      customerAccess: true,
+      productAccess: true,
+      growthWidgetAccess: true,
+    },
+    {
+      name: 'people-and-product-views',
+      features: ['customers.people.view', 'catalog.products.view'],
+      customerAccess: false,
+      productAccess: true,
+      growthWidgetAccess: false,
+    },
+    {
+      name: 'company-view-only',
+      features: ['customers.companies.view'],
+      customerAccess: false,
+      productAccess: false,
+      growthWidgetAccess: false,
+    },
+    {
+      name: 'legacy-customer-and-people-views',
+      features: ['customers.view', 'customers.people.view'],
+      customerAccess: true,
+      productAccess: false,
+      growthWidgetAccess: true,
+    },
+    {
+      name: 'legacy-customer-view-only',
+      features: ['customers.view'],
+      customerAccess: true,
+      productAccess: false,
+      growthWidgetAccess: false,
+    },
+    {
+      name: 'legacy-catalog-view-only',
+      features: ['catalog.view'],
+      customerAccess: false,
+      productAccess: true,
+      growthWidgetAccess: false,
+    },
+  ]) {
+    test(`TC-DASH-008: analytics checks source and widget grants for ${name}`, async ({ request }) => {
+      const superadminToken = await getAuthToken(request, 'superadmin')
+      const adminToken = await getAuthToken(request, 'admin')
+      const scope = getTokenScope(adminToken)
+      const actor = await createActorWithFeatures(request, {
+        superadminToken,
+        scope,
+        prefix: name,
+        features: ['dashboards.view', 'analytics.view', ...features],
+      })
+      try {
+        const widgetId = 'dashboards.analytics.newCustomersKpi'
+        const layout = await readLayout(request, actor.token)
+        expect(layout.allowedWidgetIds?.includes(widgetId)).toBe(growthWidgetAccess)
+
+        const queries = [
+          { entityType: 'customers:entities', allowed: customerAccess },
+          { entityType: 'catalog:products', allowed: productAccess },
+        ].map(({ entityType, allowed }) => ({
+          allowed,
+          entry: { id: entityType, request: { entityType, metric: { field: 'id', aggregate: 'count' } } },
+        }))
+        for (const { allowed, entry } of queries) {
+          const response = await apiRequest(request, 'POST', API.widgetData, { token: actor.token, data: entry.request })
+          expect(response.status(), entry.id).toBe(allowed ? 200 : 403)
+        }
+        const response = await apiRequest(request, 'POST', API.widgetDataBatch, {
+          token: actor.token,
+          data: { requests: queries.map(({ entry }) => entry) },
+        })
+        expect(response.status()).toBe(200)
+        const body = await readJsonSafe<{ results: unknown[] }>(response)
+        expect(body?.results).toEqual(queries.map(({ allowed, entry }) => allowed
+          ? { id: entry.id, ok: true, data: expect.any(Object) }
+          : { id: entry.id, ok: false, error: 'Forbidden' }))
+      } finally {
+        await cleanupActor(request, superadminToken, actor)
+      }
+    })
+  }
 })
