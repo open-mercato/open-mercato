@@ -190,6 +190,7 @@ describe('GET /guardrail-checks list', () => {
     expect(guardrailCheckListQuerySchema.parse({ holdsAutoApproval: 'true' }).holdsAutoApproval).toBe(true)
     expect(guardrailCheckListQuerySchema.parse({ holdsAutoApproval: '0' }).holdsAutoApproval).toBe(false)
     expect(guardrailCheckListQuerySchema.parse({}).holdsAutoApproval).toBeUndefined()
+    expect(guardrailCheckListQuerySchema.parse({ holdsAutoApproval: '' }).holdsAutoApproval).toBeUndefined()
     expect(guardrailCheckListQuerySchema.safeParse({ holdsAutoApproval: 'maybe' }).success).toBe(false)
   })
 })

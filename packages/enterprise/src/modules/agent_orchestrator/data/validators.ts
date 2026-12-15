@@ -1018,7 +1018,7 @@ export const guardrailCheckListQuerySchema = z
     ruleId: z.string().min(1).max(100).optional(),
     outcome: z.string().min(1).max(32).optional(),
     holdsAutoApproval: z.preprocess(
-      (value) => (typeof value === 'string' ? parseBooleanToken(value) ?? value : value),
+      (value) => (typeof value === 'string' ? (value.trim() === '' ? undefined : parseBooleanToken(value) ?? value) : value),
       z.boolean().optional(),
     ),
     sortField: z.string().optional(),
