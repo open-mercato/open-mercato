@@ -29,6 +29,10 @@ export const searchResultSchema = z.object({
   url: z.string().optional(),
   links: z.array(searchResultLinkSchema).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  partialMatch: z
+    .boolean()
+    .optional()
+    .describe('True when no record held every query word and this one matched only some of them'),
 })
 
 export const errorResponseSchema = z.object({
@@ -99,11 +103,52 @@ export const reindexLockSchema = z.object({
   totalCount: z.number().nullable().optional(),
 })
 
+export const vectorStoreCapabilitiesSchema = z.object({
+  indexDocFilter: z.boolean(),
+  accessTerms: z.boolean(),
+  list: z.boolean(),
+  count: z.boolean(),
+  purge: z.boolean(),
+  removeOrphans: z.boolean(),
+  tableDimension: z.boolean(),
+  deleteForPrivacy: z.boolean(),
+})
+
+export const vectorStoreConfigFieldSchema = z.object({
+  name: z.string(),
+  set: z.boolean(),
+  hint: z.string(),
+  required: z.boolean().optional(),
+})
+
+export const vectorStoreActiveDescriptorSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: z.enum(['checking', 'ready', 'unavailable']),
+  reasonCode: z.string().nullable(),
+  capabilities: vectorStoreCapabilitiesSchema,
+})
+
+export const vectorStoreRegisteredDescriptorSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  driverId: z.enum(['pgvector', 'qdrant', 'chromadb']),
+  packageName: z.string(),
+  configured: z.boolean(),
+  qualified: z.boolean(),
+  status: z.enum(['checking', 'ready', 'unavailable']),
+  reasonCode: z.string().nullable(),
+  capabilities: vectorStoreCapabilitiesSchema,
+  envVars: z.array(vectorStoreConfigFieldSchema),
+})
+
 export const searchSettingsSchema = z.object({
   strategies: z.array(strategyStatusSchema),
   fulltextConfigured: z.boolean(),
   fulltextStats: fulltextStatsSchema.nullable(),
   vectorConfigured: z.boolean(),
+  vectorAvailable: z.boolean().optional(),
+  vectorStoreStatus: vectorStoreActiveDescriptorSchema.nullable().optional(),
   tokensEnabled: z.boolean(),
   defaultStrategies: z.array(z.string()),
   reindexLock: reindexLockSchema.nullable().describe('Deprecated: Use fulltextReindexLock or vectorReindexLock'),
@@ -121,6 +166,8 @@ export const settingsResponseSchema = z.object({
 
 export const globalSearchSettingsResponseSchema = z.object({
   enabledStrategies: z.array(searchStrategyIdSchema),
+  source: z.enum(['tenant', 'instance', 'env']).optional(),
+  updatedAt: z.string().nullable().optional().describe('Version of the stored setting; send it back in the x-om-ext-optimistic-lock-expected-updated-at header when saving'),
 })
 
 export const globalSearchSettingsUpdateSchema = z.object({
@@ -130,6 +177,14 @@ export const globalSearchSettingsUpdateSchema = z.object({
 export const globalSearchSettingsUpdateResponseSchema = z.object({
   ok: z.boolean(),
   enabledStrategies: z.array(searchStrategyIdSchema),
+  updatedAt: z.string().nullable().optional(),
+})
+
+export const optimisticLockConflictResponseSchema = z.object({
+  error: z.string(),
+  code: z.string(),
+  currentUpdatedAt: z.string(),
+  expectedUpdatedAt: z.string(),
 })
 
 // ============================================================================
@@ -165,6 +220,10 @@ export const reindexResponseSchema = z.object({
 export const reindexConflictResponseSchema = z.object({
   error: z.string(),
   lock: reindexLockSchema,
+})
+
+const fulltextReindexConflictResponseSchema = reindexConflictResponseSchema.extend({
+  lock: reindexLockSchema.optional().describe('Present when the caller can see the running job scope'),
 })
 
 // ============================================================================
@@ -256,6 +315,8 @@ export const vectorStoreSettingsResponseSchema = z.object({
   currentDriver: z.enum(['pgvector', 'qdrant', 'chromadb']),
   configured: z.boolean(),
   drivers: z.array(vectorDriverStatusSchema),
+  activeStore: vectorStoreActiveDescriptorSchema.optional(),
+  registeredStores: z.array(vectorStoreRegisteredDescriptorSchema).optional(),
 })
 
 // ============================================================================
@@ -408,13 +469,14 @@ export const globalSearchSettingsOpenApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Update global search strategies',
-      description: 'Sets which strategies are enabled for Cmd+K global search.',
+      description: 'Sets which strategies are enabled for Cmd+K global search. Send the `updatedAt` from GET in the x-om-ext-optimistic-lock-expected-updated-at header to reject a save based on stale data.',
       tags: ['Search'],
       requestBody: { schema: globalSearchSettingsUpdateSchema },
       responses: [
         { status: 200, description: 'Updated settings', schema: globalSearchSettingsUpdateResponseSchema },
         { status: 400, description: 'Invalid request', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'The setting changed since the client read it', schema: optimisticLockConflictResponseSchema },
         { status: 500, description: 'Internal error', schema: errorResponseSchema },
       ],
     },
@@ -434,7 +496,8 @@ export const reindexOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Reindex result', schema: reindexResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
+        { status: 403, description: 'Insufficient organization scope', schema: errorResponseSchema },
+        { status: 409, description: 'Reindex already in progress', schema: fulltextReindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },
         { status: 503, description: 'Search service unavailable', schema: errorResponseSchema },
       ],
@@ -454,6 +517,8 @@ export const reindexCancelOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Cancel result', schema: reindexCancelResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 503, description: 'Search service or scoped cancellation unavailable', schema: errorResponseSchema },
       ],
     },
   },
@@ -472,6 +537,7 @@ export const indexOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Index entries', schema: indexListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'Active vector store does not support listing index entries', schema: errorResponseSchema },
         { status: 500, description: 'Failed to fetch index', schema: errorResponseSchema },
         { status: 503, description: 'Search service or vector strategy unavailable', schema: errorResponseSchema },
       ],
@@ -485,6 +551,7 @@ export const indexOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Purge result', schema: indexPurgeResponseSchema },
         { status: 400, description: 'Missing confirmAll parameter', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'Active vector store does not support purging index entries', schema: errorResponseSchema },
         { status: 500, description: 'Purge failed', schema: errorResponseSchema },
         { status: 503, description: 'Search indexer unavailable', schema: errorResponseSchema },
       ],

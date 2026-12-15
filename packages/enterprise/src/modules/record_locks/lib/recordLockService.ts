@@ -4,6 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import type { AwilixContainer } from 'awilix'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
+import { API_KEY_ACTOR_PREFIX } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import type {
   ActionLogHistoryService,
   ActionLogService,
@@ -226,6 +228,20 @@ function reportHistoryLookupFailure() {
 
 export type ParsedRecordLockHeaders = Partial<RecordLockMutationHeaders>
 
+export type RecordLockSettingsRecord = {
+  settings: RecordLockSettings
+  updatedAt: string | null
+}
+
+export type SaveRecordLockSettingsOptions = {
+  assertCurrent?: (currentUpdatedAt: string | null) => void
+}
+
+function readAuditTimestampMs(value: unknown): number {
+  if (value instanceof Date) return value.getTime()
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN
+}
+
 function normalizeDate(value: Date): string {
   return value.toISOString()
 }
@@ -440,24 +456,95 @@ export class RecordLockService {
     this.rbacService = deps.rbacService ?? null
   }
 
-  async getSettings(): Promise<RecordLockSettings> {
+  async getSettings(tenantId?: string): Promise<RecordLockSettings> {
     if (!this.moduleConfigService) return DEFAULT_RECORD_LOCK_SETTINGS
 
     const value = await this.moduleConfigService.getValue<RecordLockSettings>(
       RECORD_LOCKS_MODULE_ID,
       RECORD_LOCKS_SETTINGS_NAME,
-      { defaultValue: DEFAULT_RECORD_LOCK_SETTINGS },
+      { defaultValue: DEFAULT_RECORD_LOCK_SETTINGS, scope: { tenantId } },
     )
 
     return normalizeRecordLockSettings(value ?? DEFAULT_RECORD_LOCK_SETTINGS)
   }
 
-  async saveSettings(input: RecordLockSettingsInput): Promise<RecordLockSettings> {
-    const settings = normalizeRecordLockSettings(input)
-    if (!this.moduleConfigService) return settings
+  async getSettingsRecord(tenantId?: string): Promise<RecordLockSettingsRecord> {
+    if (!this.moduleConfigService) return { settings: DEFAULT_RECORD_LOCK_SETTINGS, updatedAt: null }
 
-    await this.moduleConfigService.setValue(RECORD_LOCKS_MODULE_ID, RECORD_LOCKS_SETTINGS_NAME, settings)
-    return settings // NOSONAR — both paths return settings by design; the branch controls persistence
+    const record = await this.moduleConfigService.getRecord(
+      RECORD_LOCKS_MODULE_ID,
+      RECORD_LOCKS_SETTINGS_NAME,
+      { tenantId },
+    )
+    return {
+      settings: normalizeRecordLockSettings(record?.value ?? DEFAULT_RECORD_LOCK_SETTINGS),
+      updatedAt: record?.updatedAt ?? null,
+    }
+  }
+
+  async saveSettings(input: RecordLockSettingsInput, tenantId: string): Promise<RecordLockSettings> {
+    const { settings } = await this.saveSettingsRecord(input, tenantId)
+    return settings
+  }
+
+  async saveSettingsRecord(
+    input: RecordLockSettingsInput,
+    tenantId: string,
+    options?: SaveRecordLockSettingsOptions,
+  ): Promise<RecordLockSettingsRecord> {
+    if (!tenantId?.trim()) throw new Error('[internal] Record-lock settings require a tenant')
+    const settings = normalizeRecordLockSettings(input)
+    if (!this.moduleConfigService) return { settings, updatedAt: null }
+    if (options?.assertCurrent) {
+      return this.saveSettingsRecordAtomically(settings, tenantId, options.assertCurrent)
+    }
+
+    const record = await this.moduleConfigService.setValue(
+      RECORD_LOCKS_MODULE_ID,
+      RECORD_LOCKS_SETTINGS_NAME,
+      settings,
+      { tenantId },
+    )
+    return { settings, updatedAt: record?.updatedAt ?? null }
+  }
+
+  private async saveSettingsRecordAtomically(
+    settings: RecordLockSettings,
+    tenantId: string,
+    assertCurrent: (currentUpdatedAt: string | null) => void,
+  ): Promise<RecordLockSettingsRecord> {
+    const key = { moduleId: RECORD_LOCKS_MODULE_ID, name: RECORD_LOCKS_SETTINGS_NAME }
+    const updatedAt = await this.em.transactional(async (tx) => {
+      const lockKey = ['record_locks', 'settings', tenantId].join(':')
+      await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [lockKey])
+
+      const tenantRow = await tx.findOne(ModuleConfig, { ...key, tenantId }, { refresh: true })
+      const effectiveRow = tenantRow ?? await tx.findOne(ModuleConfig, { ...key, tenantId: null }, { refresh: true })
+      assertCurrent(effectiveRow ? normalizeDate(effectiveRow.updatedAt) : null)
+
+      const now = new Date()
+      let saved: ModuleConfig
+      if (tenantRow) {
+        tenantRow.valueJson = settings
+        tenantRow.organizationId = null
+        tenantRow.updatedAt = now
+        saved = tenantRow
+      } else {
+        saved = tx.create(ModuleConfig, {
+          ...key,
+          valueJson: settings,
+          tenantId,
+          organizationId: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        tx.persist(saved)
+      }
+      await tx.flush()
+      return normalizeDate(saved.updatedAt)
+    })
+    await this.moduleConfigService?.invalidate(RECORD_LOCKS_MODULE_ID, RECORD_LOCKS_SETTINGS_NAME, { tenantId })
+    return { settings, updatedAt }
   }
 
   /**
@@ -487,7 +574,7 @@ export class RecordLockService {
 
   async acquire(input: RecordLockAcquireInput): Promise<RecordLockAcquireResult | RecordLockAcquireFailure> {
     this.scheduleCleanup(input.tenantId)
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
 
     if (!resourceEnabled) {
@@ -834,7 +921,7 @@ export class RecordLockService {
   }
 
   async heartbeat(input: RecordLockHeartbeatInput): Promise<RecordLockHeartbeatResult> {
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     if (!resourceEnabled) return { ok: true, expiresAt: null }
 
@@ -860,7 +947,7 @@ export class RecordLockService {
   }
 
   async release(input: RecordLockReleaseInput): Promise<RecordLockReleaseResult> {
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     if (!resourceEnabled) return { ok: true, released: false, conflictResolved: false }
 
@@ -923,7 +1010,7 @@ export class RecordLockService {
   }
 
   async forceRelease(input: RecordLockForceReleaseInput): Promise<RecordLockForceReleaseResult> {
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     const canForceRelease = await this.canUserForceRelease(input, settings)
     if (!resourceEnabled || !settings.allowForceUnlock || !canForceRelease) {
@@ -959,9 +1046,55 @@ export class RecordLockService {
     return { ok: true, released: true, lock: nextInQueue ? this.toLockView(nextInQueue, false, remainingLocks) : null }
   }
 
+  /**
+   * Whether a "Keep my changes" retry may pass the OSS `updated_at` floor even
+   * though it still carries the version the page loaded.
+   *
+   * The retry cannot send a fresh version (the host owns that header), so
+   * without this the floor rejects every keep-mine save. It is allowed only for
+   * a conflict this server raised for the requesting user on this record, when
+   * the user may override incoming changes, and when nobody has written the
+   * record since the conflict was shown. That last condition is checked twice:
+   * the latest action log is still the incoming one, and the record's current
+   * `updated_at` (as read by the floor) is no later than that incoming log. The
+   * second check catches a write that left no action log (a worker or a direct
+   * SQL update). A write without these headers, after a third change, or with
+   * no readable current version keeps the floor's 409.
+   */
+  async canKeepMineOverrideStaleVersion(
+    input: RecordLockMutationValidationInput,
+    currentUpdatedAt: string | null,
+  ): Promise<boolean> {
+    const currentVersionMs = currentUpdatedAt ? Date.parse(currentUpdatedAt) : Number.NaN
+    if (!Number.isFinite(currentVersionMs)) return false
+
+    const settings = await this.getSettings(input.tenantId)
+    if (!isRecordLockingEnabledForResource(settings, input.resourceKind)) return false
+
+    const parsedHeaders = this.normalizeMutationHeaders(input.headers)
+    const resolution = parsedHeaders.resolution
+    if ((resolution !== 'accept_mine' && resolution !== 'merged') || !parsedHeaders.conflictId) return false
+
+    const conflict = await this.findConflictById(parsedHeaders.conflictId, input)
+    if (!conflict || conflict.conflictActorUserId !== input.userId || !conflict.incomingActionLogId) return false
+
+    const resolvedByRequester = conflict.status !== 'pending'
+      && conflict.resolution === resolution
+      && conflict.resolvedByUserId === input.userId
+    if (conflict.status !== 'pending' && !resolvedByRequester) return false
+
+    if (!(await this.canUserOverrideIncoming(input, settings))) return false
+
+    const latest = await this.findLatestActionLog(input)
+    if (!latest || latest.id !== conflict.incomingActionLogId) return false
+    const latestWriteMs = readAuditTimestampMs(latest.createdAt)
+    if (!Number.isFinite(latestWriteMs)) return false
+    return currentVersionMs <= latestWriteMs
+  }
+
   async validateMutation(input: RecordLockMutationValidationInput): Promise<RecordLockValidationResult> {
     this.scheduleCleanup(input.tenantId)
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     const canOverrideIncoming = await this.canUserOverrideIncoming(input, settings)
 
@@ -1147,6 +1280,7 @@ export class RecordLockService {
   }
 
   async releaseAfterMutation(input: RecordLockReleaseInput): Promise<void> {
+    if (input.userId.startsWith(API_KEY_ACTOR_PREFIX)) return
     const releaseResult = await this.release({
       ...input,
       reason: input.reason ?? 'saved',
@@ -1158,7 +1292,7 @@ export class RecordLockService {
     method: 'PUT' | 'DELETE'
   }): Promise<void> {
     if (input.method !== 'PUT') return
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     if (!settings.notifyOnConflict || !isRecordLockingEnabledForResource(settings, input.resourceKind)) return
 
     const now = new Date()
@@ -1234,7 +1368,7 @@ export class RecordLockService {
     method: 'PUT' | 'DELETE'
   }): Promise<void> {
     if (input.method !== 'DELETE') return
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     if (!isRecordLockingEnabledForResource(settings, input.resourceKind)) return
 
     const now = new Date()
@@ -1294,7 +1428,7 @@ export class RecordLockService {
     userId: string
     resolution: 'accept_incoming' | 'accept_mine' | 'merged'
   }): Promise<boolean> {
-    const settings = await this.getSettings()
+    const settings = await this.getSettings(input.tenantId)
     const canOverrideIncoming = await this.canUserOverrideIncoming(input, settings)
     const conflict = await this.em.findOne(RecordLockConflict, {
       id: input.conflictId,
@@ -1555,7 +1689,7 @@ export class RecordLockService {
       input.userId,
     ].join(':')
 
-    await em.getConnection().execute('select pg_advisory_xact_lock(hashtext(?))', [lockKey])
+    await em.execute('select pg_advisory_xact_lock(hashtext(?))', [lockKey])
   }
 
   private async findOwnedLockByToken(

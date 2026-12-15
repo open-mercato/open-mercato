@@ -1,4 +1,5 @@
 import { enrichers } from '../enrichers'
+import { enrichers as salesEnrichers } from '@open-mercato/core/modules/wms_sales/data/enrichers'
 import {
   WMS_ENRICHER_CACHE_TTL_MS,
   WMS_INVENTORY_CACHE_TAG,
@@ -6,7 +7,7 @@ import {
 } from '../../lib/enricherCacheTags'
 
 function byId(id: string) {
-  const enricher = enrichers.find((candidate) => candidate.id === id)
+  const enricher = [...enrichers, ...salesEnrichers].find((candidate) => candidate.id === id)
   if (!enricher) throw new Error(`[internal] enricher ${id} not registered`)
   return enricher
 }

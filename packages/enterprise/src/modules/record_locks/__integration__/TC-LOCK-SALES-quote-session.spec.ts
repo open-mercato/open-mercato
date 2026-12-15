@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page, type Response } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -21,27 +21,32 @@ function quoteInput() {
   }
 }
 
+function matchQuotePresenceResponse(quoteId: string) {
+  return (response: Response) => {
+    const request = response.request()
+    if (new URL(response.url()).pathname !== '/api/record_locks/acquire' || request.method() !== 'POST') return false
+    const body = request.postDataJSON()
+    return body?.resourceKind === 'sales.quote' && body?.resourceId === quoteId
+  }
+}
+
 async function openQuote(page: Page, quoteId: string) {
-  const loaded = page.waitForResponse((response) => {
-    const url = new URL(response.url())
-    return url.pathname === '/api/sales/quotes' && url.searchParams.get('id') === quoteId
-      && response.request().method() === 'GET'
-  })
-  const acquired = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === '/api/record_locks/acquire'
-    && response.request().method() === 'POST'
-    && response.request().postDataJSON()?.resourceId === quoteId,
-  )
-  await page.goto(`/backend/sales/quotes/${quoteId}`)
+  const [documentResponse, presenceResponse] = await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/sales/quotes' && url.searchParams.get('id') === quoteId
+        && response.request().method() === 'GET'
+    }),
+    page.waitForResponse(matchQuotePresenceResponse(quoteId)),
+    page.goto(`/backend/sales/quotes/${quoteId}`, { waitUntil: 'domcontentloaded' }),
+  ])
   await expect(page.getByRole('main').getByRole('button', { name: 'Add item', exact: true }).first()).toBeVisible()
-  const presenceResponse = await acquired
   expect(presenceResponse.status(), 'Enterprise presence must run on the quote').toBe(200)
   const presence = await presenceResponse.json() as {
     currentUserId?: string
     latestActionLogId?: string
     lock?: { token?: string; resourceKind?: string; resourceId?: string }
   }
-  const documentResponse = await loaded
   expect(documentResponse.status(), 'Each tab must load the quote before the concurrent edit').toBe(200)
   const payload = await documentResponse.json() as { items?: Array<Record<string, unknown>> }
   const record = payload.items?.find((item) => item.id === quoteId)
@@ -113,21 +118,28 @@ export function expectConcurrentSurcharge(
 }
 
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
-  test('P0 immediately converts after adding a line, shipping and surcharge', async ({ page, request }, testInfo) => {
-    const token = await getAuthToken(request, 'admin')
-    const settingsToken = await getAuthToken(request, 'superadmin')
-    const suffix = `${Date.now()}-${testInfo.workerIndex}`
-    const taxRateName = `QA 7294 tax ${suffix}`
+  test.describe.configure({ timeout: 60_000 })
+
+  test.describe('immediate conversion fixture lifecycle', () => {
+    let scenarioPage: Page | null = null
+    let scenarioRequest: APIRequestContext | null = null
+    let token: string | null = null
+    let settingsToken: string | null = null
     let previousSettings: RecordLockSettings | null = null
     let quoteId: string | null = null
     let orderId: string | null = null
     let taxRateId: string | null = null
+    let suffix = ''
+    let taxRateName = ''
     const validated: number[] = []
-    page.on('response', (response) => {
-      if (new URL(response.url()).pathname === '/api/record_locks/validate') validated.push(response.status())
-    })
 
-    try {
+    test.beforeAll(async ({ baseURL, browser, playwright }, testInfo) => {
+      scenarioRequest = await playwright.request.newContext({ baseURL })
+      const request = scenarioRequest
+      token = await getAuthToken(request, 'admin')
+      settingsToken = await getAuthToken(request, 'superadmin')
+      suffix = `${Date.now()}-${testInfo.workerIndex}`
+      taxRateName = `QA 7294 tax ${suffix}`
       previousSettings = await getRecordLockSettings(request, settingsToken)
       await saveRecordLockSettings(request, settingsToken, {
         ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['sales.quote'],
@@ -136,8 +148,35 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
         name: taxRateName, code: `qa-7294-${suffix}`, rate: 23, isDefault: false,
       })
       quoteId = await createRecord(request, token, '/api/sales/quotes', quoteInput())
-      await login(page, 'admin')
-      await openQuote(page, quoteId)
+      scenarioPage = await browser.newPage({ baseURL })
+      scenarioPage.on('response', (response) => {
+        if (new URL(response.url()).pathname === '/api/record_locks/validate') validated.push(response.status())
+      })
+      await login(scenarioPage, 'admin')
+      await openQuote(scenarioPage, quoteId)
+    })
+
+    test.afterAll(async () => {
+      const request = scenarioRequest
+      try {
+        await scenarioPage?.close()
+        if (request && token) {
+          await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+          await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+          await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
+        }
+      } finally {
+        try {
+          if (request && previousSettings && settingsToken) await saveRecordLockSettings(request, settingsToken, previousSettings)
+        } finally {
+          await request?.dispose()
+        }
+      }
+    })
+
+    test('P0 immediately converts after adding a line, shipping and surcharge', async ({ request }, testInfo) => {
+      const page = scenarioPage
+      if (!page || !token || !quoteId) throw new Error('[internal] Quote conversion fixture was not initialized')
       await addLine(page, taxRateName, `QA 7294 line ${suffix}`)
       await addAdjustment(page, { kind: 'Shipping', label: `QA shipping ${suffix}`, taxRateName, net: 15, gross: 18.45 })
       await addAdjustment(page, { kind: 'Surcharge', label: `QA surcharge ${suffix}`, taxRateName, net: 5, gross: 6.15 })
@@ -168,12 +207,44 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
       await expect(page.getByText('Shipping (gross)', { exact: true })).toBeVisible()
       await expect(page.getByText('Surcharges', { exact: true })).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath('converted-order-totals.png'), fullPage: true })
+    })
+  })
+
+  test('can convert a fresh quote while another session for the same user is idle', async ({ baseURL, browser, page, request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const settingsToken = await getAuthToken(request, 'superadmin')
+    const previousSettings = await getRecordLockSettings(request, settingsToken)
+    const idleSession = await browser.newContext({ baseURL })
+    let quoteId: string | null = null
+    let orderId: string | null = null
+    try {
+      await saveRecordLockSettings(request, settingsToken, {
+        ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['sales.quote'],
+      })
+      const idlePage = await idleSession.newPage()
+      await login(idlePage, 'admin')
+      quoteId = await createRecord(request, token, '/api/sales/quotes', {
+        ...quoteInput(),
+        lines: [{
+          currencyCode: 'USD', name: 'Fresh quote item', quantity: 1, unitPriceNet: 10, unitPriceGross: 10,
+        }],
+      })
+      await login(page, 'admin')
+      await openQuote(page, quoteId)
+      const converted = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/sales/quotes/convert' && response.request().method() === 'POST',
+      )
+      await page.getByRole('button', { name: 'Actions', exact: true }).hover()
+      await page.getByRole('menuitem', { name: 'Convert to order', exact: true }).click()
+      const response = await converted
+      expect(response.status()).toBe(200)
+      orderId = expectId((await response.json() as { orderId?: unknown }).orderId, 'Conversion must return an order')
+      await expect(page.getByRole('dialog', { name: 'Conflict detected', exact: true })).toBeHidden()
     } finally {
-      await page.close()
+      await idleSession.close()
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
       await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
-      await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
-      if (previousSettings) await saveRecordLockSettings(request, settingsToken, previousSettings)
+      await saveRecordLockSettings(request, settingsToken, previousSettings)
     }
   })
 
@@ -249,9 +320,14 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
       const savedAdjustment = adjustments?.items?.find((adjustment) => adjustment.id === adjustmentId)
       expect(savedAdjustment, 'The concurrent surcharge must be persisted').toBeTruthy()
       expectConcurrentSurcharge(editingSession.record, changedQuote, savedAdjustment ?? {})
-      const refreshed = stalePage.waitForResponse((response) => new URL(response.url()).pathname === '/api/record_locks/acquire')
-      await stalePage.evaluate(() => window.dispatchEvent(new Event('focus')))
-      expect((await refreshed).status(), 'Passive enterprise presence must refresh').toBe(200)
+      const [refreshed] = await Promise.all([
+        stalePage.waitForResponse(matchQuotePresenceResponse(quoteId)),
+        stalePage.evaluate(() => window.dispatchEvent(new Event('focus'))),
+      ])
+      expect(refreshed.status(), 'Passive enterprise presence must refresh').toBe(200)
+      const refreshedPresence = await refreshed.json() as { latestActionLogId?: string }
+      const refreshedLogId = expectId(refreshedPresence.latestActionLogId, 'The passive refresh must return an action-log baseline')
+      expect(refreshedLogId, 'The passive refresh must observe the concurrent edit on the server').not.toBe(baseLogId)
       await stalePage.getByRole('button', { name: 'Actions', exact: true }).hover()
       await stalePage.getByRole('menuitem', { name: 'Send to customer', exact: true }).click()
       const sendDialog = stalePage.getByRole('dialog', { name: 'Send quote to customer', exact: true })

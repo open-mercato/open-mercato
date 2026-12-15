@@ -1,3 +1,5 @@
+import { AI_CITATIONS_COMPONENT_ID } from '@open-mercato/shared/lib/ai/citations'
+import { AI_CITATIONS_STREAM_CHUNK_TYPE } from '../../../lib/task-plan-stream'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -28,7 +30,11 @@ import {
   readBaseurlAllowlist,
   RuntimeBaseurlNotAllowlistedError,
 } from '../../../lib/baseurl-allowlist'
-import { assertRuntimeBaseurlForModelInput, type AiModelFactoryInput } from '../../../lib/model-factory'
+import {
+  assertRuntimeBaseurlForModelInput,
+  resolveAllowRuntimeOverride,
+  type AiModelFactoryInput,
+} from '../../../lib/model-factory'
 import {
   canonicalProviderId,
   hasAllowlistSnapshotRestrictions,
@@ -277,6 +283,8 @@ function extractUiPartsFromToolOutput(output: unknown): unknown[] {
   return parts
 }
 
+const TURN_CITATIONS_PART_KEY = 'turn-citations'
+
 function extractAssistantSnapshot(
   raw: string,
   contentType: string | null,
@@ -297,6 +305,8 @@ function extractAssistantSnapshot(
         content += parsed.content
       } else if (parsed.type === 'tool-output-available') {
         uiParts.push(...extractUiPartsFromToolOutput(parsed.output))
+      } else if (parsed.type === AI_CITATIONS_STREAM_CHUNK_TYPE && parsed.data && typeof parsed.data === 'object') {
+        uiParts.push({ componentId: AI_CITATIONS_COMPONENT_ID, payload: parsed.data, key: TURN_CITATIONS_PART_KEY })
       }
     } catch {
       // Ignore SSE comments and malformed provider chunks.
@@ -513,13 +523,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       (rawBaseUrl && rawBaseUrl.trim().length > 0) ||
       (rawLoopBudget !== undefined && rawLoopBudget !== 'default')
 
-    // `allowRuntimeOverride` is the canonical flag (renamed from
-    // `allowRuntimeModelOverride` in Phase 4 of this spec). Both are checked
-    // here to cover agents declared before the rename lands; the deprecated
-    // alias has lower priority.
-    const runtimeOverrideAllowed =
-      agentDef.allowRuntimeOverride !== false &&
-      agentDef.allowRuntimeModelOverride !== false
+    const runtimeOverrideAllowed = resolveAllowRuntimeOverride(agentDef)
 
     if (hasRuntimeOverride && !runtimeOverrideAllowed) {
       return jsonError(

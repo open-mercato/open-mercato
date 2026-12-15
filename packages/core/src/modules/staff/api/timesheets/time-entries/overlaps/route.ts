@@ -88,13 +88,6 @@ const overlapsResponseSchema = z.object({
 
 type OverlapItem = z.infer<typeof overlapItemSchema>
 
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
-
 type EntryRow = Pick<
   StaffTimeEntry,
   | 'id'
@@ -176,20 +169,6 @@ function readQuery(params: URLSearchParams): z.infer<typeof querySchema> {
     if (value !== null && value.trim().length > 0) raw[key] = value.trim()
   }
   return querySchema.parse(raw)
-}
-
-async function resolveGrantedFeatures(
-  container: Awaited<ReturnType<typeof createRequestContainer>>,
-  userId: string,
-  scope: { tenantId: string; organizationId: string },
-): Promise<string[]> {
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.getGrantedFeatures) return []
-    return (await rbac.getGrantedFeatures(userId, scope)) ?? []
-  } catch {
-    return []
-  }
 }
 
 async function resolveOverlapSettings(

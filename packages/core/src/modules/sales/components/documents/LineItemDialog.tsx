@@ -12,15 +12,17 @@ import {
   type CrudCustomFieldRenderProps,
 } from "@open-mercato/ui/backend/CrudForm";
 import { collectCustomFieldValues } from "@open-mercato/ui/backend/utils/customFieldValues";
-import { apiCall, withScopedApiRequestHeaders } from "@open-mercato/ui/backend/utils/apiCall";
-import { useSalesDocumentMutation } from "./useSalesDocumentMutation";
+import {
+  apiCall,
+  withScopedApiRequestHeaders,
+} from "@open-mercato/ui/backend/utils/apiCall";
 import { buildOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
 import { createCrud, updateCrud } from "@open-mercato/ui/backend/utils/crud";
 import {
   createCrudFormError,
   normalizeCrudServerError,
 } from "@open-mercato/ui/backend/utils/serverErrors";
-import { handleSectionMutationError } from "./optimisticLock";
+import { handleSectionMutationError, salesDocumentMutationVersion } from "./optimisticLock";
 import {
   Dialog,
   DialogContent,
@@ -72,7 +74,12 @@ import {
   extractCustomFieldValues,
 } from "./customFieldHelpers";
 import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
-import { parseLocaleDecimal, parseLocaleNumber } from "@open-mercato/shared/lib/number";
+import {
+  formatLocaleDecimalInput,
+  formatLocaleNumberInput,
+  parseLocaleDecimal,
+  parseLocaleNumber,
+} from "@open-mercato/shared/lib/number";
 import {
   compareDecimals,
   decimalToString,
@@ -561,7 +568,6 @@ export function LineItemDialog({
   onDraftSaved,
 }: SalesLineDialogProps) {
   const t = useT();
-  const runDocumentMutation = useSalesDocumentMutation(kind, documentId);
   const locale = useLocale();
   // These fields are hand-rolled text inputs, so the raw string a user typed reaches the
   // submit handler. It carries the separator the surrounding UI displays, which follows the
@@ -922,6 +928,8 @@ export function LineItemDialog({
         ? (response.result?.items ?? [])
         : [];
       return items
+        .filter((item) => Boolean(resolvedOrganizationId)
+          && (item.organizationId ?? item.organization_id) === resolvedOrganizationId)
         .map((item) => {
           const option = mapServiceOption(item);
           if (!option) return null;
@@ -949,7 +957,7 @@ export function LineItemDialog({
         })
         .filter((entry): entry is LookupSelectItem => Boolean(entry));
     },
-    [],
+    [resolvedOrganizationId],
   );
 
   const loadVariantOptions = React.useCallback(
@@ -1959,44 +1967,35 @@ export function LineItemDialog({
           return;
         }
         const action = editingId ? updateCrud : createCrud;
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
-          () =>
-            action(
-              resourcePath,
-              editingId
-                ? { id: editingId, ...submittedPayload }
-                : submittedPayload,
-              {
-                errorMessage: t(
-                  "sales.documents.items.errorSave",
-                  "Failed to save line.",
-                ),
-              },
-            ),
-        ), editingId ? { id: editingId, ...submittedPayload } : submittedPayload);
+        const requestBody = editingId ? { id: editingId, ...submittedPayload } : submittedPayload;
+        const errorMessage = t("sales.documents.items.errorSave", "Failed to save line.");
+        const expectedUpdatedAt = salesDocumentMutationVersion(
+          { kind, id: resolvedDocumentId, updatedAt: documentUpdatedAt },
+          t,
+        );
+        const result = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(expectedUpdatedAt),
+          () => action(resourcePath, requestBody, { errorMessage }),
+        );
         if (result.ok) {
           if (onSaved) await onSaved();
           closeDialog();
         }
       } catch (err) {
-        if (
-          handleSectionMutationError(err, t, () => {
-            if (onSaved) void onSaved();
-          })
-        ) {
-          closeDialog();
-          return;
-        }
-        const serverError = normalizeCrudServerError(err);
-        if (
-          typeof serverError.message === "string" &&
-          serverError.message.startsWith("uom.")
-        ) {
-          throw new Error(
-            translateLineItemServerError(serverError.message, t),
-            { cause: err },
-          );
+        const handledConflict = handleSectionMutationError(err, t, () => {
+          if (onSaved) void onSaved();
+        });
+        if (!handledConflict) {
+          const serverError = normalizeCrudServerError(err);
+          if (
+            typeof serverError.message === "string" &&
+            serverError.message.startsWith("uom.")
+          ) {
+            throw new Error(
+              translateLineItemServerError(serverError.message, t),
+              { cause: err },
+            );
+          }
         }
         throw err;
       }
@@ -2010,6 +2009,7 @@ export function LineItemDialog({
       initialLine,
       initialValues.lineMode,
       isShippedOrderLine,
+      kind,
       loadDecimalPlacesForCurrency,
       onDraftSaved,
       priceOptions,
@@ -2028,7 +2028,6 @@ export function LineItemDialog({
       parseUserNumber,
       resolvedOrganizationId,
       resolvedTenantId,
-      runDocumentMutation,
     ],
   );
 
@@ -2528,7 +2527,7 @@ export function LineItemDialog({
                     ) ?? null)
                   : null;
                 if (isShippedOrderLine) {
-                  const lockedAmount = toExactAmount(values?.unitPrice);
+                  const lockedAmount = parseUserDecimal(values?.unitPrice);
                   const lockedCurrency =
                     selectedPrice?.currencyCode ??
                     (typeof values?.currencyCode === "string"
@@ -3136,6 +3135,7 @@ export function LineItemDialog({
     selectPriceAfterRefresh,
     hasTaxMetadata,
     isShippedOrderLine,
+    parseUserDecimal,
     parseUserNumber,
   ]);
 
@@ -3200,17 +3200,18 @@ export function LineItemDialog({
     nextForm.productId = initialLine.productId;
     nextForm.variantId = initialLine.productVariantId;
     nextForm.serviceId = initialLine.serviceId ?? null;
-    nextForm.quantity = initialLine.quantity.toString();
+    nextForm.quantity = formatLocaleNumberInput(initialLine.quantity, locale);
     nextForm.quantityUnit = normalizeUnitCode(initialLine.quantityUnit) ?? null;
     const metaMode = metaRec?.priceMode;
     const resolvedPriceMode =
       metaMode === "net" || metaMode === "gross"
         ? metaMode
         : (initialLine.priceMode ?? "gross");
-    nextForm.unitPrice =
+    const savedUnitPrice =
       resolvedPriceMode === "net"
-        ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet.toString())
-        : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross.toString());
+        ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet)
+        : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross);
+    nextForm.unitPrice = formatLocaleDecimalInput(savedUnitPrice, locale);
     nextForm.priceMode = resolvedPriceMode;
     nextForm.taxRate = Number.isFinite(initialLine.taxRate)
       ? initialLine.taxRate
@@ -3249,14 +3250,6 @@ export function LineItemDialog({
     let resolvedServiceOption: ServiceOption | null = null;
     if (metaRec) {
       const metaRecord = metaRec;
-      const mode = metaRecord.priceMode;
-      if (mode === "net" || mode === "gross") {
-        nextForm.priceMode = mode;
-        nextForm.unitPrice =
-          mode === "net"
-            ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet.toString())
-            : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross.toString());
-      }
       nextForm.priceId =
         typeof metaRecord.priceId === "string"
           ? metaRecord.priceId
@@ -3521,6 +3514,7 @@ export function LineItemDialog({
     loadPrices,
     loadProductUnits,
     loadVariantOptions,
+    locale,
     open,
     resetForm,
   ]);
@@ -3568,6 +3562,9 @@ export function LineItemDialog({
         ) : null}
         <CrudForm<LineFormState>
           key={formResetKey}
+          formId={`record-lock:sales.${kind}:${documentId ?? "pending"}`}
+          resourceKind={`sales.${kind}`}
+          resourceId={documentId ?? undefined}
           embedded
           fields={fields}
           groups={groups}

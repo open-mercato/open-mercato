@@ -166,13 +166,20 @@ describe('tenant-less entity encryption delegation', () => {
   })
 
   it('lets the encryption service resolve an explicit system-scoped map', async () => {
-    const encryptEntityPayload = jest.fn(async (
+    const writeDek = { tenantId: 'system:onboarding:onboarding_request', key: 'k', fetchedAt: Date.now() }
+    const resolveWriteDecision = jest.fn(async () => ({
+      fields: ['secret'],
+      keyId: 'system:onboarding:onboarding_request',
+      writeDek,
+    }))
+    const sealWithWriteDecision = jest.fn(async (
       _entityId: string,
       target: Record<string, unknown>,
     ) => ({ ...target, secret: 'encrypted' }))
     const service = {
       isEnabled: () => true,
-      encryptEntityPayload,
+      resolveWriteDecision,
+      sealWithWriteDecision,
     } as unknown as TenantDataEncryptionService
     const subscriber = new TenantEncryptionSubscriber(service)
     const entity = { secret: 'plaintext' }
@@ -194,11 +201,17 @@ describe('tenant-less entity encryption delegation', () => {
 
     // The flushing EntityManager is handed through so the policy lookup runs on
     // this transaction's connection instead of acquiring a second pooled one.
-    expect(encryptEntityPayload).toHaveBeenCalledWith(
+    expect(resolveWriteDecision).toHaveBeenCalledWith(
       'onboarding:onboarding_request',
       expect.any(Object),
-      null,
-      null,
+      { tenantId: null, organizationId: null },
+      { changeSet, em: {} },
+    )
+    expect(sealWithWriteDecision).toHaveBeenCalledWith(
+      'onboarding:onboarding_request',
+      expect.any(Object),
+      { tenantId: null, organizationId: null },
+      expect.objectContaining({ writeDek }),
       { em: {} },
     )
     expect(entity.secret).toBe('encrypted')

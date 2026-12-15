@@ -1,0 +1,65 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { dataExitBatchErasurePreviewSchema } from '../../../../../data/validators'
+import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../../lib/apiContext'
+import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
+import { createDataExitSubjectErasureService } from '../../../../../lib/subjectErasureService'
+
+export const metadata = {
+  POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
+}
+
+export async function POST(req: Request) {
+  const resolved = await resolveDataExitRequest(req)
+  if (!resolved.ok) return resolved.response
+  const { ctx } = resolved
+
+  const parsed = dataExitBatchErasurePreviewSchema.safeParse(await readJsonSafe(req, {}))
+  if (!parsed.success) {
+    return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
+  }
+
+  const authorized = await authorizeErasureScope(ctx, {
+    tenantId: parsed.data.tenantId,
+    organizationId: parsed.data.organizationId,
+    mode: parsed.data.mode,
+    hardDeletePolicy: parsed.data.hardDeletePolicy,
+  })
+  if (!authorized.ok) return authorized.response
+
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
+  const result = await service.previewBatchErasure(
+    {
+      actorUserId: ctx.auth.sub,
+      isApiKey: ctx.auth.isApiKey,
+      tenantId: authorized.scope.tenantId,
+      organizationId: authorized.scope.organizationId,
+      via: 'api',
+    },
+    {
+      mode: parsed.data.mode,
+      hardDeletePolicy: parsed.data.hardDeletePolicy,
+      subjects: parsed.data.subjects,
+    },
+  )
+  return NextResponse.json(result)
+}
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Data Exit',
+  summary: 'Batch GDPR subject erasure preview',
+  methods: {
+    POST: {
+      summary: 'Preview erasure impact for up to 100 reviewed subject refs',
+      requestBody: { contentType: 'application/json', schema: dataExitBatchErasurePreviewSchema },
+      responses: [{ status: 200, description: 'Batch preview outcomes', schema: z.object({}).passthrough() }],
+      errors: [
+        { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
+        { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+      ],
+    },
+  },
+}

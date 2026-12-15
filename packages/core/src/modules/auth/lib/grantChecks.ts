@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { badRequest, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -391,11 +392,15 @@ async function resolveActorIsSuperAdmin(input: GrantCheckContext & { actorIsSupe
  * whose `tenantId` is absent, so no mutation reaches either case.
  */
 export async function isUserEffectivelySuperAdmin(em: EntityManager, userId: string): Promise<boolean> {
+  return runWithSealedReadsKept(() => isUserEffectivelySuperAdminWithSealedReads(em, userId), { driverOutage: true })
+}
+
+async function isUserEffectivelySuperAdminWithSealedReads(em: EntityManager, userId: string): Promise<boolean> {
   const target = await findOneWithDecryption(
     em,
     User,
     { id: userId } as FilterQuery<User>,
-    {},
+    { disableIdentityMap: true },
     { tenantId: null, organizationId: null },
   )
   const tenantId = normalizeNullableString((target as { tenantId?: string | null } | null)?.tenantId)

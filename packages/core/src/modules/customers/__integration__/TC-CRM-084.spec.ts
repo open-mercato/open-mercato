@@ -26,7 +26,7 @@ import {
  * Spec: .ai/specs/2026-06-10-deals-map-view-tab.md → Integration Test Coverage (TC-CRM-084)
  *
  * Verified-against-source contract (packages/core/src/modules/customers/api/deals/map/route.ts):
- * - Metadata `{ GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] } }` → 401/403.
+ * - Map access requires both `customers.deals.view` and `customers.activities.view` → 401/403.
  * - Query derives from `dealListQuerySchema` with `pageSize` capped at 100 → `?pageSize=101` is a zod 400.
  * - Response: `{ items, total, page, pageSize, totalPages }`; each item carries
  *   `location: { latitude, longitude, city, region, country, source, entityId, addressId } | null`
@@ -34,8 +34,7 @@ import {
  *   addresses participate).
  * - Addresses are created through `POST /api/customers/addresses` (gated by
  *   `customers.activities.manage`; admin token covers it) because no address fixture helper exists.
- * - Deterministic scoping uses `?companyId=` / `?personId=` (association filter hits the link tables
- *   directly) instead of `?search=`, which routes through the async token index.
+ * - Association filters use the link tables directly. The linked search check waits for the token index.
  * - Coordinates use /16-grid values (e.g. 52.1875) that are exactly representable in float4/float8,
  *   so strict equality survives the DB round-trip.
  */
@@ -239,6 +238,84 @@ test.describe('TC-CRM-084: deals map endpoint (GET /api/customers/deals/map)', (
     }
   });
 
+  test('scopes linked labels and supports search for a permitted company', async ({ request }) => {
+    const stamp = Date.now();
+    const email = `tc-crm-084-company-view-${stamp}@example.com`;
+    const companyName = `TC-CRM-084 Visible Co ${stamp}`;
+    const hiddenPersonToken = `Ysolde${stamp}`;
+    const title = `TC-CRM-084 Scoped Deal ${stamp}`;
+    const adminToken = await getAuthToken(request, 'admin');
+    const { organizationId, tenantId } = getTokenContext(adminToken);
+    let roleId: string | null = null;
+    let userId: string | null = null;
+    let companyId: string | null = null;
+    let personId: string | null = null;
+    let addressId: string | null = null;
+    let personAddressId: string | null = null;
+    let dealId: string | null = null;
+
+    try {
+      roleId = await createRoleFixture(request, adminToken, { name: `TC-CRM-084 Company View ${stamp}`, tenantId });
+      userId = await createUserFixture(request, adminToken, { email, password: PASSWORD, organizationId, roles: [roleId] });
+      await setUserAclVisibility(request, adminToken, {
+        userId,
+        organizations: [organizationId],
+        features: ['customers.deals.view', 'customers.activities.view', 'customers.companies.view'],
+      });
+      companyId = await createCompanyFixture(request, adminToken, companyName);
+      personId = await createPersonFixture(request, adminToken, {
+        firstName: hiddenPersonToken,
+        lastName: 'Marrow',
+        displayName: `${hiddenPersonToken} Marrow`,
+      });
+      personAddressId = await createAddressFixture(request, adminToken, {
+        entityId: personId,
+        addressLine1: `2 Hidden Lane ${stamp}`,
+        latitude: 50.0625,
+        longitude: 19.9375,
+      });
+      addressId = await createAddressFixture(request, adminToken, {
+        entityId: companyId,
+        addressLine1: `1 Scoped Lane ${stamp}`,
+        latitude: 52.1875,
+        longitude: 21,
+      });
+      dealId = await createDealFixture(request, adminToken, { title, companyIds: [companyId], personIds: [personId] });
+
+      const token = await getAuthToken(request, email, PASSWORD);
+      const body = await fetchMap(request, token, `companyId=${companyId}`);
+      expect(body.items).toEqual([expect.objectContaining({
+        id: dealId,
+        title,
+        companies: [{ id: companyId, label: companyName }],
+        people: [{ id: personId, label: null }],
+        location: expect.objectContaining({ addressId }),
+      })]);
+
+      const searchQuery = new URLSearchParams({ search: companyName }).toString();
+      await expect.poll(async () => {
+        const searchResults = await fetchMap(request, token, searchQuery);
+        return searchResults.items?.map((item) => item.id);
+      }, { timeout: 15_000 }).toContain(dealId);
+
+      const hiddenQuery = new URLSearchParams({ search: hiddenPersonToken }).toString();
+      await expect.poll(async () => {
+        const searchResults = await fetchMap(request, adminToken, hiddenQuery);
+        return searchResults.items?.map((item) => item.id);
+      }, { timeout: 15_000 }).toContain(dealId);
+      const denied = await fetchMap(request, token, hiddenQuery);
+      expect(denied.items, 'a person name does not match without customers.people.view').toEqual([]);
+    } finally {
+      await deleteEntityIfExists(request, adminToken, DEALS_PATH, dealId);
+      await deleteEntityIfExists(request, adminToken, ADDRESSES_PATH, personAddressId);
+      await deleteEntityIfExists(request, adminToken, ADDRESSES_PATH, addressId);
+      await deleteEntityIfExists(request, adminToken, PEOPLE_PATH, personId);
+      await deleteEntityIfExists(request, adminToken, COMPANIES_PATH, companyId);
+      await deleteUserIfExists(request, adminToken, userId);
+      await deleteRoleIfExists(request, adminToken, roleId);
+    }
+  });
+
   test('falls back to person addresses with location.source = person', async ({ request }) => {
     const stamp = Date.now();
     const personDisplayName = `TC-CRM-084 Person ${stamp}`;
@@ -284,6 +361,75 @@ test.describe('TC-CRM-084: deals map endpoint (GET /api/customers/deals/map)', (
     } finally {
       await deleteEntityIfExists(request, token, DEALS_PATH, dealId);
       await deleteEntityIfExists(request, token, ADDRESSES_PATH, addressId);
+      await deleteEntityIfExists(request, token, PEOPLE_PATH, personId);
+    }
+  });
+
+  test('finds located deals by linked company and person names', async ({ request }) => {
+    const stamp = Date.now();
+    const companyName = `Zephyrine${stamp} Holdings`;
+    const personName = `Quillon${stamp} Verrill`;
+    let token: string | null = null;
+    let companyId: string | null = null;
+    let personId: string | null = null;
+    let companyAddressId: string | null = null;
+    let personAddressId: string | null = null;
+    let companyDealId: string | null = null;
+    let personDealId: string | null = null;
+
+    try {
+      token = await getAuthToken(request, 'admin');
+      const adminToken = token;
+      companyId = await createCompanyFixture(request, token, companyName);
+      personId = await createPersonFixture(request, token, {
+        firstName: `Quillon${stamp}`,
+        lastName: 'Verrill',
+        displayName: personName,
+      });
+      companyAddressId = await createAddressFixture(request, token, {
+        entityId: companyId,
+        addressLine1: `8 Search St ${stamp}`,
+        latitude: 52.1875,
+        longitude: 21,
+      });
+      personAddressId = await createAddressFixture(request, token, {
+        entityId: personId,
+        addressLine1: `9 Search St ${stamp}`,
+        latitude: 50.0625,
+        longitude: 19.9375,
+      });
+      companyDealId = await createDealFixture(request, token, {
+        title: `TC-CRM-084 First Search Deal ${stamp}`,
+        companyIds: [companyId],
+      });
+      personDealId = await createDealFixture(request, token, {
+        title: `TC-CRM-084 Second Search Deal ${stamp}`,
+        personIds: [personId],
+      });
+
+      for (const [search, expectedDealId] of [
+        [`Zephyrine${stamp}`, companyDealId],
+        [`Quillon${stamp}`, personDealId],
+      ]) {
+        const query = new URLSearchParams({ search }).toString();
+        await expect.poll(async () => {
+          const results = await fetchMap(request, adminToken, query);
+          return results.items?.map((item) => item.id);
+        }, { timeout: 15_000 }).toEqual([expectedDealId]);
+      }
+
+      const filtered = await fetchMap(
+        request,
+        token,
+        new URLSearchParams({ search: `Quillon${stamp}`, companyId }).toString(),
+      );
+      expect(filtered.items, 'a name match cannot bypass the Companies filter').toEqual([]);
+    } finally {
+      await deleteEntityIfExists(request, token, DEALS_PATH, companyDealId);
+      await deleteEntityIfExists(request, token, DEALS_PATH, personDealId);
+      await deleteEntityIfExists(request, token, ADDRESSES_PATH, companyAddressId);
+      await deleteEntityIfExists(request, token, ADDRESSES_PATH, personAddressId);
+      await deleteEntityIfExists(request, token, COMPANIES_PATH, companyId);
       await deleteEntityIfExists(request, token, PEOPLE_PATH, personId);
     }
   });
@@ -494,7 +640,7 @@ test.describe('TC-CRM-084: deals map endpoint (GET /api/customers/deals/map)', (
       user2Token = await getAuthToken(request, org2UserEmail, PASSWORD);
       expect(getTokenContext(user2Token).organizationId, 'user2 home org is the second organization').toBe(org2Id);
 
-      company1Id = await createCompanyFixture(request, adminToken, `TC-CRM-084 Org1 Co ${stamp}`);
+      company1Id = await createCompanyFixture(request, adminToken, `Brisbourne${stamp} Org1`);
       address1Id = await createAddressFixture(request, adminToken, {
         entityId: company1Id,
         addressLine1: `6 Org1 St ${stamp}`,
@@ -536,6 +682,14 @@ test.describe('TC-CRM-084: deals map endpoint (GET /api/customers/deals/map)', (
       const unfilteredIds = new Set((unfiltered.items ?? []).map((item) => item.id));
       expect(unfilteredIds.has(deal2Id), 'org2 user sees its own deal on the unfiltered map').toBe(true);
       expect(unfilteredIds.has(deal1Id as string), 'org1 deal is absent from the org2 map').toBe(false);
+
+      const foreignQuery = new URLSearchParams({ search: `Brisbourne${stamp}` }).toString();
+      await expect.poll(async () => {
+        const searchResults = await fetchMap(request, adminToken as string, foreignQuery);
+        return searchResults.items?.map((item) => item.id);
+      }, { timeout: 15_000 }).toContain(deal1Id);
+      const foreignSearch = await fetchMap(request, user2Token, foreignQuery);
+      expect(foreignSearch.items, 'an org1 company name matches nothing for the org2 user').toEqual([]);
 
       // Reverse direction: the admin home-org association filter cannot reach the org2 company.
       const reverse = await fetchMap(request, adminToken, `companyId=${company2Id}&pageSize=100`);

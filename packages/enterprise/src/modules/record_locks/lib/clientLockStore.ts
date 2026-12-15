@@ -33,6 +33,7 @@ export type RecordLockUiConflict = {
   resourceId: string
   baseActionLogId: string | null
   incomingActionLogId: string | null
+  reviewedUpdatedAt?: string
   allowIncomingOverride: boolean
   canOverrideIncoming: boolean
   resolutionOptions: Array<'accept_mine'>

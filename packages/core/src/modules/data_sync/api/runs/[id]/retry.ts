@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { IntegrationStateService } from '../../../../integrations/lib/state-service'
@@ -34,7 +35,8 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -52,7 +54,6 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
   const parsedBody = retrySyncSchema.safeParse(payload ?? {})
   if (!parsedBody.success) return invalidPayloadResponse(parsedBody.error)
 
-  const container = await createRequestContainer()
   const syncRunService = container.resolve('dataSyncRunService') as SyncRunService
   const progressService = resolveProgressService(container)
   const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
@@ -164,7 +165,9 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
       direction: previous.direction,
       cursor,
       triggeredBy: auth.sub,
-      batchSize: 100,
+      // No page size: the run row does not record the one the original run used,
+      // so a hardcoded value here was only ever core's default wearing a retry's
+      // clothes. Left out, the adapter's declared default applies.
       parameters: retryParameters,
       progressJob: {
         name: `Retry data sync ${previous.integrationId} — ${previous.entityType}`,

@@ -84,9 +84,14 @@ export {
   isSafeHref,
   AI_CITATIONS_COMPONENT_ID,
   AI_CITATIONS_MAX_PER_CALL,
+  toRecordCitation,
   type AiCitation,
+  type AiCitationCandidate,
+  type AiCitationCandidateCollector,
   type AiCitationsPartPayload,
+  type AiRunCitation,
   type EmitCitationsOptions,
+  type ToRecordCitationInput,
 } from './modules/ai_assistant/lib/citations'
 
 // Agent exposed as one tool (chat, MCP, /tools/execute)
@@ -130,6 +135,13 @@ export {
 
 // Tool executor
 export { executeTool } from './modules/ai_assistant/lib/tool-executor'
+
+// External agent runtime tool discovery
+export {
+  listExternalRuntimeTools,
+  type ExternalRuntimeToolDescriptor,
+  type ExternalRuntimeToolFilter,
+} from './modules/ai_assistant/lib/external-runtime-tools'
 
 // MCP server (stdio)
 export { createMcpServer, runMcpServer } from './modules/ai_assistant/lib/mcp-server'

@@ -85,13 +85,13 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
   const snapshotAfter = JSON.stringify({ entity: { label: encryptedLabel } })
   const encryption = {
     isEnabled: jest.fn().mockReturnValue(true),
-    getDek: jest.fn().mockResolvedValue({ key }),
+    getReadDeks: jest.fn().mockResolvedValue([{ key }]),
     decryptEntityPayload: jest.fn().mockResolvedValue({ changesJson, snapshotAfter }),
   }
   const { service, executeQuery } = fixture(encryption as unknown as TenantDataEncryptionService)
 
   await expect(service.findResourceHistoryById(tenantLevel, rowId)).resolves.toBeNull()
-  expect(encryption.getDek).not.toHaveBeenCalled()
+  expect(encryption.getReadDeks).not.toHaveBeenCalled()
 
   executeQuery.mockResolvedValue({
     rows: [{
@@ -113,18 +113,76 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
     snapshotBefore: { entity: { label: 'Before label' } },
     snapshotAfter: { entity: { label: 'Incoming label' } },
   })
-  expect(encryption.getDek).toHaveBeenCalledTimes(1)
-  expect(encryption.getDek).toHaveBeenCalledWith(tenantId)
+  expect(encryption.getReadDeks).toHaveBeenCalledTimes(1)
+  expect(encryption.getReadDeks).toHaveBeenCalledWith(tenantId)
   expect(encryption.decryptEntityPayload).toHaveBeenCalledTimes(1)
   expect(encryption.decryptEntityPayload).toHaveBeenCalledWith(
     'audit_logs:action_log', expect.any(Object), tenantId, organizationId, expect.any(Object),
   )
 })
 
+test('omits address values from audit history consumed by record-lock conflicts', async () => {
+  const { executeQuery, service } = fixture()
+  executeQuery.mockResolvedValue({ rows: [{
+    id: rowId,
+    tenant_id: tenantId,
+    organization_id: organizationId,
+    actor_user_id: actorUserId,
+    created_at: new Date(),
+    changes_json: { 'quote.addressCustomValues.shipping.note': { to: 'private' }, status: { to: 'sent' } },
+    snapshot_before: { addresses: [{ city: 'Paris', addressCustomValues: { note: 'private' } }] },
+    snapshot_after: { quote: { status: 'sent', addressCustomValues: { shipping: { note: 'private' } } } },
+  }] })
+  await expect(service.findResourceHistoryById(exact, rowId)).resolves.toEqual({
+    id: rowId,
+    actorUserId,
+    createdAt: expect.any(Date),
+    changesJson: { status: { to: 'sent' } },
+    snapshotBefore: { addresses: [{ city: 'Paris' }] },
+    snapshotAfter: { quote: { status: 'sent' } },
+  })
+})
+
+test('opens nested values that only the second read key opens, next to ones the first key opens', async () => {
+  const currentKey = generateDek()
+  const otherKey = generateDek()
+  const createdAt = new Date('2026-11-24T10:00:00.000Z')
+  const sealedWithOtherKey = encryptWithAesGcm('Sealed during the outage', otherKey).value
+  const sealedWithCurrentKey = encryptWithAesGcm('Sealed after recovery', currentKey).value
+  const unopenable = encryptWithAesGcm('Sealed with a lost key', generateDek()).value
+  const changesJson = JSON.stringify({ 'entity.label': { from: sealedWithCurrentKey, to: sealedWithOtherKey } })
+  const snapshotAfter = JSON.stringify({ entity: { label: sealedWithOtherKey, lost: unopenable } })
+  const encryption = {
+    isEnabled: jest.fn().mockReturnValue(true),
+    getReadDeks: jest.fn().mockResolvedValue([{ key: currentKey }, { key: otherKey }]),
+    decryptEntityPayload: jest.fn().mockResolvedValue({ changesJson, snapshotAfter }),
+  }
+  const { service, executeQuery } = fixture(encryption as unknown as TenantDataEncryptionService)
+  executeQuery.mockResolvedValue({
+    rows: [{
+      id: rowId,
+      tenant_id: tenantId,
+      organization_id: organizationId,
+      actor_user_id: actorUserId,
+      created_at: createdAt,
+      changes_json: changesJson,
+      snapshot_after: snapshotAfter,
+      snapshot_before: null,
+    }],
+  })
+
+  const history = await service.findLatestResourceHistory(exact)
+
+  expect(history?.changesJson).toEqual({
+    'entity.label': { from: 'Sealed after recovery', to: 'Sealed during the outage' },
+  })
+  expect(history?.snapshotAfter).toEqual({ entity: { label: 'Sealed during the outage', lost: unopenable } })
+})
+
 test('propagates a lookup failure and retains safe metadata after a payload decryption failure', async () => {
   const encryption = {
     isEnabled: jest.fn().mockReturnValue(true),
-    getDek: jest.fn().mockRejectedValue(new Error('decryption error containing raw provider details')),
+    getReadDeks: jest.fn().mockRejectedValue(new Error('decryption error containing raw provider details')),
   } as unknown as TenantDataEncryptionService
   const { service, executeQuery } = fixture(encryption)
   const queryError = new Error('database unavailable')
@@ -162,4 +220,27 @@ test('propagates a lookup failure and retains safe metadata after a payload decr
   } finally {
     disposeTelemetry()
   }
+})
+
+test('returns only metadata for message conflict history when no viewer is available', async () => {
+  const encryption = { isEnabled: jest.fn().mockReturnValue(true), getReadDeks: jest.fn() }
+  const { executeQuery, service } = fixture(encryption as unknown as TenantDataEncryptionService)
+  const createdAt = new Date('2026-11-24T10:00:00.000Z')
+  executeQuery.mockResolvedValue({ rows: [{
+    id: rowId,
+    tenant_id: tenantId,
+    organization_id: organizationId,
+    actor_user_id: actorUserId,
+    created_at: createdAt,
+    changes_json: { 'message.body': { from: 'before', to: 'after' } },
+    snapshot_before: { message: { body: 'before' } },
+    snapshot_after: { message: { body: 'after' } },
+  }] })
+  const resourceQuery = { ...exact, resourceKind: 'messages.message' }
+  const expected = { id: rowId, actorUserId, createdAt, changesJson: null, snapshotBefore: null, snapshotAfter: null }
+
+  await expect(service.findLatestResourceHistory(resourceQuery)).resolves.toEqual(expected)
+  await expect(service.findLatestActorHistory(resourceQuery, actorUserId)).resolves.toEqual(expected)
+  await expect(service.findResourceHistoryById(resourceQuery, rowId)).resolves.toEqual(expected)
+  expect(encryption.getReadDeks).not.toHaveBeenCalled()
 })

@@ -147,20 +147,16 @@ function isTransientGraphError(error: unknown): boolean {
  *     as `credentials`, and to `refreshCredentials` as `oauthClient`.
  *
  * Sync model (spec § Inbound sync model):
- *   - Bootstrap: start an Inbox delta filtered to the last `BOOTSTRAP_OVERLAP_MS`,
- *     drain to a deltaLink, persist `{ deltaLink, receivedWatermark }`.
- *   - Incremental: follow `nextLink` (mid-drain) or `deltaLink`; ingest every
- *     non-draft, non-tombstone item the page reports, without a client-side
- *     `receivedDateTime` cutoff. A message moved *into* the Inbox later (rescued
- *     from Junk, an Outlook rule, another client) keeps its original timestamp,
- *     so a watermark cutoff here would drop it for good once the token advances.
- *     Graph still applies the bootstrap's `receivedDateTime ge` filter (encoded
- *     in the delta token), so only mail received after the current baseline
- *     (connect, or the last re-sync) can surface; older mail needs `importHistory`.
- *     Flag/read updates on mail we already have are re-read and deduped by the
- *     hub on `(channel_id, external_message_id)`.
- *   - `receivedWatermark` is therefore only a floor for the next bootstrap /
- *     re-sync (`startInboxDelta` filters server-side), never an ingest filter.
+ *   - Connect: `exchangeOAuthCode` returns `receivedWatermark` set to
+ *     `BOOTSTRAP_OVERLAP_MS` before the connect, so a late first poll loses
+ *     nothing received since then.
+ *   - Bootstrap: drain an unfiltered Inbox delta to avoid Graph's 5,000-message
+ *     limit on filtered delta queries. Store the lower timestamp bound as
+ *     `deltaFloor` and apply it before fetching MIME on every page.
+ *   - Incremental: follow `nextLink` or `deltaLink`. The bound stays fixed for
+ *     the lifetime of that delta sequence, so messages moved into the Inbox
+ *     after bootstrap can still qualify even if older than the high watermark.
+ *     Flag/read updates are deduped by the hub on message id.
  *   - The stored link only advances after every message of the page was
  *     normalized; a transient failure keeps the previous link so the next tick
  *     re-reads the same page (hub dedups by message id).
@@ -357,6 +353,9 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     if (!codeVerifier) {
       throw new Error('[internal] Microsoft 365 OAuth callback is missing the PKCE verifier from the initiate step')
     }
+    const connectFloor: Ms365ChannelState = {
+      receivedWatermark: new Date(Date.now() - BOOTSTRAP_OVERLAP_MS).toISOString(),
+    }
     const scopes = Array.isArray(extra.scopes)
       ? extra.scopes.filter((value): value is string => typeof value === 'string')
       : parseScopes(client.scopes)
@@ -417,6 +416,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
       externalIdentifier: email,
       displayName: displayName ?? email,
       expiresAt,
+      initialChannelState: connectFloor,
     }
   }
 
@@ -630,16 +630,6 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     return emailResolveContact(input)
   }
 
-  /**
-   * Start a fresh Inbox delta from a floor and ingest its first page like any
-   * other page (later pages resume through `nextLink` on subsequent ticks).
-   *
-   * - First connect: the floor is `now - BOOTSTRAP_OVERLAP_MS`, so at most two
-   *   minutes of already-present mail are imported (dedup at the hub) and the
-   *   race with mail received while the token is minted is closed.
-   * - Re-sync after an expired token (`410`): the floor is the persisted
-   *   watermark, so nothing received while the token was dead is lost.
-   */
   private async bootstrapDelta(
     api: GraphMailClient,
     auth: GraphAuth,
@@ -651,17 +641,15 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const floor = previous ?? new Date(Date.now() - BOOTSTRAP_OVERLAP_MS)
     let page: GraphDeltaPage
     try {
-      page = await api.startInboxDelta(auth, { receivedSince: floor, pageSize })
+      page = await api.startInboxDelta(auth, { pageSize })
     } catch (error) {
       throw toHubError(error)
     }
     const seededState: Ms365ChannelState = {
+      deltaFloor: floor.toISOString(),
       receivedWatermark: floor.toISOString(),
     }
-    // The initial page is already filtered server-side (`receivedSince`); the
-    // client-side floor only guards against a re-read of older items on this
-    // one page. Incremental pages never get a floor (see the sync model above).
-    return this.ingestDeltaPage(api, auth, page, seededState, accountIdentifier, floor)
+    return this.ingestDeltaPage(api, auth, page, seededState, accountIdentifier)
   }
 
   /**
@@ -669,11 +657,6 @@ class Ms365ChannelAdapter implements ChannelAdapter {
    * only advances when every candidate on the page was fetched; a transient
    * `$value` failure keeps the incoming state so the next tick re-reads the
    * same page.
-   *
-   * `floor` is set only for the first bootstrap / re-sync page. Incremental
-   * pages pass `null`: an item older than the watermark there is either a
-   * flag/read update (deduped by the hub) or a message that just entered the
-   * Inbox, which must be ingested.
    */
   private async ingestDeltaPage(
     api: GraphMailClient,
@@ -681,8 +664,8 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     page: GraphDeltaPage,
     state: Ms365ChannelState,
     accountIdentifier: string,
-    floor: Date | null = null,
   ): Promise<HistoryPage> {
+    const floor = parseIsoDate(state.deltaFloor)
     const candidates = page.value.filter((item) => isIngestCandidate(item, floor))
     const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier)
     const now = new Date().toISOString()
@@ -698,6 +681,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     if (page.deltaLink) {
       const nextState: Ms365ChannelState = {
         deltaLink: page.deltaLink,
+        deltaFloor: state.deltaFloor,
         receivedWatermark: laterIso(state.receivedWatermark, pendingMax) ?? state.receivedWatermark,
         lastSyncedAt: now,
       }
@@ -707,6 +691,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const nextState: Ms365ChannelState = {
       deltaLink: state.deltaLink,
       nextLink: page.nextLink,
+      deltaFloor: state.deltaFloor,
       receivedWatermark: state.receivedWatermark,
       pendingWatermark: pendingMax,
       lastSyncedAt: now,

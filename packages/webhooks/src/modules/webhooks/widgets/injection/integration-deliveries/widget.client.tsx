@@ -270,7 +270,7 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
                 </div>
                 <div>
                   <span className="text-muted-foreground">{t('webhooks.deliveries.columns.status')}:</span>
-                  <span className="ml-2">{selectedDelivery.status}</span>
+                  <span className="ml-2">{t(`webhooks.deliveries.status.${selectedDelivery.status}`)}</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground">{t('webhooks.deliveries.columns.responseStatus')}:</span>

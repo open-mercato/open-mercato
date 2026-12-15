@@ -10,6 +10,9 @@
  * correctly, and a candidate that declares none can never be enabled: there
  * would be nothing left to check.
  */
+export const WORKFLOW_SAFE_COMMAND_RISK_TIERS = ['low', 'medium', 'high'] as const
+export type WorkflowSafeCommandRisk = (typeof WORKFLOW_SAFE_COMMAND_RISK_TIERS)[number]
+
 export type WorkflowSafeCommandDefinition = {
   commandId: string
   requiredFeatures: readonly [string, ...string[]]
@@ -32,6 +35,19 @@ export type WorkflowSafeCommandDefinition = {
    * it to preserve their behaviour — see UPGRADE_NOTES.md.
    */
   defaultEnabled?: boolean
+  /**
+   * How much damage the command does if it runs on a wrong decision, declared by
+   * the OWNING module. Consumers that act unattended (agent auto-approval) read
+   * this server-side tier instead of any value an agent reports about itself, and
+   * treat an undeclared tier as `high`.
+   */
+  risk?: WorkflowSafeCommandRisk
+}
+
+function normalizeRisk(risk: unknown): WorkflowSafeCommandRisk | null {
+  return typeof risk === 'string' && (WORKFLOW_SAFE_COMMAND_RISK_TIERS as readonly string[]).includes(risk)
+    ? (risk as WorkflowSafeCommandRisk)
+    : null
 }
 
 const workflowSafeCommands = new Map<string, WorkflowSafeCommandDefinition>()
@@ -58,11 +74,13 @@ export function registerWorkflowSafeCommands(commands: readonly WorkflowSafeComm
       throw new Error('[internal] Workflow-safe commands require a commandId and requiredFeatures')
     }
     const labelKey = typeof command.labelKey === 'string' ? command.labelKey.trim() : ''
+    const risk = normalizeRisk(command.risk)
     workflowSafeCommands.set(commandId, {
       commandId,
       requiredFeatures,
       ...(labelKey ? { labelKey } : {}),
       ...(command.defaultEnabled === true ? { defaultEnabled: true } : {}),
+      ...(risk ? { risk } : {}),
     })
   }
 }

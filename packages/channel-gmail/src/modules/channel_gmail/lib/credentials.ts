@@ -69,6 +69,11 @@ export const gmailChannelStateSchema = z
     pendingHistoryPageToken: z.string().optional(),
     pendingMessagesPageToken: z.string().optional(),
     pendingMessagesHistoryIdSnapshot: z.string().optional(),
+    /**
+     * Index of the configured label the `messages.list` fallback is walking.
+     * Present only on channels with selected inbound labels.
+     */
+    pendingMessagesLabelIndex: z.number().int().nonnegative().optional(),
   })
   .partial()
   .passthrough()

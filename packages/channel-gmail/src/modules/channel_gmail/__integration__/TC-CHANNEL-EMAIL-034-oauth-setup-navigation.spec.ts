@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 
 const sharedChannels = '/backend/communication_channels/channels'
@@ -8,16 +8,23 @@ const statusRoute = '**/api/communication_channels/oauth/gmail/status'
 const initiateRoute = '**/api/communication_channels/oauth/gmail/initiate'
 
 test.describe('TC-CHANNEL-EMAIL-034: Communication channel setup navigation', () => {
-  test('an admin can find provider settings and recover from missing Gmail setup', async ({ page }) => {
+  async function mockAdminProviderSetup(page: Page, status: { configured: boolean }) {
     await login(page, 'admin')
     await page.route('**/api/communication_channels/channels?*', (route) =>
       route.fulfill({ json: { items: [], total: 0, totalPages: 1 } }),
     )
-    let configured = false
-    await page.route(statusRoute, (route) => route.fulfill({ json: { configured } }))
+    await page.route(statusRoute, (route) => route.fulfill({ json: { configured: status.configured } }))
     await page.route(initiateRoute, (route) =>
       route.fulfill({ status: 409, json: { code: 'oauth_client_not_configured' } }),
     )
+  }
+
+  const gmailButton = (page: Page) => page.getByRole('button', { name: 'Connect Gmail' })
+  const setupLink = (page: Page) =>
+    page.getByRole('link', { name: 'Open provider setup' }).and(page.locator(`[href="${setupDetail}"]`))
+
+  test('an admin can find provider settings from the shared channels page', async ({ page }) => {
+    await mockAdminProviderSetup(page, { configured: false })
 
     await page.goto(sharedChannels)
     const configure = page.getByRole('link', { name: 'Configure providers' })
@@ -35,23 +42,31 @@ test.describe('TC-CHANNEL-EMAIL-034: Communication channel setup navigation', ()
     await page.goto(sharedChannels)
     await connectMailbox.last().click()
     await expect(page).toHaveURL(new RegExp(personalChannels + '$'))
-    await page.getByRole('button', { name: 'Connect channel', exact: true }).click()
-    const gmail = page.getByRole('button', { name: 'Connect Gmail' })
-    const setup = page.getByRole('link', { name: 'Open provider setup' }).and(page.locator(`[href="${setupDetail}"]`))
-    await expect(gmail).toBeDisabled()
-    await expect(setup).toHaveAttribute('href', setupDetail)
-    await setup.click()
-    await expect(page).toHaveURL(new RegExp(setupDetail + '$'))
+  })
 
-    configured = true
+  test('an admin is sent to provider setup while Gmail is not configured', async ({ page }) => {
+    const status = { configured: false }
+    await mockAdminProviderSetup(page, status)
+
     await page.goto(personalChannels)
     await page.getByRole('button', { name: 'Connect channel', exact: true }).click()
-    await expect(gmail).toBeEnabled()
-    await gmail.click()
-    await expect(gmail).toBeDisabled()
-    await expect(setup).toBeVisible()
+    await expect(gmailButton(page)).toBeDisabled()
+    await expect(setupLink(page)).toHaveAttribute('href', setupDetail)
+    await setupLink(page).click()
+    await expect(page).toHaveURL(new RegExp(setupDetail + '$'))
 
-    configured = false
+    status.configured = true
+    await page.goto(personalChannels)
+    await page.getByRole('button', { name: 'Connect channel', exact: true }).click()
+    await expect(gmailButton(page)).toBeEnabled()
+    await gmailButton(page).click()
+    await expect(gmailButton(page)).toBeDisabled()
+    await expect(setupLink(page)).toBeVisible()
+  })
+
+  test('an admin recovers from a Gmail OAuth error that reports missing setup', async ({ page }) => {
+    await mockAdminProviderSetup(page, { configured: false })
+
     await page.goto(personalChannels + '?oauth=error&code=oauth_client_not_configured&provider=gmail')
     await expect(page.getByRole('alert').getByRole('link', { name: 'Open provider setup' }))
       .toHaveAttribute('href', setupDetail)

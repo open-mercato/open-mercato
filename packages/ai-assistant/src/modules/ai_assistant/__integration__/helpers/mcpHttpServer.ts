@@ -5,6 +5,7 @@ import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 
 /**
  * Runs the HTTP MCP server (`mercato ai_assistant mcp:serve-http`) as its own
@@ -84,10 +85,21 @@ function parseToolText(text: string | undefined): unknown {
   }
 }
 
-export async function startMcpHttpServer(delegationKey: string): Promise<McpHttpServerHandle> {
+export type StartMcpHttpServerOptions = {
+  mutationMode?: 'direct' | 'deny' | 'approval'
+}
+
+export async function startMcpHttpServer(
+  delegationKey: string,
+  options: StartMcpHttpServerOptions = {},
+): Promise<McpHttpServerHandle> {
   const port = await findFreePort()
   const baseUrl = `http://127.0.0.1:${port}`
-  const child = spawn('yarn', ['mercato', 'ai_assistant', 'mcp:serve-http', '--port', String(port), '--host', '127.0.0.1'], {
+  const args = ['mercato', 'ai_assistant', 'mcp:serve-http', '--port', String(port), '--host', '127.0.0.1']
+  if (options.mutationMode) {
+    args.push('--mutation-mode', options.mutationMode)
+  }
+  const child = spawn('yarn', args, {
     cwd: resolveAppRoot(),
     env: { ...process.env, MCP_SERVER_API_KEY: delegationKey, FORCE_COLOR: '0', NODE_NO_WARNINGS: '1' },
     detached: true,
@@ -132,7 +144,7 @@ export async function startMcpHttpServer(delegationKey: string): Promise<McpHttp
   let requestId = 0
   const callTool: McpHttpServerHandle['callTool'] = async (serverApiKey, name, args) => {
     requestId += 1
-    const response = await fetch(`${baseUrl}/mcp`, {
+    const response = await fetchWithApiKeyVerificationRetry(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

@@ -21,7 +21,8 @@
  */
 
 export * from './types'
-export { createQueue, createModuleQueue, resolveQueueStrategy } from './factory'
+export { createQueue, createModuleQueue, createRoutedQueueProducer, resolveQueueStrategy, resolveQueueStrategySetting } from './factory'
+export { bullMQOptions, getBullMQPrefix } from './bullmqOptions'
 export {
   QueueIntrospectionUnavailableError,
   QUEUE_FAILURE_CODES,

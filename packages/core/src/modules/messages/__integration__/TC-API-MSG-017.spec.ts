@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { deleteAttachmentIfExists, uploadAttachmentFixture } from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures';
 import {
   composeMessageWithToken,
   decodeJwtSubject,
@@ -20,6 +21,7 @@ import {
 test.describe('TC-API-MSG-017: Attachment Management on Draft Messages', () => {
   test('should list, link, and unlink draft attachments with sender/draft guards', async ({ request }) => {
     let draftId: string | null = null;
+    let libraryAttachmentId: string | null = null;
     let sentId: string | null = null;
     let adminToken: string | null = null;
 
@@ -70,9 +72,15 @@ test.describe('TC-API-MSG-017: Attachment Management on Draft Messages', () => {
       expect((listAfterUnlinkBody.attachments ?? []).some((item) => item.id === directAttachmentId)).toBe(false);
 
       // Upload a second attachment against a neutral record, then LINK it to the draft.
-      const linkableAttachmentId = await uploadAttachmentToMessage(request, adminToken, randomUUID(), {
+      const uploaded = await uploadAttachmentFixture(request, adminToken, {
+        entityId: 'attachments:library',
+        recordId: randomUUID(),
         fileName: `tc-api-msg-017-linkable-${timestamp}.txt`,
+        mimeType: 'text/plain',
+        buffer: Buffer.from('Draft attachment'),
       });
+      const linkableAttachmentId = uploaded.id;
+      libraryAttachmentId = linkableAttachmentId;
 
       const linkResponse = await apiRequest(request, 'POST', `/api/messages/${draftId}/attachments`, {
         token: adminToken,
@@ -101,6 +109,7 @@ test.describe('TC-API-MSG-017: Attachment Management on Draft Messages', () => {
         data: { attachmentIds: [linkableAttachmentId] },
       });
       expect(unlinkLinked.status()).toBe(200);
+      libraryAttachmentId = null;
 
       // Sent (non-draft) messages reject attachment mutations with 409.
       sentId = await composeMessageWithToken(request, adminToken, {
@@ -118,6 +127,7 @@ test.describe('TC-API-MSG-017: Attachment Management on Draft Messages', () => {
       expect(typeof linkOnSentBody.error).toBe('string');
     } finally {
       await deleteMessageIfExists(request, adminToken, draftId);
+      await deleteAttachmentIfExists(request, adminToken, libraryAttachmentId);
       await deleteMessageIfExists(request, adminToken, sentId);
     }
   });

@@ -19,11 +19,14 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { buildPortalUrlPattern } from '../../../../lib/portalUrl'
 
 type UserDetail = {
   id: string
+  tenantId?: string
+  organizationId?: string
   displayName: string
   email: string
   emailVerifiedAt: string | null
@@ -319,15 +322,15 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     setIsSendingResetLink(true)
     try {
       await runMutationWithContext(async () => {
-        const call = await apiCall<{ ok: boolean; resetLink?: string; error?: string }>(
+        const call = await apiCall<{ ok: boolean; resolvedResetLink?: string; error?: string }>(
           `/api/customer_accounts/admin/users/${encodeURIComponent(id)}/send-reset-link`,
           { method: 'POST' },
         )
-        if (!call.ok || !call.result?.resetLink) {
+        if (!call.ok || !call.result?.resolvedResetLink) {
           flash(call.result?.error || t('customer_accounts.admin.detail.sendResetLink.error', 'Failed to generate reset link'), 'error')
           return
         }
-        setResetLinkUrl(call.result.resetLink)
+        setResetLinkUrl(new URL(call.result.resolvedResetLink, window.location.origin).href)
         flash(t('customer_accounts.admin.detail.sendResetLink.flash.success', 'Reset link generated'), 'success')
       }, { id })
     } catch (err) {
@@ -844,6 +847,14 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           onRunMutation={runMutationWithContext}
         />
       )}
+      <InjectionSpot
+        spotId="customer_accounts.portal-user.detail:sections"
+        context={{
+          customerUserId: data.id,
+          tenantId: data.tenantId ?? null,
+          organizationId: data.organizationId ?? null,
+        }}
+      />
       {ConfirmDialogElement}
     </>
   )
