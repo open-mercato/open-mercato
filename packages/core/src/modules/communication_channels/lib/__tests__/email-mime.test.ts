@@ -1,12 +1,15 @@
 import {
   assembleRfc2822,
   decodeCursor,
+  emailAttachmentsFromMeta,
+  emailHeadersFromMeta,
   encodeAddressHeaderWord,
   encodeCursor,
   encodeHeaderWord,
   escapeQuotes,
   extractHeaders,
   generateMessageId,
+  headerOrUndefined,
   htmlToText,
   normalizeMimeInbound,
   parseReferences,
@@ -373,6 +376,51 @@ describe('sanitizeHeaderValue', () => {
 
   it('leaves clean values (spaces, hyphens) untouched', () => {
     expect(sanitizeHeaderValue('Re: Hello-World')).toBe('Re: Hello-World')
+  })
+})
+
+describe('headerOrUndefined', () => {
+  it('trims and collapses CR/LF in a header value', () => {
+    expect(headerOrUndefined('  Hello\r\nBcc: x@y.z ')).toBe('Hello Bcc: x@y.z')
+  })
+
+  it('returns undefined for a blank or non-string value', () => {
+    expect(headerOrUndefined('   ')).toBeUndefined()
+    expect(headerOrUndefined(42)).toBeUndefined()
+  })
+})
+
+describe('emailAttachmentsFromMeta', () => {
+  it('keeps base64 content and sanitises the filename and content type', () => {
+    expect(emailAttachmentsFromMeta([
+      { filename: 'report\r\n.pdf', content: 'JVBERi0=', contentType: 'application/pdf\r\nX: y' },
+      { filename: 'notes.txt', content: 'bm90ZXM=' },
+    ])).toEqual([
+      { filename: 'report .pdf', content: 'JVBERi0=', contentType: 'application/pdf X: y' },
+      { filename: 'notes.txt', content: 'bm90ZXM=' },
+    ])
+  })
+
+  it('drops entries without a filename or content, and returns undefined when none remain', () => {
+    expect(emailAttachmentsFromMeta([null, 'x', { filename: 'a.txt' }, { content: 'YQ==' }])).toBeUndefined()
+    expect(emailAttachmentsFromMeta('a.txt')).toBeUndefined()
+  })
+})
+
+describe('emailHeadersFromMeta', () => {
+  it('sanitises values and drops names outside the token characters', () => {
+    expect(emailHeadersFromMeta({
+      'List-Unsubscribe': '<https://example.com/u>\r\nBcc: x@y.z',
+      'Bad Name': 'dropped',
+      'X-Empty': ' \r\n ',
+      'X-Number': 42,
+    })).toEqual({ 'List-Unsubscribe': '<https://example.com/u> Bcc: x@y.z' })
+  })
+
+  it('returns undefined for a non-object or when nothing survives', () => {
+    expect(emailHeadersFromMeta(['List-Unsubscribe'])).toBeUndefined()
+    expect(emailHeadersFromMeta(null)).toBeUndefined()
+    expect(emailHeadersFromMeta({ 'Bad Name': 'x' })).toBeUndefined()
   })
 })
 

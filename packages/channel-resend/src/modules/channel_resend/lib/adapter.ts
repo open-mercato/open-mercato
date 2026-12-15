@@ -12,19 +12,15 @@ import type {
   VerifyWebhookInput,
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
+  emailAttachmentsFromMeta,
+  emailHeadersFromMeta,
+  headerOrUndefined,
   htmlToText,
   sanitizeHeaderValue,
-  stringOrUndefined,
   toAddressList,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { resendCapabilities } from '../capabilities'
 import { resendCredentialsSchema } from './credentials'
-
-type ResendAttachment = {
-  filename: string
-  content: string
-  contentType?: string
-}
 
 type ResendSendResult = {
   data?: { id?: string | null } | null
@@ -39,46 +35,6 @@ function resolveResendErrorMessage(result: unknown): string | null {
     return typeof message === 'string' ? message : null
   }
   return null
-}
-
-function headerOrUndefined(value: unknown): string | undefined {
-  const text = stringOrUndefined(value)
-  return text === undefined ? undefined : sanitizeHeaderValue(text)
-}
-
-function attachmentsFromMeta(value: unknown): ResendAttachment[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const attachments = value.flatMap((item): ResendAttachment[] => {
-    if (!item || typeof item !== 'object') return []
-    const record = item as Record<string, unknown>
-    const filename = headerOrUndefined(record.filename)
-    const content = stringOrUndefined(record.content)
-    if (!filename || !content) return []
-    const contentType = headerOrUndefined(record.contentType)
-    return [{ filename, content, ...(contentType ? { contentType } : {}) }]
-  })
-  return attachments.length ? attachments : undefined
-}
-
-/**
- * MIME headers the caller asked for, sanitised.
- *
- * Resend takes a `headers` object, so this is the one email adapter that can carry
- * `List-Unsubscribe` / `List-Unsubscribe-Post` — the pair Gmail's and Yahoo's bulk-sender rules require.
- * Values go through `sanitizeHeaderValue` for the same reason `to` and `from` do: a newline in a header
- * value is a header-injection, and these values are composed from configuration and campaign data.
- */
-function headersFromMeta(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const headers: Record<string, string> = {}
-  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof raw !== 'string') continue
-    // A header NAME with anything but token characters in it is not a header; drop it rather than send it.
-    if (!/^[A-Za-z0-9-]+$/.test(name)) continue
-    const sanitized = sanitizeHeaderValue(raw).trim()
-    if (sanitized) headers[name] = sanitized
-  }
-  return Object.keys(headers).length > 0 ? headers : undefined
 }
 
 class ResendChannelAdapter implements ChannelAdapter {
@@ -99,8 +55,8 @@ class ResendChannelAdapter implements ChannelAdapter {
     }
 
     const client = new Resend(credentials.apiKey)
-    const resendAttachments = attachmentsFromMeta(meta.attachments)
-    const resendHeaders = headersFromMeta(meta.headers)
+    const resendAttachments = emailAttachmentsFromMeta(meta.attachments)
+    const resendHeaders = emailHeadersFromMeta(meta.headers)
     const replyTo = headerOrUndefined(meta.replyTo)
     const basePayload = {
       from: headerOrUndefined(meta.from) ?? credentials.fromAddress,
@@ -155,8 +111,8 @@ class ResendChannelAdapter implements ChannelAdapter {
         subject,
         from: headerOrUndefined(meta.from),
         replyTo: headerOrUndefined(meta.replyTo),
-        attachments: attachmentsFromMeta(meta.attachments),
-        headers: headersFromMeta(meta.headers),
+        attachments: emailAttachmentsFromMeta(meta.attachments),
+        headers: emailHeadersFromMeta(meta.headers),
       },
     }
   }
