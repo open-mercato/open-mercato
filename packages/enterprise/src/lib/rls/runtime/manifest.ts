@@ -1,9 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import { z } from 'zod'
+import { getDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
+import { getOrmEntityOwnership } from '@open-mercato/shared/lib/db/entityOwnership'
+import { getOrmEntities } from '@open-mercato/shared/lib/db/mikro'
 import type { DatabaseTableMetadata } from '@open-mercato/shared/lib/db/runtime'
+import { discoverDatabaseTableInventory } from '@open-mercato/shared/lib/db/tableInventory'
+import { tenantTableInventory } from '@open-mercato/shared/lib/db/tableInventory.generated'
 import { readCatalogRows } from './catalog'
 import type { BoundaryClient } from './pool'
-import { tenantTableInventory } from './tableInventory.generated'
 
 const identifier = z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/).max(63)
 const schemaName = identifier.refine((value) => !value.startsWith('pg_') && value !== 'information_schema')
@@ -49,9 +53,37 @@ export async function loadTenantTableManifest(options: { schema: string; manifes
     }
     return parseTenantTableManifest(value)
   }
+  const builtIn = tenantTableInventory.tables.map((table) => ({
+    ...table,
+    schema: table.schema === 'public' ? options.schema : table.schema,
+  }))
+  const builtInOwners = new Set<string>(builtIn.map((table) => table.owner))
+  const localOwners = new Map((getOrmEntityOwnership() ?? [])
+    .filter((entry) => entry.source === 'app' || !builtInOwners.has(entry.moduleId))
+    .map((entry) => [entry.entity, entry.moduleId]))
+  const builtInByIdentity = new Map(builtIn.map((table) => [`${table.schema}.${table.table}`, table]))
+  const localModules = new Set(localOwners.values())
+  const localTables = localOwners.size === 0 ? [] : discoverDatabaseTableInventory({
+    entities: getOrmEntities(),
+    ownerOf: (entity) => localOwners.get(entity),
+    declarations: new Map([...getDatabaseModuleDeclarations()].filter(([moduleId]) => localModules.has(moduleId))),
+    schema: options.schema,
+  })
+  const additions = localTables.filter((table) => {
+    const existing = builtInByIdentity.get(`${table.schema}.${table.table}`)
+    if (existing && existing.owner !== table.owner) {
+      throw new Error('[internal] Application tenant inventory conflicts with a built-in table owner')
+    }
+    if (!existing && table.classification === 'enforced') {
+      throw new Error('[internal] Application tenant policy enrollment requires an explicit manifest')
+    }
+    return !existing
+  })
   return parseTenantTableManifest({
-    ...tenantTableInventory,
-    tables: tenantTableInventory.tables.map((table) => ({ ...table, schema: table.schema === 'public' ? options.schema : table.schema })),
+    version: tenantTableInventory.version,
+    tables: [...builtIn, ...additions].map((table) => ({
+      ...table, policyVersion: table.classification === 'enforced' ? 1 : null,
+    })),
   })
 }
 
