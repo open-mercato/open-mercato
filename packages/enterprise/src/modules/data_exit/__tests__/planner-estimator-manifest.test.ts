@@ -59,11 +59,17 @@ describe('buildDataExitPlan', () => {
     expect(reasons.sales_caches).toBe('declared_exclusion')
     expect(reasons.sessions).toBe('credential_table')
     expect(reasons.backup_runs).toBe('global_table')
-    expect(reasons.onboarding_existing_account_notices).toBe('global_table')
-    expect(plan.readable?.['onboarding:onboarding_existing_account_notice']).toBeUndefined()
     expect(plan.readable?.['backups:backup_run']).toBeUndefined()
     expect(reasons.catalog_globals).toBe('no_tenant_rule')
     expect(reasons.customer_settings).toBe('tenant_only_in_organization_scope')
+  })
+
+  it('applies the secrets denylist to the global onboarding notice ledger', () => {
+    expect(plan.skipped).toContainEqual(expect.objectContaining({
+      table: 'onboarding_existing_account_notices',
+      reason: 'credential_table',
+    }))
+    expect(plan.readable?.['onboarding:onboarding_existing_account_notice']).toBeUndefined()
   })
 
   it('never plans the data_exit module itself', () => {
