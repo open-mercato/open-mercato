@@ -13,6 +13,8 @@ import { applyEmailVisibilityFilter } from '../../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../../lib/conversationShares'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -79,6 +81,14 @@ export async function GET(req: Request) {
         result: { call: 0, email: 0, meeting: 0, note: 0, task: 0, total: 0 },
       })
     }
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, query.entityId))) {
+      return NextResponse.json({
+        ok: true,
+        result: { call: 0, email: 0, meeting: 0, note: 0, task: 0, total: 0 },
+      })
+    }
+    const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_interaction, 'customer_interactions')
     const em = (container.resolve('em') as EntityManager).fork()
     const kysely = em.getKysely<any>()
 
@@ -87,6 +97,10 @@ export async function GET(req: Request) {
       .where('entity_id', '=', query.entityId)
       .where('tenant_id', '=', auth.tenantId)
       .where('deleted_at', 'is', null)
+
+    if (accessPredicate) {
+      baseQuery = baseQuery.where(accessPredicate)
+    }
 
     if (organizationIds?.length === 1) {
       baseQuery = baseQuery.where('organization_id', '=', organizationIds[0])

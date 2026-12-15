@@ -11,6 +11,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-CHANNEL-REPLY-001 — an operator can read and answer an inbound channel
  * message, and the answer is queued for delivery back to the channel.

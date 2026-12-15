@@ -55,6 +55,13 @@ export const features = [
    * push or polling, the system handles it.
    */
   { id: 'communication_channels.channel.push.manage', title: 'Manage push delivery', module: 'communication_channels' },
+  /**
+   * Choose the IMAP folders / Gmail labels a SHARED (`userId IS NULL`) channel
+   * reads inbound mail from. Owners of a personal channel change their own
+   * setting under `connect_user_channel`; this elevated feature covers shared
+   * mailboxes only, separate from `manage` so admins can delegate it alone.
+   */
+  { id: 'communication_channels.channel.inbound_sources.manage', title: 'Manage channel inbound sources', module: 'communication_channels' },
 ] as const
 
 export default features

@@ -1,5 +1,6 @@
 import type { Kysely } from 'kysely'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { replaceSearchTokensForBatch } from '../lib/search-tokens'
 
@@ -25,6 +26,7 @@ const columnOf = (row: StoredRow, column: string): unknown => (row as unknown as
  * identical and every id different.
  */
 function createSearchTokenStore() {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const rows: StoredRow[] = []
   const reads: Array<{ kind: 'count' | 'rows'; rowCount: number }> = []
   let nextId = 1

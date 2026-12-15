@@ -1,6 +1,9 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  inspectStoredCredentials,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import { discordCredentialsSchema, type DiscordCredentials } from './credentials'
 
@@ -83,8 +86,8 @@ export async function applyDiscordEnvPreset(params: {
 
   const force = params.force ?? preset.force
   if (!force) {
-    const existing = await params.credentialsService.getRaw(CHANNEL_DISCORD_INTEGRATION_ID, params.scope)
-    if (existing) {
+    const existing = await inspectStoredCredentials(params.credentialsService, CHANNEL_DISCORD_INTEGRATION_ID, params.scope, { via: 'getRaw' })
+    if (existing.state !== 'absent') {
       return {
         status: 'skipped',
         reason:

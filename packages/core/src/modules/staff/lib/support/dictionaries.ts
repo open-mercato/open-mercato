@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { isStaffOptionalPeerEnabled } from '../optionalModules'
 
 export const SUPPORT_TICKET_CATEGORY_DICTIONARY_KEY = 'staff.support_ticket_category'
 
@@ -33,6 +34,7 @@ export async function findSupportCategoryDictionary(
   em: EntityManager,
   scope: SupportScope,
 ): Promise<Dictionary | null> {
+  if (!isStaffOptionalPeerEnabled('dictionaries')) return null
   return em.findOne(Dictionary, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
@@ -69,9 +71,11 @@ export async function findSupportTicketCategory(
  * Runs only when no support-category dictionary row exists yet (live or soft-deleted), so
  * a re-run never re-adds a default category an admin deleted. Dictionary and entries are
  * written in one flush on a fork, so a failed or lost race leaves nothing half-seeded.
- * Returns `true` when this call created the dictionary.
+ * Returns `true` when this call created the dictionary; a no-op returning `false` when the
+ * dictionaries module is disabled.
  */
 export async function seedSupportTicketCategories(em: EntityManager, scope: SupportScope): Promise<boolean> {
+  if (!isStaffOptionalPeerEnabled('dictionaries')) return false
   const forked = em.fork()
   const existing = await forked.findOne(Dictionary, {
     tenantId: scope.tenantId,

@@ -28,11 +28,14 @@ type TableProps = {
 let mockTableProps: TableProps
 
 jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
   useSearchParams: () => new URLSearchParams(),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
+  useOptionalT: () => mockTranslate,
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({

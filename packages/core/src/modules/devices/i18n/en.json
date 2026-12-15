@@ -7,6 +7,7 @@
   "devices.errors.load_failed": "Failed to load device",
   "devices.errors.not_found": "Device not found",
   "devices.errors.register_failed": "Failed to register device",
+  "devices.errors.superadmin_target_forbidden": "Only super administrators can register or change devices of super administrator accounts",
   "devices.errors.unauthorized": "Unauthorized",
   "devices.errors.update_failed": "Failed to update device",
   "devices.errors.user_not_found": "Target user not found in this tenant",
@@ -42,5 +43,6 @@
   "devices.list.noValue": "—",
   "devices.list.success.deactivated": "Device deactivated",
   "devices.list.title": "Devices",
-  "devices.nav.devices": "Devices"
+  "devices.nav.devices": "Devices",
+  "devices.optionalRequires.entities": "Encryption map upgrades"
 }

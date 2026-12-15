@@ -265,6 +265,28 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(body.error).toBe('Unauthorized')
     })
 
+    test('should reject malformed effective dates before creating a rule', async () => {
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          ruleId: 'RULE-NEW',
+          ruleName: 'New Rule',
+          ruleType: 'GUARD',
+          entityType: 'WorkOrder',
+          effectiveFrom: 'not-a-date',
+          effectiveTo: 'not-a-date',
+        }),
+      })
+      const response = await POST(request)
+
+      expect(response.status).toBe(400)
+      const body = await response.json()
+      expect(body.error).toContain('effectiveFrom:')
+      expect(body.error).toContain('effectiveTo:')
+      expect(mockEm.create).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
     test('should create a new rule', async () => {
       const newRule = {
         ruleId: 'RULE-NEW',
@@ -531,13 +553,34 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(body.error).toBe('Unauthorized')
     })
 
-    test('should update an existing rule', async () => {
+    test('should reject malformed effective dates before updating a rule', async () => {
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: '123e4567-e89b-12d3-a456-426614174001',
+          effectiveFrom: 'not-a-date',
+          effectiveTo: 'not-a-date',
+        }),
+      })
+      const response = await PUT(request)
+
+      expect(response.status).toBe(400)
+      const body = await response.json()
+      expect(body.error).toContain('effectiveFrom:')
+      expect(body.error).toContain('effectiveTo:')
+      expect(mockEm.assign).not.toHaveBeenCalled()
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
+    test('should update an existing rule and preserve omitted effective dates', async () => {
       const existingRule = {
         id: '123e4567-e89b-12d3-a456-426614174001',
         ruleId: 'RULE-001',
         ruleName: 'Original Name',
         ruleType: 'GUARD',
         entityType: 'WorkOrder',
+        effectiveFrom: new Date('2026-01-29T00:00:00.000Z'),
+        effectiveTo: new Date('2026-12-31T00:00:00.000Z'),
         tenantId: validTenantId,
         organizationId: validOrgId,
         deletedAt: null,
@@ -567,7 +610,12 @@ describe('Business Rules API - /api/business_rules/rules', () => {
           organizationId: validOrgId,
         })
       )
-      expect(mockEm.assign).toHaveBeenCalled()
+      expect(mockEm.assign).toHaveBeenCalledWith(existingRule, {
+        id: existingRule.id,
+        ruleName: 'Updated Name',
+      })
+      expect(existingRule.effectiveFrom).toEqual(new Date('2026-01-29T00:00:00.000Z'))
+      expect(existingRule.effectiveTo).toEqual(new Date('2026-12-31T00:00:00.000Z'))
       expect(mockEm.flush).toHaveBeenCalled()
     })
 
@@ -1512,7 +1560,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect((await renameResponse.json()).error).toContain('roles you cannot grant')
     })
 
-    test('PUT only re-checks the grant ceiling of stored actions, so an unrelated edit is not blocked by a stale endpoint', async () => {
+    test('PUT allows an unrelated edit of a rule with a stale endpoint outside the explicit exclusions', async () => {
       const rule = storedRule({
         successActions: [{ ...privilegedAction, config: { ...privilegedAction.config, endpoint: '/api/removed/endpoint' } }],
       })
@@ -1526,6 +1574,29 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(response.status).toBe(200)
       expect(mockAssertActorCanGrantRoles).toHaveBeenCalledTimes(1)
+    })
+
+    test.each(['/api/auth/login', '/api/business_rules/execute'])('PUT refuses to retain %s and allows disabling or removing the action', async (endpoint) => {
+      const excludedAction = {
+        ...privilegedAction,
+        config: { ...privilegedAction.config, endpoint, method: 'POST' },
+      }
+      const rule = storedRule({ enabled: true, successActions: [excludedAction] })
+      mockEm.findOne.mockImplementation(async (Entity: { name?: string }) => (Entity?.name === 'ApiKey' ? privilegedKey : rule))
+      mockEm.flush.mockResolvedValue(undefined)
+
+      const update = (changes: Record<string, unknown>) => PUT(new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({ id: ruleId, ...changes }),
+      }))
+
+      const renameResponse = await update({ ruleName: 'Renamed rule' })
+      expect(renameResponse.status).toBe(400)
+      expect((await renameResponse.json()).error).toContain('selected OpenMercato endpoint is not available')
+      expect(mockEm.flush).not.toHaveBeenCalled()
+
+      expect((await update({ enabled: false, successActions: [excludedAction] })).status).toBe(200)
+      expect((await update({ successActions: [] })).status).toBe(200)
     })
 
     test('PUT records the saving user as the rule author', async () => {

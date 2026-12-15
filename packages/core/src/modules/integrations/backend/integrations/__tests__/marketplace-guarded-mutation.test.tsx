@@ -8,6 +8,13 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 const runMutationMock = jest.fn()
 const apiCallMock = jest.fn()
 const flashMock = jest.fn()
+let mockSearchParams = new URLSearchParams()
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
+  useSearchParams: () => mockSearchParams,
+}))
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -111,10 +118,39 @@ const listResponse = {
 
 describe('Integrations marketplace — guarded mutation wiring', () => {
   beforeEach(() => {
+    mockSearchParams = new URLSearchParams()
     runMutationMock.mockReset()
     apiCallMock.mockReset()
     flashMock.mockReset()
     apiCallMock.mockResolvedValue({ ok: true, result: listResponse })
+  })
+
+  it('opens a category with URL search and preserves the search when the user clears the category', async () => {
+    mockSearchParams = new URLSearchParams('category=communication&search=Stripe')
+    renderWithProviders(<IntegrationsMarketplacePage />)
+
+    await waitFor(() => {
+      const request = new URL(apiCallMock.mock.lastCall?.[0], window.location.origin)
+      expect(request.searchParams.get('category')).toBe('communication')
+      expect(request.searchParams.get('q')).toBe('Stripe')
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'integrations.marketplace.categories.all' }))
+    await waitFor(() => {
+      const request = new URL(apiCallMock.mock.lastCall?.[0], window.location.origin)
+      expect(request.searchParams.has('category')).toBe(false)
+      expect(request.searchParams.get('q')).toBe('Stripe')
+    })
+  })
+
+  it('ignores an unknown category in an incoming link', async () => {
+    mockSearchParams = new URLSearchParams('category=unknown')
+    renderWithProviders(<IntegrationsMarketplacePage />)
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith(
+      expect.not.stringContaining('category='),
+      undefined,
+      expect.anything(),
+    ))
   })
 
   it('routes the integration toggle through runMutation and updates local state on success', async () => {

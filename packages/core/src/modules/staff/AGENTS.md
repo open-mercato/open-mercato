@@ -76,7 +76,7 @@ Route-side, gate a project id with `assertProjectAccess(access, projectId)` from
 
 | Route | Owner | Notes |
 |-------|-------|-------|
-| `GET /api/staff/team-members/assignable` | staff | Canonical URL for listing assignable staff candidates from customer flows. RBAC is customer-driven (`customers.roles.view` page guard + `customers.roles.manage` OR `customers.activities.manage` handler check) — see the route file for details. |
+| `GET /api/staff/team-members/assignable` | staff | Canonical URL for listing assignable staff candidates from customer flows. RBAC is customer-driven and checked in the handler per authorized organization: `customers.interactions.manage` (calendar participant picker), or `customers.roles.view` with `customers.roles.manage` OR `customers.activities.manage` — see the route file for details. |
 
 Replaces the deprecated `GET /api/customers/assignable-staff`, which now returns `308 Permanent Redirect` and will be removed no earlier than the next major release.
 
@@ -714,39 +714,23 @@ value only when a row exists for the request locale.
 
 EP-46…EP-49 and EP-51. Four contribution surfaces plus the recalculation hook.
 
-### Search (EP-46) — and the one thing it cannot do
+### Search (EP-46)
 
-[`search.ts`](./search.ts) indexes all five time-tracking entities. **Read this
-before adding a sixth.** An entity's `aclFeatures` is the *only* authorization the
-search pipeline applies. It is enforced twice per query — `resolveReadableEntityTypes`
-narrows the entity list before the query, `filterSearchResultsByEntityAccess`
-filters the results after it — but both decide **per entity type**.
-`SearchEntityConfig` has no row-level hook and `SearchOptions` has no record-id
-allowlist, so a search gate cannot reproduce the per-project membership
-intersection `resolveProjectAccess` applies on every time-tracking route.
-
-So each gate names the feature set whose holder already sees **every** record of
-that entity through the API:
-
-| Entity | `aclFeatures` | Why |
-|---|---|---|
-| `staff:staff_time_project` | `staff.timesheets.projects.view` | Unchanged; the projects list is not membership-narrowed |
-| `staff:staff_time_task` | `tasks.view` **+** `projects.manage` | `projects.manage` is what makes `resolveProjectAccess` answer `canManageAll` |
-| `staff:staff_time_report` | `reports.view` **+** `projects.manage` | Same; the reports list intersects with project membership otherwise |
-| `staff:staff_time_tag` | `staff.timesheets.view` | Tags are organization-global on their own route; exact match |
-| `staff:staff_time_entry` | `staff.timesheets.view` **+** `projects.manage` | Entry notes are the most sensitive text the module holds |
-
-A project member without `projects.manage` therefore gets **no** task, report or
-entry hits — including for their own records. That is deliberate: the gate cannot
-express "own", and half a gate would disclose other clients' work. Money columns
-are `fieldPolicy.excluded`, not merely left out of `searchable`. The tag entity
-resolves no URL — there is no tag detail screen and the entries list deep-links
-only `taskId` and `ids`, so an unlinked hit is more honest than a wrong link.
+[`search.ts`](./search.ts) indexes the five time-tracking entities. Project hits
+require `staff.timesheets.projects.view` and the `filterVisibleTimeProjects`
+record policy, which verifies the current tenant-scoped project and checks active
+membership or `staff.timesheets.projects.manage` in its organization. Entry, task
+and report hits still require their respective view grant plus
+`staff.timesheets.projects.manage`. Tags use `staff.timesheets.view` because tags
+are organization-global. Money columns are excluded by each `fieldPolicy`.
 
 ### Analytics (EP-47)
 
 [`analytics.ts`](./analytics.ts) declares `staff:staff_time_entries`,
-`staff:staff_time_tasks`, `staff:staff_time_projects` and `staff:staff_time_reports`.
+`staff:staff_time_tasks`, `staff:staff_time_projects` and `staff:staff_time_reports`. Dashboard
+requests apply active project membership unless the caller manages the organization.
+Reports contribute only when all their projects are accessible. Both single and
+batch widgets apply this server-side filter before aggregating.
 
 - **No money column is mapped.** An `AnalyticsEntityConfig` carries one
   `requiredFeatures` list for the whole entity, so there is no shape in which

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { FULL_SHARDS, runCiScopeStep } from './fixtures/ci-scope-step.mjs'
 
 const workflow = parse(fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'))
 const scope = workflow.jobs.prepare.steps.find((step) => step.id === 'integration-scope')
@@ -27,6 +28,8 @@ function executeScript(script, { eventName = 'pull_request', fullSuite = false, 
         ...process.env,
         GITHUB_OUTPUT: output,
         FORCE_FULL_SUITE: String(fullSuite),
+        RUN_FULL_UNIT_TESTS: 'false',
+        AREA_MODULES: '',
         CHANGED_PATH: changedPath,
         WORKFLOW_CHANGED: String(workflowChanged),
         BASE_MISSING: String(baseMissing),
@@ -48,9 +51,10 @@ function executeScript(script, { eventName = 'pull_request', fullSuite = false, 
 }
 
 test('PR label changes cannot schedule CI or publish new skipped required checks', () => {
-  assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened'])
-  for (const jobName of ['prepare', 'lint', 'ds-lint', 'audit-scope']) {
-    assert.equal(workflow.jobs[jobName].if, undefined, `${jobName} must run for every scheduled event`)
+  assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review'])
+  assert.equal(workflow.jobs['audit-scope'].if, undefined, 'audit-scope must run for every scheduled event')
+  for (const jobName of ['prepare', 'lint', 'ds-lint']) {
+    assert.equal(workflow.jobs[jobName].if, "needs.audit-scope.outputs.draft != 'true'", `${jobName} may skip only for a draft PR`)
   }
   assert.equal(scope.env?.FORCE_FULL_SUITE, undefined)
   assert.ok(!workflow.on.pull_request.types.includes('labeled'))
@@ -69,15 +73,25 @@ for (const [branch, headRepository, expected] of [
   })
 }
 
-for (const eventName of ['push', 'pull_request']) {
-  test(`full validation selects all 15 shards on ${eventName} without consulting the diff`, () => {
-    const { values } = executeScript(`git() { exit 99; }\n${scope.run}`, {
-      eventName,
-      fullSuite: forcesFullSuite({ eventName, branch: 'stabilize/main-2026-11-05' }),
-    })
-    assert.equal(values.skip, 'false')
-    assert.equal(values.modules, '')
-    assert.deepEqual(JSON.parse(values.shard_matrix), Array.from({ length: 15 }, (_, index) => `${index + 1}/15`))
+test('full validation selects all 15 shards on push without consulting the diff', () => {
+  const { status, stderr, values, calls } = runCiScopeStep({ eventName: 'push' })
+  assert.equal(status, 0, stderr)
+  assert.deepEqual(calls, [])
+  assert.equal(values.skip, 'false')
+  assert.equal(values.modules, '')
+  assert.deepEqual(JSON.parse(values.shard_matrix), FULL_SHARDS)
+})
+
+for (const [headRef, headRepo, expectedFull] of [
+  ['stabilize/main-2026-11-05', repository, true],
+  ['stabilize/main-2026-11-05', 'contributor/fork', false],
+  ['fix/stabilize-main', repository, false],
+]) {
+  test(`stabilization scope selects full=${expectedFull} for ${headRepo}:${headRef}`, () => {
+    const { status, stderr, values } = runCiScopeStep({ headRef, headRepo, changedFiles: ['README.md'] })
+    assert.equal(status, 0, stderr)
+    assert.equal(values.skip, String(!expectedFull))
+    assert.deepEqual(JSON.parse(values.shard_matrix), expectedFull ? FULL_SHARDS : ['none'])
   })
 }
 
@@ -86,7 +100,8 @@ for (const [changedPath, expectedSkip, expectedModules] of [
   ['packages/core/src/modules/customers/api/people.ts', 'false', 'customers'],
 ]) {
   test(`ordinary PR preserves integration scope for ${changedPath}`, () => {
-    const { values } = executeScript(`git() { echo "$CHANGED_PATH"; }\n${scope.run}`, { changedPath })
+    const { status, stderr, values } = runCiScopeStep({ changedFiles: [changedPath] })
+    assert.equal(status, 0, stderr)
     assert.equal(values.skip, expectedSkip)
     assert.equal(values.modules, expectedModules)
     assert.deepEqual(JSON.parse(values.shard_matrix), ['none'])
@@ -94,17 +109,16 @@ for (const [changedPath, expectedSkip, expectedModules] of [
 }
 
 test('ordinary shared-code changes still select all 15 integration shards', () => {
-  const { values } = executeScript(`git() { echo "$CHANGED_PATH"; }\n${scope.run}`, {
-    changedPath: 'packages/shared/src/lib/example.ts',
-  })
+  const { status, stderr, values } = runCiScopeStep({ changedFiles: ['packages/shared/src/lib/example.ts'] })
+  assert.equal(status, 0, stderr)
   assert.equal(values.skip, 'false')
-  assert.deepEqual(JSON.parse(values.shard_matrix), Array.from({ length: 15 }, (_, index) => `${index + 1}/15`))
+  assert.deepEqual(JSON.parse(values.shard_matrix), FULL_SHARDS)
 })
 
 for (const [stepName, command] of [['Checking types', 'typecheck'], ['Test', 'test']]) {
   for (const [scenario, options, expected, warns = false] of [
     ['stabilization PR', { fullSuite: forcesFullSuite({ branch: 'stabilize/main-2026-11-05' }) }, command],
-    ['ordinary PR', {}, `turbo run ${command} --filter=[HEAD^1]...`],
+    ['ordinary PR', {}, stepName === 'Checking types' ? 'typecheck --filter=[HEAD^1]...' : 'node scripts/ci/run-related-unit-tests.mts --area-modules'],
     ['workflow change', { workflowChanged: true }, command],
     ['missing PR base commit', { baseMissing: true }, command, true],
     ['protected branch push', { eventName: 'push' }, command],
@@ -112,7 +126,7 @@ for (const [stepName, command] of [['Checking types', 'typecheck'], ['Test', 'te
     test(`${stepName} executes the correct command for ${scenario}`, () => {
       const step = workflow.jobs.test.steps.find((candidate) => candidate.name === stepName)
       const gitStub = 'git() { if [ "$1" = rev-parse ]; then [ "$BASE_MISSING" != "true" ]; else [ "$WORKFLOW_CHANGED" != "true" ]; fi; }'
-      const script = `${gitStub}\nyarn() { echo "$*"; }\n${step.run}`
+      const script = `${gitStub}\nyarn() { echo "$*"; }\nnode() { echo "node $*"; }\n${step.run}`
       const lines = executeScript(script, options).stdout.split('\n')
       assert.equal(lines.at(-1), expected)
       assert.equal(lines.length > 1 && lines[0].startsWith('::warning::'), warns)
@@ -131,10 +145,11 @@ for (const [eventName, headRepository, labels, expected] of [
   })
 }
 
-test('ci-full selects all shards for an ordinary documentation PR', () => {
-  const { values } = executeScript(`git() { exit 99; }\n${scope.run}`, {
-    fullSuite: forcesFullSuite({ branch: 'fix/docs', labels: ['ci-full'] }),
+for (const [headRepo, expectedFull] of [[repository, true], ['contributor/fork', false]]) {
+  test(`ci-full read from the API selects full=${expectedFull} for a documentation PR from ${headRepo}`, () => {
+    const { status, stderr, values } = runCiScopeStep({ headRef: 'fix/docs', headRepo, labels: ['ci-full'], changedFiles: ['README.md'] })
+    assert.equal(status, 0, stderr)
+    assert.equal(values.skip, String(!expectedFull))
+    assert.deepEqual(JSON.parse(values.shard_matrix), expectedFull ? FULL_SHARDS : ['none'])
   })
-  assert.equal(values.skip, 'false')
-  assert.deepEqual(JSON.parse(values.shard_matrix), Array.from({ length: 15 }, (_, index) => `${index + 1}/15`))
-})
+}

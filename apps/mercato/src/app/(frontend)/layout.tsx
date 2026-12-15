@@ -1,8 +1,11 @@
 import { headers } from 'next/headers'
 import Link from 'next/link'
 import { PortalLayoutShell } from '@open-mercato/ui/portal/PortalLayoutShell'
+import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
+import { resolveTenantBranding, type TenantBranding } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { getCustomerAuthFromCookies } from '@open-mercato/core/modules/customer_accounts/lib/customerAuthServer'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
@@ -66,8 +69,10 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   const orgSlug = portalMatch[1]
   const isPublic = isPublicPortalRoute(pathname)
   const isPortalRoot = isPortalRootRoute(pathname)
+  const nonce = headerStore.get('x-nonce') ?? undefined
+  const host = headerStore.get('host') ?? null
 
-  const customerAuth = await getCustomerAuthFromCookies()
+  const customerAuth = await runInOwnedRequestScope(() => getCustomerAuthFromCookies())
 
   let orgName: string | null = null
   let tenantId: string | null = null
@@ -77,56 +82,68 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   let portalEnabled = true
   let portalAccessDenied = false
   let customerAuthMatchesUrlOrg = false
+  let tenantBranding: TenantBranding | null = null
 
   try {
-    const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
+    await runInOwnedRequestScope(async () => {
+      const container = await createRequestContainer()
+      const em = container.resolve('em') as EntityManager
 
-    const authOrg = customerAuth
-      ? await em.findOne(Organization, {
-          id: customerAuth.orgId,
-          slug: orgSlug,
-          deletedAt: null,
-        } as any)
-      : null
-    customerAuthMatchesUrlOrg = !!customerAuth
-      && !!authOrg
-      && String(authOrg.id) === customerAuth.orgId
-
-    const org = customerAuthMatchesUrlOrg
-      ? authOrg
-      : (!customerAuth || isPublic)
-        ? await em.findOne(Organization, { slug: orgSlug, deletedAt: null }, { populate: ['tenant'] })
+      const authOrg = customerAuth
+        ? await em.findOne(Organization, {
+            id: customerAuth.orgId,
+            slug: orgSlug,
+            deletedAt: null,
+          } as any)
         : null
+      customerAuthMatchesUrlOrg = !!customerAuth
+        && !!authOrg
+        && String(authOrg.id) === customerAuth.orgId
 
-    if (org) {
-      orgName = org.name
-      organizationId = String(org.id)
-      tenantId = customerAuthMatchesUrlOrg && customerAuth ? customerAuth.tenantId : getOrganizationTenantId(org)
-    }
+      const org = customerAuthMatchesUrlOrg
+        ? authOrg
+        : (!customerAuth || isPublic)
+          ? await em.findOne(Organization, { slug: orgSlug, deletedAt: null }, { populate: ['tenant'] })
+          : null
 
-    if (customerAuth && !isPublic && !customerAuthMatchesUrlOrg) {
-      portalAccessDenied = true
-    }
-
-    if (!portalAccessDenied && tenantId) {
-      const featureTogglesService = container.resolve('featureTogglesService') as FeatureTogglesService
-      const result = await featureTogglesService.getBoolConfig('portal_enabled', tenantId)
-      if (result.ok && result.value === false) {
-        portalEnabled = false
+      if (org) {
+        orgName = org.name
+        organizationId = String(org.id)
+        tenantId = customerAuthMatchesUrlOrg && customerAuth ? customerAuth.tenantId : getOrganizationTenantId(org)
       }
-    }
 
-    if (!portalAccessDenied && customerAuthMatchesUrlOrg && customerAuth) {
-      const user = await em.findOne(CustomerUser, { id: customerAuth.sub } as any)
-      if (user) {
-        userName = user.displayName || customerAuth.email
-        userEmail = user.email || customerAuth.email
-      } else {
-        userName = customerAuth.displayName || customerAuth.email
-        userEmail = customerAuth.email
+      if (customerAuth && !isPublic && !customerAuthMatchesUrlOrg) {
+        portalAccessDenied = true
       }
-    }
+
+      if (!portalAccessDenied && tenantId) {
+        const featureTogglesService = container.resolve('featureTogglesService') as FeatureTogglesService
+        const result = await featureTogglesService.getBoolConfig('portal_enabled', tenantId)
+        if (result.ok && result.value === false) {
+          portalEnabled = false
+        }
+      }
+
+      if (!portalAccessDenied && portalEnabled && tenantId) {
+        tenantBranding = await resolveTenantBranding(container, {
+          tenantId,
+          organizationId,
+          surface: 'portal',
+          host,
+        })
+      }
+
+      if (!portalAccessDenied && customerAuthMatchesUrlOrg && customerAuth) {
+        const user = await em.findOne(CustomerUser, { id: customerAuth.sub } as any)
+        if (user) {
+          userName = user.displayName || customerAuth.email
+          userEmail = user.email || customerAuth.email
+        } else {
+          userName = customerAuth.displayName || customerAuth.email
+          userEmail = customerAuth.email
+        }
+      }
+    })
   } catch {
     if (customerAuth && !isPublic && !organizationId) {
       portalAccessDenied = true
@@ -162,19 +179,35 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   // on a route that renders the public chrome would put the authenticated shell
   // on the login and signup pages.
   const authenticatedChrome = customerAuthMatchesUrlOrg && (!isPublic || isPortalRoot)
+  const resolvedTenantBranding = tenantBranding as TenantBranding | null
+  const portalBranding = resolvedTenantBranding
+    ? {
+        productName: resolvedTenantBranding.productName,
+        logo: resolvedTenantBranding.logos?.light
+          ? { src: resolvedTenantBranding.logos.light.src, alt: resolvedTenantBranding.logos.light.alt }
+          : null,
+        darkLogo: resolvedTenantBranding.logos?.dark
+          ? { src: resolvedTenantBranding.logos.dark.src, alt: resolvedTenantBranding.logos.dark.alt }
+          : null,
+      }
+    : null
 
   return (
-    <PortalLayoutShell
-      orgSlug={orgSlug}
-      organizationName={orgName}
-      tenantId={tenantId}
-      organizationId={organizationId}
-      authenticated={authenticatedChrome}
-      userName={authenticatedChrome ? userName : null}
-      userEmail={authenticatedChrome ? userEmail : null}
-      customerAuth={authenticatedChrome ? customerAuth : null}
-    >
-      {children}
-    </PortalLayoutShell>
+    <>
+      <TenantBrandStyle branding={resolvedTenantBranding} nonce={nonce} />
+      <PortalLayoutShell
+        orgSlug={orgSlug}
+        organizationName={orgName}
+        tenantId={tenantId}
+        organizationId={organizationId}
+        authenticated={authenticatedChrome}
+        userName={authenticatedChrome ? userName : null}
+        userEmail={authenticatedChrome ? userEmail : null}
+        customerAuth={authenticatedChrome ? customerAuth : null}
+        branding={portalBranding}
+      >
+        {children}
+      </PortalLayoutShell>
+    </>
   )
 }

@@ -21,7 +21,7 @@ import {
   registerDeviceCommandSchema,
   type RegisterDeviceCommandInput,
 } from '../../../data/validators'
-import { resolveDeviceActorUserId } from '../../auth'
+import { assertDeviceAdminCanTargetUser, resolveDeviceActorUserId } from '../../auth'
 import { createDevicesCrudOpenApi, createPagedListResponseSchema } from '../../openapi'
 import {
   deviceListSchema,
@@ -117,6 +117,7 @@ export async function POST(req: Request) {
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: targetUser.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
+    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: body.userId })
 
     // Register is an idempotent upsert keyed per (tenant, org, user, device). organizationId is the
     // admin's own resolved scope, so the upsert can only ever touch a row inside an org the admin can

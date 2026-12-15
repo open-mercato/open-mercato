@@ -13,6 +13,7 @@ export type RowActionItem = {
   onSelect?: () => void
   href?: string
   destructive?: boolean
+  disabled?: boolean
 }
 
 export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
@@ -152,28 +153,29 @@ export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
     first?.focus()
   }, [open, anchorRect, getFocusableItems])
 
-  // Cleanup timeout on unmount
-  React.useEffect(() => {
-    return () => {
-      if (hoverTimeoutRef.current) {
-        clearTimeout(hoverTimeoutRef.current)
-      }
-    }
+  const cancelHoverClose = React.useCallback(() => {
+    if (hoverTimeoutRef.current === null) return
+    clearTimeout(hoverTimeoutRef.current)
+    hoverTimeoutRef.current = null
   }, [])
+
+  React.useEffect(() => cancelHoverClose, [cancelHoverClose])
 
   if (items.length === 0) return null
 
   const handlePointerEnter = (event: React.PointerEvent) => {
     if (event.pointerType === 'touch') return
-    if (hoverTimeoutRef.current) {
-      clearTimeout(hoverTimeoutRef.current)
-    }
+    cancelHoverClose()
     setOpen(true)
   }
 
   const handlePointerLeave = (event: React.PointerEvent) => {
     if (event.pointerType === 'touch') return
+    cancelHoverClose()
     hoverTimeoutRef.current = setTimeout(() => {
+      hoverTimeoutRef.current = null
+      const active = document.activeElement
+      if (active && (active === btnRef.current || menuRef.current?.contains(active))) return
       setOpen(false)
     }, 150)
   }
@@ -192,7 +194,13 @@ export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
         aria-expanded={open}
         // A click — and Enter/Space on the trigger, which the browser reports as
         // one — is a deliberate open, so it takes focus. Hover does not (#6771).
-        onClick={(e) => { e.stopPropagation(); focusOnOpenRef.current = true; setOpen(true); requestAnimationFrame(updatePosition) }}
+        onClick={(event) => {
+          event.stopPropagation()
+          cancelHoverClose()
+          focusOnOpenRef.current = true
+          if (open) updatePosition()
+          setOpen(true)
+        }}
       >
         <span aria-hidden="true">⋯</span>
         <span className="sr-only">{t('ui.rowActions.openActions', 'Open actions')}</span>
@@ -226,7 +234,7 @@ export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
           onPointerLeave={handlePointerLeave}
         >
           {items.map((it, idx) => (
-            it.href ? (
+            it.href && !it.disabled ? (
               <a
                 key={idx}
                 href={it.href}
@@ -251,8 +259,17 @@ export function RowActions({ items = [] }: { items?: RowActionItem[] }) {
                 // Button primitive is `whitespace-nowrap` by default (#6719).
                 className={`w-full justify-start rounded-none font-normal whitespace-normal h-auto py-1.5 text-left ${it.destructive ? 'text-destructive' : ''}`}
                 role="menuitem"
+                disabled={it.disabled}
+                aria-disabled={it.disabled || undefined}
                 onClick={(event) => {
                   event.stopPropagation()
+                  if (it.disabled) return
+                  // The focused item is about to unmount with the menu. Hand
+                  // focus back to the trigger first — only when it was in the
+                  // menu to begin with (#6771) — so it does not fall to <body>,
+                  // and so a dialog the action opens can restore it on close.
+                  // Done before `onSelect`, which may move focus itself.
+                  if (menuRef.current?.contains(document.activeElement)) btnRef.current?.focus()
                   setOpen(false)
                   it.onSelect?.()
                 }}

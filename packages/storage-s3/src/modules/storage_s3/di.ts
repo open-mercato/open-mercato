@@ -1,11 +1,19 @@
 import { asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
+import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import {
   registerExternalStorageDriver,
   registerStorageDriverValidator,
   getAttachmentStoragePolicy,
   registerExternalCredentialEnhancer,
 } from '@open-mercato/core/modules/attachments/lib/drivers'
+import {
+  registerStorageCredentialEnhancer,
+  registerStorageProviderMetadata,
+  type StorageCredentialEnhancer,
+} from '@open-mercato/shared/lib/storage/storage-host'
+import { S3_STORAGE_PROVIDER_DESCRIPTOR } from '../../driver'
 import { validateS3StorageConfiguration } from './lib/storage-validation'
 import { S3StorageDriver } from './lib/s3-driver'
 import { createStorageService } from './lib/storage-service'
@@ -23,6 +31,7 @@ type IntegrationCredentialsService = {
 // Module-level registration — runs at import time, before any DI container is built.
 // This avoids the singleton-proxy resolution issue when registering via DI.
 registerStorageDriverValidator('s3', validateS3StorageConfiguration)
+registerStorageProviderMetadata('s3', S3_STORAGE_PROVIDER_DESCRIPTOR)
 registerExternalStorageDriver('s3', (config: Record<string, unknown>) => {
   logger.debug('Creating S3StorageDriver', {
     bucket: config.bucket,
@@ -35,10 +44,10 @@ registerExternalStorageDriver('s3', (config: Record<string, unknown>) => {
   return new S3StorageDriver(config)
 })
 
-export function register(container: AppContainer) {
-  // Register the credential enhancer via DI so it can access the request-scoped
-  // integrationCredentialsService to inject marketplace credentials at upload time.
-  registerExternalCredentialEnhancer('s3', async (config, scope) => {
+function registerCredentialEnhancer(
+  resolveCredentials: (scope: { tenantId: string; organizationId: string }) => Promise<Record<string, unknown> | null>,
+) {
+  const enhancer: StorageCredentialEnhancer = async (config, scope) => {
     const scopedConfig = {
       ...config,
       organizationId: scope.organizationId,
@@ -46,8 +55,7 @@ export function register(container: AppContainer) {
     }
     if (config.credentialsEnvPrefix || config.accessKeyId || config.authMode) return scopedConfig
     try {
-      const credsSvc = container.resolve('integrationCredentialsService') as IntegrationCredentialsService
-      const creds = await credsSvc.resolve('storage_s3', scope)
+      const creds = await resolveCredentials(scope)
       if (!creds) {
         logger.debug('No marketplace credentials found for scope', { tenantId: scope.tenantId, organizationId: scope.organizationId })
         return scopedConfig
@@ -61,6 +69,7 @@ export function register(container: AppContainer) {
         region: config.region ?? (creds.region ? String(creds.region) : undefined),
         endpoint: config.endpoint ?? (creds.endpoint ? String(creds.endpoint) : undefined),
         forcePathStyle: config.forcePathStyle ?? Boolean(creds.forcePathStyle),
+        ...(config.pathPrefix !== undefined ? { pathPrefix: config.pathPrefix } : {}),
         accessKeyId: creds.accessKeyId ? String(creds.accessKeyId) : undefined,
         secretAccessKey: creds.secretAccessKey ? String(creds.secretAccessKey) : undefined,
         sessionToken: creds.sessionToken ? String(creds.sessionToken) : undefined,
@@ -70,8 +79,14 @@ export function register(container: AppContainer) {
       logger.warn('Credential enhancer failed, using scoped partition config', { err })
       return scopedConfig
     }
-  })
+  }
 
+  registerStorageProviderMetadata('s3', S3_STORAGE_PROVIDER_DESCRIPTOR)
+  registerExternalCredentialEnhancer('s3', enhancer)
+  registerStorageCredentialEnhancer('s3', enhancer)
+}
+
+function registerServices(container: AppContainer) {
   container.register({
     s3HealthCheck: asValue(s3HealthCheck),
     storageS3QuotaRecoveryScheduler: asValue(scheduleStorageS3QuotaRecovery),
@@ -116,3 +131,29 @@ export function register(container: AppContainer) {
       .proxy(),
   })
 }
+
+
+function registerLegacy(container: AppContainer) {
+  registerCredentialEnhancer((scope) =>
+    container.resolve<IntegrationCredentialsService>('integrationCredentialsService').resolve('storage_s3', scope))
+  registerServices(container)
+}
+
+async function resolveCurrentCredentials(scope: { tenantId: string; organizationId: string }) {
+  const active = getRequestScopeContainer()
+  if (active) return active.resolve<IntegrationCredentialsService>('integrationCredentialsService').resolve('storage_s3', scope)
+  return runInRequestScope(async () => {
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    const caller = await createRequestContainer()
+    try {
+      return await caller.resolve<IntegrationCredentialsService>('integrationCredentialsService').resolve('storage_s3', scope)
+    } finally {
+      await caller.dispose()
+    }
+  })
+}
+
+export const register = defineProcessDiRegistrar((container: AppContainer) => {
+  registerServices(container)
+  registerProcessActivation(container, () => registerCredentialEnhancer(resolveCurrentCredentials))
+}, { legacy: registerLegacy })

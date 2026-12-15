@@ -25,6 +25,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeReport, StaffTimeReportEvent } from '../../../../../data/entities'
+import { assertReportProjectAccess } from '../../../../../lib/timesheets-reports/reportProjectAccess'
 import { loadReportProjectIds } from '../../../../../commands/timesheets-reports'
 import { buildReportSheet } from '../../../../../lib/timesheets-reports/buildReportSheet'
 import { buildReportRows } from '../../../../../lib/timesheets-reports/reportRows'
@@ -81,6 +82,7 @@ export async function GET(req: Request) {
     }
 
     const timeProjectIds = await loadReportProjectIds(em, report.id, { tenantId, organizationId })
+    await assertReportProjectAccess(container, auth.sub ?? null, { tenantId, organizationId }, timeProjectIds, translate)
     const labels = reportSheetLabels(translate)
     const amountDecimalPlaces =
       (await resolveCurrencyDecimalPlaces(container, {
@@ -162,7 +164,7 @@ export async function GET(req: Request) {
         eventType: event.eventType,
         reason: event.reason ?? null,
         actorUserId: event.actorUserId ?? null,
-        metadata: event.metadata ?? null,
+        metadata: canSeeMoney ? event.metadata ?? null : stripMoneyMetadata(event.metadata),
         createdAt: event.createdAt ? event.createdAt.toISOString() : null,
       })),
     })
@@ -177,6 +179,29 @@ export async function GET(req: Request) {
       { status: 500 },
     )
   }
+}
+
+const nonfinancialEventMetadataKeys = [
+  'frozenEntryCount',
+  'lockedEntryCount',
+  'roundingUnitMinutes',
+  'roundingDirection',
+  'unlockedEntryCount',
+  'transferredLockCount',
+  'frozenBillableMinutes',
+  'frozenNonbillableMinutes',
+  'format',
+  'grouping',
+  'rowCount',
+] as const
+
+function stripMoneyMetadata(metadata: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!metadata) return null
+  return Object.fromEntries(
+    nonfinancialEventMetadataKeys
+      .filter((key) => Object.prototype.hasOwnProperty.call(metadata, key))
+      .map((key) => [key, metadata[key]]),
+  )
 }
 
 type SheetGroups = Awaited<ReturnType<typeof buildReportSheet>>['totals']['groups']

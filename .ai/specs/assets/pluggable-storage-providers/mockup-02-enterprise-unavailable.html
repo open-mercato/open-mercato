@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mockup — Enterprise Storage Provider Unavailable Disclosure (Proposed)</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --muted: #f1f5f9;
+    --border: #e2e8f0;
+    --fg: #0f172a;
+    --fg-muted: #64748b;
+    --primary: #0f172a;
+    --primary-fg: #ffffff;
+    --warn-bg: #fffbeb;
+    --warn-border: #f59e0b;
+    --warn-text: #92400e;
+    --err-bg: #fef2f2;
+    --err-border: #fecaca;
+    --err-text: #991b1b;
+    --ent-bg: #eef2ff;
+    --ent-border: #c7d2fe;
+    --ent-text: #3730a3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .banner {
+    max-width: 640px;
+    margin: 0 auto 16px;
+    padding: 8px 14px;
+    border-radius: 6px;
+    background: var(--warn-bg);
+    border: 1px solid #fde68a;
+    color: var(--warn-text);
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .card {
+    max-width: 640px;
+    margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 22px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+  h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .subtitle { color: var(--fg-muted); font-size: 13px; margin: 2px 0 18px; }
+  .field { margin-bottom: 14px; }
+  .label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 5px; }
+  .input, .select {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 13px;
+    background: #fff;
+    color: var(--fg);
+  }
+  .input[disabled] { background: var(--muted); color: var(--fg-muted); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: rgba(15, 23, 42, 0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .alert-warn {
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 13px;
+    border: 1px solid var(--warn-border);
+    background: var(--warn-bg);
+    color: var(--warn-text);
+    margin-bottom: 14px;
+  }
+  .alert-warn strong { display: block; margin-bottom: 4px; }
+  .alert-err {
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 12px;
+    border: 1px solid var(--err-border);
+    background: var(--err-bg);
+    color: var(--err-text);
+    margin-bottom: 14px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--ent-border);
+    background: var(--ent-bg);
+    color: var(--ent-text);
+    margin-left: 6px;
+  }
+  .checklist {
+    margin: 8px 0 0;
+    padding-left: 18px;
+    font-size: 12px;
+  }
+  .footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg);
+    border-radius: 6px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: var(--primary-fg);
+    border-color: var(--primary);
+  }
+  .btn-primary[disabled] {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <span><strong>Proposed UI Mockup</strong> — Enterprise Storage Provider Inactive (Fail-Closed State)</span>
+    <span>Illustrative synthetic data &middot; Spec 2026-12-08</span>
+  </div>
+  <section class="card" aria-label="Edit partition dialog — Enterprise unavailable">
+    <h2>Edit partition <span class="badge">Enterprise required</span></h2>
+    <p class="subtitle">Partition <code>archiveDocs</code> is configured for Google Cloud Storage, which requires Enterprise modules.</p>
+
+    <div class="field">
+      <label class="label">Code</label>
+      <input class="input" value="archiveDocs" disabled />
+    </div>
+
+    <div class="field">
+      <label class="label">Storage Driver</label>
+      <select class="select" aria-label="Storage Driver">
+        <option>Local filesystem (OSS — Ready)</option>
+        <option>Amazon S3 / S3-compatible (OSS — Disabled)</option>
+        <option selected>Google Cloud Storage (Enterprise — Unavailable)</option>
+        <option disabled>Cloudflare R2 (Enterprise — Requires OM_ENABLE_ENTERPRISE_MODULES=true)</option>
+        <option disabled>Azure Blob Storage (Enterprise — Requires OM_ENABLE_ENTERPRISE_MODULES=true)</option>
+      </select>
+    </div>
+
+    <div class="alert-warn" role="alert">
+      <strong>Enterprise storage provider unavailable (fail-closed)</strong>
+      This partition uses <code>open-mercato/gcs</code>, which requires <code>OM_ENABLE_ENTERPRISE_MODULES=true</code>.
+      Uploads, downloads, and deletions on this partition fail closed with HTTP 503 (<code>edition_unavailable</code>) and will never silently fall back to local storage.
+      <ul class="checklist">
+        <li>Enable <code>OM_ENABLE_ENTERPRISE_MODULES=true</code> across web, worker, and CLI processes and restart.</li>
+        <li>Configure <code>OM_STORAGE_GCS_BUCKET</code> and Workload Identity / ADC (or a <code>0600</code> key file).</li>
+        <li>Or switch this partition to an available driver above before saving.</li>
+      </ul>
+    </div>
+
+    <div class="alert-err">
+      Saving is disabled while an unavailable Enterprise storage driver remains selected. Existing <code>configJson</code> is preserved until you explicitly change drivers.
+    </div>
+
+    <div class="footer">
+      <button class="btn" type="button">Cancel</button>
+      <button class="btn btn-primary" type="button" disabled>Save changes</button>
+    </div>
+  </section>
+</body>
+</html>
