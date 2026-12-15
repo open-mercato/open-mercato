@@ -4,7 +4,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { TenantAutoApprovalPolicy } from '../lib/disposition/autoApprovalPolicy'
@@ -134,7 +134,7 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
     assertTenantMatchesActor(ctx, input.tenantId)
     const service = resolveModuleConfig(ctx.container)
     const current = await readTenantRecord(service, input.tenantId)
-    enforceCommandOptimisticLock({
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: AUTO_APPROVAL_POLICY_RESOURCE_KIND,
       resourceId: input.tenantId,
       current: current?.updatedAt ?? null,
