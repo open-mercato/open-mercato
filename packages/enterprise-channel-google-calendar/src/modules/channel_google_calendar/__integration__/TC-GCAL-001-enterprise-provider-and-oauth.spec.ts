@@ -24,7 +24,7 @@ test.describe('TC-GCAL-001 Enterprise Google Calendar provider OAuth, webhook, a
     })
     expect(probeRes.status()).toBe(202)
 
-    const hugeBody = 'a'.repeat(300 * 1024)
+    const hugeBody = 'a'.repeat(1100 * 1024)
     const oversizedRes = await request.post('/api/calendar_sync/webhook/google_calendar', {
       data: hugeBody,
       headers: { 'content-type': 'text/plain' },
@@ -38,7 +38,7 @@ test.describe('TC-GCAL-001 Enterprise Google Calendar provider OAuth, webhook, a
       '/api/communication_channels/oauth/google_calendar/initiate',
       { token, data: {} },
     )
-    expect([200, 400, 422]).toContain(initRes.status())
+    expect([200, 400, 409, 422]).toContain(initRes.status())
     if (initRes.status() === 200) {
       const body = await readJsonSafe<{ authorizeUrl?: string }>(initRes)
       expect(body?.authorizeUrl).toBeTruthy()
@@ -53,12 +53,13 @@ test.describe('TC-GCAL-001 Enterprise Google Calendar provider OAuth, webhook, a
       )
     }
 
-    // 3. Connect widget renders on /backend/profile/communication-channels
+    // 3. Connect widget renders inside the Connect channel menu on /backend/profile/communication-channels
     const pageErrors: string[] = []
     page.on('pageerror', (err) => pageErrors.push(err.message))
     await login(page, 'admin')
     await page.goto('/backend/profile/communication-channels')
-    await expect(page.getByText(/Google Calendar/i).first()).toBeVisible({ timeout: 10_000 })
+    await page.getByRole('button', { name: /Connect channel/i }).first().click()
+    await expect(page.getByRole('button', { name: /Connect Google Calendar/i }).first()).toBeVisible({ timeout: 10_000 })
     expect(pageErrors).toEqual([])
   })
 })

@@ -86,7 +86,7 @@ test.describe('TC-CAL-016 meeting fields, URL allowlist, and includeLinked', () 
               { type: 'sip', uri: 'sip:room@example.test' },
             ],
           },
-          linkedEntities: [{ type: 'person', id: personBId }],
+          linkedEntities: [{ type: 'person', id: personBId, label: `Linked MeetB ${stamp}` }],
         },
       })
       expect(created.status()).toBe(201)

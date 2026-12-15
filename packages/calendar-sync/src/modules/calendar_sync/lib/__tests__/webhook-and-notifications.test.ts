@@ -124,6 +124,30 @@ describe('handleCalendarWebhookRequest', () => {
     expect(resGood.status).toBe(202)
     expect(enqueueInbound).toHaveBeenCalledWith({ connectionId: CONN_ID, tenantId: TENANT_ID })
 
+    // Non-UUID channelId -> dropped before DB query, returns uniform 202 (never Postgres 22P02 500)
+    enqueueInbound.mockClear()
+    const findOneSpy = jest.spyOn(em, 'findOne')
+    findOneSpy.mockClear()
+    const resNonUuid = await handleCalendarWebhookRequest(
+      new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', { method: 'POST', body: '' }),
+      'google_calendar',
+      {
+        em,
+        enqueueInbound,
+        getAdapter: () =>
+          ({
+            parseNotification: () => ({
+              kind: 'changes',
+              items: [{ channelId: 'not-a-uuid', token: 'bad-token' }],
+            }),
+          }) as unknown as CalendarProviderAdapter,
+      },
+    )
+    expect(resNonUuid.status).toBe(202)
+    expect(enqueueInbound).not.toHaveBeenCalled()
+    expect(findOneSpy).not.toHaveBeenCalled()
+    findOneSpy.mockRestore()
+
     // Spoofed token -> dropped, STILL returns uniform 202
     enqueueInbound.mockClear()
     const reqBad = new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', {

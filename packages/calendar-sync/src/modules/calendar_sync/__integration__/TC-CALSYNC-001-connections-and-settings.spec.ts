@@ -88,8 +88,9 @@ test.describe('TC-CALSYNC-001 connections, setups, and org settings APIs', () =>
 
       const setupsListRes = await apiRequest(request, 'GET', '/api/calendar_sync/setups', { token })
       expect(setupsListRes.status()).toBe(200)
-      const setupsList = await readJsonSafe<{ items?: unknown[] }>(setupsListRes)
-      expect(Array.isArray(setupsList?.items)).toBe(true)
+      const setupsList = await readJsonSafe<{ setups?: unknown[]; organizationRequiredConnections?: unknown[] }>(setupsListRes)
+      expect(Array.isArray(setupsList?.setups)).toBe(true)
+      expect(Array.isArray(setupsList?.organizationRequiredConnections)).toBe(true)
 
       // Foreign/non-existent IDs return 404
       const missingId = randomUUID()
@@ -101,7 +102,7 @@ test.describe('TC-CALSYNC-001 connections, setups, and org settings APIs', () =>
 
       const missingRun = await apiRequest(request, 'POST', '/api/calendar_sync/connections/run', {
         token,
-        data: { connectionId: missingId, mode: 'incremental' },
+        data: { id: missingId, mode: 'incremental' },
       })
       expect(missingRun.status()).toBe(404)
 

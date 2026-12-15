@@ -10,6 +10,8 @@ import { enqueueInboundSync } from './queues'
 
 const logger = createLogger('calendar_sync').child({ component: 'webhook' })
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export type WebhookHandlerDeps = {
   em: EntityManager
   getAdapter?: (providerKey: string) => CalendarProviderAdapter | null
@@ -125,7 +127,7 @@ export async function handleCalendarWebhookRequest(
 
   for (const item of parsed.items) {
     const channelId = extractBaseChannelId(item.channelId)
-    if (!channelId || !item.token) {
+    if (!channelId || !UUID_REGEX.test(channelId) || !item.token) {
       droppedCount += 1
       continue
     }

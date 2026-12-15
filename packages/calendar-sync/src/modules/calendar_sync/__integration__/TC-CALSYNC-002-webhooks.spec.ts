@@ -19,8 +19,8 @@ test.describe('TC-CALSYNC-002 calendar webhook route guards', () => {
     })
     expect(messagingWebhookRes.status()).toBe(404)
 
-    // Oversized body (> 256 KiB) must be rejected with 413 before reaching the adapter
-    const hugeBody = 'x'.repeat(300 * 1024)
+    // Oversized body (> 1 MiB default limit) must be rejected with 413 before reaching the adapter
+    const hugeBody = 'x'.repeat(1100 * 1024)
     const oversizedRes = await request.post('/api/calendar_sync/webhook/google_calendar', {
       data: hugeBody,
       headers: {
