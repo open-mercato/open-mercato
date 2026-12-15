@@ -484,6 +484,12 @@ function createRefusalAudit({
   })
 }
 
+function readHandlerAbortSignal(extra: unknown): AbortSignal | undefined {
+  if (!extra || typeof extra !== 'object') return undefined
+  const signal = (extra as { signal?: unknown }).signal
+  return signal instanceof AbortSignal ? signal : undefined
+}
+
 /**
  * Create a stateless MCP server instance for a single request.
  * Only tools passing the exposure config and the list principal's ACL are registered, so
@@ -491,12 +497,6 @@ function createRefusalAudit({
  * based on the session token provided in each tool call.
  * Returns null when the `x-om-session-token` header is invalid or expired.
  */
-function readHandlerAbortSignal(extra: unknown): AbortSignal | undefined {
-  if (!extra || typeof extra !== 'object') return undefined
-  const signal = (extra as { signal?: unknown }).signal
-  return signal instanceof AbortSignal ? signal : undefined
-}
-
 async function createMcpServerForRequest(
   config: McpServerConfig,
   toolContext: McpToolContext,
