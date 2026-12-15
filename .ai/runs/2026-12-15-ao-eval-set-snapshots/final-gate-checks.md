@@ -1,7 +1,7 @@
 # Final gate: Steps 1.1–4.1
 
 **When:** 2026-12-15
-**Head:** 16e62b74177
+**Head:** 16e62b74177 (gate) → 42f62d1da16 (after review autofix)
 **Runner:** local (no compose app container); full test and typecheck runs went through `cez heavy`
 
 ## Validation commands (`.ai/agentic.config.json`)
@@ -32,3 +32,21 @@ Also run: `jest src/modules/agent_orchestrator`: 4539 passed, 5 skipped.
 ## Design-system pass
 
 No UI markup changed. `components/evalRunTypes.ts` only maps API data (`eval_set.source`), so no DS-guardian pass was needed.
+
+## After `om-auto-review-pr --autofix` (fix commits `59861781c96` and `42f62d1da16`)
+
+The independent review found two problems the gate had missed:
+- `packages/core` `privacy-table-coverage.test.ts` was failing, but Turbo had replayed a cached core test result.
+- The RLS table inventory was stale.
+
+Both are fixed, together with the review's other findings: the `agent_version` backfill, snapshot erasure via the plain `case_ids` column, cache eviction, the committed QA artifact and the spec changelog. The independent re-review approved the result.
+
+| Check | Result |
+|-------|--------|
+| `jest src/modules/agent_orchestrator src/modules/data_exit src/lib/rls` (enterprise) | 4921 passed, 12 skipped |
+| `jest src/__tests__/privacy-table-coverage.test.ts` (core) | pass |
+| `tsc --noEmit` (enterprise) | 0 errors |
+| `turbo run test --force` for core, shared and cli (no cache) | shared and cli pass. Core has 3 failures, all locale-dependent (`warranty_claims` `formatQuantity` gets `0,125` for `0.125`, plus `TimeEntryDialog` money formatting), in modules this PR does not touch; everything else in core passes (39133 tests). |
+| `yarn db:generate` (agents enabled) | `agent_orchestrator: no changes`, so entity and snapshot are in sync. Unrelated generator output was discarded. |
+| Migration SQL on a throwaway `postgres:16` | The `agent_version` backfill picks the newest same-tenant version. A MikroORM `text[]` insert plus `$overlap` with `fields` returns only the matching snapshot and does not load `manifest`. |
+| Integration `(agent_orchestrator\|data_exit)/__integration__/` on an isolated port | **185 passed, 34 skipped, 0 failed**. An earlier attempt hit another task's app on port 5001 (a port race) and was discarded. |
