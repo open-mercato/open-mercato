@@ -29,3 +29,18 @@ export function readTracesUrlFilters(params: { get(name: string): string | null 
   const includeReviewed = parseBooleanToken(params?.get('includeReviewed') ?? null)
   return { facet, agent, source, includeReviewed }
 }
+
+/**
+ * Returns the Traces query string with `includeReviewed=true` set when the toggle is on and the
+ * param removed when it is off, keeping every other param, so the "Show reviewed" state survives
+ * a reload and can be shared as a link.
+ */
+export function buildTracesIncludeReviewedQuery(
+  params: { toString(): string } | null | undefined,
+  includeReviewed: boolean,
+): string {
+  const next = new URLSearchParams(params?.toString() ?? '')
+  if (includeReviewed) next.set('includeReviewed', 'true')
+  else next.delete('includeReviewed')
+  return next.toString()
+}

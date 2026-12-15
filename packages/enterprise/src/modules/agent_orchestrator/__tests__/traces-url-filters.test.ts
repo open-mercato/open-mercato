@@ -1,4 +1,4 @@
-import { readTracesUrlFilters } from '../components/tracesUrlFilters'
+import { buildTracesIncludeReviewedQuery, readTracesUrlFilters } from '../components/tracesUrlFilters'
 
 describe('readTracesUrlFilters', () => {
   it('reads the facet, agent, source, and includeReviewed deep-link params', () => {
@@ -47,5 +47,26 @@ describe('readTracesUrlFilters', () => {
       source: null,
       includeReviewed: null,
     })
+  })
+})
+
+describe('buildTracesIncludeReviewedQuery', () => {
+  it('sets includeReviewed=true and keeps the other deep-link params', () => {
+    const params = new URLSearchParams({ agent: 'support.policy_check', facet: 'needs-review' })
+    const query = new URLSearchParams(buildTracesIncludeReviewedQuery(params, true))
+    expect(query.get('includeReviewed')).toBe('true')
+    expect(query.get('agent')).toBe('support.policy_check')
+    expect(query.get('facet')).toBe('needs-review')
+    expect(readTracesUrlFilters(query).includeReviewed).toBe(true)
+  })
+
+  it('removes includeReviewed when the toggle is turned off', () => {
+    const params = new URLSearchParams({ facet: 'not-applicable', includeReviewed: 'true' })
+    expect(buildTracesIncludeReviewedQuery(params, false)).toBe('facet=not-applicable')
+  })
+
+  it('handles missing params', () => {
+    expect(buildTracesIncludeReviewedQuery(null, true)).toBe('includeReviewed=true')
+    expect(buildTracesIncludeReviewedQuery(undefined, false)).toBe('')
   })
 })

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { RotateCw, Smile, Meh, Frown, Clock, ArrowUpDown, ChevronDown, CheckCircle2, Gauge, TriangleAlert } from 'lucide-react'
@@ -34,7 +34,7 @@ import {
   type ServerSort,
 } from '../../components/serverSort'
 import { normalizeRunIdPrefix } from '../../data/validators'
-import { readTracesUrlFilters, type TracesFacetKey, type TracesSourceKey } from '../../components/tracesUrlFilters'
+import { buildTracesIncludeReviewedQuery, readTracesUrlFilters, type TracesFacetKey, type TracesSourceKey } from '../../components/tracesUrlFilters'
 import { REVIEW_DISPOSITION_VARIANT } from '../../components/trace/ReviewAcknowledgementDialog'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
@@ -111,6 +111,7 @@ export default function AgentTracesPage() {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const pathname = usePathname()
   const searchParams = useSearchParams()
   const urlFilters = readTracesUrlFilters(searchParams)
   const [runs, setRuns] = React.useState<RunView[]>([])
@@ -142,6 +143,11 @@ export default function AgentTracesPage() {
     if (urlFilters.source) setSourceFilter(urlFilters.source)
     if (urlFilters.includeReviewed !== null) setIncludeReviewed(urlFilters.includeReviewed)
   }, [urlFilters.facet, urlFilters.agent, urlFilters.source, urlFilters.includeReviewed])
+  const handleIncludeReviewedChange = React.useCallback((next: boolean) => {
+    setIncludeReviewed(next)
+    const query = buildTracesIncludeReviewedQuery(searchParams, next)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+  }, [router, pathname, searchParams])
   // One canonical sort state — the toolbar Select and the column headers both
   // read and write it, so the two controls can never diverge.
   const [sort, setSort] = React.useState<ServerSort>(TRACES_DEFAULT_SORT)
@@ -536,7 +542,7 @@ export default function AgentTracesPage() {
               total={counts.all}
               onFacetChange={setFacet}
               includeReviewed={includeReviewed}
-              onIncludeReviewedChange={setIncludeReviewed}
+              onIncludeReviewedChange={handleIncludeReviewedChange}
             />
 
             <DataTable<RunView>
