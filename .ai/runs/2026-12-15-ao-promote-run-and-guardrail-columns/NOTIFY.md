@@ -18,3 +18,9 @@
 - Targeted validation green after fixing 4 stale test expectations (see checkpoint-1-checks.md).
 - UI browser check skipped: needs migrated DB (db:migrate is ask-first); deferred to final-gate ephemeral integration run.
 - Decision: Steps 4.2/4.3 run inline instead of dispatch (each touches ≤3 files; executor brief would cost more than the edit). Execution order 4.2 → 4.3 → 4.4 → 4.1 so readers move to run columns before the manifest writers drop the attributes; each commit stays green.
+
+## 2026-12-15T21:40:29Z — final gate, review, run end
+- Final gate green; first integration run had 9 fixture-driven failures plus a dropped `ruleId` list field, fixed in 6.2-gate-fix (eeb3051e881).
+- Merged origin/main to clear the conflict with #12680.
+- Review pass (fresh subagent reviewer, then a fresh re-review): fixes in f8bda031342 and af2eb71cdc7; no findings remain. GitHub rejected self-approval; report posted as a PR comment and the PR stays in `review` for a human.
+- Run complete; PR flipped to ready: https://github.com/open-mercato/open-mercato/pull/12697

@@ -1,26 +1,29 @@
 # Handoff — 2026-12-15-ao-promote-run-and-guardrail-columns
 
-**Last updated:** 2026-12-15T19:31:05Z
+**Last updated:** 2026-12-15T21:40:29Z
 **Branch:** feat/ao-promote-run-and-guardrail-columns
-**PR:** #12697 (draft) https://github.com/open-mercato/open-mercato/pull/12697
-**Current phase/step:** Phase 4 — executing 4.2 (OTel) → 4.3 → 4.4 → 4.1
-**Last commit:** checkpoint 1
+**PR:** #12697 (ready for review) https://github.com/open-mercato/open-mercato/pull/12697
+**Current phase/step:** complete — every Tasks row is done
+**Last commit:** final handoff
 
 ## What just happened
-- Steps 1.1–3.4 done: migration+snapshot+backfill, typed guardrail columns (write/read/UI), set kind, invocation/integrity/artifact-failure/ingest run columns.
-- Checkpoint 1 green (see checkpoint-1-checks.md).
+- Steps 1.1–6.1 done; final gate green (final-gate-checks.md).
+- 6.2-gate-fix: integrity fixtures seed the typed columns; guardrail-checks list keeps `ruleId`.
+- Merged origin/main (#12680, `cancelRun` conflict in persistence.ts resolved keeping both).
+- om-auto-review-pr --autofix: 1 major + 4 minor + nits fixed in 7.1/7.2-review-fix; re-review found nothing left. Self-approval is rejected by GitHub, so the review was posted as a comment.
+- Integration suite on the merged head: 157 passed, 33 skipped (LLM keys), 0 failed.
 
 ## Next concrete action
-- 4.2: OTel reads run columns (mapAgentRunToOtlp applyRunColumnAttributes, loadRunExportBundle run fields, exportJob capture level from run.captureLevel); update otel-map-agent-run / otel-export-job tests (goldens).
-- Then 4.3 compare, 4.4 artifact route raw_output via run.rawOutputKey, 4.1 slim manifest, 5.1 GET /runs filters, 6.1 docs.
+- Human code review, then manual QA of the trace page (integrity outcome / shadow badges, run facts card, needs-review and not-applicable facets).
+- GitHub CI for the head is pending; branch protection gates the merge.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: not attempted (needs migrated DB)
-- Database/migration state: never ran db:migrate
-- Workspace packages built (yarn build:packages) — needed for jest to resolve @open-mercato/queue.
+- Never ran db:migrate locally; migration verified on ephemeral env and a disposable Postgres (review-fix-backfill-check.md).
+- build:app needs OM_BUILD_NODE_OPTIONS=--max-old-space-size=12288 on this machine.
+- Core locale-sensitive unit tests fail unless LANG=en_US.UTF-8 (unrelated to this PR).
 
 ## Worktree
 - Path: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/36aa1bde-4102-401c-94ce-d511181f6e21

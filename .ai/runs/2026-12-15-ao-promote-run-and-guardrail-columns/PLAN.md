@@ -30,7 +30,7 @@
 | 6 | 6.1 | Update agent orchestrator docs for the promoted columns | dispatch:cheap | done | 042d17b2b92 |
 | 6 | 6.2-gate-fix | Seed typed integrity columns in fixtures and keep ruleId on guardrail-check list items | inline | done | eeb3051e881 |
 | 7 | 7.1-review-fix | Stamp integrity on the unexpected-error fail path, fill capture level on later ingests, record the agent principal for token and eval runs, harden backfill casts | inline | done | f8bda031342 |
-| 7 | 7.2-review-fix | Treat an empty holdsAutoApproval query value as unset | inline | done | pending |
+| 7 | 7.2-review-fix | Treat an empty holdsAutoApproval query value as unset | inline | done | af2eb71cdc7 |
 
 ## Goal
 
