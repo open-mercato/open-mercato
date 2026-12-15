@@ -41,8 +41,8 @@ export async function loadAllInventoryBalances<T extends BalanceRowKey>(
       sortField: 'createdAt',
       sortDir: 'asc',
     })
-    const call = await apiCall<PagedResponse<T>>(`/api/wms/inventory/balances?${params.toString()}`)
-    if (!call.ok) return { ok: false }
+    const call = await apiCall<PagedResponse<T>>(`/api/wms/inventory/balances?${params.toString()}`).catch(() => null)
+    if (!call?.ok) return { ok: false }
     const batch = call.result?.items ?? []
     for (const row of batch) byId.set(row.id, row)
     if (batch.length < INVENTORY_BALANCES_PAGE_SIZE) {

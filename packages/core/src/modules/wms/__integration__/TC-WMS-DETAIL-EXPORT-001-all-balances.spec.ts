@@ -49,6 +49,7 @@ test.describe('TC-WMS-DETAIL-EXPORT-001: WMS detail-page CSV export includes eve
     let warehouseId: string | null = null
     let profileId: string | null = null
     const locationIds: string[] = []
+    const stockedLocationIds: string[] = []
 
     try {
       productId = await createProductFixture(request, adminToken, {
@@ -102,6 +103,7 @@ test.describe('TC-WMS-DETAIL-EXPORT-001: WMS detail-page CSV export includes eve
           referenceId: randomUUID(),
           performedBy: scope.userId,
         })
+        stockedLocationIds.push(locationId)
       })
 
       await login(page, 'admin')
@@ -123,6 +125,20 @@ test.describe('TC-WMS-DETAIL-EXPORT-001: WMS detail-page CSV export includes eve
       )
       expect(exportedCodes.size).toBe(STOCKED_LOCATIONS)
     } finally {
+      await inBatches(stockedLocationIds, async (locationId) => {
+        await postAction(request, adminToken, '/api/wms/inventory/adjust', {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          warehouseId,
+          locationId,
+          catalogVariantId: variantId,
+          delta: -1,
+          reason: 'TC-WMS-DETAIL-EXPORT cleanup',
+          referenceType: 'manual',
+          referenceId: randomUUID(),
+          performedBy: scope.userId,
+        }).catch(() => undefined)
+      })
       await inBatches(locationIds, async (locationId) => {
         await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       })

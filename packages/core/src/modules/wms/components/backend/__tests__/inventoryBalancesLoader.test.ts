@@ -59,6 +59,12 @@ describe('loadAllInventoryBalances', () => {
     await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
   })
 
+  it('fails instead of throwing when a page request rejects', async () => {
+    apiCallMock.mockRejectedValueOnce(new Error('network down'))
+
+    await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
+  })
+
   it('fails instead of truncating when the page cap is reached', async () => {
     apiCallMock.mockImplementation(async () => ok(rows(0, INVENTORY_BALANCES_PAGE_SIZE)))
 
