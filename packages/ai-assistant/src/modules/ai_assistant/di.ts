@@ -8,11 +8,14 @@ import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
 import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
-import { MCP_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
+import { MCP_AUDIT_RESOURCE_KIND, MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
 import { createAiAssistantPrivacyHandler, type AttachmentDeleter } from './lib/privacy'
 
 export function register(container: AwilixContainer): void {
-  registerDefaultCoreAccessLogResourceKinds([MCP_AUDIT_RESOURCE_KIND])
+  registerDefaultCoreAccessLogResourceKinds([
+    MCP_AUDIT_RESOURCE_KIND,
+    MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND,
+  ])
 
   container.register({
     mcpToolRegistry: asValue(toolRegistry),
