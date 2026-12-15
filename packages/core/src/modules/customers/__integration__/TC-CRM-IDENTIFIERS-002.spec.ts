@@ -155,6 +155,45 @@ test('TC-CRM-IDENTIFIERS-002 duplicate previews show only the selected organizat
   expect(await json(api.byId(home.identifier.id, other.company.companyEntityId), 404)).toEqual(missing)
 })
 
+test('TC-CRM-IDENTIFIERS-002 uses the parent organization when a superadmin has no selection', async ({ request, accounts, createCompany }) => {
+  const { company } = await createCompany(accounts.wildcard, 'SC001122')
+  const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin'))
+  const home = getTokenContext(token)
+  expect(home.tenantId).toBe(accounts.wildcard.tenantId)
+  expect(home.organizationId).not.toBe(accounts.wildcard.organizationId)
+  const data = { ...registration, companyEntityId: company.companyEntityId, value: 'SC003344' }
+  const created = await json<Identifier>(apiRequest(request, 'POST', identifiersPath, { token, data, retryTransport: false }), 201)
+  const owner = identifiers(request, accounts.wildcard)
+  expect(await json(owner.byId(created.id))).toMatchObject({ items: [{ id: created.id, value: data.value }] })
+  const selected = identifiers(request, { token, ...home })
+  await status(selected.create(company.companyEntityId, 'SC005566'), 404)
+  expect(await json(owner.list(company.companyEntityId))).toMatchObject({ total: 2 })
+})
+
+test('TC-CRM-IDENTIFIERS-002 mirrors explicit company VAT writes in a second permitted organization', async ({ request, accounts }) => {
+  const { token, organizationId, tenantId } = accounts.sibling
+  const headers = { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` }
+  const target = accounts.wildcard.organizationId
+  const companies = '/api/customers/companies'
+  const created = await json<{ id: string }>(apiRequest(request, 'POST', companies, {
+    token, headers, data: { displayName: `VAT ${randomUUID()}`, organizationId: target, taxId: 'DE 007' }, retryTransport: false,
+  }), 201)
+  const id = expectId(created.id, 'Company with explicit organization')
+  try {
+    const owner = identifiers(request, accounts.wildcard)
+    expect(await json(owner.list(id))).toMatchObject({ items: [{ value: 'DE 007', isPrimary: true }] })
+    await status(identifiers(request, accounts.sibling).list(id), 404)
+    const detail = await json<{ company: { updatedAt: string } }>(apiRequest(request, 'GET', `${companies}/${id}`, { token: accounts.wildcard.token }))
+    await status(apiRequest(request, 'PUT', companies, {
+      token, headers: { ...headers, [OPTIMISTIC_LOCK_HEADER_NAME]: detail.company.updatedAt },
+      data: { id, organizationId: target, taxId: 'DE 008' }, retryTransport: false,
+    }), 200)
+    expect(await json(owner.list(id))).toMatchObject({ items: [{ value: 'DE 008', isPrimary: true }] })
+  } finally {
+    await deleteEntityIfExists(request, accounts.wildcard.token, companies, id)
+  }
+})
+
 test('TC-CRM-IDENTIFIERS-002 a company wildcard cannot read, preview or change identifiers in another organization or tenant', async ({ request, accounts, createCompany }) => {
   const api = identifiers(request, accounts.wildcard)
   const missing = await json(api.byId(randomUUID()), 404)
