@@ -1,5 +1,6 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -311,6 +312,7 @@ function ScopedDealsTimelineBoard({
   const isNarrowViewport = useIsMobile()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const currentUserId = useCurrentUserId()
+  const staffEnabled = useModuleEnabled('staff') === true
   const todayKey = React.useMemo(() => toUtcDateKey(new Date()) ?? '', [])
   const { bucket, groupBy, filters } = state
   const fromKey = resolveTimelineFrom(state, todayKey)
@@ -328,12 +330,12 @@ function ScopedDealsTimelineBoard({
   const data = timelineQuery.data ?? null
 
   const staffQuery = useQuery<AssignableStaffMember[]>({
-    queryKey: ['customers', 'deals', 'timeline-staff', `scope:${scopeVersion}`, activeOrgId],
+    queryKey: ['customers', 'deals', 'timeline-staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
     queryFn: async () => {
       try {
         return await withScopedApiRequestHeaders({ 'x-om-forbidden-redirect': '0' }, () =>
-          fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId }),
+          fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
         )
       } catch {
         return []
@@ -396,7 +398,7 @@ function ScopedDealsTimelineBoard({
       let items: AssignableStaffMember[] = []
       try {
         items = await withScopedApiRequestHeaders({ 'x-om-forbidden-redirect': '0' }, () =>
-          fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId }),
+          fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled }),
         )
       } catch {
         items = []
@@ -411,7 +413,7 @@ function ScopedDealsTimelineBoard({
       })
       return options
     },
-    [activeOrgId],
+    [activeOrgId, staffEnabled],
   )
   const loadEntityOptions = React.useCallback(
     async (kind: 'people' | 'companies', query: string, signal: AbortSignal): Promise<EntityFilterOption[]> => {

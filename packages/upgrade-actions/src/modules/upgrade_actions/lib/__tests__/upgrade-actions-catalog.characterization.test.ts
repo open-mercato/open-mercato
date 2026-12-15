@@ -93,6 +93,16 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['customers'],
   },
+  {
+    id: 'customers.seed-email-domain-hash-encryption-map',
+    version: '0.11.0',
+    messageKey: 'customers.config.upgradeActions.emailDomainHashEncryptionMap.message',
+    ctaKey: 'customers.config.upgradeActions.emailDomainHashEncryptionMap.cta',
+    successKey: 'customers.config.upgradeActions.emailDomainHashEncryptionMap.success',
+    loadingKey: 'customers.config.upgradeActions.emailDomainHashEncryptionMap.loading',
+    scope: 'organization',
+    requiredModules: ['customers', 'entities'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {

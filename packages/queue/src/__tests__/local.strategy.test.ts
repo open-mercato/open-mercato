@@ -373,6 +373,118 @@ describe('Queue - local strategy', () => {
     await writerB.close()
   }, 60_000)
 
+  // Regression (#10630): `queue.json` was created before the queue lock with an
+  // exclusive `writeFile`, which is an open followed by a write. An instance
+  // holding the lock could read the still empty file and quarantine it.
+  test('an instance never reads the queue file while another one is still creating it', async () => {
+    const queueDir = path.join('.mercato', 'queue', 'creation-race-queue')
+    const queuePath = path.join(queueDir, 'queue.json')
+    const creator = createQueue<{ writer: string }>('creation-race-queue', 'local')
+    const contender = createQueue<{ writer: string }>('creation-race-queue', 'local')
+
+    let resumeCreation = () => {}
+    const creationResumed = new Promise<void>((resolve) => { resumeCreation = resolve })
+    let creationPaused = false
+    const realWriteFile = fs.promises.writeFile
+    const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
+      async (target, content, options) => {
+        if (creationPaused || !path.basename(String(target)).startsWith('queue.json')) {
+          return realWriteFile(target, content, options)
+        }
+        const handle = await fs.promises.open(String(target), 'wx')
+        await handle.close()
+        creationPaused = true
+        await creationResumed
+        return realWriteFile(target, content, 'utf8')
+      },
+    )
+    let blockedLockAttempts = 0
+    const realMkdir = fs.promises.mkdir
+    const mkdirSpy = jest.spyOn(fs.promises, 'mkdir').mockImplementation(
+      async (target, options) => {
+        try {
+          return await realMkdir(target, options)
+        } catch (error: unknown) {
+          if (String(target).endsWith('queue.lock')) blockedLockAttempts++
+          throw error
+        }
+      },
+    )
+
+    try {
+      const created = creator.enqueue({ writer: 'creator' })
+      await waitUntil(() => creationPaused)
+
+      let contenderSettled = false
+      const contended = contender.enqueue({ writer: 'contender' })
+      const observedContender = contended.finally(() => { contenderSettled = true })
+      observedContender.catch(() => {})
+      await waitUntil(() => contenderSettled || blockedLockAttempts > 0)
+
+      const publishedWhilePaused = fs.existsSync(queuePath)
+      resumeCreation()
+
+      await expect(Promise.all([created, observedContender])).resolves.toHaveLength(2)
+      expect(publishedWhilePaused).toBe(false)
+      expect(readJson(queuePath).map((job: { payload: { writer: string } }) => job.payload.writer).sort())
+        .toEqual(['contender', 'creator'])
+      expect(fs.readdirSync(queueDir)
+        .filter((fileName) => fileName.startsWith('queue.corrupted.') || fileName.endsWith('.tmp')))
+        .toEqual([])
+    } finally {
+      resumeCreation()
+      writeFileSpy.mockRestore()
+      mkdirSpy.mockRestore()
+      await creator.close()
+      await contender.close()
+    }
+  })
+
+  test('the queue files are created only while the queue lock is held', async () => {
+    const queueDir = path.join('.mercato', 'queue', 'locked-creation-queue')
+    const lockPath = path.join(queueDir, 'queue.lock')
+    const queue = createQueue<{ value: number }>('locked-creation-queue', 'local')
+    const writesWithoutLock: string[] = []
+    const realWriteFile = fs.promises.writeFile
+    const writeFileSpy = jest.spyOn(fs.promises, 'writeFile').mockImplementation(
+      async (target, content, options) => {
+        const fileName = path.basename(String(target))
+        if (/^(queue|state)\.json/.test(fileName) && !fs.existsSync(lockPath)) {
+          writesWithoutLock.push(fileName)
+        }
+        return realWriteFile(target, content, options)
+      },
+    )
+
+    try {
+      await queue.enqueue({ value: 1 })
+      expect(writesWithoutLock).toEqual([])
+      expect(readJson(path.join(queueDir, 'state.json'))).toEqual({})
+    } finally {
+      writeFileSpy.mockRestore()
+      await queue.close()
+    }
+  })
+
+  test('a worker starting on a fresh queue directory creates the queue file and watches it', async () => {
+    const queue = createQueue<{ value: number }>('fresh-worker-queue', 'local')
+    const queuePath = path.join('.mercato', 'queue', 'fresh-worker-queue', 'queue.json')
+    const watchSpy = jest.spyOn(fs, 'watch')
+    queueLoggerError.mockClear()
+
+    try {
+      await queue.process(() => {})
+
+      expect(readJson(queuePath)).toEqual([])
+      expect(watchSpy.mock.calls.map(([target]) => path.resolve(String(target))))
+        .toContain(path.resolve(queuePath))
+      expect(queueLoggerError).not.toHaveBeenCalled()
+    } finally {
+      await queue.close()
+      watchSpy.mockRestore()
+    }
+  })
+
   // Regression (#5149): `queue.json` was persisted with a plain `writeFile`,
   // which truncates the existing inode and then streams the payload into it.
   // Persisting through a temp file plus `rename` replaces the inode instead, so
@@ -387,13 +499,12 @@ describe('Queue - local strategy', () => {
       await queue.enqueue({ value: 1 })
       await queue.enqueue({ value: 2 })
 
-      // The invariant, asserted portably: queue.json is only ever created with
-      // the exclusive `wx` flag by ensureDir, never written in place. Every
-      // persist goes to a temp file that is then renamed over it.
-      const inPlaceWrites = writeFileSpy.mock.calls.filter(([target, , options]) => {
-        if (typeof target !== 'string' || path.resolve(target) !== path.resolve(queuePath)) return false
-        return (options as { flag?: string } | undefined)?.flag !== 'wx'
-      })
+      // The invariant, asserted portably: queue.json is never written in place.
+      // Its creation and every persist go to a temp file that is then renamed
+      // over it.
+      const inPlaceWrites = writeFileSpy.mock.calls.filter(
+        ([target]) => typeof target === 'string' && path.resolve(target) === path.resolve(queuePath),
+      )
       expect(inPlaceWrites).toEqual([])
 
       expect(readJson(queuePath)).toHaveLength(2)

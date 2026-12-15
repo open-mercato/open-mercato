@@ -2,7 +2,11 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { AgentRun } from '../../data/entities'
-import { findReviewRequestedRunIds } from '../../lib/guardrails/integrity/reviewRequestedRuns'
+import {
+  findNotApplicableRunIds,
+  findReviewRequestedRunIds,
+  type ReviewRequestedRunScope,
+} from '../../lib/guardrails/integrity/reviewRequestedRuns'
 import { runIdPrefixRange, runListQuerySchema } from '../../data/validators'
 import {
   createAgentOrchestratorCrudOpenApi,
@@ -18,6 +22,7 @@ const routeMetadata = {
 export const metadata = routeMetadata
 
 const LOW_CONFIDENCE_THRESHOLD = 0.5
+const NO_RUN_ID = '00000000-0000-0000-0000-000000000000'
 const WINDOW_MS: Record<string, number> = {
   '24h': 24 * 60 * 60 * 1000,
   '7d': 7 * 24 * 60 * 60 * 1000,
@@ -79,13 +84,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
     defaultSort: { field: 'created_at', dir: 'desc' },
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
+      // Prefix search uses UUID ordering, which matches the hexadecimal prefix range.
+      const idRange = !query.id && query.idPrefix ? runIdPrefixRange(query.idPrefix) : undefined
       if (query.id) filters.id = { $eq: query.id }
-      else if (query.idPrefix) {
-        // Prefix search as an inclusive uuid range — `ilike` on a uuid column
-        // errors in Postgres, while uuid ordering is bytewise (= hex order).
-        const range = runIdPrefixRange(query.idPrefix)
-        if (range) filters.id = { $gte: range.from, $lte: range.to }
-      }
+      else if (idRange) filters.id = { $gte: idRange.from, $lte: idRange.to }
       if (query.agentId) filters.agent_id = { $eq: query.agentId }
       if (query.status) filters.status = { $eq: query.status }
       if (query.resultKind) filters.result_kind = { $eq: query.resultKind }
@@ -103,26 +105,39 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       // the self-contained facets are honored.
       if (query.filter === 'eval-fail') filters.eval_passed = { $eq: false }
       else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_THRESHOLD }
-      else if (query.filter === 'needs-review') {
+      const facetRunScope = (): ReviewRequestedRunScope => ({
+        tenantId: ctx?.auth?.tenantId,
+        organizationIds: ctx?.organizationIds ?? null,
+        createdAfter: createdAtRange.$gte ? new Date(createdAtRange.$gte) : null,
+        createdBefore: createdAtRange.$lt ? new Date(createdAtRange.$lt) : null,
+        agentId: query.agentId ?? null,
+        status: query.status ?? null,
+        resultKind: query.resultKind ?? null,
+        agentType: query.agentType ?? null,
+        flagged: query.flagged ?? null,
+        runId: query.id,
+        runIdRange: idRange ?? undefined,
+      })
+      if (query.filter === 'needs-review') {
         // The traces-list union facet: failed eval OR low confidence OR an
         // integrity rule that asked for a human (`abstain_or_review` warn).
         const reviewRequestedRunIds = ctx
-          ? await findReviewRequestedRunIds((ctx.container.resolve('em') as EntityManager).fork(), {
-              tenantId: ctx.auth?.tenantId,
-              organizationIds: ctx.organizationIds,
-              createdAfter: createdAtRange.$gte ? new Date(createdAtRange.$gte) : null,
-              createdBefore: createdAtRange.$lt ? new Date(createdAtRange.$lt) : null,
-              agentId: query.agentId ?? null,
-              status: query.status ?? null,
-              resultKind: query.resultKind ?? null,
-              agentType: query.agentType ?? null,
-              flagged: query.flagged ?? null,
-            })
+          ? await findReviewRequestedRunIds((ctx.container.resolve('em') as EntityManager).fork(), facetRunScope())
           : []
         filters.$or = [
           { eval_passed: { $eq: false } },
           { confidence: { $lt: LOW_CONFIDENCE_THRESHOLD } },
           ...(reviewRequestedRunIds.length > 0 ? [{ id: { $in: reviewRequestedRunIds } }] : []),
+        ]
+      } else if (query.filter === 'not-applicable') {
+        // Runs whose `abstain_or_review` rule recorded a not-applicable outcome,
+        // for sampling abstentions without notifications. ANDed with any id
+        // filter above; no match yields an id no run can have.
+        const notApplicableRunIds = ctx
+          ? await findNotApplicableRunIds((ctx.container.resolve('em') as EntityManager).fork(), facetRunScope())
+          : []
+        filters.$and = [
+          notApplicableRunIds.length > 0 ? { id: { $in: notApplicableRunIds } } : { id: { $eq: NO_RUN_ID } },
         ]
       }
       return filters

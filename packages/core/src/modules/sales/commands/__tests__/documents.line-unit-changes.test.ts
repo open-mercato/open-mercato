@@ -187,12 +187,26 @@ function makeEm() {
   return em
 }
 
+async function loadWorldProductUnits(_em: unknown, _scope: unknown, productId: string) {
+  const world = readWorld()
+  const product = world.products.find((entry) => entry.id === productId)
+  if (!product) return null
+  return {
+    ...product,
+    unitPriceEnabled: false,
+    unitPriceReferenceUnit: null,
+    unitPriceBaseQuantity: null,
+    conversions: world.conversions[productId] ?? [],
+  }
+}
+
 function makeCtx(em: unknown) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   container.register({
     em: asValue(em),
     dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
+    catalogReferenceReader: asValue({ loadProductUnits: loadWorldProductUnits }),
   })
   return {
     container,

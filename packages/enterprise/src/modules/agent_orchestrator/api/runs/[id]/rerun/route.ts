@@ -22,10 +22,16 @@ import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
+  isRuntimeOverrideDisabledError,
 } from '../../../../lib/runtime/errors'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
-import { callSettingsUnsupportedErrorSchema, parseAgentRunRequest } from '../../../../lib/runtime/agentRunHttp'
+import {
+  callSettingsUnsupportedErrorSchema,
+  parseAgentRunRequest,
+  runtimeOverrideDisabledErrorSchema,
+  runtimeOverrideDisabledResponse,
+} from '../../../../lib/runtime/agentRunHttp'
 import {
   invokerFromAuth,
   invokeDeniedBody,
@@ -155,6 +161,7 @@ export async function POST(req: Request, ctx: RouteContext) {
         { status: 422 },
       )
     }
+    if (isRuntimeOverrideDisabledError(err)) return runtimeOverrideDisabledResponse()
     // Subclass FIRST: a guardrail block is a policy verdict, not a model bug —
     // the typed reason (kind/phase/set version) must reach the client instead
     // of the generic invalid-output message (data-honesty spec §3.6).
@@ -218,7 +225,12 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [{ status: 200, description: 'The new run id', schema: resultSchema }],
       errors: [
-        { status: 400, description: 'Tenant context missing, or no single organization is selected', schema: errorSchema },
+        {
+          status: 400,
+          description:
+            'Tenant context missing, no single organization is selected, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: z.union([errorSchema, runtimeOverrideDisabledErrorSchema]),
+        },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,

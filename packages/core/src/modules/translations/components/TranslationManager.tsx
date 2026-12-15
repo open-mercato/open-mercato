@@ -21,8 +21,8 @@ import { Save, Plus, X } from 'lucide-react'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import { readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { defaultLocale, locales as defaultLocales } from '@open-mercato/shared/lib/i18n/config'
+import { useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
+import { defaultLocale, locales as shippedLocales } from '@open-mercato/shared/lib/i18n/config'
 import { ISO_639_1, isValidIso639, getIso639Label } from '@open-mercato/shared/lib/i18n/iso639'
 import { formatEntityLabel, buildEntityListUrl, getRecordLabel, resolveBaseValue } from '../lib/helpers'
 import { resolveFieldList } from '../lib/resolve-field-list'
@@ -69,7 +69,16 @@ function readTranslationRequestScopeKey(): string {
   ])
 }
 
+function useDefaultTranslationLocales(): string[] {
+  const supportedLocales = useSupportedLocales()
+  return React.useMemo(
+    () => supportedLocales.filter((locale) => shippedLocales.includes(locale)),
+    [supportedLocales],
+  )
+}
+
 function useTranslationLocales() {
+  const defaultLocales = useDefaultTranslationLocales()
   return useQuery<TranslationLocales>({
     queryKey: ['translation-locales'],
     queryFn: async () => {
@@ -122,9 +131,10 @@ export function TranslationManager({
   const recordId = isEmbedded ? (propRecordId ?? '') : selectedRecordId
 
   const { data: localeData } = useTranslationLocales()
+  const defaultLocales = useDefaultTranslationLocales()
   // Memoized: `locales` feeds effect dependency lists below, and a fresh array
   // on every render while the query is still loading would re-fire them.
-  const locales = React.useMemo(() => localeData?.locales ?? [...defaultLocales], [localeData])
+  const locales = React.useMemo(() => localeData?.locales ?? [...defaultLocales], [localeData, defaultLocales])
 
   React.useEffect(() => {
     if (locales.length > 0 && (!activeLocale || !locales.includes(activeLocale))) {

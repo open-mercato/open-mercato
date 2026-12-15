@@ -1,7 +1,104 @@
-import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueStrategyType } from './types'
+import type { Queue, LocalQueueOptions, AsyncQueueOptions, QueueJobScope, QueueOptions, QueueStrategyType } from './types'
 import { createLocalQueue } from './strategies/local'
 import { createAsyncQueue } from './strategies/async'
+import { resolveBullMQConnection } from '@open-mercato/queue-provider-bullmq'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
+import { QueueDriverError } from './driver'
+import { QueueIntrospectionUnavailableError } from './introspection'
+import {
+  createExternalQueueProducer,
+  getRegisteredDefaultQueueProvider,
+  getRegisteredDefaultQueueProviderOptions,
+  isExternalQueueSelected,
+  loadRegisteredDefaultQueueProvider,
+  resolveQueueSelection,
+} from './driver-runtime'
+
+function mergeQueueOptions<Options extends object>(settings?: Options, explicit?: Options): Options | undefined {
+  if (!settings) return explicit
+  if (!explicit) return settings
+  const overrides = Object.fromEntries(Object.entries(explicit).filter(([, value]) => value !== undefined))
+  return { ...settings, ...overrides }
+}
+
+function createLazyDefaultQueue<T, Strategy extends QueueStrategyType>(
+  name: string,
+  strategy: Strategy,
+  options?: QueueOptions<Strategy, T>,
+): Queue<T> {
+  let resolved: Queue<T> | undefined
+  let pending: Promise<Queue<T>> | undefined
+  let closing: Promise<void> | undefined
+  let closeGeneration = 0
+  const open = () => {
+    pending ??= loadRegisteredDefaultQueueProvider(strategy).then((registration) => {
+      if (!registration) throw new QueueDriverError('not_registered', { queueName: name })
+      resolved = registration.driver.createQueue<T>(name, options)
+      return resolved
+    })
+    return pending
+  }
+  const use = <Result>(operation: (queue: Queue<T>) => Promise<Result>): Promise<Result> => {
+    if (resolved && !closing) return operation(resolved)
+    const generation = closeGeneration
+    const ready = closing ? closing.then(open) : open()
+    return ready.then((queue) => {
+      if (generation !== closeGeneration) throw new QueueDriverError('unavailable', { queueName: name })
+      return operation(queue)
+    })
+  }
+  return {
+    name,
+    strategy,
+    enqueue: (data, enqueueOptions) => use((queue) => queue.enqueue(data, enqueueOptions)),
+    process: (handler, processOptions) => use((queue) => queue.process(handler, processOptions)),
+    clear: () => use((queue) => queue.clear()),
+    get removeQueuedJobsByScope() {
+      if (resolved && !resolved.removeQueuedJobsByScope) return undefined
+      return (scope: QueueJobScope) => use(async (queue) => {
+        if (!queue.removeQueuedJobsByScope) throw new QueueDriverError('unsupported_operation', { queueName: name })
+        return queue.removeQueuedJobsByScope(scope)
+      })
+    },
+    close: () => {
+      if (!pending) return Promise.resolve()
+      if (!closing) {
+        if (!resolved) closeGeneration += 1
+        closing = pending.then((queue) => queue.close(), () => undefined).finally(() => { closing = undefined })
+      }
+      return closing
+    },
+    getJobCounts: () => use((queue) => queue.getJobCounts()),
+    get getFailedJobsSummary() {
+      if (resolved ? !resolved.getFailedJobsSummary : strategy === 'local') return undefined
+      return (limit: number, offset?: number, opts?: { type?: string }) => use(async (queue) => {
+        if (!queue.getFailedJobsSummary) throw new QueueIntrospectionUnavailableError()
+        return queue.getFailedJobsSummary(limit, offset, opts)
+      })
+    },
+    get getProcessingStats() {
+      if (resolved && !resolved.getProcessingStats) return undefined
+      return (opts?: Parameters<NonNullable<Queue<T>['getProcessingStats']>>[0]) => use(async (queue) => {
+        if (!queue.getProcessingStats) throw new QueueIntrospectionUnavailableError()
+        return queue.getProcessingStats(opts)
+      })
+    },
+    get getInFlightJobsSummary() {
+      if (resolved && !resolved.getInFlightJobsSummary) return undefined
+      return (opts: Parameters<NonNullable<Queue<T>['getInFlightJobsSummary']>>[0]) => use(async (queue) => {
+        if (!queue.getInFlightJobsSummary) throw new QueueIntrospectionUnavailableError()
+        return queue.getInFlightJobsSummary(opts)
+      })
+    },
+    get getRecentJobs() {
+      if (resolved && !resolved.getRecentJobs) return undefined
+      return (opts: Parameters<NonNullable<Queue<T>['getRecentJobs']>>[0]) => use(async (queue) => {
+        if (!queue.getRecentJobs) throw new QueueIntrospectionUnavailableError()
+        return queue.getRecentJobs(opts)
+      })
+    },
+  }
+}
 
 /**
  * Creates a queue instance with the specified strategy.
@@ -49,17 +146,43 @@ export function createQueue<T = unknown>(
   options?: LocalQueueOptions<T> | AsyncQueueOptions<T>
 ): Queue<T> {
   if (strategy === 'async') {
-    return createAsyncQueue<T>(name, options as AsyncQueueOptions<T>)
+    const registration = getRegisteredDefaultQueueProviderOptions('async')
+    const merged = mergeQueueOptions(registration?.settings as AsyncQueueOptions<T> | undefined, options as AsyncQueueOptions<T>)
+    const loaded = getRegisteredDefaultQueueProvider('async')
+    if (loaded) return loaded.driver.createQueue<T>(name, merged)
+    if (!registration) return createAsyncQueue<T>(name, merged)
+    const connection = merged?.connection?.url || merged?.connection?.host
+      ? merged.connection
+      : { url: getRedisUrlOrThrow('QUEUE') }
+    resolveBullMQConnection(connection)
+    return createLazyDefaultQueue<T, 'async'>(name, 'async', { ...merged, connection })
   }
 
-  return createLocalQueue<T>(name, options as LocalQueueOptions<T>)
+  const registration = getRegisteredDefaultQueueProviderOptions('local')
+  const merged = mergeQueueOptions(registration?.settings as LocalQueueOptions<T> | undefined, options as LocalQueueOptions<T>)
+  const loaded = getRegisteredDefaultQueueProvider('local')
+  if (loaded) return loaded.driver.createQueue<T>(name, merged)
+  return registration ? createLazyDefaultQueue<T, 'local'>(name, 'local', merged) : createLocalQueue<T>(name, merged)
 }
 
 /**
  * Resolve the queue strategy from `QUEUE_STRATEGY`. Defaults to `'local'`.
  */
 export function resolveQueueStrategy(): QueueStrategyType {
-  return process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+  return resolveQueueSelection().baseline
+}
+
+export function getQueueRedisConnectionOptions() {
+  return getRegisteredDefaultQueueProviderOptions('async')?.settings?.connection ?? { url: getRedisUrlOrThrow('QUEUE') }
+}
+
+export function resolveQueueRedisConnection() {
+  return resolveBullMQConnection(getQueueRedisConnectionOptions())
+}
+
+export function resolveQueueStrategySetting(env: NodeJS.ProcessEnv = process.env): string {
+  const value = env.QUEUE_STRATEGY || 'local'
+  return value.startsWith('npm:') ? resolveQueueSelection(env).baseline : value
 }
 
 /**
@@ -89,8 +212,7 @@ export function createModuleQueue<T = unknown>(
 ): Queue<T> {
   const strategy = resolveQueueStrategy()
   if (strategy === 'async') {
-    return createAsyncQueue<T>(name, {
-      connection: { url: getRedisUrlOrThrow('QUEUE') },
+    return createQueue<T>(name, 'async', {
       concurrency: options?.concurrency,
       attempts: options?.attempts,
       lockDuration: options?.lockDuration,
@@ -101,5 +223,14 @@ export function createModuleQueue<T = unknown>(
   }
   // The local strategy runs the handler in-process, so there is no queue that could outlive it and
   // abandon a job — `onJobAbandoned` has nothing to report and is deliberately not forwarded.
-  return createLocalQueue<T>(name, { concurrency: options?.concurrency, coalesceBy: options?.coalesceBy })
+  return createQueue<T>(name, 'local', { concurrency: options?.concurrency, coalesceBy: options?.coalesceBy })
+}
+
+export function createRoutedQueueProducer<T = unknown>(
+  name: string,
+  options?: Parameters<typeof createModuleQueue<T>>[1],
+): Pick<Queue<T>, 'name' | 'enqueue'> {
+  return isExternalQueueSelected(name)
+    ? createExternalQueueProducer<T>(name)
+    : createModuleQueue<T>(name, options)
 }

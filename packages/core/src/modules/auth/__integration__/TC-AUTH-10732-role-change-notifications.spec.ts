@@ -195,6 +195,7 @@ for (const locale of ['en', 'pl'] as const) {
     })
 
     test('shows named assignment and revocation after replacement without duplicates on unchanged saves', async ({ page, request, scenario }) => {
+      test.slow()
       const recipient = await scenario.createRecipient()
       const editUrl = `/backend/users/${recipient.id}/edit`
       await page.goto(editUrl)

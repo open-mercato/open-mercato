@@ -195,6 +195,57 @@ describe('the query', () => {
   })
 })
 
+describe('bounded pagination (#8165)', () => {
+  function makeContext(em: unknown) {
+    return {
+      scope: makeScope(),
+      resolve: <T,>(name: string): T => {
+        if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
+        return em as T
+      },
+    }
+  }
+
+  test('declares its candidates as the scoped WHERE, undated and unprioritized, with no prefix read', async () => {
+    const em = { find: jest.fn(async () => []), findAndCount: jest.fn(async () => [[], 0]) }
+    const query = makeQuery({ offset: 100000, limit: 100 })
+
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(query, makeContext(em))
+
+    expect(preparation?.keys.entity).toBe(AgentProposal)
+    expect(preparation?.keys.where).toEqual(buildAgentDispositionWhere(query, makeScope()))
+    expect(preparation?.keys.columns).toEqual({ id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' })
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('a narrowing the constant projection cannot satisfy contributes no candidates at all', async () => {
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
+      makeQuery({ statuses: ['COMPLETED'] }),
+      makeContext({}),
+    )
+
+    expect(preparation).toBeNull()
+  })
+
+  test('hydrates only the selected ids inside the same scoped WHERE', async () => {
+    const selected = makeProposal()
+    const em = { find: jest.fn(async () => [selected]) }
+    const query = makeQuery()
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(query, makeContext(em))
+
+    const result = await preparation!.hydrate([selected.id], makeContext(em))
+
+    const [entity, where] = em.find.mock.calls[0] as unknown as [unknown, unknown]
+    expect(entity).toBe(AgentProposal)
+    expect(where).toEqual({
+      $and: [buildAgentDispositionWhere(query, makeScope()), { id: { $in: [selected.id] } }],
+    })
+    expect(result.rows.map((row) => row.id)).toEqual([selected.id])
+    expect(result.rows[0]?.details.proposalId).toBe(selected.id)
+  })
+})
+
 /**
  * The source cannot express any of these as a column predicate on
  * `agent_proposals` — its rows are pending, unprioritized, undated and

@@ -85,7 +85,7 @@ describe('the trace shows which option was chosen and by whom', () => {
 
   it('renders a disposition card off the run\'s proposals', () => {
     expect(page).toContain('function DispositionCard(')
-    expect(page).toContain('<DispositionCard proposals={detail.proposals} />')
+    expect(page).toContain('<DispositionCard proposals={detail.proposals} userLabels={dispositionUsers} />')
   })
 
   it('names the chosen option and the actor behind the verdict', () => {

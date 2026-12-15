@@ -1,3 +1,4 @@
+import { authenticateHttpApiKey } from './http-api-key-auth'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -54,7 +55,6 @@ import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { reportAiAssistantError } from './report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
@@ -788,29 +788,9 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       return
     }
 
-    let apiKeyRecord: ApiKey | null
-    try {
-      // Validate API key against database (prefix lookup + bcrypt verify + expiry check)
-      const em = container.resolve<EntityManager>('em')
-      apiKeyRecord = await findApiKeyBySecret(em, providedApiKey)
-      if (apiKeyRecord && !await isStaffTenantActive(em, apiKeyRecord.tenantId)) apiKeyRecord = null
-    } catch (error) {
-      logger.error('MCP transport authentication lookup failed', { err: error })
-      reportAiAssistantError(error, 'ai_assistant.mcp_transport_auth_lookup_failed')
-      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
-      res.end(JSON.stringify({
-        jsonrpc: '2.0',
-        error: { code: -32603, message: 'Service temporarily unavailable' },
-        id: null,
-      }))
-      return
-    }
-
-    if (!apiKeyRecord) {
-      res.writeHead(401, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
-      return
-    }
+    // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
+    const apiKeyRecord = await authenticateHttpApiKey(() => container.resolve<EntityManager>('em'), providedApiKey, res, req.headers['accept-language'])
+    if (!apiKeyRecord) return
 
     try {
       if (config.debug) {

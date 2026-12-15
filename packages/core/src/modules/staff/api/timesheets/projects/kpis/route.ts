@@ -9,12 +9,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { StaffTeamMember } from '../../../../data/entities'
 import {
   computeCollabProjectsKpis,
   computePmProjectsKpis,
 } from '../../../../lib/timesheets-projects/computeProjectsKpis'
+import { resolveFeatureAccess } from '../../../../lib/time-tracking/featureAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   readSearchParamsRecord,
@@ -91,11 +91,8 @@ export async function GET(req: Request) {
     const { session } = interceptors
 
     const em = container.resolve('em') as EntityManager
-    const rbac = container.resolve('rbacService') as RbacService
-    const isPm = await rbac.userHasAllFeatures(auth.sub, [MANAGE_FEATURE], {
-      tenantId,
-      organizationId,
-    })
+    const pmAccess = await resolveFeatureAccess(container, auth.sub, [MANAGE_FEATURE], { tenantId, organizationId })
+    const isPm = pmAccess.allowed
 
     const staffMember = await findOneWithDecryption(
       em.fork(),

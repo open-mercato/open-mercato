@@ -71,6 +71,8 @@ Use stable, grep-friendly ids:
 | Customer deals bulk delete | `customers.deals.bulk_delete` |
 | Future operations | `<module>.<surface_or_resource>.<operation>` |
 
+Existing ids that predate this convention (`data_sync:<direction>`, `query_index.reindex`) are kept for stored jobs and listeners; do not copy their shape.
+
 ## Reference Files
 
 | When you need | Copy from |

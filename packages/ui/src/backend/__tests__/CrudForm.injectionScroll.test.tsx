@@ -33,6 +33,7 @@ import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
 import * as customFieldForms from '../utils/customFieldForms'
+import { createCrudFormError } from '../utils/serverErrors'
 
 const originalResponse = Object.getOwnPropertyDescriptor(globalThis, 'Response')
 beforeAll(() => {
@@ -58,6 +59,33 @@ describe('CrudForm injection-block scroll behavior', () => {
     scrollSpy = jest.fn()
     // jsdom does not implement scrollIntoView
     ;(Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrollSpy
+  })
+
+  it.each(['replacement', 'in-place'])('shows a localized rejection when the %s transform removes all field errors', async (mode) => {
+    triggerEventMock.mockImplementation(async (event: string, data: Record<string, unknown>) => {
+      if (event !== 'transformValidation') return { ok: true, data }
+      if (mode === 'replacement') return { ok: true, data: {} }
+      delete data.description
+      return { ok: true, data }
+    })
+    const message = 'Update the description before saving.'
+    const highlightedMessage = 'Please fix the highlighted errors.'
+    const { container } = renderWithProviders(
+      <CrudForm
+        fields={fields}
+        injectionSpotId="crud-form:catalog.product"
+        onSubmit={() => { throw createCrudFormError(highlightedMessage, { description: 'catalog.errors.description' }) }}
+      />,
+      { dict: { 'catalog.errors.description': message, 'ui.forms.errors.highlighted': highlightedMessage } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+    expect(triggerEventMock).toHaveBeenCalledWith('transformValidation', expect.anything(), expect.anything(), expect.anything())
+    expect(container.querySelector('[data-crud-field-id="description"]')).not.toHaveTextContent(message)
   })
 
   it('reveals the actual blocking message when an injection widget supplies field errors', async () => {

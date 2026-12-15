@@ -260,6 +260,19 @@ describe('POST /agent-api/agents/:id/run', () => {
     expect(await res.json()).toEqual({ error: expect.any(String), code: 'agent_call_settings_unsupported' })
   })
 
+  it('maps runtime_override_disabled from the runtime to 400, matched by name and code', async () => {
+    setupContainer(async () => {
+      const error = new Error('runtime override disabled')
+      error.name = 'AgentPolicyError'
+      Object.assign(error, { code: 'runtime_override_disabled' })
+      throw error
+    })
+    verifyMock.mockResolvedValue(verified('agent_orchestrator.agents.run'))
+    const res = await POST(makeRequest(undefined, { input: {}, callSettings: { seed: 1 } }), { params: params() })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: expect.any(String), code: 'runtime_override_disabled' })
+  })
+
   it('accepts a per-agent scope and generates a correlation id when none is sent', async () => {
     const { run } = setupContainer()
     verifyMock.mockResolvedValue(verified(`agent:${AGENT_ID}`))

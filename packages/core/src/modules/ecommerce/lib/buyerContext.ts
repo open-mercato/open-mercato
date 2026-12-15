@@ -1,3 +1,4 @@
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -433,18 +434,23 @@ export async function resolveBuyerContext(
     logger.debug('Portal session scope does not match the resolved store', { storeId: store.store.id })
     throw new StorefrontResolutionError(401, 'portal_session_scope_mismatch')
   }
-  const customerUserId = auth?.sub ?? null
-  const cache = buyerContextCache(container, { tenantId: store.tenantId, storeId: store.store.id })
-  if (!opts.fresh) {
-    const cached = await cache.get(customerUserId)
-    if (cached && cached.customerUserId === customerUserId) return cached
-  }
-  const identity = customerUserId
-    ? await loadBuyerIdentity(requireService<EntityManager>(container, 'em'), customerUserId, store)
-    : ANONYMOUS_IDENTITY
-  const buyer = await buildBuyerContext(container, store, identity)
-  await cache.set(buyer)
-  return buyer
+  return runWithDatabaseExecutionContext(
+    { kind: 'tenant', tenantId: store.tenantId, source: 'public-token', operation: 'storefront-buyer' },
+    async () => {
+      const customerUserId = auth?.sub ?? null
+      const cache = buyerContextCache(container, { tenantId: store.tenantId, storeId: store.store.id })
+      if (!opts.fresh) {
+        const cached = await cache.get(customerUserId)
+        if (cached && cached.customerUserId === customerUserId) return cached
+      }
+      const identity = customerUserId
+        ? await loadBuyerIdentity(requireService<EntityManager>(container, 'em'), customerUserId, store)
+        : ANONYMOUS_IDENTITY
+      const buyer = await buildBuyerContext(container, store, identity)
+      await cache.set(buyer)
+      return buyer
+    },
+  )
 }
 
 export function composeStoreContext(store: ResolvedStore, buyer: BuyerContext): StoreContext {
@@ -574,6 +580,16 @@ export async function resolveTrustedBuyerIdentity(
   container: BuyerContextContainer,
   input: ResolveTrustedBuyerIdentityInput,
 ): Promise<BuyerIdentity> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'tenant', tenantId: input.tenantId, source: 'api', operation: 'storefront-trusted-buyer-identity' },
+    () => resolveTrustedBuyerIdentityInTenant(container, input),
+  )
+}
+
+async function resolveTrustedBuyerIdentityInTenant(
+  container: BuyerContextContainer,
+  input: ResolveTrustedBuyerIdentityInput,
+): Promise<BuyerIdentity> {
   const { tenantId, organizationId, customerUserId = null, customerId = null } = input
   const scope = { tenantId, organizationId }
   const em = requireService<EntityManager>(container, 'em')
@@ -626,6 +642,16 @@ export type ComposeTrustedBuyerInput = {
  * referenced here.
  */
 export async function composeTrustedBuyer(
+  container: BuyerContextContainer,
+  input: ComposeTrustedBuyerInput,
+): Promise<TrustedBuyerComposition> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'tenant', tenantId: input.tenantId, source: 'api', operation: 'storefront-trusted-buyer' },
+    () => composeTrustedBuyerInTenant(container, input),
+  )
+}
+
+async function composeTrustedBuyerInTenant(
   container: BuyerContextContainer,
   input: ComposeTrustedBuyerInput,
 ): Promise<TrustedBuyerComposition> {

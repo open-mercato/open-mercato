@@ -148,3 +148,25 @@ describe('LoginPage — session probe opts out of the session-expired redirect',
     })
   })
 })
+
+describe('LoginPage — redirected MFA challenge keeps the pending token (#7530)', () => {
+  it('skips the session probe when an MFA challenge is carried in the URL', async () => {
+    currentSearchParams = new URLSearchParams({ mfa: 'sso', challengeId: 'challenge-1' })
+    await act(async () => {
+      render(<LoginPage />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(featureCheckCalls()).toBe(0)
+    expect(mockReplace).not.toHaveBeenCalled()
+  })
+
+  it('still probes when only one of the challenge params is present', async () => {
+    currentSearchParams = new URLSearchParams({ challengeId: 'challenge-1' })
+    await act(async () => {
+      render(<LoginPage />)
+    })
+    await waitFor(() => expect(featureCheckCalls()).toBe(1))
+  })
+})

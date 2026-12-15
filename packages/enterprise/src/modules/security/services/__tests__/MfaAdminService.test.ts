@@ -409,6 +409,53 @@ describe('MfaAdminService', () => {
     expect(result[0].email).toBe('x@example.com')
   })
 
+  test('bulkComplianceCheck limits an org-restricted admin to users of their organizations', async () => {
+    const { service } = createContext()
+    mockedFindWithDecryption.mockResolvedValue([] as never)
+
+    await service.bulkComplianceCheck('tenant-1', {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      isSuperAdmin: false,
+      allowedOrganizationIds: ['org-1'],
+    })
+
+    expect(mockedFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } }),
+      expect.anything(),
+      expect.anything(),
+    )
+  })
+
+  test('bulkComplianceCheck returns nothing for an admin with no organization access', async () => {
+    const { service } = createContext()
+
+    const result = await service.bulkComplianceCheck('tenant-1', {
+      tenantId: 'tenant-1',
+      isSuperAdmin: false,
+      allowedOrganizationIds: [],
+    })
+
+    expect(result).toEqual([])
+    expect(mockedFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  test('bulkComplianceCheck ignores an organization restriction for a superadmin', async () => {
+    const { service } = createContext()
+    mockedFindWithDecryption.mockResolvedValue([] as never)
+
+    await service.bulkComplianceCheck('tenant-1', {
+      tenantId: 'tenant-1',
+      isSuperAdmin: true,
+      allowedOrganizationIds: ['org-1'],
+    })
+
+    const where = mockedFindWithDecryption.mock.calls[0][2] as Record<string, unknown>
+    expect(where).not.toHaveProperty('organizationId')
+  })
+
   test('bulkComplianceCheck deprecated no-scope call is treated as non-superadmin and rejects with 404', async () => {
     const { service, mfaEnforcementService } = createContext()
 

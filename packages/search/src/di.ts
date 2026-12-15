@@ -1,3 +1,4 @@
+import { resolveConfiguredResultFilter } from './lib/result-visibility'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { asValue, type AwilixContainer } from 'awilix'
 import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
@@ -290,7 +291,7 @@ function createSearchServices(
   const searchService = new SearchService({
     strategies,
     resolveEntityStrategies: (entityId) => resolveEntityIndexStrategies(entityId, moduleConfigs),
-    resolveResultFilter: (entityId) => entityConfigMap.get(entityId as EntityId)?.filterResults,
+    resolveResultFilter: (entityId) => resolveConfiguredResultFilter(entityConfigMap.get(entityId as EntityId)),
     defaultStrategies,
     fallbackStrategy: 'tokens',
     mergeConfig: options?.mergeConfig ?? {

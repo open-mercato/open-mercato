@@ -1,6 +1,8 @@
 import { randomBytes, createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { hash, compare } from 'bcryptjs'
+import { hash } from 'bcryptjs'
+import { verifyApiKeyHash, type ApiKeyVerificationLane, type VerifyApiKeyOptions } from './apiKeyVerification'
+export type { ApiKeyVerificationLane, VerifyApiKeyOptions }
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -18,7 +20,7 @@ import {
 
 const logger = createLogger('api_keys').child({ component: 'api-key-service' })
 
-const BCRYPT_COST = 10
+const BCRYPT_COST = 12
 
 // =============================================================================
 // Session Secret Encryption Helpers
@@ -130,8 +132,12 @@ export async function hashApiKey(secret: string): Promise<string> {
   return hash(secret, BCRYPT_COST)
 }
 
-export async function verifyApiKey(secret: string, keyHash: string): Promise<boolean> {
-  return compare(secret, keyHash)
+export async function verifyApiKey(
+  secret: string,
+  keyHash: string,
+  options?: VerifyApiKeyOptions,
+): Promise<boolean> {
+  return verifyApiKeyHash(secret, keyHash, options)
 }
 
 export async function createApiKey(

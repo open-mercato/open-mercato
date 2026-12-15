@@ -5,6 +5,7 @@ import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 
 /**
  * Runs the HTTP MCP server (`mercato ai_assistant mcp:serve-http`) as its own
@@ -132,7 +133,7 @@ export async function startMcpHttpServer(delegationKey: string): Promise<McpHttp
   let requestId = 0
   const callTool: McpHttpServerHandle['callTool'] = async (serverApiKey, name, args) => {
     requestId += 1
-    const response = await fetch(`${baseUrl}/mcp`, {
+    const response = await fetchWithApiKeyVerificationRetry(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',

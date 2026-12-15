@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiCitationCandidateCollector } from './citations'
 export type McpMutationMode = 'direct' | 'deny' | 'approval'
 
 /**
@@ -69,6 +70,14 @@ export interface McpToolContext {
    * `/tools/execute`, so handlers MUST use optional chaining.
    */
   uiParts?: AiToolUiPartCollector
+  /**
+   * Per-call citation candidate collector. Set by the in-process chat
+   * dispatcher only for tools that opted into grounded sources; candidates a
+   * handler registers (through `emitCitations`) are staged per call and
+   * committed to the turn ledger when the call succeeds. Undefined on MCP,
+   * `/tools/execute` and object mode.
+   */
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 /**

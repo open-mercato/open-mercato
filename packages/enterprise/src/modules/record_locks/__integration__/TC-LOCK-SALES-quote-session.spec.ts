@@ -177,6 +177,44 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
     }
   })
 
+  test('can convert a fresh quote while another session for the same user is idle', async ({ baseURL, browser, page, request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const settingsToken = await getAuthToken(request, 'superadmin')
+    const previousSettings = await getRecordLockSettings(request, settingsToken)
+    const idleSession = await browser.newContext({ baseURL })
+    let quoteId: string | null = null
+    let orderId: string | null = null
+    try {
+      await saveRecordLockSettings(request, settingsToken, {
+        ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['sales.quote'],
+      })
+      const idlePage = await idleSession.newPage()
+      await login(idlePage, 'admin')
+      quoteId = await createRecord(request, token, '/api/sales/quotes', {
+        ...quoteInput(),
+        lines: [{
+          currencyCode: 'USD', name: 'Fresh quote item', quantity: 1, unitPriceNet: 10, unitPriceGross: 10,
+        }],
+      })
+      await login(page, 'admin')
+      await openQuote(page, quoteId)
+      const converted = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/sales/quotes/convert' && response.request().method() === 'POST',
+      )
+      await page.getByRole('button', { name: 'Actions', exact: true }).hover()
+      await page.getByRole('menuitem', { name: 'Convert to order', exact: true }).click()
+      const response = await converted
+      expect(response.status()).toBe(200)
+      orderId = expectId((await response.json() as { orderId?: unknown }).orderId, 'Conversion must return an order')
+      await expect(page.getByRole('dialog', { name: 'Conflict detected', exact: true })).toBeHidden()
+    } finally {
+      await idleSession.close()
+      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+      await saveRecordLockSettings(request, settingsToken, previousSettings)
+    }
+  })
+
   test('P1 keeps a second tab stale after passive refresh and blocks sending the quote', async ({ page, request }, testInfo) => {
     const token = await getAuthToken(request, 'admin')
     const settingsToken = await getAuthToken(request, 'superadmin')

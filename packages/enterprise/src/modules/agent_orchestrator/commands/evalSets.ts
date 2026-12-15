@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -36,6 +37,7 @@ export const IMPORT_EVAL_SET_COMMAND_ID = 'agent_orchestrator.evalSets.import'
 export const EVAL_SET_RESOURCE_KIND = 'agent_orchestrator.eval_set'
 export const EVAL_SET_FILE_INVALID = 'eval_set_file_invalid'
 const EVAL_CASE_NAME_MAX_LENGTH = 200
+const EVAL_SET_CASES_CONFLICT = 'eval_set_cases_conflict'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const importEvalSetCommandSchema = z.object({
@@ -351,6 +353,8 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
     }
 
     const claimedCaseIds = new Set<string>()
+    const incompatibleCaseKeys: string[] = []
+    const versionChecks: Array<{ id: string; key: string; updatedAt: string }> = []
     file.cases.forEach((entry, index) => {
       const sourceId = sourceIds[index]
       const target = {
@@ -396,6 +400,13 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
         unchanged.cases += 1
         return
       }
+      if (entry.updatedAt !== undefined) {
+        if (existing.id !== entry.key.toLowerCase()) {
+          incompatibleCaseKeys.push(entry.key)
+          return
+        }
+        versionChecks.push({ id: existing.id, key: entry.key, updatedAt: entry.updatedAt })
+      }
       undo.updatedCases.push(caseSnapshot(existing))
       const nextStatus: AgentEvalCaseStatus = approveNow ? 'approved' : demote ? 'draft' : existing.status
       writes.push(() => {
@@ -418,11 +429,34 @@ export const importEvalSetCommand: CommandHandler<ImportEvalSetCommandInput, Imp
       updated.cases += 1
     })
 
+    const refuseConflict = (caseKeys: string[]): never => {
+      throw new CrudHttpError(409, { error: EVAL_SET_CASES_CONFLICT, code: EVAL_SET_CASES_CONFLICT, caseKeys })
+    }
+    if (incompatibleCaseKeys.length > 0) refuseConflict(incompatibleCaseKeys)
     if (writes.length > 0) {
       await withAtomicFlush(
         em,
         [
-          () => {
+          async () => {
+            if (versionChecks.length > 0) {
+              const current = await findWithDecryption(
+                em,
+                AgentEvalCase,
+                {
+                  ...scope,
+                  agentDefinitionId: agentId,
+                  id: { $in: versionChecks.map((entry) => entry.id) },
+                  deletedAt: null,
+                },
+                { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+                scope,
+              )
+              const currentById = groupBy(current, (row) => row.id)
+              const conflicts = versionChecks
+                .filter((entry) => currentById.get(entry.id)?.updatedAt?.getTime() !== Date.parse(entry.updatedAt))
+                .map((entry) => entry.key)
+              if (conflicts.length > 0) refuseConflict(conflicts)
+            }
             for (const write of writes) write()
           },
         ],

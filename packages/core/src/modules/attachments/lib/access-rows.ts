@@ -149,7 +149,7 @@ async function isAllowed<Row extends AttachmentAccessRecord>(
     const context = input.auth ? resolveContext() : null
     if (!partition || !input.auth || !context) return false
     const result = await evaluateAttachmentAccess({
-      auth: input.auth, attachment: candidate, partition, action: input.action, context,
+      auth: input.auth, attachment: candidate, partition, action: input.action, context, em: input.em,
     })
     if (!result.ok) return false
   }

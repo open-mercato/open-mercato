@@ -1,7 +1,8 @@
 /** @jest-environment node */
 import { GET, metadata } from '../api/metrics/agents/route'
+import { GET as getAgentMetrics } from '../api/agents/[id]/metrics/route'
 import { AgentRun, AgentMetricRollup } from '../data/entities'
-import { ROLLUP_WINDOW_MS } from '../lib/metrics/metricRollupService'
+import { ROLLUP_BUCKET_MS, ROLLUP_WINDOW_MS } from '../lib/metrics/metricRollupService'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -12,6 +13,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
+const TENANT_B = '55555555-5555-4555-8555-555555555555'
 const ORG_A = '22222222-2222-4222-8222-222222222222'
 const ORG_B = '33333333-3333-4333-8333-333333333333'
 const USER = '44444444-4444-4444-8444-444444444444'
@@ -87,8 +89,8 @@ function makeRequest(query: string) {
   return new Request(`http://localhost/api/agent_orchestrator/metrics/agents${query}`, { method: 'GET' })
 }
 
-function freshRollup(agentId: string, metrics: Record<string, unknown>): Record<string, unknown> {
-  const spanMs = ROLLUP_WINDOW_MS['7d']
+function freshRollup(agentId: string, metrics: Record<string, unknown>, window = '7d'): Record<string, unknown> {
+  const spanMs = ROLLUP_WINDOW_MS[window]
   const windowEnd = new Date()
   return {
     tenantId: TENANT_A,
@@ -147,6 +149,65 @@ describe('GET /api/agent_orchestrator/metrics/agents', () => {
     expect(item.avgCostMinor).toBeCloseTo(50)
     expect(item.costMinorTotal).toBe(500)
     expect(item.disposedProposals).toBe(5)
+  })
+
+  it('returns the freshest scoped seven-day rollup from both readers', async () => {
+    const now = Date.now()
+    const rows = new Map<unknown, Array<Record<string, unknown>>>()
+    rows.set(AgentMetricRollup, [
+      { ...freshRollup('agent-a', { totalRuns: 14 }), computedAt: new Date(now - 60_000) },
+      { ...freshRollup('agent-a', { totalRuns: 7 }), computedAt: new Date(now - 120_000) },
+      freshRollup('agent-a', { totalRuns: 1 }, '24h'),
+      freshRollup('other-agent', { totalRuns: 50 }),
+      { ...freshRollup('agent-a', { totalRuns: 51 }), organizationId: ORG_B },
+      { ...freshRollup('agent-a', { totalRuns: 52 }), tenantId: TENANT_B },
+    ])
+    await setup(rows)
+
+    const batch = await GET(makeRequest('?window=7d&ids=agent-a'))
+    const detail = await getAgentMetrics(
+      new Request('http://localhost/api/agent_orchestrator/agents/agent-a/metrics?window=7d'),
+      { params: Promise.resolve({ id: 'agent-a' }) },
+    )
+    expect(await batch.json()).toMatchObject({ items: [{ agentId: 'agent-a', runsTotal: 14, source: 'rollup' }] })
+    expect(await detail.json()).toMatchObject({ agentId: 'agent-a', totalRuns: 14, source: 'rollup' })
+  })
+
+  it.each(['stale match', 'other window', 'no rollups'])('both readers compute live with %s', async (scenario) => {
+    const rows = new Map<unknown, Array<Record<string, unknown>>>()
+    if (scenario === 'stale match') {
+      rows.set(AgentMetricRollup, [
+        { ...freshRollup('agent-a', { totalRuns: 7 }), computedAt: new Date(Date.now() - 3 * ROLLUP_BUCKET_MS) },
+      ])
+    } else if (scenario === 'other window') {
+      rows.set(AgentMetricRollup, [freshRollup('agent-a', { totalRuns: 1 }, '24h')])
+    }
+    const run = {
+      id: 'run-a',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      agentId: 'agent-a',
+      source: 'runtime',
+      status: 'ok',
+      latencyMs: 100,
+      createdAt: new Date(),
+      deletedAt: null,
+    }
+    rows.set(AgentRun, [
+      run,
+      { ...run, id: 'run-b', tenantId: TENANT_B },
+      { ...run, id: 'run-c', organizationId: ORG_B },
+      { ...run, id: 'run-d', agentId: 'other-agent' },
+    ])
+    await setup(rows)
+
+    const batch = await GET(makeRequest('?window=7d&ids=agent-a'))
+    const detail = await getAgentMetrics(
+      new Request('http://localhost/api/agent_orchestrator/agents/agent-a/metrics?window=7d'),
+      { params: Promise.resolve({ id: 'agent-a' }) },
+    )
+    expect(await batch.json()).toMatchObject({ items: [{ runsTotal: 1, avgLatencyMs: 100, source: 'live' }] })
+    expect(await detail.json()).toMatchObject({ totalRuns: 1, avgLatencyMs: 100, source: 'live' })
   })
 
   it('falls back to live per agent: unknown ids return zero-run live items, drifted rollups recompute', async () => {

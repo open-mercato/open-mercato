@@ -65,7 +65,7 @@ Rules to know:
 - Limits: 5000 cases, 500 assertions, 100 assertion refs per case, and a total size cap of `OM_AGENT_EVAL_SET_MAX_BYTES` (default 5 MiB).
 - Cases from a file count as approved.
 
-### Validate and export
+### Validate, export and import
 
 ```bash
 # offline schema and scorer-config check, no database access
@@ -76,9 +76,21 @@ yarn mercato agent_orchestrator eval-set export \
   --agent marketing_validator \
   --tenant "$OM_EVAL_TENANT_ID" --org "$OM_EVAL_ORG_ID" \
   --snapshot current --format yaml --out evals/marketing.eval.yaml
+
+# write a file's cases and assertions into the database (drafts unless approved)
+yarn mercato agent_orchestrator eval-set import evals/marketing.eval.yaml \
+  --agent marketing_validator \
+  --tenant "$OM_EVAL_TENANT_ID" --org "$OM_EVAL_ORG_ID" \
+  --approve true --user "$OM_EVAL_USER_ID"
 ```
 
 `--snapshot` accepts `current`, `latest` or `sha256:<hex>` (a frozen manifest). `validate` exits `2` on an invalid file. On export, `llm_judge` assertions saved as `gate` are downgraded to `warn`, and the affected keys are printed on stderr. Assertion refs that point at undeclared keys are dropped.
+
+`import` runs the same undoable write as the import API below: it refuses a file for another agent, prints the created, updated and unchanged counts, and exits `2` on a usage error or an invalid file and `1` on an unexpected failure. `--approve true` needs `--user` (or `OM_EVAL_USER_ID`) so the approver is recorded. You do not need `import` to run a file in CI; `eval --cases` runs it directly.
+
+### In the admin UI
+
+On an agent's **Evaluation** tab, the **Cases** section has **Export** and **Import** buttons. **Export** downloads the agent's current approved cases and enabled assertions as a JSON or YAML file; it needs `agent_orchestrator.eval.export`. **Import** takes an uploaded `.json`, `.yaml` or `.yml` file, or pasted text, with an optional "Approve imported cases" checkbox. It refuses a file for another agent and lists the file's problems when it is invalid.
 
 ## Running a file
 
@@ -180,9 +192,31 @@ The report's **Environment** section shows the effective settings: models, provi
 An `llm_judge` assertion can reference a reusable rubric with `config: { rubricRef: <key> }`.
 
 - Built-ins: `rationale_quality`, `groundedness`, `appropriate_abstention`.
-- An agent can declare more through `evalRubrics` in `defineAgent`. An agent rubric shadows a built-in of the same key.
-- A `rubricRef` that resolves to neither is rejected by `eval-set validate`. File-based (OpenCode) agents cannot declare rubrics yet.
+- A code agent can declare more through `evalRubrics` in `defineAgent`. A file-based agent declares them as `agents/<id>/rubrics/<key>.json`, one rubric object per file; the file name is the key. An agent rubric shadows a built-in of the same key.
+- A `rubricRef` that resolves to neither is rejected by `eval-set validate`.
+- The assertion form's **Library rubric** field lists rubrics for the selected agent and the built-ins it does not shadow. The preview shows the selected rubric's wording, evaluation steps, and scoring. `GET /api/agent_orchestrator/eval-scorers?agentDefinitionId=<id>` requires `agent_orchestrator.eval.manage`. Agent rubric entries include their full `rubric` only when the caller also has `agent_orchestrator.agents.view` in the active organization scope. Other eval managers can still select those entries by key or title.
 - A reference may be tuned with `threshold`, `samples`, `model`, `temperature`, `seed`, `aggregation`, `direction` and `requireReasoning`. The wording and scoring always come from the library.
+
+A rubric file for a file-based agent, for example `agents/deal_summary/rubrics/house_style.json`:
+
+```json
+{
+  "promptTemplate": "Judge whether the summary follows the house style: plain sentences, the deal stage first, no speculation.",
+  "evaluationSteps": [
+    "Check that the first sentence names the deal stage.",
+    "Look for speculative wording such as \"probably\" or \"might\"."
+  ],
+  "scoring": {
+    "kind": "binary",
+    "passDescription": "Follows the house style.",
+    "failDescription": "Breaks at least one house-style rule."
+  },
+  "temperature": 0,
+  "samples": 3
+}
+```
+
+`yarn generate` checks that each file is a JSON object with `promptTemplate` and `scoring` and that its name is a valid key, then bakes the rubrics into the file-agent manifest. The full rubric schema is checked when the agent loads; an invalid rubric keeps the agent from registering and is logged. Rubric files appear in the agent's **Files** tab and do not change the agent's version hash, because an eval run freezes the resolved rubric into its dataset manifest.
 
 Judges are model calls and therefore noisy. Keep them at `warn` and gate on deterministic assertions.
 
@@ -248,9 +282,9 @@ Use a tenant that exists only for evals, and set the provider key variable your 
 
 ## Import and export APIs
 
-The same file format is available over HTTP so a set authored in git can be edited in the UI and back.
+The same file format is available over HTTP so a set authored in git can be edited in the UI and back. The Evaluation tab's Import and Export buttons and the `eval-set import` CLI call the same endpoints and command.
 
-- `POST /api/agent_orchestrator/eval-sets/import` takes `{ file }` (parsed) or `{ text }` (JSON or YAML) and an optional `approve: true`. Cases are created as drafts unless approved, and a content change demotes an approved case to draft unless the same import approves it. Re-importing an unchanged file changes nothing, and the write is undoable. It requires `agent_orchestrator.eval.manage`. The file is held to `OM_AGENT_EVAL_SET_MAX_BYTES` (422) and the request body to twice that (413). It has no optimistic lock, no dry run, and does not import fixtures.
+- `POST /api/agent_orchestrator/eval-sets/import` takes `{ file }` (parsed) or `{ text }` (JSON or YAML) and an optional `approve: true`. Cases are created as drafts unless approved, and a content change demotes an approved case to draft unless the same import approves it. Re-importing an unchanged file changes nothing, and the write is undoable. It requires `agent_orchestrator.eval.manage`. The file is held to `OM_AGENT_EVAL_SET_MAX_BYTES` (422) and the request body to twice that (413). It has no optimistic lock, so a case in the file replaces the stored case, including edits someone made after the file was exported. It has no dry run, and does not import fixtures.
 - `GET /api/agent_orchestrator/eval-sets/:version/export` returns the file for `current`, `latest` or a `sha256:<hex>` manifest, in JSON or YAML. It requires `agent_orchestrator.eval.export`. Judge assertions downgraded to `warn` are listed in the `x-om-eval-set-downgraded` response header.
 
 `POST /api/agent_orchestrator/eval-runs` is unchanged: runs of a file go through the CLI, the gate command or the import API.

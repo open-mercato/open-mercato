@@ -1,9 +1,16 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
-import { asClass, asFunction } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  databaseUsageRetentionProviderKey,
+  type ModuleRetentionPolicyProvider,
+} from '@open-mercato/shared/lib/db/retentionProvider'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
+import {
+  CustomerSessionService,
+  resolveCustomerSessionRetentionConfig,
+} from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { CustomerInvitationService } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
@@ -21,12 +28,57 @@ function isDomainCacheService(candidate: unknown): candidate is DomainCacheServi
   return typeof c.get === 'function' && typeof c.set === 'function' && typeof c.deleteByTags === 'function'
 }
 
+export function createCustomerAccountsRetentionProvider(
+  env: Record<string, string | undefined> = process.env,
+): ModuleRetentionPolicyProvider {
+  return {
+    moduleId: 'customer_accounts',
+    resolvePolicy({ canonicalEntityId }) {
+      if (canonicalEntityId !== 'customer_accounts.CustomerUserSession') return null
+      const config = resolveCustomerSessionRetentionConfig(env)
+      return {
+        status: 'active',
+        moduleId: 'customer_accounts',
+        canonicalEntityId,
+        triggerKind: 'scheduled_worker',
+        policySourceKey: 'database_usage.retention.portalSession.source',
+        summaryKey: 'database_usage.retention.portalSession.summary',
+        guidanceKeys: [
+          'database_usage.retention.portalSession.guidanceWorker',
+          'database_usage.retention.guidance.spaceReuse',
+        ],
+        effectiveRules: [
+          {
+            labelKey: 'database_usage.retention.portalSession.ruleTtlLabel',
+            valueKey: 'database_usage.retention.portalSession.ruleTtlValue',
+            valueParams: { days: config.sessionTtlDays },
+          },
+          {
+            labelKey: 'database_usage.retention.portalSession.ruleCapLabel',
+            valueKey: 'database_usage.retention.portalSession.ruleCapValue',
+            valueParams: { count: config.maxSessionsPerUser },
+          },
+          {
+            labelKey: 'database_usage.retention.portalSession.ruleScheduleLabel',
+            valueKey: 'database_usage.retention.portalSession.ruleScheduleUnverified',
+          },
+        ],
+      }
+    },
+  }
+}
+
 export function register(container: AppContainer) {
   container.register({ customerUserService: asClass(CustomerUserService).scoped() })
   container.register({ customerSessionService: asClass(CustomerSessionService).scoped() })
   container.register({ customerTokenService: asClass(CustomerTokenService).scoped() })
   container.register({ customerRbacService: asClass(CustomerRbacService).scoped() })
   container.register({ customerInvitationService: asClass(CustomerInvitationService).scoped() })
+  container.register({
+    [databaseUsageRetentionProviderKey('customer_accounts')]: asValue(
+      createCustomerAccountsRetentionProvider(),
+    ),
+  })
   container.register({
     domainMappingService: asScopedService((container) => (asFunction(
       function domainMappingServiceFactory(cradle: { em: EntityManager }) {

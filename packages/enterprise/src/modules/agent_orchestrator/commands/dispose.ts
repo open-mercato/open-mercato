@@ -7,6 +7,7 @@ import type {
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -20,7 +21,11 @@ import { PROPOSAL_OPTION_ID_MAX, disposeProposalSchema } from '../data/validator
 import { deriveEnvelopeConfidence, listProposalOptionIds } from '../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../events'
 import { resumeWorkflowForProposal } from '../lib/disposition/resume'
-import { withProposalAuditCorrelation } from '../lib/disposition/proposalAuditCorrelation'
+import {
+  buildProposalAuditCorrelation,
+  withProposalAuditCorrelation,
+} from '../lib/disposition/proposalAuditCorrelation'
+import { WORKFLOW_INSTANCE_CORRELATION_KEY } from '../lib/identity/runActionCorrelation'
 import { invalidateAgentProposalCache } from '../lib/crudCache'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'dispose' })
@@ -106,8 +111,85 @@ async function closeReviewTask(
   }
 }
 
+/**
+ * The audit-log view of a proposal around a verdict. `payload` is captured only
+ * for an `edited` verdict, the one verdict that rewrites it, so the entry's
+ * before/after diff records what the operator changed.
+ */
+type ProposalAuditSnapshot = {
+  id: string
+  disposition: AgentProposalDisposition
+  dispositionBy: string | null
+  dispositionReason: string | null
+  selectedOptionId: string | null
+  confidence: number | null
+  runId: string | null
+  agentId: string | null
+  workflowInstanceId: string | null
+  stepId: string | null
+  payload?: unknown
+}
+
+function snapshotProposal(proposal: AgentProposal, includePayload: boolean): ProposalAuditSnapshot {
+  const snapshot: ProposalAuditSnapshot = {
+    id: proposal.id,
+    disposition: proposal.disposition,
+    dispositionBy: proposal.dispositionBy ?? null,
+    dispositionReason: proposal.dispositionReason ?? null,
+    selectedOptionId: proposal.selectedOptionId ?? null,
+    confidence: proposal.confidence ?? null,
+    runId: proposal.runId ?? null,
+    agentId: proposal.agentId ?? null,
+    workflowInstanceId: proposal.workflowInstanceId ?? null,
+    stepId: proposal.stepId ?? null,
+  }
+  if (includePayload) snapshot.payload = proposal.payload
+  return snapshot
+}
+
+const proposalAuditSnapshots = new WeakMap<
+  DisposeProposalCommandResult,
+  { before: ProposalAuditSnapshot; after: ProposalAuditSnapshot }
+>()
+
+const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition'], { key: string; fallback: string }> = {
+  approved: { key: 'agent_orchestrator.audit.proposals.approve', fallback: 'Approve proposal' },
+  edited: { key: 'agent_orchestrator.audit.proposals.edit', fallback: 'Edit and approve proposal' },
+  rejected: { key: 'agent_orchestrator.audit.proposals.reject', fallback: 'Reject proposal' },
+  auto_approved: { key: 'agent_orchestrator.audit.proposals.autoApprove', fallback: 'Auto-approve proposal' },
+}
+
 const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, DisposeProposalCommandResult> = {
   id: 'agent_orchestrator.proposals.dispose',
+  async buildLog({ input, result }) {
+    const snapshots = proposalAuditSnapshots.get(result)
+    if (!snapshots) return { skipLog: true }
+    const { before, after } = snapshots
+    const correlation = buildProposalAuditCorrelation({
+      id: before.id,
+      runId: before.runId,
+      agentId: before.agentId,
+    })
+    if (before.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = before.workflowInstanceId
+    const { translate } = await resolveTranslations()
+    const label = DISPOSITION_ACTION_LABELS[input.disposition]
+    return {
+      actionLabel: translate(label.key, label.fallback),
+      replayable: false,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      actorUserId: input.userId ?? null,
+      resourceKind: RESOURCE_KIND,
+      resourceId: result.proposalId,
+      snapshotBefore: before,
+      snapshotAfter: after,
+      context: {
+        disposition: result.disposition,
+        dispositionBy: result.dispositionBy,
+        correlation,
+      },
+    }
+  },
   async execute(rawInput, ctx) {
     const input = disposeCommandInputSchema.parse(rawInput)
     const isAuto = input.disposition === 'auto_approved'
@@ -221,6 +303,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       })
     }
 
+    const includePayload = input.disposition === 'edited'
+    const before = snapshotProposal(proposal, includePayload)
     const nextDispositionBy = isAuto ? (input.dispositionBy ?? 'rule:threshold') : actorUserId
 
     // 6. Transition pending → auto_approved | approved | edited | rejected.
@@ -250,6 +334,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       ],
       { transaction: true, label: 'agent_orchestrator.proposals.dispose' },
     )
+
+    const after = snapshotProposal(proposal, includePayload)
 
     // 6b. Flush the cached caseload/detail reads. The verdict is committed, but
     // the list route these are read through is a cached CRUD GET whose tags only
@@ -352,13 +438,15 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       })
     }
 
-    return {
+    const result: DisposeProposalCommandResult = {
       proposalId: proposal.id,
       disposition: proposal.disposition,
       dispositionBy: nextDispositionBy,
       selectedOptionId: proposal.selectedOptionId ?? null,
       updatedAt: proposal.updatedAt.toISOString(),
     }
+    proposalAuditSnapshots.set(result, { before, after })
+    return result
   },
 }
 

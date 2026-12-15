@@ -55,6 +55,7 @@ import {
   resetBootstrapCache,
 } from '../container'
 import { runInRequestScope, runWithRequestScopeContainer, getRequestScopeContainer } from '../request-scope'
+import { register as registerQueryIndex } from '@open-mercato/core/modules/query_index/di'
 
 const originalEnvironment = {
   OM_PROCESS_CONTAINER_ROOT: process.env.OM_PROCESS_CONTAINER_ROOT,
@@ -352,7 +353,6 @@ it('reports actual repeated registrar work on the disabled path', async () => {
 
 
 it('falls back for a module custom bus and preserves its real query-index CRUD bridge', async () => {
-  const { register: registerQueryIndex } = await import('@open-mercato/core/modules/query_index/di')
   const subscriptions = new Map<string, (payload: unknown, context: unknown) => Promise<void>>()
   const customBus = {
     on: jest.fn((name: string, handler: (payload: unknown, context: unknown) => Promise<void>) => {

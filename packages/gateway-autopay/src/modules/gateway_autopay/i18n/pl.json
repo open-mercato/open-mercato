@@ -24,6 +24,7 @@
   "gateway_autopay.launch.title": "Przekierowanie do Autopay",
   "gateway_autopay.launch.unavailable": "Ten link do płatności jest nieprawidłowy, wygasł albo płatność nie oczekuje już na realizację. Wróć do sklepu i rozpocznij płatność ponownie.",
   "gateway_autopay.launch.unavailableTitle": "Link do płatności jest niedostępny",
+  "gateway_autopay.optionalRequires.scheduler": "Zaplanowane uzgadnianie statusów płatności Autopay",
   "gateway_autopay.return.done": "Możesz zamknąć to okno i wrócić do sklepu.",
   "gateway_autopay.return.doneTitle": "Status płatności został zaktualizowany",
   "gateway_autopay.return.unavailable": "Nie udało się powiązać tego powrotu z płatnością. Wróć do sklepu, aby sprawdzić status płatności.",

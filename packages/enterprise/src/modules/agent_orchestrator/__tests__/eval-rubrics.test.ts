@@ -96,6 +96,16 @@ describe('rubric library', () => {
     expect(listRubrics(null).every((entry) => entry.source === 'builtin')).toBe(true)
   })
 
+  it('carries each rubric so the library can be browsed', () => {
+    const houseStyle = agentRubric('Write in the house style.')
+    registerAgentRubrics(AGENT, { house_style: houseStyle })
+    const listed = listRubrics(AGENT)
+    expect(listed.find((entry) => entry.key === 'house_style')?.rubric).toEqual(houseStyle)
+    for (const builtin of BUILTIN_RUBRICS) {
+      expect(listed.find((entry) => entry.key === builtin.key)?.rubric).toEqual(builtin.rubric)
+    }
+  })
+
   it('accepts a wildcard ref only when a built-in or some agent declares it', () => {
     expect(isKnownRubricRef('*', 'groundedness')).toBe(true)
     expect(isKnownRubricRef('*', 'house_style')).toBe(false)

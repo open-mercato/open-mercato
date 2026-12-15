@@ -30,6 +30,8 @@ export type TabEmptyStateConfig = {
 export type AddressSummary = {
   id: string
   name?: string | null
+  recipientName?: string | null
+  phone?: string | null
   purpose?: string | null
   companyName?: string | null
   addressLine1: string
@@ -61,6 +63,7 @@ export type AddressesSectionProps<C = unknown> = {
   onActionChange?: (action: SectionAction | null) => void
   translator?: Translator
   onLoadingChange?: (isLoading: boolean) => void
+  readOnly?: boolean
   dataAdapter: AddressDataAdapter<C>
   dataContext?: C
   addressTypesAdapter?: AddressTypesAdapter<C>
@@ -69,6 +72,8 @@ export type AddressesSectionProps<C = unknown> = {
   formatContext?: C
   labelPrefix?: string
   showCoordinateFields?: boolean
+  showRecipientNameField?: boolean
+  showPhoneField?: boolean
 }
 
 function generateTempId() {
@@ -84,6 +89,7 @@ function AddressesSectionImpl<C = unknown>({
   onActionChange,
   translator,
   onLoadingChange,
+  readOnly = false,
   dataAdapter,
   dataContext,
   addressTypesAdapter,
@@ -92,6 +98,8 @@ function AddressesSectionImpl<C = unknown>({
   formatContext,
   labelPrefix = 'customers.people.detail.addresses',
   showCoordinateFields = false,
+  showRecipientNameField = false,
+  showPhoneField = false,
 }: AddressesSectionProps<C>) {
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -170,6 +178,8 @@ function AddressesSectionImpl<C = unknown>({
         const newAddress: AddressSummary = {
           id: typeof response === 'object' && response && typeof response.id === 'string' ? response.id : generateTempId(),
           name: payload.name ?? null,
+          recipientName: payload.recipientName ?? null,
+          phone: payload.phone ?? null,
           purpose: payload.purpose ?? null,
           companyName: payload.companyName ?? null,
           addressLine1: payload.addressLine1,
@@ -224,6 +234,8 @@ function AddressesSectionImpl<C = unknown>({
             return {
               ...address,
               name: payload.name ?? null,
+              recipientName: payload.recipientName ?? null,
+              phone: payload.phone ?? null,
               purpose: payload.purpose ?? null,
               companyName: payload.companyName ?? null,
               addressLine1: payload.addressLine1,
@@ -292,6 +304,8 @@ function AddressesSectionImpl<C = unknown>({
     return addresses.map((address) => ({
       id: address.id,
       name: address.name ?? undefined,
+      recipientName: address.recipientName ?? undefined,
+      phone: address.phone ?? undefined,
       purpose: address.purpose ?? undefined,
       companyName: address.companyName ?? undefined,
       addressLine1: address.addressLine1,
@@ -322,7 +336,7 @@ function AddressesSectionImpl<C = unknown>({
 
   React.useEffect(() => {
     if (!onActionChange) return
-    if (!addAction || addresses.length === 0) {
+    if (readOnly || !addAction || addresses.length === 0) {
       onActionChange(null)
       return
     }
@@ -331,7 +345,7 @@ function AddressesSectionImpl<C = unknown>({
       onClick: addAction.openCreateForm,
       disabled: addAction.addDisabled,
     })
-  }, [addAction, addActionLabel, addresses.length, onActionChange])
+  }, [addAction, addActionLabel, addresses.length, onActionChange, readOnly])
 
   return (
     <div className="mt-4">
@@ -349,6 +363,7 @@ function AddressesSectionImpl<C = unknown>({
           onUpdate={handleUpdate}
           onDelete={handleDelete}
           isSubmitting={isSubmitting}
+          readOnly={readOnly}
           emptyLabel={emptyLabel}
           t={t}
           hideAddButton
@@ -357,6 +372,8 @@ function AddressesSectionImpl<C = unknown>({
           emptyStateActionLabel={emptyState.actionLabel}
           labelPrefix={labelPrefix}
           showCoordinateFields={showCoordinateFields}
+          showRecipientNameField={showRecipientNameField}
+          showPhoneField={showPhoneField}
           addressTypesAdapter={addressTypesAdapter}
           addressTypesContext={addressTypesContext}
           loadFormat={loadFormat}

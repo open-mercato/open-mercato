@@ -49,6 +49,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { readVersionedPreference, writeVersionedPreference, clearVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT, useLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from './FlashMessages'
+import { HelpTip } from './HelpTip'
 import { useConfirmDialog } from './confirm-dialog'
 import { surfaceRecordConflict } from './conflicts'
 import type {
@@ -382,6 +383,11 @@ export type DataTableProps<T extends RowData> = {
    * compatibility; ReactNode titles remain caller-owned unless this is set.
    */
   titleHeadingLevel?: 1 | 2
+  /**
+   * Contextual help behind a "?" beside the table title, for a list screen whose name does not say
+   * what it is for. Both strings must arrive translated.
+   */
+  titleHelp?: { title: string; body: React.ReactNode }
   actions?: React.ReactNode
   refreshButton?: DataTableRefreshButton
   sortable?: boolean
@@ -1286,15 +1292,13 @@ function ColumnResizeHandle({
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
       className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
     >
-      {/* Always-visible short grip marks the column edge as resizable; it grows
-          to full height and brightens on header/handle hover and while dragging. */}
       <span
         aria-hidden
         className={cn(
           'w-0.5 rounded-full transition-all',
           active
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
+            ? 'h-full bg-muted-foreground'
+            : 'h-3.5 bg-border group-hover/resize:h-full',
         )}
       />
     </div>
@@ -1430,6 +1434,7 @@ function DataTableImpl<T extends RowData>({
   toolbar,
   title,
   titleHeadingLevel,
+  titleHelp,
   actions,
   refreshButton,
   sortable,
@@ -1812,18 +1817,20 @@ function DataTableImpl<T extends RowData>({
   const { widgets: columnWidgets, isLoading: injectedColumnsLoading, error: injectedColumnsError } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'columns') : '__disabled__:columns',
   )
+  const { widgets: rowActionWidgets, isLoading: injectedRowActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
+  )
+  const { widgets: bulkActionWidgets, isLoading: injectedBulkActionsLoading } = useInjectionDataWidgets(
+    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
+  )
   const [hasInitializedColumns, setHasInitializedColumns] = React.useState(false)
-  const columnsPending = Boolean(isLoading || (extensionTableId && injectedColumnsLoading))
+  const columnsPending = Boolean(isLoading || (extensionTableId && (
+    injectedColumnsLoading || injectedRowActionsLoading || injectedBulkActionsLoading
+  )))
   const isInitializingColumns = !hasInitializedColumns && columnsPending
   React.useEffect(() => {
     if (!columnsPending) setHasInitializedColumns(true)
   }, [columnsPending])
-  const { widgets: rowActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'row-actions') : '__disabled__:row-actions',
-  )
-  const { widgets: bulkActionWidgets } = useInjectionDataWidgets(
-    extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'bulk-actions') : '__disabled__:bulk-actions',
-  )
   const { widgets: filterWidgets } = useInjectionDataWidgets(
     extensionTableId ? dataTableExtensionSpotId(extensionTableId, 'filters') : '__disabled__:filters',
   )
@@ -3916,10 +3923,11 @@ function DataTableImpl<T extends RowData>({
 
   const TitleHeading = titleHeadingLevel === 1 ? 'h1' : 'h2'
   const titleContent = hasTitle ? (
-    <div className="text-base font-semibold leading-tight min-h-[2.25rem] flex items-center">
+    <div className="text-base font-semibold leading-tight min-h-[2.25rem] flex items-center gap-1">
       {typeof title === 'string' || titleHeadingLevel
         ? <TitleHeading className="text-base font-semibold">{title}</TitleHeading>
         : title}
+      {titleHelp ? <HelpTip title={titleHelp.title} body={titleHelp.body} size="sm" /> : null}
     </div>
   ) : <div className="min-h-[2.25rem]" />
 

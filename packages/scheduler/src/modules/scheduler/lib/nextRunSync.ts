@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -82,7 +83,7 @@ export async function syncScheduleNextRunAt(
   resolveEm: () => EntityManager,
   timing: ScheduleTimingSnapshot,
 ): Promise<void> {
-  if (process.env.QUEUE_STRATEGY !== 'async') return
+  if (resolveQueueStrategySetting() !== 'async') return
 
   try {
     const next = await readBullmqNextRun(timing.scheduleId)

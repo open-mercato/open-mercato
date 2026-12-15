@@ -319,15 +319,15 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     setIsSendingResetLink(true)
     try {
       await runMutationWithContext(async () => {
-        const call = await apiCall<{ ok: boolean; resetLink?: string; error?: string }>(
+        const call = await apiCall<{ ok: boolean; resolvedResetLink?: string; error?: string }>(
           `/api/customer_accounts/admin/users/${encodeURIComponent(id)}/send-reset-link`,
           { method: 'POST' },
         )
-        if (!call.ok || !call.result?.resetLink) {
+        if (!call.ok || !call.result?.resolvedResetLink) {
           flash(call.result?.error || t('customer_accounts.admin.detail.sendResetLink.error', 'Failed to generate reset link'), 'error')
           return
         }
-        setResetLinkUrl(call.result.resetLink)
+        setResetLinkUrl(new URL(call.result.resolvedResetLink, window.location.origin).href)
         flash(t('customer_accounts.admin.detail.sendResetLink.flash.success', 'Reset link generated'), 'success')
       }, { id })
     } catch (err) {

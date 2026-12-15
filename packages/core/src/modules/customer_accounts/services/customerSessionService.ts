@@ -12,12 +12,31 @@ const CUSTOMER_JWT_TTL_SECONDS = 60 * 60 * 8
 const DEFAULT_SESSION_TTL_DAYS = 30
 const DEFAULT_MAX_SESSIONS_PER_USER = 5
 
-function resolveMaxSessionsPerUser(): number {
-  const raw = process.env.MAX_CUSTOMER_SESSIONS_PER_USER
+function resolveMaxSessionsPerUser(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.MAX_CUSTOMER_SESSIONS_PER_USER
   if (!raw) return DEFAULT_MAX_SESSIONS_PER_USER
   const parsed = Number(raw)
   if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MAX_SESSIONS_PER_USER
   return Math.floor(parsed)
+}
+
+export interface CustomerSessionRetentionConfig {
+  sessionTtlDays: number
+  maxSessionsPerUser: number
+}
+
+export function resolveCustomerSessionRetentionConfig(
+  env: Record<string, string | undefined> = process.env,
+): CustomerSessionRetentionConfig {
+  const rawDays = env.CUSTOMER_SESSION_TTL_DAYS
+  const parsedDays = rawDays ? Number(rawDays) : Number.NaN
+  const sessionTtlDays = Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : DEFAULT_SESSION_TTL_DAYS
+  return {
+    sessionTtlDays,
+    maxSessionsPerUser: resolveMaxSessionsPerUser(env),
+  }
 }
 
 export class CustomerSessionService {
@@ -31,7 +50,7 @@ export class CustomerSessionService {
   ): Promise<{ rawToken: string; jwt: string; session: CustomerUserSession }> {
     const rawToken = generateSecureToken()
     const tokenHash = hashToken(rawToken)
-    const days = Number(process.env.CUSTOMER_SESSION_TTL_DAYS || DEFAULT_SESSION_TTL_DAYS)
+    const { sessionTtlDays: days } = resolveCustomerSessionRetentionConfig()
     const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000)
 
     const session = await withAdvisoryXactLock(this.em, `customer_accounts:session_cap:${user.id}`, async (tx) => {

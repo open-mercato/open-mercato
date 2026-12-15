@@ -1,3 +1,4 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
 import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
@@ -775,7 +776,7 @@ export class SalesOrderAdjustment {
 @Entity({ tableName: 'sales_settings' })
 @Unique({ name: 'sales_settings_scope_unique', properties: ['organizationId', 'tenantId'] })
 export class SalesSettings {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'defaultQuoteValidityDays'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -791,6 +792,9 @@ export class SalesSettings {
 
   @Property({ name: 'quote_number_format', type: 'text', default: DEFAULT_QUOTE_NUMBER_FORMAT })
   quoteNumberFormat: string = DEFAULT_QUOTE_NUMBER_FORMAT
+
+  @Property({ name: 'default_quote_validity_days', type: 'integer', default: DEFAULT_QUOTE_VALID_FOR_DAYS })
+  defaultQuoteValidityDays: number = DEFAULT_QUOTE_VALID_FOR_DAYS
 
   @Property({ name: 'order_customer_editable_statuses', type: 'jsonb', nullable: true })
   orderCustomerEditableStatuses?: string[] | null
@@ -814,7 +818,7 @@ export class SalesSettings {
   properties: ['organizationId', 'tenantId', 'documentKind'],
 })
 export class SalesDocumentSequence {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'usesCounter'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -829,15 +833,14 @@ export class SalesDocumentSequence {
   documentKind!: SalesDocumentNumberKind
 
   /**
-   * @deprecated Since #5604 the authoritative counter is the Postgres sequence named after
-   * this row (`sales_docseq_<id without dashes>`); `nextval` on it is what issues document
-   * numbers. This column is retained for backward compatibility, is only refreshed by
-   * `setNextSequence` and by the down-migration, and must not be read as the current value —
-   * use `SalesDocumentNumberGenerator.peekSequences()`. Scheduled for removal one minor
-   * version after the deprecation window, per BACKWARD_COMPATIBILITY.md.
+   * @deprecated Read through `SalesDocumentNumberGenerator.peekSequences()`. This value can
+   * differ from the PostgreSQL sequence for series with `usesCounter` disabled.
    */
   @Property({ name: 'current_value', type: 'integer', default: 0 })
   currentValue: number = 0
+
+  @Property({ name: 'uses_counter', type: 'boolean', default: false })
+  usesCounter: boolean = false
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

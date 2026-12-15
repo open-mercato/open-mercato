@@ -14,6 +14,20 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('checkout')
 
+type CheckoutQuotaResource = {
+  id: string
+  tenantId: string
+  organizationId: string
+}
+
+function buildResourceQuotaKey(namespace: string, resource: CheckoutQuotaResource | null): string {
+  if (!resource) return `${namespace}:${RATE_LIMIT_FALLBACK_KEY}`
+  const digest = createHash('sha256')
+    .update(JSON.stringify([resource.tenantId, resource.organizationId, resource.id]))
+    .digest('hex')
+  return `${namespace}:link:${digest}`
+}
+
 export function buildCheckoutRateLimitKey(
   req: Request,
   rateLimiter: RateLimiterService,
@@ -60,8 +74,9 @@ export async function enforceCheckoutRateLimit(options: {
   errorMessage: string
   posture: CheckoutRateLimitPosture
   checkoutSlug?: string
+  resolveResource?: () => Promise<CheckoutQuotaResource | null>
 }): Promise<NextResponse | null> {
-  const { req, container, config, namespace, errorMessage, posture, checkoutSlug } = options
+  const { req, container, config, namespace, errorMessage, posture, checkoutSlug, resolveResource } = options
   try {
     const rateLimiter = resolveOptionalRateLimiter(container)
     if (!rateLimiter) {
@@ -72,16 +87,19 @@ export async function enforceCheckoutRateLimit(options: {
       return null
     }
     const checkOptions = { failClosed: posture === 'fail-closed' }
+    const clientIp = getClientIp(req, rateLimiter.trustProxyDepth)
     if (checkoutSlug !== undefined) {
-      const clientIp = getClientIp(req, rateLimiter.trustProxyDepth)
       if (clientIp) {
         const ipLimit = await checkRateLimit(rateLimiter, config, `${namespace}:ip:${clientIp}`, errorMessage, checkOptions)
         if (ipLimit) return ipLimit
       }
-      const slugHash = createHash('sha256').update(checkoutSlug).digest('hex')
-      return await checkRateLimit(rateLimiter, config, `${namespace}:link:${slugHash}`, errorMessage, checkOptions)
+      const linkKey = resolveResource
+        ? buildResourceQuotaKey(namespace, await resolveResource())
+        : `${namespace}:link:${createHash('sha256').update(checkoutSlug).digest('hex')}`
+      return await checkRateLimit(rateLimiter, config, linkKey, errorMessage, checkOptions)
     }
-    const key = buildCheckoutRateLimitKey(req, rateLimiter, namespace)
+    const resource = clientIp ? null : await resolveResource?.() ?? null
+    const key = clientIp ? `${namespace}:${clientIp}` : buildResourceQuotaKey(namespace, resource)
     return await checkRateLimit(rateLimiter, config, key, errorMessage, checkOptions)
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'checkout', code: 'checkout.rate_limit_failed' })

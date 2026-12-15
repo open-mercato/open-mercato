@@ -1,10 +1,10 @@
+import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -80,7 +80,7 @@ export async function GET(
 
   try {
     // Check if using async strategy
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
     if (queueStrategy !== 'async') {
       return NextResponse.json({
         error: translate('scheduler.error.bullmq_required', 'BullMQ job logs are only available with QUEUE_STRATEGY=async'),
@@ -91,7 +91,7 @@ export async function GET(
     // Fetch job from BullMQ
     const { Queue } = await import('bullmq')
     const queue = new Queue(queueName, {
-      connection: parseRedisUrl(getRedisUrlOrThrow('QUEUE')),
+      connection: resolveQueueRedisConnection(),
     })
 
     try {

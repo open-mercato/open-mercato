@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRedisUrl, getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
@@ -295,7 +296,7 @@ const startWorker: ModuleCli = {
     const args = parseArgs(rest)
     const concurrency = parseInt(args.concurrency ?? args.c ?? '5')
 
-    const strategy = process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+    const strategy = resolveQueueStrategySetting() === 'async' ? 'async' : 'local'
 
     console.log('[Workflow Worker] Starting activity worker...')
     console.log(`[Workflow Worker] Strategy: ${strategy}`)

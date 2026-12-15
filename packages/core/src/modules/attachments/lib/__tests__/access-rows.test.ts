@@ -166,6 +166,15 @@ it('evaluates a transfer destination with assignments moved off the source recor
   expect(targetIds()[1]).toEqual(['document-2'])
 })
 
+it('forwards transactional em to attachment access resolvers during row evaluation', async () => {
+  const { container, em } = setup(['documents.view'])
+  const txEm = { find: jest.fn(async () => [partition]) } as unknown as EntityManager
+  const result = await evaluateAttachmentRowAccess({ container, em: txEm, auth, rows: [protectedRow], action: 'reassign' })
+  expect(result.allowed.map((row) => row.id)).toEqual(['protected'])
+  expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ em: txEm }))
+  expect(em.find).not.toHaveBeenCalled()
+})
+
 describe('protection detection parity with evaluateAttachmentAccess', () => {
   const scenarios: Array<{ name: string; entries: Parameters<typeof registerAttachmentAccessResolvers>[0]; row: typeof protectedRow & { storageMetadata?: unknown }; requirements?: unknown; action: 'read' | 'reassign'; invalidRegistry?: boolean }> = [
     { name: 'no policy at all', entries: [], row: plainRow, action: 'read' },

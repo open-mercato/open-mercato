@@ -173,6 +173,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid body or missing tenant/organization context', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing agent_orchestrator.eval.manage', schema: errorSchema },
+        {
+          status: 409,
+          description: 'One or more versioned cases changed after export. Nothing was imported.',
+          schema: errorSchema.extend({ code: z.literal('eval_set_cases_conflict'), caseKeys: z.array(z.string()) }),
+        },
         { status: 413, description: 'Request body above twice OM_AGENT_EVAL_SET_MAX_BYTES', schema: errorSchema },
         {
           status: 422,

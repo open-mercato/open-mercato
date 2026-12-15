@@ -5,6 +5,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { SudoChallengeConfig, type ChallengeMethod } from '../data/entities'
 import { sudoConfigMutationCriteria, type SudoAuthScope } from '../lib/sudo-config-scope'
 
@@ -74,6 +75,23 @@ export function buildSudoAuthScopeFromAuth(auth: AuthContext | null | undefined)
   }
 }
 
+export async function resolveSudoWriteScope(ctx: CommandRuntimeContext): Promise<SudoAuthScope> {
+  const scope = buildSudoAuthScopeFromAuth(ctx.auth)
+  const userId = ctx.auth?.sub
+  if (scope.isSuperAdmin || !scope.tenantId || !userId) return scope
+  const rbacService = ctx.container.resolve<RbacService>('rbacService')
+  const acl = await rbacService.loadAcl(userId, {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId ?? null,
+  })
+  if (acl?.isSuperAdmin === true) return { ...scope, isSuperAdmin: true }
+  const organizations = Array.isArray(acl?.organizations)
+    ? acl.organizations.filter((value): value is string => typeof value === 'string' && value.length > 0)
+    : null
+  const unrestricted = organizations === null || organizations.includes('__all__')
+  return { ...scope, allowedOrganizationIds: unrestricted ? null : organizations }
+}
+
 export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input)
   if (parsed.success) return parsed.data
@@ -81,7 +99,7 @@ export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknow
 }
 
 export async function captureSudoConfigBeforeWrite(ctx: CommandRuntimeContext, id: string) {
-  const where = sudoConfigMutationCriteria(id, buildSudoAuthScopeFromAuth(ctx.auth))
+  const where = sudoConfigMutationCriteria(id, await resolveSudoWriteScope(ctx))
   const notFound = () => new CrudHttpError(404, { error: 'Sudo configuration not found' })
   if (!where) throw notFound()
   const em = ctx.container.resolve<EntityManager>('em')

@@ -640,14 +640,14 @@
       ]
     },
     {
-      "referenceId": "guides/infrastructure-providers:src/providers/kms.example.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/kms.ts",
       "requirement": "source-required",
       "originAsset": ".ai/guides/infrastructure-providers.md",
       "heading": "App Infrastructure Providers",
-      "href": "../../src/providers/kms.example.ts",
+      "href": "../../src/providers/kms.ts",
       "targetKind": "local-owner",
       "readStatus": "readable",
-      "resolvedPath": "src/providers/kms.example.ts",
+      "resolvedPath": "src/providers/kms.ts",
       "moduleId": null,
       "capabilityIds": [],
       "presets": [

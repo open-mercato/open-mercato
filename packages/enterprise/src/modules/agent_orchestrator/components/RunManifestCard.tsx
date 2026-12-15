@@ -8,6 +8,7 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { SpanView } from './types'
+import { loadAuditUserLabels } from './auditLabels'
 import { findRunManifestView, type RunManifestView } from '../lib/trace/runManifestView'
 
 const HASH_PREFIX = 'sha256:'
@@ -67,6 +68,7 @@ function idPairs(entries: Array<[string, string | null | undefined]>): string | 
 function buildRows(
   manifest: RunManifestView,
   t: ReturnType<typeof useT>,
+  userLabels: ReadonlyMap<string, string>,
 ): ManifestRow[] {
   const rows: ManifestRow[] = []
   const push = (labelKey: string, value: React.ReactNode | null | undefined) => {
@@ -124,10 +126,11 @@ function buildRows(
   )
   const invoker = manifest['om.invoker']
   if (invoker) {
+    const labelOf = (id: string | null | undefined) => id ? userLabels.get(id) ?? id : id
     const ids = idPairs([
-      [t('agent_orchestrator.traces.detail.manifest.invokerUser'), invoker.userId],
+      [t('agent_orchestrator.traces.detail.manifest.invokerUser'), labelOf(invoker.userId)],
       [t('agent_orchestrator.traces.detail.manifest.invokerApiKey'), invoker.apiKeyId],
-      [t('agent_orchestrator.traces.detail.manifest.invokerOwner'), invoker.ownerUserId],
+      [t('agent_orchestrator.traces.detail.manifest.invokerOwner'), labelOf(invoker.ownerUserId)],
     ])
     push(
       'agent_orchestrator.traces.detail.manifest.invoker',
@@ -207,7 +210,16 @@ export function RunManifestCard({
 }) {
   const t = useT()
   const manifest = React.useMemo(() => findRunManifest(spans), [spans])
-  const rows = manifest ? buildRows(manifest, t) : []
+  const [userLabels, setUserLabels] = React.useState<Map<string, string>>(() => new Map())
+  const { userId, ownerUserId } = manifest?.['om.invoker'] ?? {}
+  React.useEffect(() => {
+    let active = true
+    if (userId || ownerUserId) void loadAuditUserLabels([userId, ownerUserId]).then((labels) => {
+      if (active) setUserLabels(labels)
+    })
+    return () => { active = false }
+  }, [userId, ownerUserId])
+  const rows = manifest ? buildRows(manifest, t, userLabels) : []
   return (
     <section
       className="rounded-xl border border-border bg-card p-5 shadow-sm"

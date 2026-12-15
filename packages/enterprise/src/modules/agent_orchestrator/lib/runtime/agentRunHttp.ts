@@ -16,6 +16,7 @@ import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
+  isRuntimeOverrideDisabledError,
 } from './errors'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from './admission'
@@ -45,6 +46,18 @@ export const guardrailBlockedErrorSchema = agentRunErrorSchema.extend({
 export const callSettingsUnsupportedErrorSchema = agentRunErrorSchema.extend({
   code: z.literal('agent_call_settings_unsupported'),
 })
+
+/** 400 body when per-call model settings target an agent declaring `allowRuntimeOverride: false`. */
+export const runtimeOverrideDisabledErrorSchema = agentRunErrorSchema.extend({
+  code: z.literal('runtime_override_disabled'),
+})
+
+export function runtimeOverrideDisabledResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'This agent does not allow per-call model settings', code: 'runtime_override_disabled' },
+    { status: 400 },
+  )
+}
 
 /** 500 body for a failure this route could not classify — it names itself. */
 export const unclassifiedErrorSchema = agentRunErrorSchema.extend({
@@ -213,6 +226,7 @@ export function agentRunErrorResponse(
       { status: 422 },
     )
   }
+  if (isRuntimeOverrideDisabledError(err)) return runtimeOverrideDisabledResponse()
   // Subclass FIRST: a guardrail block is a policy verdict, not a model bug —
   // the typed reason (kind/phase/set version) must reach the client instead
   // of the generic invalid-output message (data-honesty spec §3.6).

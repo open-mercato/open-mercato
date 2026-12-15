@@ -137,6 +137,70 @@ describe('adapter secret storage', () => {
     expect(adapterOptions.broken).toBeNull()
   })
 
+  describe('after a tenant key rotation (#10655)', () => {
+    const oldDek = generateDek()
+    const newDek = generateDek()
+    const rotatedContainer = (readKeys: string[]) =>
+      ({
+        resolve: (name: string) => {
+          if (name !== 'tenantEncryptionService') throw new Error(`unexpected resolve: ${name}`)
+          return {
+            isEnabled: () => true,
+            getDek: async () => ({ key: newDek }),
+            createDek: async () => null,
+            getReadDeks: async () => readKeys.map((key) => ({ key })),
+          }
+        },
+      }) as never
+
+    async function sealedUnderOldKey(): Promise<Record<string, unknown>> {
+      const { adapterOptions } = await encryptAdapterSecrets(containerWith(oldDek), 't', { serp: { apiKey: 'sk-old' } }, FIELDS)
+      return adapterOptions
+    }
+
+    it('reads a credential sealed under a still-readable older key and re-seals it under the current key', async () => {
+      const stored = await sealedUnderOldKey()
+      const container = rotatedContainer([newDek, oldDek])
+
+      const read = await decryptAdapterSecrets(container, 't', stored, FIELDS)
+      expect((read.serp as Record<string, unknown>).apiKey).toBe('sk-old')
+
+      const resaved = await encryptAdapterSecrets(container, 't', read, FIELDS, read)
+      expect(resaved.unreadableStoredSecret).toBeUndefined()
+      const back = await decryptAdapterSecrets(rotatedContainer([newDek]), 't', resaved.adapterOptions, FIELDS)
+      expect((back.serp as Record<string, unknown>).apiKey).toBe('sk-old')
+    })
+
+    it('re-seals a raw older-key envelope instead of wrapping the ciphertext', async () => {
+      const stored = await sealedUnderOldKey()
+      const resaved = await encryptAdapterSecrets(rotatedContainer([newDek, oldDek]), 't', stored, FIELDS, stored)
+      const back = await decryptAdapterSecrets(rotatedContainer([newDek]), 't', resaved.adapterOptions, FIELDS)
+      expect((back.serp as Record<string, unknown>).apiKey).toBe('sk-old')
+    })
+
+    it('refuses to rewrite a retained credential no read key opens, and returns the input untouched', async () => {
+      const stored = await sealedUnderOldKey()
+      const container = rotatedContainer([newDek])
+      const read = await decryptAdapterSecrets(container, 't', stored, FIELDS)
+      expect((read.serp as Record<string, unknown>).apiKey).toBe((stored.serp as Record<string, unknown>).apiKey)
+
+      const result = await encryptAdapterSecrets(container, 't', read, FIELDS, read)
+      expect(result.unreadableStoredSecret).toBe(true)
+      expect(result.adapterOptions).toBe(read)
+    })
+
+    it('accepts an explicitly supplied replacement for an unreadable credential', async () => {
+      const stored = await sealedUnderOldKey()
+      const container = rotatedContainer([newDek])
+      const read = await decryptAdapterSecrets(container, 't', stored, FIELDS)
+
+      const result = await encryptAdapterSecrets(container, 't', { serp: { apiKey: 'sk-new' } }, FIELDS, read)
+      expect(result.unreadableStoredSecret).toBeUndefined()
+      const back = await decryptAdapterSecrets(container, 't', result.adapterOptions, FIELDS)
+      expect((back.serp as Record<string, unknown>).apiKey).toBe('sk-new')
+    })
+  })
+
   describe('against the real TenantDataEncryptionService under its bootstrap DI name', () => {
     // The helper used to resolve `tenantDataEncryptionService`, a name nothing
     // registers: the resolve threw, the catch returned null, and every key was

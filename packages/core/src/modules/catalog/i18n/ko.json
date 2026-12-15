@@ -930,6 +930,7 @@
   "catalog.services.list.actions.create": "생성",
   "catalog.services.list.actions.delete": "삭제",
   "catalog.services.list.actions.edit": "수정",
+  "catalog.services.list.actions.view": "보기",
   "catalog.services.list.columns.active": "활성",
   "catalog.services.list.columns.category": "카테고리",
   "catalog.services.list.columns.defaultPrice": "기본 가격",

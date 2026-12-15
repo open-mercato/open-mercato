@@ -151,29 +151,32 @@ async function buildQueueEntry(
     return await withQueueReadTimeout(queueName, readQueueEntry(queueName, workerIds, concurrency, type))
   } catch (error) {
     const timedOut = error instanceof QueueReadTimeoutError
-    reportQueueStatusError(
-      error,
-      timedOut ? QUEUE_STATUS_ERROR_CODES.queueReadTimeout : QUEUE_STATUS_ERROR_CODES.queueReadFailed,
-      { queue: queueName },
-    )
-    let strategy: 'local' | 'async'
-    try {
-      strategy = resolveStatusQueue(queueName).strategy
-    } catch {
-      strategy = currentQueueStrategy()
+    const unsupported = error instanceof QueueIntrospectionUnavailableError
+    let strategy = currentQueueStrategy()
+    if (!unsupported) {
+      reportQueueStatusError(
+        error,
+        timedOut ? QUEUE_STATUS_ERROR_CODES.queueReadTimeout : QUEUE_STATUS_ERROR_CODES.queueReadFailed,
+        { queue: queueName },
+      )
+      try {
+        strategy = resolveStatusQueue(queueName).strategy
+      } catch {
+        strategy = currentQueueStrategy()
+      }
     }
     return {
       queue: queueName,
       workerIds,
       concurrency,
       strategy,
-      fidelity: strategy === 'local' ? 'partial' : 'exact',
+      fidelity: unsupported || strategy === 'local' ? 'partial' : 'exact',
       counts: { waiting: 0, active: 0, completed: 0, failed: 0 },
       failedJobsUnavailable: true,
       inFlightUnavailable: true,
       // Stable code only — the raw exception text can carry connection strings or tenant data
       // and this entry is part of the broadly-granted Tier 1 response.
-      error: timedOut ? QUEUE_ENTRY_ERROR_UNAVAILABLE : QUEUE_ENTRY_ERROR_READ_FAILED,
+      error: timedOut || unsupported ? QUEUE_ENTRY_ERROR_UNAVAILABLE : QUEUE_ENTRY_ERROR_READ_FAILED,
     }
   }
 }

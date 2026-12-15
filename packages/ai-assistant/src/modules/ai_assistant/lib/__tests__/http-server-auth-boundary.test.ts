@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 
 /**
  * Boundary coverage for issue #5173: proves the HTTP MCP transport's per-tool-call
@@ -35,6 +36,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
 }))
 
 import { runMcpHttpServer } from '../http-server'
+import { McpClient } from '../mcp-client'
 import { registerMcpTool, unregisterMcpTool } from '../tool-registry'
 
 const TRANSPORT_KEY_SECRET = 'omk_test_transport_secret'
@@ -270,6 +272,38 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
     expect(restrictedToolRuns).toBe(0)
     expect(loadAcl).not.toHaveBeenCalled()
   })
+
+  it('connects and lists tools with real API-key verification and its cooldown enabled', async () => {
+    const service = jest.requireActual<typeof import('@open-mercato/core/modules/api_keys/services/apiKeyService')>(
+      '@open-mercato/core/modules/api_keys/services/apiKeyService',
+    )
+    const keyHash = await service.hashApiKey(TRANSPORT_KEY_SECRET)
+    const lookup = findApiKeyBySecret.getMockImplementation()!
+    let throttledRequests = 0
+    findApiKeyBySecret.mockImplementation(async (_manager: unknown, secret: string) => {
+      try {
+        return await service.verifyApiKey(secret, keyHash) ? TRANSPORT_KEY_RECORD : null
+      } catch (error) {
+        if (error instanceof ApiKeyVerificationRateLimitError) throttledRequests++
+        throw error
+      }
+    })
+    let client: McpClient | undefined
+    try {
+      client = await McpClient.connect({
+        transport: 'http',
+        url: `http://127.0.0.1:${port}/mcp`,
+        apiKeySecret: TRANSPORT_KEY_SECRET,
+      })
+      await expect(client.listTools()).resolves.toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'allowed_tool' })]),
+      )
+      expect(throttledRequests).toBeGreaterThan(0)
+    } finally {
+      await client?.close()
+      findApiKeyBySecret.mockImplementation(lookup)
+    }
+  }, 20_000)
 
   it('rejects a tool call from the superadmin-owned transport key alone — no header-only fallback exists', async () => {
     const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: {} }, 'restricted_tool')

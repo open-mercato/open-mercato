@@ -1,16 +1,16 @@
-export type TracesFacetKey = 'all' | 'errors' | 'needs-review'
+export type TracesFacetKey = 'all' | 'errors' | 'needs-review' | 'not-applicable'
 
 export type TracesUrlFilters = {
   facet: TracesFacetKey | null
   agent: string | null
 }
 
-const FACETS: readonly TracesFacetKey[] = ['all', 'errors', 'needs-review']
+const FACETS: readonly TracesFacetKey[] = ['all', 'errors', 'needs-review', 'not-applicable']
 const MAX_AGENT_ID_LENGTH = 200
 
 /**
  * Deep-link filters for the Traces list (`?facet=needs-review&agent=<id>`), used
- * by the review-requested notification. Unknown facets and oversized agent ids
+ * by the run review notifications. Unknown facets and oversized agent ids
  * are ignored; the agent id is only ever sent back as a list filter.
  */
 export function readTracesUrlFilters(params: { get(name: string): string | null } | null | undefined): TracesUrlFilters {

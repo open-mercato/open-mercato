@@ -29,7 +29,14 @@ git() {
       ;;
     fetch) [ "$STUB_FETCH_FAILS" != "true" ] || return 128 ;;
     rev-parse) echo default-branch-tip ;;
-    show) cat "$STUB_REPO_ROOT/$(printf '%s' "$2" | cut -d: -f2-)" ;;
+    show)
+      rel=$(printf '%s' "$2" | cut -d: -f2-)
+      if [ "$rel" = "scripts/ci/resolve-ci-scope.mts" ] && [ -n "$STUB_RESOLVER_FILE" ]; then
+        cat "$STUB_RESOLVER_FILE"
+      else
+        cat "$STUB_REPO_ROOT/$rel"
+      fi
+      ;;
     *) return 98 ;;
   esac
 }
@@ -58,16 +65,34 @@ export function runCiScopeStep({
   baseCommitPresent = true,
   fetchFails = false,
   diffFails = false,
+  existingFiles,
+  resolverSource,
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-scope-step-'))
   try {
     const runnerTemp = path.join(directory, 'runner-temp')
     fs.mkdirSync(runnerTemp)
+    let cwd = repoRoot
+    if (existingFiles !== undefined) {
+      cwd = path.join(directory, 'workspace')
+      fs.mkdirSync(cwd, { recursive: true })
+      for (const file of existingFiles) {
+        const fullPath = path.join(cwd, file)
+        fs.mkdirSync(path.dirname(fullPath), { recursive: true })
+        fs.writeFileSync(fullPath, '')
+      }
+    }
+    let resolverFile = ''
+    if (resolverSource !== undefined) {
+      resolverFile = path.join(directory, 'override-resolver.mts')
+      fs.writeFileSync(resolverFile, resolverSource)
+    }
     const output = path.join(directory, 'output')
     const summary = path.join(directory, 'summary')
     const calls = path.join(directory, 'calls')
     fs.writeFileSync(calls, '')
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', `${STUBS}\n${scopeStep.run}`], {
+      cwd,
       env: {
         ...process.env,
         PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
@@ -91,6 +116,7 @@ export function runCiScopeStep({
         STUB_BASE_COMMIT_PRESENT: String(baseCommitPresent),
         STUB_FETCH_FAILS: String(fetchFails),
         STUB_REPO_ROOT: repoRoot,
+        STUB_RESOLVER_FILE: resolverFile,
       },
       encoding: 'utf8',
       timeout: 20000,
@@ -105,6 +131,43 @@ export function runCiScopeStep({
       full,
       summary: fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '',
       calls: fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+export const shardPlanStep = workflow.jobs.prepare.steps.find((step) => step.id === 'shard-plan')
+
+export function runShardPlanStep({
+  modules = '',
+  specs = '',
+  shardMatrix = '["none"]',
+} = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-shard-plan-step-'))
+  try {
+    const output = path.join(directory, 'output')
+    const summary = path.join(directory, 'summary')
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', shardPlanStep.run], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+        SCOPE_MODULES: modules,
+        SCOPE_SPECS: specs,
+        SCOPE_SHARD_MATRIX: shardMatrix,
+      },
+      encoding: 'utf8',
+      timeout: 20000,
+    })
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      values: readKeyValues(output),
+      summary: fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '',
     }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
@@ -140,6 +203,7 @@ export function turboLsOutput(packageNames) {
 export function runJobScopeStep({
   eventName = 'pull_request',
   level = 'scoped',
+  areaModules = [],
   changedFiles = [],
   affectedPackages = [],
   turboOutput,
@@ -147,6 +211,9 @@ export function runJobScopeStep({
   baseCommitPresent = true,
   nmCacheHit = 'true',
   resolverSource,
+  workspacePackages = {},
+  workspaceModules = {},
+  baseWorkspacePackages,
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-job-scope-step-'))
   try {
@@ -159,6 +226,27 @@ export function runJobScopeStep({
     const workspace = path.join(directory, 'workspace')
     fs.mkdirSync(path.join(workspace, 'node_modules/.bin'), { recursive: true })
     fs.writeFileSync(path.join(workspace, 'node_modules/.bin/turbo'), TURBO_STUB, { mode: 0o755 })
+    const writeManifests = (packages) => {
+      for (const [workspaceDir, name] of Object.entries(packages)) {
+        fs.mkdirSync(path.join(workspace, workspaceDir, 'src/modules'), { recursive: true })
+        fs.writeFileSync(path.join(workspace, workspaceDir, 'package.json'), JSON.stringify({ name }))
+      }
+    }
+    if (baseWorkspacePackages) {
+      const git = (...args) => {
+        const result = spawnSync('git', ['-c', 'user.name=CI Test', '-c', 'user.email=ci-test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: workspace, encoding: 'utf8', timeout: 10000 })
+        if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`)
+      }
+      git('init', '--quiet')
+      writeManifests(baseWorkspacePackages)
+      git('add', '--', ...Object.keys(baseWorkspacePackages).map((workspaceDir) => `${workspaceDir}/package.json`))
+      git('commit', '--quiet', '-m', 'base')
+      git('commit', '--quiet', '--allow-empty', '-m', 'merge')
+    }
+    writeManifests(workspacePackages)
+    for (const [workspaceDir, moduleIds] of Object.entries(workspaceModules)) {
+      for (const moduleId of moduleIds) fs.mkdirSync(path.join(workspace, workspaceDir, 'src/modules', moduleId), { recursive: true })
+    }
     const output = path.join(directory, 'output')
     const summary = path.join(directory, 'summary')
     const calls = path.join(directory, 'calls')
@@ -173,6 +261,7 @@ export function runJobScopeStep({
         GITHUB_STEP_SUMMARY: summary,
         EVENT_NAME: eventName,
         SCOPE_LEVEL: level,
+        SCOPE_AREA_MODULES: areaModules.join(','),
         NM_CACHE_HIT: nmCacheHit,
         STUB_CALLS: calls,
         STUB_BASE_COMMIT_PRESENT: String(baseCommitPresent),

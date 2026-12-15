@@ -930,6 +930,7 @@
   "catalog.services.list.actions.create": "Create",
   "catalog.services.list.actions.delete": "Delete",
   "catalog.services.list.actions.edit": "Edit",
+  "catalog.services.list.actions.view": "View",
   "catalog.services.list.columns.active": "Active",
   "catalog.services.list.columns.category": "Category",
   "catalog.services.list.columns.defaultPrice": "Default price",
