@@ -43,6 +43,15 @@ function readService(content, name) {
   return block.join('\n')
 }
 
+function mergesSharedEnvironment(service) {
+  const merge = service.match(/^ {4}environment:\s*\n {6}<<: ([^\n]+)$/m)?.[1]?.trim()
+  if (!merge) return false
+  const aliases = merge.startsWith('[') && merge.endsWith(']')
+    ? merge.slice(1, -1).split(',').map((alias) => alias.trim())
+    : [merge]
+  return aliases.includes(`*${ANCHOR}`)
+}
+
 function interpolate(expression, env) {
   const match = expression.match(/^\$\{([A-Z0-9_]+)(?::-(.*))?\}$/)
   assert.ok(match, `unsupported interpolation ${expression}`)
@@ -70,9 +79,8 @@ for (const relPath of COMPOSE_FILES) {
       new RegExp(`^ {4}environment: \\*${ANCHOR}$`, 'm'),
       `${relPath} must pass the shared environment to encryption-preflight`,
     )
-    assert.match(
-      readService(content, 'app'),
-      new RegExp(`^ {6}<<: \\*${ANCHOR}$`, 'm'),
+    assert.ok(
+      mergesSharedEnvironment(readService(content, 'app')),
       `${relPath} must merge the shared environment into the app service`,
     )
   })
@@ -96,4 +104,25 @@ test('the canonical, compatibility and standalone compose files declare the same
   })
   assert.equal(new Set(declarations).size, 1)
   assert.ok(declarations[0])
+})
+
+test('shared environment inheritance accepts scalar and sequence merges with the exact tenant anchor', () => {
+  for (const merge of [
+    `*${ANCHOR}`,
+    `[*${ANCHOR}, *audit-logs-environment]`,
+    `[*audit-logs-environment, *${ANCHOR}]`,
+  ]) {
+    assert.equal(mergesSharedEnvironment(`    environment:\n      <<: ${merge}`), true)
+  }
+  for (const merge of [
+    '*audit-logs-environment',
+    '[*audit-logs-environment]',
+    `*${ANCHOR}-other`,
+    `[*${ANCHOR}-other, *audit-logs-environment]`,
+    `"*${ANCHOR}"`,
+  ]) {
+    assert.equal(mergesSharedEnvironment(`    environment:\n      <<: ${merge}`), false)
+  }
+  assert.equal(mergesSharedEnvironment('    environment:\n      NODE_ENV: production'), false)
+  assert.equal(mergesSharedEnvironment(`    labels:\n      <<: *${ANCHOR}`), false)
 })

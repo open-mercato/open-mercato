@@ -302,7 +302,6 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
   })
 
   test('recovers from an incidents load failure and surfaces an optimistic-lock conflict without overwriting', async ({ page, request }) => {
-    test.setTimeout(120_000)
     const token = await getAuthToken(request, 'superadmin')
     const scheduleName = uniqueScheduleName('Scheduler incident conflict QA')
     const incidentId = randomUUID()

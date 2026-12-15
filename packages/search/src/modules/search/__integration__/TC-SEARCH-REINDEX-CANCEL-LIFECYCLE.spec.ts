@@ -42,9 +42,6 @@ type CancelResponse = {
  */
 test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenced fulltext reindex cancel', () => {
   test('cancels only the matching generation lock and progress job for the caller org and records status log', async ({ request }) => {
-    test.slow()
-    test.setTimeout(120_000)
-
     const stamp = Date.now()
     const password = `QaCancel!${randomUUID().slice(0, 8)}`
     const roleName = `qa-search-cancel-${stamp}`
@@ -119,8 +116,8 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
              id, job_type, name, status, progress_percent, processed_count, total_count,
              meta, cancellable, tenant_id, organization_id, created_at, updated_at
            ) values
-             ($1::uuid, $2, 'QA Fulltext Reindex A (current)', 'running', 10, 1, 10, $3::jsonb, true, $4::uuid, $5::uuid, now(), now()),
-             ($6::uuid, $2, 'QA Fulltext Reindex A (other gen)', 'running', 0, 0, 10, $7::jsonb, true, $4::uuid, $5::uuid, now() - interval '1 minute', now()),
+             ($1::uuid, $2, 'QA Fulltext Reindex A (current)', 'running', 10, 1, 10, $3::jsonb, true, $4::uuid, $5::uuid, now() - interval '1 minute', now()),
+             ($6::uuid, $2, 'QA Fulltext Reindex A (other gen)', 'running', 0, 0, 10, $7::jsonb, true, $4::uuid, $5::uuid, now(), now()),
              ($8::uuid, $2, 'QA Fulltext Reindex B', 'running', 20, 2, 10, $9::jsonb, true, $4::uuid, $10::uuid, now(), now())`,
           [
             progressAMatchingId,
@@ -173,6 +170,7 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       })
 
       // Org A's lock was finalized and its matching-generation progress job was marked cancelled.
+      expect(dbState.locks.get(lockAId), 'orgA lock should remain recorded').toBeDefined()
       expect(dbState.locks.get(lockAId)?.finished_at, 'orgA lock should be finalized').not.toBeNull()
       expect(dbState.progress.get(progressAMatchingId)?.status, 'orgA matching progress job should be cancelled').toBe('cancelled')
 
@@ -189,24 +187,27 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       expect(dbState.latestLog?.organization_id).toBe(orgAId)
       expect(dbState.latestLog?.details?.jobsRemoved).toBe(cancelBody?.jobsRemoved)
     } finally {
-      await withClient(async (client) => {
-        await client.query('delete from progress_jobs where id in ($1::uuid, $2::uuid, $3::uuid)', [
-          progressAMatchingId,
-          progressAOtherGenId,
-          progressBId,
-        ])
-        await client.query('delete from entity_index_jobs where id in ($1::uuid, $2::uuid)', [lockAId, lockBId])
-        if (orgAId) {
-          await client.query(
-            `delete from indexer_status_logs where handler = 'api:search.reindex.cancel' and organization_id = $1::uuid`,
-            [orgAId],
-          )
-        }
-      }).catch(() => undefined)
-      await deleteUserIfExists(request, superToken, userAId)
-      await deleteRoleIfExists(request, superToken, roleId)
-      await deleteOrganizationIfExists(request, superToken, orgAId)
-      await deleteOrganizationIfExists(request, superToken, orgBId)
+      try {
+        await withClient(async (client) => {
+          await client.query('delete from progress_jobs where id in ($1::uuid, $2::uuid, $3::uuid)', [
+            progressAMatchingId,
+            progressAOtherGenId,
+            progressBId,
+          ])
+          await client.query('delete from entity_index_jobs where id in ($1::uuid, $2::uuid)', [lockAId, lockBId])
+          if (orgAId) {
+            await client.query(
+              `delete from indexer_status_logs where handler = 'api:search.reindex.cancel' and organization_id = $1::uuid`,
+              [orgAId],
+            )
+          }
+        })
+      } finally {
+        await deleteUserIfExists(request, superToken, userAId)
+        await deleteRoleIfExists(request, superToken, roleId)
+        await deleteOrganizationIfExists(request, superToken, orgAId)
+        await deleteOrganizationIfExists(request, superToken, orgBId)
+      }
     }
   })
 })
