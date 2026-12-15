@@ -38,14 +38,14 @@ describe('the agents API projects the declared type and the narrowed vocabulary'
   })
 
   it('maps an undeclared type to null rather than inventing a declaration', () => {
-    const base = { id: 'a', label: 'A', description: '', resultKind: 'proposal', runtime: 'in-process' }
+    const base = { id: 'a', label: 'A', description: '', resultKind: 'proposal', runtime: 'native' }
     expect(mapAgent({ ...base })?.agentType).toBeNull()
     expect(mapAgent({ ...base, agentType: 'not_a_type' })?.agentType).toBeNull()
     expect(mapAgent({ ...base, agentType: 'decision_maker' })?.agentType).toBe('decision_maker')
   })
 
   it('keeps "no narrowing" (null) distinct from "nothing survived" (empty)', () => {
-    const base = { id: 'a', label: 'A', description: '', resultKind: 'proposal', runtime: 'in-process' }
+    const base = { id: 'a', label: 'A', description: '', resultKind: 'proposal', runtime: 'native' }
     expect(mapAgent(base)?.allowedActions).toBeNull()
     expect(mapAgent({ ...base, allowedActions: [] })?.allowedActions).toEqual([])
     expect(mapAgent({ ...base, allowedActions: ['set_stage'] })?.allowedActions).toEqual(['set_stage'])

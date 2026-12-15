@@ -355,8 +355,14 @@ describe('OpenCodeAgentRunner output pipeline', () => {
       schema: z.object({
         kind: z.literal('proposal'),
         proposal: z.object({
-          actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
-          confidence: z.number(),
+          options: z
+            .array(
+              z.object({
+                actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
+                confidence: z.number(),
+              }),
+            )
+            .min(1),
           rationale: z.string(),
           evidence: z.array(z.object({ quote: z.string() })),
         }),
@@ -375,8 +381,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const outcome = {
       kind: 'proposal',
       proposal: {
-        actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }],
-        confidence: 0.7,
+        options: [{ actions: [{ type: 'set_stage', payload: { stage: 'negotiation' } }], confidence: 0.7 }],
         rationale: 'Delivery terms are clear.',
         evidence: [{ quote: 'deliver within 30 days' }, { quote: 'free shipping forever' }],
       },
@@ -426,8 +431,14 @@ describe('OpenCodeAgentRunner output pipeline', () => {
       schema: z.object({
         kind: z.literal('proposal'),
         proposal: z.object({
-          actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
-          confidence: z.number(),
+          options: z
+            .array(
+              z.object({
+                actions: z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).min(1),
+                confidence: z.number(),
+              }),
+            )
+            .min(1),
           rationale: z.string(),
         }),
       }),
@@ -443,7 +454,7 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const harness = makeHarness()
     const outcome = {
       kind: 'proposal',
-      proposal: { actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9, rationale: 'Signed.' },
+      proposal: { options: [{ actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9 }], rationale: 'Signed.' },
     }
 
     await makeRunner(harness, makeClient(harness.container, outcome)).run(entry, { content: CONTENT }, runCtx)

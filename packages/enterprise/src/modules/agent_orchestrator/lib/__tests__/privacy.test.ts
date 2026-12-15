@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { PrivacyEraseOptions, PrivacyEraseReceiptTransaction, PrivacyEraseResult, PrivacyRequest } from '@open-mercato/shared/modules/privacy'
-import { AgentRun, AgentRunArtifact, ProcessInstance } from '../../data/entities'
+import { AgentEvalCase, AgentEvalSetSnapshot, AgentRun, AgentRunArtifact, ProcessInstance } from '../../data/entities'
 import {
   createAgentDelegationsPrivacyHandler,
   createAgentOrchestratorPrivacyHandler,
@@ -10,7 +10,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 
+jest.mock('../eval/evalReplayService', () => ({
+  evictEvalSetManifests: jest.fn(),
+}))
+
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { evictEvalSetManifests } from '../eval/evalReplayService'
 
 const mockedFind = findWithDecryption as jest.Mock
 
@@ -161,6 +166,62 @@ describe('agent_orchestrator privacy handlers', () => {
       'intent committed', 'storage', 'receipt rolled back',
       'intent committed', 'storage', 'receipt committed',
     ])
+  })
+
+  it('erases every frozen eval-set snapshot that copied an erased eval case, found by plain case ids', async () => {
+    const { em, nativeDelete } = createMockEm()
+    const scope = { tenantId: 't1', organizationId: 'org-1' }
+    const snapshotQueries: Array<{ where: unknown; options: unknown }> = []
+    mockedFind.mockImplementation(async (_manager, entity, where, options) => {
+      if (entity === ProcessInstance) return [{ ...scope, id: 'proc-1', status: 'completed', workflowInstanceId: 'wf-1' }]
+      if (entity === AgentRun && where.workflowInstanceId) return [{ ...scope, id: 'run-1' }]
+      if (entity === AgentEvalCase) return [{ ...scope, id: 'case-erased', agentDefinitionId: 'agent-a', sourceId: 'run-1' }]
+      if (entity === AgentEvalSetSnapshot) {
+        snapshotQueries.push({ where, options })
+        return [{ ...scope, id: 'snap-with-case' }]
+      }
+      return []
+    })
+    const handler = createAgentOrchestratorPrivacyHandler(em)
+    const request: PrivacyRequest = { scope, subject: { kind: 'customers:person', id: 'p1' }, lookup: {} }
+
+    await handler.countSubject!(request)
+    await handler.exportSubject!(request)
+    expect(snapshotQueries).toEqual([])
+
+    const result = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })
+
+    expect(snapshotQueries).toEqual([
+      {
+        where: { ...scope, caseIds: { $overlap: ['case-erased'] } },
+        options: { fields: ['id', 'tenantId', 'organizationId'] },
+      },
+    ])
+    expect(result.deletedRefs).toContainEqual({
+      entityType: 'agent_orchestrator:agent_eval_set_snapshot',
+      recordId: 'snap-with-case',
+      organizationId: 'org-1',
+    })
+    expect(nativeDelete).toHaveBeenCalledWith(AgentEvalSetSnapshot, { ...scope, id: { $in: ['snap-with-case'] } })
+    expect(evictEvalSetManifests).toHaveBeenCalledWith([{ ...scope, id: 'snap-with-case' }])
+  })
+
+  it('erases snapshots of pruned eval cases during retention', async () => {
+    const { em, nativeDelete } = createMockEm()
+    const scope = { tenantId: 't1', organizationId: 'org-1' }
+    mockedFind.mockImplementation(async (_manager, entity, where) => {
+      if (entity === ProcessInstance) return [{ ...scope, id: 'proc-1', status: 'completed', workflowInstanceId: 'wf-1' }]
+      if (entity === AgentRun && where.workflowInstanceId) return [{ ...scope, id: 'run-1' }]
+      if (entity === AgentEvalCase) return [{ ...scope, id: 'case-old', agentDefinitionId: 'agent-a', sourceId: 'run-1' }]
+      if (entity === AgentEvalSetSnapshot) return [{ ...scope, id: 'snap-old' }]
+      return []
+    })
+    const handler = createAgentOrchestratorPrivacyHandler(em)
+
+    const pruned = await handler.pruneExpired!(scope, new Date('2026-01-01T00:00:00.000Z'), { limit: 10, dryRun: false })
+
+    expect(pruned.deleted).toBe(4)
+    expect(nativeDelete).toHaveBeenCalledWith(AgentEvalSetSnapshot, { ...scope, id: { $in: ['snap-old'] } })
   })
 
   it('refuses erasing an agent principal account and deletes human delegator grants', async () => {

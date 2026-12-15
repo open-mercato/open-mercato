@@ -1,4 +1,5 @@
 import {
+  isDemoInstance,
   isExplicitLocalDevelopment,
   isLoopbackHostname,
   resolveDemoAccountCandidates,
@@ -6,6 +7,16 @@ import {
 } from '@open-mercato/core/modules/auth/lib/demoAccounts'
 
 const demoEnv = { NODE_ENV: 'development', OM_LOGIN_DEMO_ACCOUNTS: 'true' }
+
+describe('isDemoInstance', () => {
+  it('defaults to true outside development and respects DEMO_MODE=false', () => {
+    expect(isDemoInstance({ NODE_ENV: 'production' })).toBe(true)
+    expect(isDemoInstance({ NODE_ENV: 'production', DEMO_MODE: 'true' })).toBe(true)
+    expect(isDemoInstance({ NODE_ENV: 'production', DEMO_MODE: 'false' })).toBe(false)
+    expect(isDemoInstance({ NODE_ENV: 'development' })).toBe(false)
+    expect(isDemoInstance({ NODE_ENV: 'development', DEMO_MODE: 'true' })).toBe(false)
+  })
+})
 
 describe('isLoopbackHostname', () => {
   it('accepts loopback hosts and rejects external hosts', () => {

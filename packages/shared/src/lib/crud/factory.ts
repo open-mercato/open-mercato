@@ -119,7 +119,8 @@ import {
   parsePendingOperationCapacity,
   type BoundedPendingOperationTracker,
 } from '../telemetry/pending'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 /**
@@ -790,19 +791,6 @@ async function attachOptimisticLockResponseHeader(
     // Non-fatal: never break a committed PUT response if reading the post-commit timestamp fails
   }
 }
-
-// An inbound `x-request-id` is caller-controlled, so it is only reused when it still
-// looks like an id. `Headers.get()` yields '' for an empty or whitespace-only header —
-// which `??` would not replace — and an unbounded value carrying spaces or `=` would
-// forge fields in the unquoted `key=value` log line this id exists to be read from.
-const INBOUND_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
-
-function resolveRequestId(request?: Request): string {
-  const inbound = request?.headers.get('x-request-id')?.trim()
-  if (inbound && INBOUND_REQUEST_ID_PATTERN.test(inbound)) return inbound
-  return randomUUID()
-}
-
 /**
  * Stable, UPPER_SNAKE classification codes for the generic 500/503 fallback
  * bodies below. See `apps/docs/docs/framework/runtime/request-lifecycle.mdx`
@@ -879,10 +867,7 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
       message: err instanceof Error ? err.message : undefined,
       requestId,
     })
-    return json(
-      { error: translate('api.errors.databaseUnavailable', 'Service temporarily unavailable'), code: 'DATABASE_UNAVAILABLE', requestId },
-      { status: 503, headers: { 'Retry-After': '2', 'x-request-id': requestId } },
-    )
+    return buildTransientDbErrorResponse(requestId, translate)
   }
 
   if (isForeignKeyViolation(err)) {
@@ -2278,7 +2263,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   // org-scoped record operation so the client re-selects. Recovery surfaces
   // (org switcher, nav, profile) are custom routes, not this factory, so they
   // keep working. Returns a 422 Response when rejected, otherwise null.
-  function rejectInvalidOrgSelection(ctx: CrudCtx, action: 'list' | 'create' | 'update' | 'delete'): Response | null {
+  async function rejectInvalidOrgSelection(ctx: CrudCtx, action: 'list' | 'create' | 'update' | 'delete'): Promise<Response | null> {
     if (!ormCfg.orgField) return null
     if (!(ctx.organizationScope as OrganizationScope | null | undefined)?.selectionRejected) return null
     logForbidden({
@@ -2297,9 +2282,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const headers: Record<string, string> = action === 'list'
       ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
       : {}
+    const { translate } = await resolveTranslations()
     return json(
       {
-        error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+        error: translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
         code: 'organization_selection_invalid',
       },
       { status: 422, headers },
@@ -2339,7 +2325,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         finishProfile({ reason: 'unauthorized' })
         return json({ error: 'Unauthorized' }, { status: 401 })
       }
-      const listSelectionRejected = rejectInvalidOrgSelection(ctx, 'list')
+      const listSelectionRejected = await rejectInvalidOrgSelection(ctx, 'list')
       if (listSelectionRejected) {
         finishProfile({ reason: 'organization_selection_invalid' })
         return listSelectionRejected
@@ -3304,7 +3290,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
       if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const createSelectionRejected = rejectInvalidOrgSelection(requestCtx, 'create')
+      const createSelectionRejected = await rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
       if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
         logForbidden({
@@ -3645,7 +3631,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!opts.update && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const ctx = await withCtx(request)
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const updateSelectionRejected = rejectInvalidOrgSelection(ctx, 'update')
+      const updateSelectionRejected = await rejectInvalidOrgSelection(ctx, 'update')
       if (updateSelectionRejected) return updateSelectionRejected
       if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
         logForbidden({
@@ -4034,7 +4020,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     try {
       const ctx = await withCtx(request)
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const deleteSelectionRejected = rejectInvalidOrgSelection(ctx, 'delete')
+      const deleteSelectionRejected = await rejectInvalidOrgSelection(ctx, 'delete')
       if (deleteSelectionRejected) return deleteSelectionRejected
       if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
         logForbidden({
