@@ -17,7 +17,7 @@
 4. **Kluczowe kwerendy:** `attachPoolQueryObserver` na `pg.Pool` w istniejącym punkcie `mikro.ts:513-517` (przed granicą RLS) + **100% fingerprintingu** (`4,41 µs/SQL` = `0,26%` CPU, §11.1) z limitem domyślnie `2 000` odcisków (konfigurowalnym). *Query Metrics* rozdzielone od *Slow Samples*. v1.1: *Potential N+1* i opcjonalny poller `pg_stat_statements`; Faza 2: bezpieczny On-Demand `EXPLAIN` (§6).
 5. **Punkty pomiarowe:** bez publicznego API `checkpoints` w MVP (`B4`). Kod OM używa istniejących helperów `shared` (`withTelemetrySpan`, `recordTelemetryMetric`, `registerTelemetryMetricCollector`); APM przyjmuje metryki generycznie wg konwencji nazw, z limitami cardinality i allowlistą PII na wejściu (§7).
 6. **Architektura: wybrany wariant D** — własna lekka ścieżka bez `@opentelemetry/sdk-node` za granicą *ingestion adapter*, ze wspólnymi nazwami OTel SemConv i W3C `traceId`/`spanId`. Wariant B (APM jako konsument OTel SDK) odrzucony pomiarami: nawet `metrics-only` kosztuje `+19,4%` p95 i `+1,53 s` startu. Stub D (`V4`): `srv p95 +0,89%`, start `−0,26 s`, RSS `+3,8 MiB`, `0` błędów; wyłączony (`V4-off`) nieodróżnialny od braku modułu (§8.1, §11.2). **Faza 0** (PoC z I/O, `#12432`) potwierdziła zapis, fail-open, 400 tenantów i wiele podów przy narzucie ~2–3,5% CPU `app` i p95 (n=7; p95 `+3,45%` punktowo ponad budżet `+3%`, CI `[+0,08; +6,82]` go obejmuje; profil CPU: bezpośredni koszt kodu APM `+1,08%` `app` / `+1,33%` worker, w 90–96% ścieżka SQL, do odchudzenia w v1.0); wymaga naprawy podwójnego `rotate()`, który może po cichu zgubić minutę danych (§8.5, §11.6).
-7. **Storage poza główną bazą (wymóg CTO):** w MVP jeden driver `@open-mercato/enterprise-apm-driver-postgres` (`OM_APM_DATABASE_URL`, partycje dzienne PG 15+, warstwy `1m → 5m → 1h`, idempotentny zapis, guard same-DB). v1.1: TimescaleDB + dev-SQLite; Faza 2: ClickHouse, Prometheus/VictoriaMetrics + Tempo (`#9347`) (§8.2–8.4).
+7. **Storage poza główną bazą (wymóg CTO):** w MVP jeden driver `@open-mercato/enterprise-apm-driver-postgres` (`OM_APM_DATABASE_URL`, partycje dzienne PG 15+, warstwy `1m → 5m → 1h`, idempotentny zapis, guard same-DB). v1.1: TimescaleDB + dev-SQLite; Faza 2: ClickHouse, Prometheus/VictoriaMetrics + Tempo jako drivery magazynu APM (§8.2–8.4).
 8. **Opcjonalność, bezpieczeństwo, tenanci:** moduł opt-in (`OM_ENABLE_ENTERPRISE_MODULES_APM`, `OM_APM_ENABLED`), panel tylko dla superadmina z audytem odczytu próbek, osobna lekka rodzina **Tenant Health** (`O(T)`), tenant **nigdy** nie jest etykietą metryk OTel, zero styku z *Phone Home* (§9).
 9. **MVP v1.0:** 4 zakładki w `Settings → System → Performance Monitoring`, driver `postgres`, poprawny Time Breakdown (Wall-Clock vs Cumulative + interval union), HTTP/SLO/Apdex, Tenant Health, konsumpcja gotowych sygnałów OSS (część emitentów wymaga zmiany bramkowania, bo dziś pomija obserwatora APM przy wyłączonym OTel — §9.1), Key Queries + Slow Samples, własny 10s sampler runtime/PG Pool, generyczne metryki custom, telemetry completeness; obserwacja tylko `/api/[...slug]`, puli głównej i read-replik (SSR, login i pule `search`/`pgvector` w v1.1). Faza 0 zakończona (§11.6). Do napisania zostają głównie: ingestion adapter, `attachPoolQueryObserver`, pre-agregator, driver PG i UI (§10, §12).
 10. **Pozycjonowanie:** *Built-in / Self-contained Enterprise Application & Tenant Performance Monitoring* (*no external observability stack required*; nie „Zero-Infra”, bo produkcja wymaga osobnej instancji PG). Grafana Bundle (`#9347`) jest poza zakresem (decyzja 2026-12-15); APM zachowuje nazwy OTel SemConv i W3C `traceId`, więc taki odbiorca może się później wpiąć we wspólną warstwę zbierania w OSS. MVP = backend-first; Browser RUM w Fazie 2 na tym samym driverze (§4.2).
@@ -163,7 +163,7 @@ Na żądanie: cienka, addytywna nakładka nad helperami (np. `measureCheckpoint(
 
 | Wariant | Zasada | Narzut | Zależności | Status |
 |---|---|---|---|---|
-| **A** — sam pre-agregator + driver | Agregacja w RAM, osobny model kontekstu | Hipoteza: ~0,3–0,8% | Brak | Odrzucony — rozjeżdża semantykę z OTel/`#9347` |
+| **A** — sam pre-agregator + driver | Agregacja w RAM, osobny model kontekstu | Hipoteza: ~0,3–0,8% | Brak | Odrzucony — rozjeżdża semantykę z OTel |
 | **B** — APM jako konsument OTel SDK | `@opentelemetry/sdk-node` + własny `MetricReader`/`SpanProcessor` obok OTLP | **Zmierzony:** `V1` `+11,6–12,8%` CPU / `+35,9–36,5%` p95; `V1-m` (`metrics-only`) `+10,8%` CPU / `+19,4%` p95 / `+1,53 s` startu | 19 pakietów `@opentelemetry/*` | **Odrzucony** — przekracza budżet nawet bez śledzenia |
 | **C** — sidecar OTel Collector + UI jako query proxy | OTLP do sidecara, UI odpytuje TSDB | Hipoteza: ~1,5–3% | Collector + TSDB | Za wysoki próg wejścia |
 | **D** — własna lekka ścieżka o semantyce OTel | Lekkie seamy OSS ładowane tylko przy włączonym APM, wspólne SemConv i W3C `traceId/spanId`, pre-agregator w RAM → `ApmStorageDriver`, opcjonalny równoległy OTLP | **Zmierzony stub `V4` (bez I/O):** `+0,89%` p95, CPU `−0,75%`/`+2,28%` (`Large` GC), start `−0,26 s`, RSS `+3,8 MiB` | Brak | **Wybrany** |
@@ -189,7 +189,7 @@ flowchart LR
     end
     subgraph External["Magazyn APM poza główną bazą"]
         PG[("MVP v1.0: dedykowany Postgres<br/>OM_APM_DATABASE_URL<br/>guard L1 + L2<br/>1m -> 5m -> 1h")]
-        EXT[("v1.1 / Faza 2: TimescaleDB / dev-SQLite /<br/>ClickHouse / Prometheus + Tempo (#9347)")]
+        EXT[("v1.1 / Faza 2: TimescaleDB / dev-SQLite /<br/>ClickHouse / Prometheus + Tempo")]
     end
     subgraph Admin["Panel (superadmin, audyt accessLogService)"]
         UI["Settings -> System -> Performance Monitoring<br/>(/api/apm/* -> ApmQueryStore)"]
@@ -209,7 +209,7 @@ flowchart LR
 | **TimescaleDB** | Jak PG + kompresja, `add_retention_policy` | Jak PG | Obraz z TimescaleDB | v1.1 (auto-detekcja w driverze `postgres`) |
 | **SQLite / DuckDB** | Nie (rozproszenie między replikami, NFS) | Tylko single-node | Zero dla dev/demo, **zakaz w multi-pod prod** | v1.1 (dev/eval) |
 | **ClickHouse** | `AggregatingMergeTree` / TDigest | Wysoka kardynalność, długa retencja | Osobny klaster | Faza 2 |
-| **Prometheus / VictoriaMetrics + Tempo** | `histogram_quantile` | Metryki tak, tekst SQL/ślady tylko z Tempo | Synergia z `#9347` | Faza 2 |
+| **Prometheus / VictoriaMetrics + Tempo** | `histogram_quantile` | Metryki tak, tekst SQL/ślady tylko z Tempo | Dla klientów, którzy już mają ten stack (driver magazynu APM, nie Grafana Bundle) | Faza 2 |
 | **Redis / Valkey** | Ograniczone | Za drogi RAM na 14–90 dni | Tylko bufor | Odrzucony jako magazyn |
 
 ### 8.3 Model zapisu PG, szacunki i idempotencja
@@ -302,7 +302,7 @@ Pełny iloczyn `tenant × endpoint × SQL` to ~4 mln serii, a brak widoku per te
 
 - **`OM_APM_TENANT_ATTRIBUTION = off | samples | health`** — domyślnie `health` (decyzja właściciela: „cała instalacja w pełni, każdy tenant w skrócie”), `off` jako opt-out dla środowisk regulowanych; w instalacjach 1-tenantowych sekcja Tenant Health się ukrywa.
 - **Joby:** `metadata._tenant` (obok `_trace`). Kolejność przy `enqueue()`: tenant z payloadu (`tenantId`, `scope.tenantId`, `options.tenantId`, `payload.tenantId` w kopertach eventów; sprzeczne lub nie-UUID → brak atrybucji) → kontekst bazy (RLS) → tenant przetwarzanego joba → brak klucza. Wyłącznie obserwowalność, nigdy autoryzacja. Prezentację jobów bez `_tenant` ustala spec.
-- **Tenant poza metrykami OTel:** nigdy etykieta metryk OTel (eksplozja serii, prywatność); eksport OTLP go nie zawiera. W OTel JS widoki (`View`) działają na cały `MeterProvider`, więc filtrowanie tylko przed eksportem i tak nie byłoby możliwe — atrybucja pochodzi z kontekstu requestu APM. `tenant.id` jako atrybut *spanów* dla `#9347` pozostaje opcją na przyszłość.
+- **Tenant poza metrykami OTel:** nigdy etykieta metryk OTel (eksplozja serii, prywatność); eksport OTLP go nie zawiera. W OTel JS widoki (`View`) działają na cały `MeterProvider`, więc filtrowanie tylko przed eksportem i tak nie byłoby możliwe — atrybucja pochodzi z kontekstu requestu APM. `tenant.id` jako atrybut *spanów* w eksporcie OTLP pozostaje opcją na przyszłość.
 - **Etapy:** v1.0 — ranking najgorszych tenantów wg `p95`, `5xx %`, DB time, jobów i progów SLO (bez Double-MAD na małych tenantach); v1.1 — dwa szkice Space-Saving Top-K (K=20, osobno API/DB time i `5xx`) dla *Noisy Neighbors*; Faza 2 — `APM_PINNED_TENANT_IDS` i ewentualny podgląd dla administratorów tenantów.
 
 ---
@@ -325,7 +325,7 @@ Na gotowych komponentach `@open-mercato/ui` (`Page`, `KpiCard`, `LineChart`, `Ba
 
 Poza zakładkami: sezonowy Double-MAD na wykresach Overview i odznaki *Potential N+1* w Key Queries.
 
-**Faza 2:** *Frontend / Browser RUM*, On-Demand `EXPLAIN`, linki `Open trace` do Tempo/Grafany (`#9347`).
+**Faza 2:** *Frontend / Browser RUM*, On-Demand `EXPLAIN`, linki `Open trace` do zewnętrznego narzędzia śladów klienta (np. Tempo), gdy eksport OTLP jest włączony.
 
 ---
 
@@ -484,11 +484,11 @@ Niezmierzone: read-repliki (w harnessie ich nie ma; zachowanie tylko z kodu, §6
 
 | Obszar | **Faza 0: PoC wariantu D (zakończona, §11.6)** | **MVP v1.0** | **MVP v1.1** | **Faza 2** |
 |---|---|---|---|---|
-| **Fundament** | PoC `#12432`: adapter D, `attachPoolQueryObserver`, bufor 1m, flusher z breakerem; fail-open ×4, soak 4 h z awarią 20 min, 2 repliki | Adapter D, `ApmRequestTraceContext`, 10s sampler, bootstrap w 3 miejscach + `create-app`, RBAC superadmina, audyt próbek, telemetry completeness, wymagania z Fazy 0 (§11.6) | — | Synergia z `#9347`, spany per subskrybent (`#12100`), `apm.automation` (API/MCP) |
+| **Fundament** | PoC `#12432`: adapter D, `attachPoolQueryObserver`, bufor 1m, flusher z breakerem; fail-open ×4, soak 4 h z awarią 20 min, 2 repliki | Adapter D, `ApmRequestTraceContext`, 10s sampler, bootstrap w 3 miejscach + `create-app`, RBAC superadmina, audyt próbek, telemetry completeness, wymagania z Fazy 0 (§11.6) | — | Spany per subskrybent (`#12100`), `apm.automation` (API/MCP) |
 | **Storage** | Zapis `1m` na osobnym PG, ~480 B/wiersz, ~0,45 GB/dobę na 1 web + 1 worker (syntetycznie ~0,59 GB/instancję/dobę) | Driver `postgres`: `1m → 5m → 1h` z retencją od pierwszego wydania, `raw_5m` → Tenant Health, `deleteTenantSamples`, guard L1 + L2, DDL w migracjach | TimescaleDB (auto-detekcja), dev-SQLite | ClickHouse, Prometheus/VictoriaMetrics + Tempo |
 | **Instrumentacja i kwerendy** | Narzut z I/O (§8.5), hit-rate LRU 84,7–88,3%, poprawność zapisu vs Caddy/`pg_stat_statements` | Tylko `/api/[...slug]`, pula główna i read-repliki, SQL spoza żądania jako *background / unattributed*; konsumpcja gotowych sygnałów (§11.4) po zmianie bramkowania emitentów (§9.1); nowe: Wall-Clock vs Cumulative + interval union, Key Queries (100% fingerprintingu, limit `2 000` + `__other__`, klucz = hash, skan do 16 KB) + Slow Samples, oba histogramy HTTP, SLO; bramka wydania (§8.5) | Pełne 8 warstw breakdownu, SSR i `/api/auth/login` jako trasy, praca w tle doliczana do zlecającej trasy i streaming body, SQL per trasa (top-N), pule `search`/`pgvector`, *Potential N+1*, poller `pg_stat_statements` | On-Demand `EXPLAIN`, Browser RUM Lane 1, Business Transaction Monitoring |
 | **Baseline, tenanci, metryki custom, alerty** | Tenant Health dokładny przy 400 tenantach, 0 etykiet tenanta w OTLP | SLO + rolling median + stany + rekalibracja, `lowSampleSlowTags`, Tenant Health, metryki custom (1 etykieta × 16 wartości), adnotacje wersji | Double-MAD (168 slotów, `OM_APM_TIMEZONE`, `maintenance`, kotwica 90d), 2 etykiety / 32 kombinacje, Top-K Noisy Neighbors, `499` w Tenant Health (PoC-7), alerty (in-app + webhooki) | API dla klientów (§7.3), kalendarze biznesowe, `APM_PINNED_TENANT_IDS`, podgląd dla tenant-adminów |
-| **UI** | — | 4 zakładki (§10) | 8 zakładek: + Cache & Saturation, Slow Traces, Noisy Neighbors, Alerts (§10) | Browser RUM, eksport raportów, linki Tempo/Grafana |
+| **UI** | — | 4 zakładki (§10) | 8 zakładek: + Cache & Saturation, Slow Traces, Noisy Neighbors, Alerts (§10) | Browser RUM, eksport raportów, linki do zewnętrznego narzędzia śladów (np. Tempo) |
 
 **Poza zakresem:** Grafana Bundle (`#9347`; decyzja 2026-12-15 — eksport OTLP do zewnętrznych narzędzi zostaje opcją jak dziś), porównywanie wydajności między wersjami i raporty regresji wydań (wymóg CTO; dopuszczalne tylko adnotacje deploymentu), metryki APM w głównej bazie, ciągłe profilowanie CPU (eBPF), agregacja logów (Loki — `#9347`), panel dla administratorów tenantów w MVP, dane APM w *phone-home*.
 
