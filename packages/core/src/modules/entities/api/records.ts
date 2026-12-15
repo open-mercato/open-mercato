@@ -406,7 +406,13 @@ export async function POST(req: Request) {
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
       const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true })
-      if (!check.ok) return NextResponse.json({ error: 'Validation failed', fields: check.fieldErrors }, { status: 400 })
+      if (!check.ok) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({
+          error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+          fields: check.fieldErrors,
+        }, { status: 400 })
+      }
     } catch { /* ignore if helper missing */ }
 
     const normalizedRecordId = (() => {
@@ -490,7 +496,13 @@ export async function PUT(req: Request) {
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
       const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true })
-      if (!check.ok) return NextResponse.json({ error: 'Validation failed', fields: check.fieldErrors }, { status: 400 })
+      if (!check.ok) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({
+          error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+          fields: check.fieldErrors,
+        }, { status: 400 })
+      }
     } catch { /* ignore if helper missing */ }
 
     // Normalize recordId: if blank/sentinel/non-uuid => create instead of update
