@@ -12,6 +12,7 @@
  * sensitive content. See `services/anonymize-service.ts` for the flow.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -19,6 +20,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { AnonymizeService, AnonymizeServiceError, isAnonymizeServiceError } from '../../../../services/anonymize-service'
 import {
+  resolveAccessAuditActorId,
   FormsAccessAuditLogger,
   type AccessAuditLogger,
 } from '../../../../services/access-audit-logger'
@@ -87,7 +89,7 @@ export async function POST(
     await auditor.log(em, {
       organizationId: auth.orgId,
       submissionId,
-      accessedBy: auth.sub,
+      accessedBy: resolveAccessAuditActorId(auth),
       accessPurpose: 'anonymize',
       ip: req.headers.get('x-forwarded-for') ?? null,
       ua: req.headers.get('user-agent') ?? null,
@@ -105,10 +107,12 @@ export async function POST(
       const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404 : 422
       return NextResponse.json({ error: error.code, message: error.message }, { status })
     }
-    return NextResponse.json(
-      { error: 'forms.errors.internal', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.submission_anonymize_failed',
+      body: (message) => ({ error: 'forms.errors.internal', message }),
+    })
   }
 }
 

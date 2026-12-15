@@ -16,6 +16,8 @@ import {
   stableScheduleUuid,
 } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 
+export const integrationMeta = { dependsOnModules: ['scheduler'] }
+
 /**
  * TC-CHANNEL-API-012 — GET /me/channels reports whether the caller's organization is polled.
  *

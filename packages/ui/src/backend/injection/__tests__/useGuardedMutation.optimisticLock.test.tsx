@@ -119,6 +119,42 @@ describe('useGuardedMutation — surfaces optimistic-lock conflict on the unifie
     expect(getRecordConflictForTest()).toBeNull()
   })
 
+  it('skips hooks and prevents retry when the write completes after its context changes', async () => {
+    setupTriggerEventOk()
+    const { result } = renderHook(() => useGuardedMutation({ contextId: 'test-form' }))
+    let current = true
+    await act(async () => {
+      await expect(result.current.runMutation({
+        operation: async () => {
+          current = false
+          return 'saved'
+        },
+        context: {},
+        isCurrent: () => current,
+      })).resolves.toBe('saved')
+      await expect(result.current.retryLastMutation()).resolves.toBe(false)
+    })
+    expect(triggerEventMock).toHaveBeenCalledTimes(1)
+    expect(triggerEventMock).toHaveBeenCalledWith('onBeforeSave', {}, {})
+  })
+
+  it('does not dispatch a write after its context changes during the before-save hook', async () => {
+    let current = true
+    triggerEventMock.mockImplementation(async () => {
+      current = false
+      return { ok: true }
+    })
+    const { result } = renderHook(() => useGuardedMutation({ contextId: 'test-form' }))
+    const operation = jest.fn(async () => 'saved')
+
+    await expect(result.current.runMutation({
+      operation,
+      context: {},
+      isCurrent: () => current,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(operation).not.toHaveBeenCalled()
+  })
+
   it('replays the original write through the currently registered guards', async () => {
     triggerEventMock.mockResolvedValueOnce({ ok: false, message: 'blocked' })
     const { result, rerender } = renderHook(() => useGuardedMutation({ contextId: 'original-form' }))
@@ -154,6 +190,33 @@ describe('useGuardedMutation — surfaces optimistic-lock conflict on the unifie
     } finally {
       mockReplacementTriggerEvent = null
       window.removeEventListener(BACKEND_MUTATION_ERROR_EVENT, captureError)
+    }
+  })
+
+  it('keeps runMutation referentially stable when triggerEvent updates across renders', async () => {
+    const { result, rerender } = renderHook(() => useGuardedMutation({ contextId: 'stable-form' }))
+    const initialRunMutation = result.current.runMutation
+
+    try {
+      mockReplacementTriggerEvent = jest.fn().mockResolvedValue({ ok: true })
+      rerender()
+
+      expect(result.current.runMutation).toBe(initialRunMutation)
+
+      await result.current.runMutation({
+        operation: async () => 'saved',
+        context: { formId: 'stable-form' },
+        mutationPayload: { body: 'note' },
+      })
+
+      expect(mockReplacementTriggerEvent).toHaveBeenNthCalledWith(
+        1, 'onBeforeSave', { body: 'note' }, { formId: 'stable-form' },
+      )
+      expect(mockReplacementTriggerEvent).toHaveBeenNthCalledWith(
+        2, 'onAfterSave', { body: 'note' }, { formId: 'stable-form' },
+      )
+    } finally {
+      mockReplacementTriggerEvent = null
     }
   })
 })

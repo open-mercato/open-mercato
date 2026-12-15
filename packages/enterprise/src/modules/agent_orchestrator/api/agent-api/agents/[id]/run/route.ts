@@ -6,13 +6,13 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveCorrelationId, CORRELATION_ID_HEADER } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-audit'
 import { agentRunRequestSchema } from '../../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../../lib/runtime/agentRuntime'
 import { invokeDeniedBody, invokeDeniedErrorSchema } from '../../../../../lib/access/invokeDenial'
 import { enforcePublicEndpointRateLimit } from '../../../../../lib/guardrails/publicEndpointRateLimit'
-import { verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
+import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
 import {
   agentRunErrorResponse,
   agentRunErrorSchema,
@@ -21,6 +21,7 @@ import {
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
+  runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
@@ -78,10 +79,16 @@ export async function POST(req: Request, ctx: RouteContext) {
   if (!isAgentApiEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const container = await createRequestContainer()
-  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig)
+  const token = readBearerToken(req)
+  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig, {
+    resolveFallbackKey: () => {
+      if (!token || token.length > 8192) return null
+      const claims = readVerifiedAgentTokenClaims(token)
+      return claims ? `principal:${claims.tenantId}:${claims.organizationId}:${claims.sub}` : null
+    },
+  })
   if (rateLimited) return rateLimited
 
-  const token = readBearerToken(req)
   if (!token) return unauthorized()
   const verified = await verifyAgentToken(container, token)
   if (!verified) return unauthorized()
@@ -99,19 +106,24 @@ export async function POST(req: Request, ctx: RouteContext) {
   const tenantId = claims.tenantId
   const organizationId = claims.organizationId
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId,
-    organizationId,
-    userId: claims.sub,
-    resourceKind: 'agent_orchestrator.agent_run',
-    resourceId: id,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId, organizationId, userId: claims.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.agent_run',
+      resourceId: id,
+      operation: 'create',
+      mutationPayload: { input: parsed.input, ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}) },
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
+
+  const guarded = guardResult.modifiedPayload ? parseAgentRunRequest(guardResult.modifiedPayload) : parsed
+  if (!guarded.ok) return guarded.response
 
   const runIdObserver = createRunIdObserver()
   const runCtx: AgentRunCtx = {
@@ -128,30 +140,18 @@ export async function POST(req: Request, ctx: RouteContext) {
     entryPoint: 'agent_api',
     correlationId: resolveCorrelationId(req.headers.get(CORRELATION_ID_HEADER)),
     onRunPersisted: runIdObserver.onRunPersisted,
-    ...(parsed.callSettings ? { callSettings: parsed.callSettings } : {}),
+    ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
   let result: unknown
   try {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
-    result = await agentRuntime.run(id, parsed.input, runCtx)
+    result = await agentRuntime.run(id, guarded.input, runCtx)
   } catch (err) {
     return agentRunErrorResponse(err, id, runIdObserver.runId(), { exposeReason: false })
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId,
-      organizationId,
-      userId: claims.sub,
-      resourceKind: 'agent_orchestrator.agent_run',
-      resourceId: id,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return agentRunSuccessResponse(container, result, runIdObserver.runId(), { tenantId, organizationId })
 }
@@ -177,6 +177,11 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+        {
+          status: 400,
+          description: '`callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: runtimeOverrideDisabledErrorSchema,
+        },
         {
           status: 401,
           description: 'Missing, invalid, expired or revoked agent token (minimal body, no detail)',

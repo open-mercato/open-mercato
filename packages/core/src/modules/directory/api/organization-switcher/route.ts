@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { computeHierarchyForOrganizations, type ComputedHierarchy } from '@open-mercato/core/modules/directory/lib/hierarchy'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
@@ -214,6 +216,7 @@ export async function GET(req: NextRequest) {
           return NextResponse.json(parsedCached.data)
         }
       } catch (err) {
+        if (isCrudHttpError(err)) throw err
         logger.warn('Failed to read organization switcher cache', { err })
       }
     }
@@ -306,6 +309,10 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(response)
   } catch (err) {
+    if (isCrudHttpError(err)) {
+      logger.warn('Organization switcher payload refused', { err, status: err.status })
+      return crudHttpErrorResponse(err)
+    }
     logger.error('Failed to build organization switcher payload', { err })
     return NextResponse.json({ items: [], selectedId: null, canManage: false, tenantId: null, tenants: [], isSuperAdmin: false }, { status: 500 })
   }

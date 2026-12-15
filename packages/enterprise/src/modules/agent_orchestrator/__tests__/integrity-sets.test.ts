@@ -94,6 +94,51 @@ describe('integrity set versioning', () => {
     expect(edited).not.toBe(base)
   })
 
+  it('hashes fromToolResult and fromCitableSources stably across key order and detects config changes', () => {
+    const toolRule = quoteRule({
+      source: {
+        fromToolResult: {
+          tools: ['attachments.get_document_sections'],
+          items: 'items[*]',
+          text: 'content',
+          match: { itemPath: 'sectionId', resultPath: 'id' },
+        },
+      },
+    })
+    const toolBody = integritySetBodyFor({ id: 'test.integrity_agent', integrity: [toolRule] })
+    const toolVersion = integritySetVersionFor(toolBody)
+    expect(toolVersion).toMatch(/^i1-[0-9a-f]{24}$/)
+    expect(integritySetVersionFor(reverseKeys(toolBody) as typeof toolBody)).toBe(toolVersion)
+
+    const changedMatch = integritySetVersionFor(
+      integritySetBodyFor({
+        id: 'test.integrity_agent',
+        integrity: [
+          quoteRule({
+            source: {
+              fromToolResult: {
+                tools: ['attachments.get_document_sections'],
+                items: 'items[*]',
+                text: 'content',
+                match: { itemPath: 'sectionId', resultPath: 'locator' },
+              },
+            },
+          }),
+        ],
+      }),
+    )
+    expect(changedMatch).not.toBe(toolVersion)
+
+    const citableBody = integritySetBodyFor({
+      id: 'test.integrity_agent',
+      integrity: [quoteRule({ source: { fromCitableSources: { sourceKinds: ['document'] } } })],
+    })
+    const citableVersion = integritySetVersionFor(citableBody)
+    expect(citableVersion).toMatch(/^i1-[0-9a-f]{24}$/)
+    expect(integritySetVersionFor(reverseKeys(citableBody) as typeof citableBody)).toBe(citableVersion)
+    expect(citableVersion).not.toBe(toolVersion)
+  })
+
   it('builds the body with the agent id as capability and no untrusted inputs', () => {
     const body = integritySetBodyFor({ id: 'test.integrity_agent', integrity: [quoteRule()] })
     expect(body).toEqual({

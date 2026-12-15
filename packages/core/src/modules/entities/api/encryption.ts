@@ -5,20 +5,21 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { upsertEncryptionMapSchema } from '@open-mercato/core/modules/entities/data/validators'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+  organizationScopeRequiredResponse,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   buildOptimisticLockConflictBody,
   enforceCommandOptimisticLock,
   readOptimisticLockExpected,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { normalizeIsoToken, parseOptimisticLockEnv } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { isResourceLockEnabled, normalizeIsoToken, parseOptimisticLockEnv } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { OPTIMISTIC_LOCK_ENV_VAR } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
@@ -40,8 +41,7 @@ function shouldEnforceVersionOnWrite(req: Request): boolean {
   const expected = readOptimisticLockExpected(req)
   if (!expected || normalizeIsoToken(expected) == null) return false
   const config = parseOptimisticLockEnv(process.env[OPTIMISTIC_LOCK_ENV_VAR])
-  if (config.mode === 'off') return false
-  return config.mode === 'all' || config.entities.has(ENCRYPTION_MAP_RESOURCE_KIND)
+  return isResourceLockEnabled(config, ENCRYPTION_MAP_RESOURCE_KIND)
 }
 
 function toIsoOrNull(value: Date | string | null | undefined): string | null {
@@ -100,16 +100,18 @@ export async function GET(req: Request) {
   })
 }
 
+function invalidPayloadResponse(error: z.ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 400 })
+}
+
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}))
     const parsed = upsertEncryptionMapSchema.safeParse(body)
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 })
-    }
+    if (!parsed.success) return invalidPayloadResponse(parsed.error)
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const payload = parsed.data
+    let payload = parsed.data
 
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
@@ -125,6 +127,11 @@ export async function POST(req: Request) {
     }
     const tenantId = scope.tenantId ?? auth.tenantId
     const organizationId = scope.selectedId
+    const writesTenantWideMap = organizationId === null
+    const callerIsOrganizationRestricted = scope.allowedIds !== null
+    if (writesTenantWideMap && callerIsOrganizationRestricted) {
+      return organizationScopeRequiredResponse()
+    }
     const em = container.resolve('em') as any
     const repo = em.getRepository(EncryptionMap)
     const existingRecords = await repo.find(
@@ -147,19 +154,25 @@ export async function POST(req: Request) {
 
     // Mutation-guard contract for custom write routes. The resource is the
     // encryption map for this entity scoped to the tenant/organization.
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: ENCRYPTION_MAP_RESOURCE_KIND,
-      resourceId: existing?.id ?? payload.entityId,
-      operation: existing ? 'update' : 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: payload,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { tenantId, organizationId, userId: auth.sub },
+      input: {
+        resourceKind: ENCRYPTION_MAP_RESOURCE_KIND,
+        resourceId: existing?.id ?? payload.entityId,
+        operation: existing ? 'update' : 'create',
+        mutationPayload: payload,
+      },
+      legacyOperation: existing ? 'update' : 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const updated = upsertEncryptionMapSchema.safeParse({ ...guardResult.modifiedPayload, entityId: payload.entityId })
+      if (!updated.success) return invalidPayloadResponse(updated.error)
+      payload = updated.data
     }
 
     let saved: Awaited<ReturnType<typeof upsertCanonicalEncryptionMap>>
@@ -203,19 +216,7 @@ export async function POST(req: Request) {
       })
     }
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId,
-        organizationId,
-        userId: auth.sub,
-        resourceKind: ENCRYPTION_MAP_RESOURCE_KIND,
-        resourceId: saved.id,
-        operation: existing ? 'update' : 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(saved.id)
 
     return NextResponse.json({ ok: true, updatedAt: toIsoOrNull(saved.updatedAt) })
   } catch (err) {
@@ -240,6 +241,16 @@ const organizationSelectionInvalidResponseSchema = z.object({
   code: z.literal('organization_selection_invalid'),
 })
 
+const organizationScopeRequiredResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal(ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE),
+})
+
+const invalidPayloadResponseSchema = z.object({
+  error: z.string(),
+  details: z.unknown().optional(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Entities',
   summary: 'Manage encryption maps',
@@ -255,10 +266,15 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Upsert encryption map',
-      description: 'Creates or updates the encryption map for the current tenant/organization scope. Enforces optimistic locking when the caller sends the expected version header.',
+      description: 'Creates or updates the encryption map for the current tenant/organization scope. The tenant-wide map (no selected organization) can only be written by a caller whose organization scope is unrestricted. Enforces optimistic locking when the caller sends the expected version header.',
       requestBody: { contentType: 'application/json', schema: upsertEncryptionMapSchema },
       responses: [
         { status: 200, description: 'Saved', schema: z.object({ ok: z.boolean(), updatedAt: z.string().nullable().optional() }) },
+        {
+          status: 400,
+          description: 'Invalid payload, or an organization-restricted caller has no selected organization (`organization_scope_required`)',
+          schema: z.union([organizationScopeRequiredResponseSchema, invalidPayloadResponseSchema]),
+        },
         { status: 403, description: 'Caller can see no organization', schema: forbiddenResponseSchema },
         { status: 409, description: 'Optimistic-lock conflict (stale write)', schema: conflictResponseSchema },
         { status: 422, description: 'Selected organization is unavailable', schema: organizationSelectionInvalidResponseSchema },

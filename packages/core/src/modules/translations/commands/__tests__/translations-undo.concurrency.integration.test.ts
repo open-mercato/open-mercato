@@ -11,6 +11,11 @@ import {
   type RootOperationNode,
   type UnknownRow,
 } from 'kysely'
+import { randomUUID } from 'node:crypto'
+import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { EntityTranslation } from '../../data/entities'
+import { deletedTranslationHooks } from '../../lib/deleted-translations'
+import { translationEditorVersion } from '../../lib/editor-version'
 import { Pool } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -163,10 +168,10 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     return JSON.parse(JSON.stringify(log)) as LogEntry
   }
 
-  async function runDelete(): Promise<LogEntry> {
-    const prepared = await remove.prepare!(KEY, ctx())
-    const result = await remove.execute(KEY, ctx())
-    const log = await remove.buildLog!({ input: KEY, result, ctx: ctx(), snapshots: { before: prepared?.before } } as never)
+  async function runDelete(input: TranslationKey = KEY): Promise<LogEntry> {
+    const prepared = await remove.prepare!(input, ctx())
+    const result = await remove.execute(input, ctx())
+    const log = await remove.buildLog!({ input, result, ctx: ctx(), snapshots: { before: prepared?.before } } as never)
     return JSON.parse(JSON.stringify(log)) as LogEntry
   }
 
@@ -251,6 +256,71 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
 
   beforeEach(async () => {
     await sql`delete from entity_translations`.execute(db())
+  })
+
+  it('restores a deletion snapshot in one statement while preserving replacement translations', async () => {
+    const orm = await MikroORM.init({
+      driver: PostgreSqlDriver, entities: [EntityTranslation], host: postgres!.getHost(),
+      port: postgres!.getMappedPort(5432), dbName: 'translations_test',
+      user: 'translations_test', password: 'translations_test',
+    })
+    try {
+      const em = orm.em.fork()
+      const rows = Array.from({ length: 3 }, () => ({
+        id: randomUUID(), entityId: randomUUID(), entityType: KEY.entityType,
+        translations: { en: { name: 'Original' } }, createdAt: new Date().toISOString(),
+      }))
+      await runSave({ en: { name: 'Replacement' } }, { ...KEY, entityId: rows[1].entityId })
+      const execute = jest.spyOn(em, 'execute')
+      await deletedTranslationHooks.restore(em, KEY, rows)
+      expect(execute).toHaveBeenCalledTimes(1)
+      for (const [i, row] of rows.entries()) {
+        const saved = await em.findOneOrFail(EntityTranslation, { entityId: row.entityId })
+        expect(saved.translations).toEqual(i === 1 ? { en: { name: 'Replacement' } } : row.translations)
+        if (i !== 1) expect(saved.id).toBe(row.id)
+      }
+    } finally {
+      await orm.close(true)
+    }
+  })
+
+  it.each(['save', 'delete'] as const)('replays an editor %s after undo and rejects later edits and replacement rows', async (action) => {
+    const original = { en: { name: 'Shoe' }, de: { name: 'Schuh' } }
+    const edited = { de: { name: 'Schuh' } }
+    await runSave(original)
+    const row = await db().selectFrom('entity_translations').selectAll().executeTakeFirstOrThrow()
+    const input = { ...KEY, translations: edited, editorVersion: translationEditorVersion(row), editableFields: ['name'] }
+    const log = action === 'save' ? await runSave(edited, input) : await runDelete(input)
+    const command = action === 'save' ? save : remove
+    await undo(command, log)
+    expect(await current()).toEqual(original)
+    const redo = () => Promise.resolve(command.redo!({ input, ctx: ctx(), logEntry: log as never }))
+    await redo()
+    expect(await current()).toEqual(action === 'save' ? edited : null)
+
+    await undo(command, log)
+    await runSave({ en: { name: 'Another edit' } })
+    await expect(redo()).rejects.toMatchObject({ status: 409 })
+    expect(await current()).toEqual({ en: { name: 'Another edit' } })
+
+    await runDelete()
+    await runSave(original)
+    await expect(redo()).rejects.toMatchObject({ status: 409 })
+    expect(await current()).toEqual(original)
+  })
+
+  it('keeps the winning editor draft when two first saves both see no translation row', async () => {
+    const editor = { ...KEY, editorVersion: 'absent', editableFields: ['name'] }
+    gate.arm()
+    const delayed = settle(save.execute({ ...editor, translations: { en: { name: 'Delayed draft' } } }, ctx()))
+    await gate.reached.promise
+    try {
+      await save.execute({ ...editor, translations: { en: { name: 'Committed draft' } } }, ctx())
+    } finally {
+      gate.release.resolve()
+    }
+    expect(await delayed).toEqual({ ok: false, status: 409, code: 'translation_editor_conflict' })
+    expect(await current()).toEqual({ en: { name: 'Committed draft' } })
   })
 
   it('keeps a save that commits while the undo is checking the row', async () => {

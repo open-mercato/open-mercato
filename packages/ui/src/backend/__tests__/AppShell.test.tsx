@@ -6,12 +6,15 @@ import * as React from 'react'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { AppShell, ApplyBreadcrumb } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
+import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import es from '../../../../../apps/mercato/src/i18n/es.json'
 
 const mockInjectionSpot = jest.fn()
 let mockPathname = '/backend/users'
 let mockInjectionSpotRendersNothing = false
+let mockInjectedMenuItemsBySurface: Record<string, unknown[]> = {}
 
 jest.mock('next/link', () => {
   const React = require('react')
@@ -48,8 +51,8 @@ jest.mock('../injection/InjectionSpot', () => ({
 }))
 
 jest.mock('../injection/useInjectedMenuItems', () => ({
-  useInjectedMenuItems: () => ({
-    items: [],
+  useInjectedMenuItems: (surfaceId: string) => ({
+    items: mockInjectedMenuItemsBySurface[surfaceId] ?? [],
     isLoading: false,
   }),
 }))
@@ -82,10 +85,6 @@ jest.mock('../FlashMessages', () => ({
 
 jest.mock('../../frontend/LanguageSwitcher', () => ({
   LanguageSwitcher: () => <div data-testid="language-switcher" />,
-}))
-
-jest.mock('../upgrades/UpgradeActionBanner', () => ({
-  UpgradeActionBanner: () => <div data-testid="upgrade-action-banner" />,
 }))
 
 jest.mock('../devtools', () => ({
@@ -158,6 +157,24 @@ describe('AppShell', () => {
         new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }),
       ) as typeof fetch
     }
+  })
+
+  it('names the home crumb with text when the dashboard is the current page', () => {
+    mockPathname = '/backend'
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups}>
+        <div>Dashboard content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    const breadcrumbNav = screen.getByRole('navigation', { name: 'Breadcrumb' })
+    const currentPage = breadcrumbNav.querySelector('[data-slot="breadcrumb-page"]') as HTMLElement
+    expect(currentPage).toHaveAttribute('aria-current', 'page')
+    // `aria-label` is not allowed on a span without a role, so it may be
+    // ignored and the icon-only crumb left without a name.
+    expect(currentPage).not.toHaveAttribute('aria-label')
+    expect(currentPage).toHaveTextContent('Dashboard')
   })
 
   it.each([
@@ -328,6 +345,24 @@ describe('AppShell', () => {
     expect(within(breadcrumbNav).getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/backend')
   })
 
+  it('renders sidebar group labels in the full muted text color', () => {
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups}>
+        <div>Content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    const labels = Array.from(document.querySelectorAll('[data-sidebar-group="true"] > button'))
+    expect(labels.length).toBeGreaterThan(0)
+    for (const label of labels) {
+      // An opacity modifier on the muted text token drops 12 px labels to
+      // 2.77:1 on white and 4.17:1 on the dark background.
+      expect(label.className).toMatch(/(^|\s)text-muted-foreground(\s|$)/)
+      expect(label.className).not.toMatch(/text-muted-foreground\/\d+/)
+    }
+  })
+
   it('applies a local logo immediately and restores the original shell logo', () => {
     const logo = 'data:image/png;base64,aGVsbG8='
     renderWithProviders(<AppShell email="demo@example.com" groups={groups} logo={{ src: '/original-logo.png', alt: 'Original brand' }}><div>Body</div></AppShell>, { dict })
@@ -371,8 +406,10 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
-    const fetchMock = jest.fn().mockResolvedValue(
-      new Response(JSON.stringify({
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
+    const fetchMock = jest.fn(async () => {
+      await navResponseReady
+      return new Response(JSON.stringify({
         brand: {
           name: 'Acme',
           logo: {
@@ -388,8 +425,8 @@ describe('AppShell', () => {
         profilePathPrefixes: [],
         grantedFeatures: [],
         roles: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    ) as typeof fetch
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
     global.fetch = fetchMock
     window.fetch = fetchMock
     ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = fetchMock
@@ -406,13 +443,15 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        const logo = screen.getByAltText('Acme logo')
-        expect(logo).toHaveAttribute('src', logoSrc)
-        expect(logo).toHaveAttribute('data-unoptimized', 'true')
-        expect(logo).toHaveClass('object-contain')
-        expect(logo).not.toHaveClass('rounded-full')
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      const logo = screen.getByAltText('Acme logo')
+      expect(logo).toHaveAttribute('src', logoSrc)
+      expect(logo).toHaveAttribute('data-unoptimized', 'true')
+      expect(logo).toHaveClass('object-contain')
+      expect(logo).not.toHaveClass('rounded-full')
       expect(screen.getByText('Acme')).toBeInTheDocument()
     } finally {
       global.fetch = previousFetch
@@ -426,8 +465,10 @@ describe('AppShell', () => {
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
     const logoSrc = 'https://example.com/acme-wide-logo.webp'
-    const fetchMock = jest.fn().mockResolvedValue(
-      new Response(JSON.stringify({
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
+    const fetchMock = jest.fn(async () => {
+      await navResponseReady
+      return new Response(JSON.stringify({
         brand: {
           name: 'Acme',
           logo: {
@@ -442,8 +483,8 @@ describe('AppShell', () => {
         profilePathPrefixes: [],
         grantedFeatures: [],
         roles: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    ) as typeof fetch
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
     global.fetch = fetchMock
     window.fetch = fetchMock
     ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = fetchMock
@@ -460,14 +501,16 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        const logo = screen.getByAltText('Acme logo')
-        expect(logo).toHaveAttribute('src', logoSrc)
-        expect(logo).toHaveAttribute('data-unoptimized', 'true')
-        expect(logo).toHaveClass('object-cover')
-        expect(logo).toHaveClass('rounded-full')
-        expect(logo).not.toHaveClass('object-contain')
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      const logo = screen.getByAltText('Acme logo')
+      expect(logo).toHaveAttribute('src', logoSrc)
+      expect(logo).toHaveAttribute('data-unoptimized', 'true')
+      expect(logo).toHaveClass('object-cover')
+      expect(logo).toHaveClass('rounded-full')
+      expect(logo).not.toHaveClass('object-contain')
     } finally {
       global.fetch = previousFetch
       window.fetch = previousWindowFetch
@@ -517,31 +560,16 @@ describe('AppShell', () => {
     })
   })
 
-  it('renders the upgrade action banner only for users who can manage upgrade actions', () => {
-    const { rerender } = renderWithProviders(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions={false}
-      >
-        <div>Child content</div>
-      </AppShell>,
+  it('passes legacy upgrade banner suppression to the layout injection slot', () => {
+    renderWithProviders(
+      <AppShell groups={groups} canManageUpgradeActions={false}><div>Child content</div></AppShell>,
       { dict },
     )
 
-    expect(screen.queryByTestId('upgrade-action-banner')).not.toBeInTheDocument()
-
-    rerender(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions
-      >
-        <div>Child content</div>
-      </AppShell>,
-    )
-
-    expect(screen.getByTestId('upgrade-action-banner')).toBeInTheDocument()
+    expect(mockInjectionSpot).toHaveBeenCalledWith(expect.objectContaining({
+      spotId: 'backend:layout:top',
+      context: expect.objectContaining({ canManageUpgradeActions: false }),
+    }))
   })
 
   it('resets breadcrumb to server-provided values when pathname changes', async () => {
@@ -677,6 +705,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -684,6 +713,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav')) {
+        await navResponseReady
         return new Response(JSON.stringify({
           groups: [
             {
@@ -728,10 +758,12 @@ describe('AppShell', () => {
 
       expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'false')
 
-      await waitFor(() => {
-        expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
-        expect(screen.getByText('Users List')).toBeInTheDocument()
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+      expect(screen.getByText('Users List')).toBeInTheDocument()
     } finally {
       global.fetch = previousFetch
       window.fetch = previousWindowFetch
@@ -1054,6 +1086,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -1061,6 +1094,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav-icon-fallback')) {
+        await navResponseReady
         return new Response(JSON.stringify({
           groups: [
             {
@@ -1104,9 +1138,11 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        expect(screen.getByText('Pay Links')).toBeInTheDocument()
-      }, { timeout: 10_000 })
+      await act(async () => {
+        resolveNavResponse()
+      })
+
+      expect(screen.getByText('Pay Links')).toBeInTheDocument()
 
       const link = screen.getByRole('link', { name: 'Pay Links' })
       expect(link.querySelector('svg.lucide-ticket')).toBeTruthy()
@@ -1122,10 +1158,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
-    let resolveFetch: ((response: Response) => void) | null = null
-    const fetchPromise = new Promise<Response>((resolve) => {
-      resolveFetch = resolve
-    })
+    const { promise: navResponse, resolve: resolveNavResponse } = Promise.withResolvers<Response>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -1133,7 +1166,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav-flicker-regression')) {
-        return fetchPromise
+        return navResponse
       }
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
     }) as unknown as typeof fetch
@@ -1161,13 +1194,11 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        expect(screen.getAllByTestId('backend-chrome-loading').length).toBeGreaterThan(0)
-      })
+      expect(screen.getAllByTestId('backend-chrome-loading').length).toBeGreaterThan(0)
       expect(screen.queryByText('Stale Link')).toBeNull()
       expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'false')
 
-      resolveFetch?.(new Response(JSON.stringify({
+      const response = new Response(JSON.stringify({
         groups: [
           {
             id: 'core',
@@ -1189,11 +1220,12 @@ describe('AppShell', () => {
         profilePathPrefixes: ['/backend/profile/'],
         grantedFeatures: ['auth.*'],
         roles: ['admin'],
-      }), { status: 200, headers: { 'content-type': 'application/json' } }))
-
-      await waitFor(() => {
-        expect(screen.getByText('Fresh Link')).toBeInTheDocument()
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+      await act(async () => {
+        resolveNavResponse(response)
       })
+
+      expect(screen.getByText('Fresh Link')).toBeInTheDocument()
       expect(screen.queryByTestId('backend-chrome-loading')).toBeNull()
       expect(screen.queryByText('Stale Link')).toBeNull()
     } finally {
@@ -1201,5 +1233,373 @@ describe('AppShell', () => {
       window.fetch = previousWindowFetch
       ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = previousOriginalFetch
     }
+  })
+
+  it('keeps placement order for injected settings sidebar siblings and highlights only the most specific active sibling', () => {
+    const previousPathname = mockPathname
+    mockPathname = '/backend/config/data-exit/subject'
+    mockInjectedMenuItemsBySurface = {
+      'menu:sidebar:settings': [
+        {
+          id: 'backend-config-data-exit-subject',
+          label: 'GDPR subject export',
+          href: '/backend/config/data-exit/subject',
+          groupId: 'data_exit.settings.section',
+          placement: { position: 'after', relativeTo: 'backend-config-data-exit' },
+        },
+      ],
+    }
+
+    try {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          settingsPathPrefixes={['/backend/config/data-exit']}
+          settingsSections={[
+            {
+              id: 'data_exit.settings.section',
+              label: 'Data & compliance',
+              order: 999,
+              items: [
+                {
+                  id: 'backend-config-data-exit',
+                  label: 'Data exit',
+                  href: '/backend/config/data-exit',
+                  order: 900,
+                },
+              ],
+            },
+          ]}
+        >
+          <div>GDPR workbench</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const dataExitLink = screen.getByRole('link', { name: 'Data exit' })
+      const subjectLink = screen.getByRole('link', { name: 'GDPR subject export' })
+      expect(dataExitLink.compareDocumentPosition(subjectLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(subjectLink.className).toContain('bg-muted')
+      expect(dataExitLink.className).not.toContain('bg-muted text-foreground')
+    } finally {
+      mockPathname = previousPathname
+      mockInjectedMenuItemsBySurface = {}
+    }
+  })
+
+  describe('sticky top stack and record conflict banner (#11795)', () => {
+    afterEach(() => {
+      act(() => dismissRecordConflict())
+      document.body.querySelectorAll('[data-slot]').forEach((node) => node.remove())
+    })
+
+    it('groups header, ProgressTopBar, and RecordConflictBanner in one sticky top wrapper above main', () => {
+      const { container } = renderWithProviders(
+        <AppShell email="demo@example.com" groups={groups}>
+          <div>Long page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const stickyTop = screen.getByTestId('appshell-sticky-top')
+      expect(stickyTop).toHaveClass('sticky', 'top-0', 'z-sticky', 'flex', 'max-h-svh', 'flex-col')
+
+      const header = container.querySelector('header') as HTMLElement
+      const progressBar = screen.getByTestId('progress-top-bar')
+      const conflictSlot = screen.getByTestId('appshell-conflict-banner-slot')
+      const main = screen.getByRole('main')
+
+      expect(stickyTop.contains(header)).toBe(true)
+      expect(stickyTop.contains(progressBar)).toBe(true)
+      expect(stickyTop.contains(conflictSlot)).toBe(true)
+      expect(header).not.toHaveClass('sticky')
+      expect(header).toHaveClass('shrink-0')
+      expect(main.contains(conflictSlot)).toBe(false)
+
+      // Slot collapses when no conflict is active and aligns to main's container width when visible.
+      expect(conflictSlot).toHaveClass('empty:hidden', 'shrink-0', 'max-w-screen-2xl', 'mx-auto', 'px-4', 'lg:px-6', 'pointer-events-none')
+      expect(conflictSlot).toBeEmptyDOMElement()
+
+      act(() => {
+        showRecordConflict({ message: 'Record changed elsewhere.' })
+      })
+
+      const banner = screen.getByTestId('record-conflict-banner')
+      expect(conflictSlot.contains(banner)).toBe(true)
+      expect(main.contains(banner)).toBe(false)
+      expect(banner).toHaveAttribute('data-placement', 'page')
+      expect(header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(banner.compareDocumentPosition(progressBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(banner.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('keeps modal portaling intact and collapses the sticky slot while a dialog is open', () => {
+      const dialog = document.createElement('div')
+      dialog.setAttribute('data-slot', 'dialog-content')
+      dialog.setAttribute('data-state', 'open')
+      document.body.appendChild(dialog)
+
+      const { unmount } = renderWithProviders(
+        <AppShell email="demo@example.com" groups={groups}>
+          <div>Page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      act(() => {
+        showRecordConflict({ message: 'Conflict inside dialog.' })
+      })
+
+      const banner = screen.getByTestId('record-conflict-banner')
+      const conflictSlot = screen.getByTestId('appshell-conflict-banner-slot')
+      expect(dialog.contains(banner)).toBe(true)
+      expect(banner).toHaveAttribute('data-placement', 'modal')
+      expect(conflictSlot).toBeEmptyDOMElement()
+
+      unmount()
+    })
+  })
+
+  describe('per-tenant branding identity', () => {
+    function withMockedFetch(impl: (input: RequestInfo | URL) => Promise<Response>) {
+      const prevGlobal = global.fetch
+      const prevWindow = window.fetch
+      const prevOriginal = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+      const mock = jest.fn(impl) as unknown as typeof fetch
+      global.fetch = mock
+      window.fetch = mock
+      ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = mock
+      return () => {
+        global.fetch = prevGlobal
+        window.fetch = prevWindow
+        ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = prevOriginal
+      }
+    }
+
+    afterEach(() => {
+      act(() => saveBrandStyle(null))
+    })
+
+    it('renders SSR initialBrand light and dark logos with dark/light classes and unoptimized', () => {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          productName="Platform Default"
+          initialBrand={{
+            name: 'Acme Commerce',
+            logo: { src: '/api/branding_profiles/logo/t1/light?v=abc', alt: 'Acme light' },
+            darkLogo: { src: '/api/branding_profiles/logo/t1/dark?v=def', alt: 'Acme dark' },
+          }}
+        >
+          <div>Page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const lightImg = screen.getByAltText('Acme light')
+      const darkImg = screen.getByAltText('Acme dark')
+      expect(lightImg).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=abc')
+      expect(lightImg).toHaveClass('dark:hidden')
+      expect(lightImg).toHaveAttribute('data-unoptimized', 'true')
+      expect(darkImg).toHaveAttribute('src', '/api/branding_profiles/logo/t1/dark?v=def')
+      expect(darkImg).toHaveClass('hidden', 'dark:block')
+      expect(darkImg).toHaveAttribute('data-unoptimized', 'true')
+      expect(screen.getByText('Acme Commerce')).toBeInTheDocument()
+    })
+
+    it.each([
+      { name: 'Acme Commerce', expectedAlt: 'Logotipo de Acme Commerce' },
+      { name: undefined, expectedAlt: 'Logotipo de Open Mercato' },
+    ])('localizes a tenant logo without supplied alt text (product name: $name)', ({ name, expectedAlt }) => {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          initialBrand={{
+            name,
+            logo: { src: '/api/branding_profiles/logo/t1/light?v=abc' },
+            darkLogo: { src: '/api/branding_profiles/logo/t1/dark?v=def' },
+          }}
+        >
+          <div>Page content</div>
+        </AppShell>,
+        { locale: 'es', dict: es },
+      )
+
+      expect(screen.getAllByAltText(expectedAlt).map((logo) => logo.getAttribute('src'))).toEqual([
+        '/api/branding_profiles/logo/t1/light?v=abc',
+        '/api/branding_profiles/logo/t1/dark?v=def',
+      ])
+    })
+
+    it('keeps explicit SSR initialBrand={null} authoritative even when a delayed nav response returns stale tenantBranding', async () => {
+      let resolveNav!: (value: Response) => void
+      const navPromise = new Promise<Response>((res) => { resolveNav = res })
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-ssr-null')) return navPromise
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            initialBrand={null}
+            adminNavApi="/api/auth/admin/nav-branding-ssr-null"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await act(async () => {
+          resolveNav(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: {
+              productName: 'Stale Tenant Name',
+              logos: { light: { src: '/api/branding_profiles/logo/t1/light?v=old', alt: 'Stale Logo' } },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+          await navPromise
+        })
+
+        await waitFor(() => {
+          expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+        })
+
+        expect(screen.queryByText('Stale Tenant Name')).not.toBeInTheDocument()
+        expect(screen.queryByAltText('Stale Logo')).not.toBeInTheDocument()
+        expect(screen.getByText('Platform Default')).toBeInTheDocument()
+      } finally {
+        restore()
+      }
+    })
+
+    it('applies tenant productName independently while falling back to organization brand logo when tenant has no logo', async () => {
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-name-only')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: {
+              name: 'Org Corp',
+              logo: { src: '/api/attachments/image/org-logo', alt: 'Org logo' },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            initialBrand={{ name: 'Tenant Name Only' }}
+            adminNavApi="/api/auth/admin/nav-branding-name-only"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await waitFor(() => {
+          expect(screen.getByAltText('Org logo')).toBeInTheDocument()
+        })
+        expect(screen.getByText('Tenant Name Only')).toBeInTheDocument()
+        expect(screen.queryByText('Org Corp')).not.toBeInTheDocument()
+      } finally {
+        restore()
+      }
+    })
+
+    it('uses nav tenantBranding as fallback only when initialBrand is omitted, and clears on nav null', async () => {
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-fallback-set')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: {
+              productName: 'Nav Fallback Tenant',
+              logos: { light: { src: '/api/branding_profiles/logo/t1/light?v=nav1', alt: 'Nav Tenant Logo' } },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        if (String(input).includes('/api/auth/admin/nav-branding-fallback-null')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        const { rerender } = renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            adminNavApi="/api/auth/admin/nav-branding-fallback-set"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await waitFor(() => {
+          expect(screen.getByText('Nav Fallback Tenant')).toBeInTheDocument()
+          expect(screen.getByAltText('Nav Tenant Logo')).toBeInTheDocument()
+        })
+
+        rerender(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            adminNavApi="/api/auth/admin/nav-branding-fallback-null"
+          >
+            <div>Page content</div>
+          </AppShell>,
+        )
+
+        await waitFor(() => {
+          expect(screen.queryByText('Nav Fallback Tenant')).not.toBeInTheDocument()
+          expect(screen.getByText('Platform Default')).toBeInTheDocument()
+        })
+      } finally {
+        restore()
+      }
+    })
   })
 })

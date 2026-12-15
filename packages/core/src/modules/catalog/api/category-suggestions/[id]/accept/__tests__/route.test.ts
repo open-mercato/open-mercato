@@ -17,8 +17,8 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'catalogCategorizationService') return { getStatus: getStatusMock }
     if (name === 'commandBus') return { execute: executeMock }
-    if (name === 'em') return { fork: () => ({ findOne: findOneMock }) }
-    if (name === 'rbacService') return { getGrantedFeatures: jest.fn(async () => []) }
+    if (name === 'em') return { fork: () => ({ findOne: findOneMock }), find: jest.fn(async () => [{ id: organizationId, descendantIds: [] }]) }
+    if (name === 'rbacService') return { getGrantedFeatures: jest.fn(async () => []), loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: null })) }
     throw new Error(`Unexpected resolve: ${name}`)
   }),
 }

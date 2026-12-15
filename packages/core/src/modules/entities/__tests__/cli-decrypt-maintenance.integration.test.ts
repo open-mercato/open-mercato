@@ -13,6 +13,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: () => mockManager }),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
+  resolveReadDeks: jest.requireActual('@open-mercato/shared/lib/encryption/kms').resolveReadDeks,
+  resolveWriteDek: jest.requireActual('@open-mercato/shared/lib/encryption/kms').resolveWriteDek,
   createKmsService: () => ({
     isHealthy: () => true,
     getTenantDek: async (tenantId: string) => ({ tenantId, key: mockKey, fetchedAt: 0 }),

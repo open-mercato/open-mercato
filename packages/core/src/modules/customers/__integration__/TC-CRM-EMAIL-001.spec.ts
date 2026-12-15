@@ -21,7 +21,10 @@ import {
   isChannelSeedingAvailable,
   seedConnectedChannel,
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
+
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
 
 /**
  * TC-CRM-EMAIL-001: Outbound compose → subscriber → cross-user visibility chain
@@ -90,7 +93,7 @@ async function drainAndPollForInteraction(
 
 test.describe('TC-CRM-EMAIL-001: outbound compose → subscriber → cross-user visibility', () => {
   test(
-    'POST /emails creates interaction visible to author but not to other user',
+    'POST /emails accepts only the mailbox owner and keeps the sent interaction private',
     async ({ request }) => {
       test.slow();
 
@@ -181,29 +184,46 @@ test.describe('TC-CRM-EMAIL-001: outbound compose → subscriber → cross-user 
           externalIdentifier: `tc-crm-email-001-${stamp}@test-seed.local`,
         });
 
-        // ── Action: compose outbound PRIVATE email as User A ───────────────
-        const composeResp = await apiRequest(
-          request,
-          'POST',
-          `/api/customers/people/${personId}/emails`,
-          {
-            token: userAToken,
-            data: {
-              userChannelId: channelId,
-              to: ['target@example.com'],
-              subject: `TC-CRM-EMAIL-001 outbound ${stamp}`,
-              body: 'Hello from the integration test',
-              bodyFormat: 'text',
-              visibility: 'private',
-            },
-          },
-        );
+        const emailPath = `/api/customers/people/${personId}/emails`;
+        const email = {
+          userChannelId: channelId,
+          to: ['target@example.com'],
+          subject: `TC-CRM-EMAIL-001 outbound ${stamp}`,
+          body: 'Hello from the integration test',
+          bodyFormat: 'text',
+          visibility: 'private',
+        };
+        const nonOwnerResponse = await apiRequest(request, 'POST', emailPath, {
+          token: userBToken,
+          data: email,
+        });
+        expect(nonOwnerResponse.status()).toBe(403);
+        expect(await readJsonSafe(nonOwnerResponse)).toMatchObject({
+          error: 'You can only send through channels you own',
+        });
+
+        const composeResp = await apiRequest(request, 'POST', emailPath, {
+          token: userAToken,
+          data: email,
+        });
         expect(composeResp.ok(), 'POST /api/customers/people/{id}/emails should return 200').toBeTruthy();
         const composeBody = await readJsonSafe<{ messageId?: string | null }>(composeResp);
         expect(
           typeof composeBody?.messageId === 'string' && composeBody.messageId.length > 0,
           'compose response must include a non-null messageId string',
         ).toBe(true);
+
+        const mailboxDeliveries = await withClient((client) => client.query(
+          `SELECT m.id, m.sender_user_id, link.direction
+             FROM messages m
+             LEFT JOIN message_channel_links link
+               ON link.message_id = m.id AND link.tenant_id = m.tenant_id AND link.organization_id = m.organization_id
+            WHERE m.tenant_id = $1 AND m.organization_id = $2 AND m.source_entity_id = $3`,
+          [scope.tenantId, scope.organizationId, channelId],
+        ));
+        expect(mailboxDeliveries.rows).toEqual([
+          { id: composeBody?.messageId, sender_user_id: userAId, direction: 'outbound' },
+        ]);
 
         // ── Assertion 1: drive the async chain, then User A sees the row ────
         const userAItems = await drainAndPollForInteraction(request, userAToken, personId);
@@ -339,7 +359,7 @@ test.describe('TC-CRM-EMAIL-001: outbound compose → subscriber → cross-user 
         );
 
         // The hub send-as-user route returns 404 when the channel does not
-        // exist (or belongs to another user). Any 4xx confirms the route is
+        // exist. Any 4xx confirms the route is
         // wired and the guard fires correctly.
         expect(
           composeResp.status() >= 400 && composeResp.status() < 500,

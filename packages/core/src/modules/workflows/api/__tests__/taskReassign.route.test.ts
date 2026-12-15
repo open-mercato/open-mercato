@@ -51,7 +51,7 @@ const WORKER_ID = 'user-2'
 const TASK_ID = '11111111-2222-4333-8444-555555555555'
 const LOADED_AT = '2026-07-28T09:00:00.000Z'
 
-type MockEm = { findOne: jest.Mock; getConnection: () => { execute: jest.Mock } }
+type MockEm = { findOne: jest.Mock; getConnection: () => { execute: jest.Mock }; transactional: <Result>(callback: (em: MockEm) => Promise<Result>) => Promise<Result> }
 
 let mockEm: MockEm
 let stubs: TaskVisibilityRouteStubs
@@ -126,6 +126,7 @@ beforeEach(() => {
   mockEm = {
     findOne: jest.fn(async (entity: unknown) => (entity === UserTask ? taskRow : null)),
     getConnection: () => ({ execute: jest.fn() }),
+    transactional: async (callback) => callback(mockEm),
   }
   taskHandler = {
     reassignUserTask: jest.fn(async () => makeTask({ assignedTo: WORKER_ID })),
@@ -153,7 +154,7 @@ test('reassign refuses a malformed task ID before the task lookup', async () => 
     id: wrappedId,
     tenantId: TENANT_ID,
     organizationId: ORG_ID,
-  })
+  }, expect.any(Object))
   expect(taskHandler.reassignUserTask).not.toHaveBeenCalled()
 })
 

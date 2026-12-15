@@ -43,8 +43,10 @@ jest.mock('../../../../lib/catalogQueue', () => ({
   getCatalogQueue: jest.fn(() => ({ enqueue: (...args: unknown[]) => enqueueMock(...args) })),
 }))
 
+import { QueuePublicationTimeoutError } from '@open-mercato/queue/publication'
 import { POST, metadata } from '../route'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../../../../lib/aiCategorization/bulkLimits'
+import { CATALOG_BULK_ENQUEUE_TIMEOUT_MS } from '../../../../lib/enqueueBulkJob'
 
 const uuidFor = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
 
@@ -140,11 +142,14 @@ describe('catalog ai-categorization bulk route', () => {
       }),
       { tenantId, organizationId, userId },
     )
-    expect(enqueueMock).toHaveBeenCalledWith({
-      progressJobId,
-      ids: [uuidFor(1), uuidFor(2)],
-      scope: { organizationId, tenantId, userId },
-    })
+    expect(enqueueMock).toHaveBeenCalledWith(
+      {
+        progressJobId,
+        ids: [uuidFor(1), uuidFor(2)],
+        scope: { organizationId, tenantId, userId },
+      },
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+    )
   })
 
   it('fails the progress job it created when enqueueing throws, so no phantom job is left pending', async () => {
@@ -153,7 +158,33 @@ describe('catalog ai-categorization bulk route', () => {
     expect(response.status).toBe(500)
     expect(failJobMock).toHaveBeenCalledWith(
       progressJobId,
-      { errorMessage: 'Bulk AI categorization could not be queued' },
+      {
+        errorMessage: 'Bulk AI categorization could not be queued',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'failed' },
+      },
+      { tenantId, organizationId, userId },
+    )
+  })
+
+  it('records an uncertain non-restartable failure and answers 500 when enqueueing times out', async () => {
+    enqueueMock.mockRejectedValueOnce(new QueuePublicationTimeoutError(CATALOG_BULK_ENQUEUE_TIMEOUT_MS))
+    const response = await POST(makeRequest({ productIds: [uuidFor(1)] }))
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId,
+      message: 'Could not confirm bulk AI categorization was queued in time. It will not run — please try again.',
+    })
+    expect(failJobMock).toHaveBeenCalledWith(
+      progressJobId,
+      {
+        errorMessage: 'Could not confirm bulk AI categorization was queued in time. It will not run — please try again.',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'uncertain' },
+      },
       { tenantId, organizationId, userId },
     )
   })

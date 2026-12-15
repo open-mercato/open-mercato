@@ -1,5 +1,8 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -43,12 +46,17 @@ export default function CreateCatalogPricePage() {
   const t = useT()
   const locale = useLocale()
   const { fields, groups } = usePriceFormFields()
+  const { loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const successMessage = encodeURIComponent(t('catalog.prices.flash.created', 'Price rule created'))
 
   return (
     <Page>
       <PageBody>
         <CrudForm<PriceFormValues>
+          isLoading={lookupLoading}
+          loadingMessage={t('catalog.commercialLookups.loading')}
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t('catalog.commercialLookups.error')} /> : undefined}
           title={t('catalog.prices.form.createTitle', 'Create price rule')}
           titleHeadingLevel={1}
           backHref="/backend/catalog/prices"

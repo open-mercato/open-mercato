@@ -17,6 +17,7 @@ const rbacService = {
 }
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'cache') return cache
     if (name === 'rbacService') return rbacService
@@ -24,8 +25,7 @@ const container = {
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const withAtomicFlushMock = jest.fn(async (_em: unknown, phases: Array<() => unknown>) => {
   for (const phase of phases) {
     await phase()
@@ -49,11 +49,6 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
   withAtomicFlush: (...args: unknown[]) => withAtomicFlushMock(...args),
 }))
@@ -66,6 +61,7 @@ jest.mock('@open-mercato/core/modules/perspectives/services/perspectiveService',
   deleteUserPerspective: (...args: unknown[]) => deleteUserPerspectiveMock(...args),
 }))
 
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { POST } from '../route'
 import { DELETE as DELETE_PERSONAL } from '../[perspectiveId]/route'
 import { DELETE as DELETE_ROLE } from '../roles/[roleId]/route'
@@ -73,8 +69,8 @@ import { DELETE as DELETE_ROLE } from '../roles/[roleId]/route'
 describe('perspectives custom write mutation guards', () => {
   beforeEach(() => {
     container.resolve.mockClear()
-    validateCrudMutationGuardMock.mockReset()
-    runCrudMutationGuardAfterSuccessMock.mockReset()
+    mutationGuard.validateMutation.mockReset()
+    mutationGuard.afterMutationSuccess.mockReset()
     withAtomicFlushMock.mockReset()
     saveUserPerspectiveMock.mockReset()
     saveRolePerspectivesMock.mockReset()
@@ -83,12 +79,12 @@ describe('perspectives custom write mutation guards', () => {
     rbacService.userHasAllFeatures.mockReset()
     em.find.mockReset()
     em.findOne.mockReset()
-    validateCrudMutationGuardMock.mockResolvedValue({
+    mutationGuard.validateMutation.mockResolvedValue({
       ok: true,
       shouldRunAfterSuccess: true,
       metadata: { token: 'guard' },
     })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     withAtomicFlushMock.mockImplementation(async (_em: unknown, phases: Array<() => unknown>) => {
       for (const phase of phases) {
         await phase()
@@ -127,8 +123,7 @@ describe('perspectives custom write mutation guards', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -141,11 +136,10 @@ describe('perspectives custom write mutation guards', () => {
     )
     expect(withAtomicFlushMock).toHaveBeenCalledWith(em, expect.any(Array), { transaction: true })
     expect(saveUserPerspectiveMock).toHaveBeenCalled()
-    expect(validateCrudMutationGuardMock.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mutationGuard.validateMutation.mock.invocationCallOrder[0]).toBeLessThan(
       saveUserPerspectiveMock.mock.invocationCallOrder[0],
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -157,12 +151,36 @@ describe('perspectives custom write mutation guards', () => {
       }),
     )
     expect(saveUserPerspectiveMock.mock.invocationCallOrder[0]).toBeLessThan(
-      runCrudMutationGuardAfterSuccessMock.mock.invocationCallOrder[0],
+      mutationGuard.afterMutationSuccess.mock.invocationCallOrder[0],
     )
   })
 
+  afterEach(() => registerMutationGuards([]))
+
+  it('checks create-only guards before saving a new personal perspective', async () => {
+    registerMutationGuards([{
+      moduleId: 'perspectives',
+      guards: [{
+        id: 'perspectives.test-create',
+        targetEntity: 'perspectives.perspective',
+        operations: ['create'],
+        validate: async () => ({ ok: false, status: 423 }),
+      }],
+    }])
+    const response = await POST(
+      new Request('http://localhost/api/perspectives/' + tableId, {
+        method: 'POST',
+        body: JSON.stringify({ createOnly: true, name: 'Pipeline', settings: {} }),
+      }),
+      { params: { tableId } },
+    )
+    expect(response.status).toBe(423)
+    expect(withAtomicFlushMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: 'custom' }))
+  })
+
   it('short-circuits the save route when the mutation guard rejects', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({
+    mutationGuard.validateMutation.mockResolvedValueOnce({
       ok: false,
       status: 409,
       body: { error: { code: 'RECORD_LOCKED' } },
@@ -185,7 +203,7 @@ describe('perspectives custom write mutation guards', () => {
     await expect(response.json()).resolves.toEqual({ error: { code: 'RECORD_LOCKED' } })
     expect(withAtomicFlushMock).not.toHaveBeenCalled()
     expect(saveUserPerspectiveMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('wraps role perspective mutations from the save route with mutation guards', async () => {
@@ -208,9 +226,8 @@ describe('perspectives custom write mutation guards', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenNthCalledWith(
+    expect(mutationGuard.validateMutation).toHaveBeenNthCalledWith(
       2,
-      container,
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -227,8 +244,7 @@ describe('perspectives custom write mutation guards', () => {
       organizationId,
       input: expect.objectContaining({ roleIds: [roleId], setDefault: true }),
     }))
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -244,7 +260,7 @@ describe('perspectives custom write mutation guards', () => {
   it('short-circuits role perspective mutations from the save route when the role guard rejects', async () => {
     rbacService.userHasAllFeatures.mockResolvedValueOnce(true)
     em.find.mockResolvedValueOnce([{ id: roleId, tenantId, deletedAt: null }])
-    validateCrudMutationGuardMock
+    mutationGuard.validateMutation
       .mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'personal' } })
       .mockResolvedValueOnce({
         ok: false,
@@ -271,7 +287,7 @@ describe('perspectives custom write mutation guards', () => {
     expect(withAtomicFlushMock).not.toHaveBeenCalled()
     expect(saveUserPerspectiveMock).not.toHaveBeenCalled()
     expect(saveRolePerspectivesMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('does not run role after-success for clear-only save route no-ops', async () => {
@@ -300,13 +316,11 @@ describe('perspectives custom write mutation guards', () => {
       organizationId,
       roleIds: [roleId],
     }))
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledTimes(1)
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledTimes(1)
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'perspectives.perspective' }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'perspectives.role_perspective' }),
     )
   })
@@ -320,8 +334,7 @@ describe('perspectives custom write mutation guards', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -333,8 +346,7 @@ describe('perspectives custom write mutation guards', () => {
       }),
     )
     expect(deleteUserPerspectiveMock).toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -359,7 +371,7 @@ describe('perspectives custom write mutation guards', () => {
 
     expect(response.status).toBe(200)
     expect(deleteUserPerspectiveMock).toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('wraps role perspective clears with mutation guards', async () => {
@@ -371,8 +383,7 @@ describe('perspectives custom write mutation guards', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -389,8 +400,7 @@ describe('perspectives custom write mutation guards', () => {
       organizationId,
       roleIds: [roleId],
     }))
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -420,6 +430,6 @@ describe('perspectives custom write mutation guards', () => {
       organizationId,
       roleIds: [roleId],
     }))
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })

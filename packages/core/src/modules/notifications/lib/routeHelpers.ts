@@ -215,6 +215,7 @@ export async function runGuardedNotificationWrite<T>(
   req: Request,
   options: NotificationMutationGuardOptions,
   write: () => Promise<T>,
+  getResourceId?: (result: T) => string,
 ): Promise<GuardedNotificationWriteResult<T>> {
   const tenantScopeGuard = await requireResolvedNotificationTenantScope(scope)
   if (tenantScopeGuard) {
@@ -242,7 +243,11 @@ export async function runGuardedNotificationWrite<T>(
 
   const result = await write()
 
-  await guarded.runAfterSuccess()
+  if (getResourceId) {
+    await guarded.runAfterSuccess(getResourceId(result))
+  } else {
+    await guarded.runAfterSuccess()
+  }
 
   return { ok: true, result }
 }

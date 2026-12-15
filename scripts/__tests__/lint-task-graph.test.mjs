@@ -7,6 +7,7 @@ import {
   NONEXISTENT_COMMAND,
   collectExecutableTasks,
   parseTurboDryRun,
+  missingRequiredLintWorkspaces,
 } from '../check-turbo-task-graph.mjs'
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..')
@@ -59,6 +60,16 @@ test('collectExecutableTasks reports an empty graph as zero commands', () => {
   assert.equal(collectExecutableTasks(null).length, 0)
 })
 
+test('root lint rejects a partial graph even when the app still has a runnable task', () => {
+  const tasks = collectExecutableTasks({ tasks: [
+    { package: '@open-mercato/app', command: 'eslint .' },
+    { package: '@open-mercato/core', command: 'eslint .' },
+    { package: '@open-mercato/ui', command: NONEXISTENT_COMMAND },
+  ] })
+  assert.deepEqual(missingRequiredLintWorkspaces(tasks), ['@open-mercato/ui'])
+  assert.deepEqual(missingRequiredLintWorkspaces([...tasks, { package: '@open-mercato/ui' }]), [])
+})
+
 test('parseTurboDryRun tolerates output preceding the JSON payload', () => {
   const parsed = parseTurboDryRun('turbo 2.10.5\n{"tasks":[{"taskId":"a#lint","command":"eslint ."}]}\n')
 
@@ -66,15 +77,14 @@ test('parseTurboDryRun tolerates output preceding the JSON payload', () => {
   assert.throws(() => parseTurboDryRun('no json here'), /no JSON output/)
 })
 
-test('at least one workspace defines a lint script', () => {
+test('each required workspace defines a lint script', () => {
   const linted = collectWorkspaceManifests()
     .filter(({ manifest }) => typeof manifest?.scripts?.lint === 'string')
     .map(({ manifestPath }) => path.relative(repoRoot, manifestPath))
 
-  assert.ok(
-    linted.length > 0,
-    'No workspace defines a `lint` script, so `turbo run lint` would run nothing.',
-  )
+  for (const manifest of ['apps/mercato/package.json', 'packages/ui/package.json', 'packages/core/package.json']) {
+    assert.ok(linted.includes(manifest), `Missing lint script in ${manifest}`)
+  }
 })
 
 test('the root lint script fans out to every workspace lint script', () => {

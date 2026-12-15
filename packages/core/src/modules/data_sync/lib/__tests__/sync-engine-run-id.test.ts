@@ -153,6 +153,7 @@ describe('data sync engine forwards run context to adapters', () => {
 
     expect(streamImport).toHaveBeenCalledWith(expect.objectContaining({
       entityType: 'customers.person',
+      requestedBy: 'user-1',
       runId: 'run-import-1',
       // A run with no persisted parameters still hands the adapter an object,
       // matching the documented StreamImportInput.parameters contract.

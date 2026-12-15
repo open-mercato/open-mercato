@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import {
   Select,
@@ -21,6 +22,9 @@ import {
 } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CustomerDictionaryKind } from '../lib/dictionaries'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { invalidateCustomerDictionary, useCustomerDictionary } from './detail/hooks/useCustomerDictionary'
+import { isCustomerDictionaryOrganizationRequired } from './detail/utils'
+import { DEAL_TYPE_ROUTE_KIND } from '../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -41,10 +45,13 @@ function isDictionaryEntrySortMode(value: string): value is DictionaryEntrySortM
 export function DictionarySortSettings() {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
+  const queryClient = useQueryClient()
   const [sortModes, setSortModes] = React.useState<SortModeMap>({})
   const [loading, setLoading] = React.useState(true)
   const [savingKind, setSavingKind] = React.useState<CustomerDictionaryKind | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const dealTypeDictionary = useCustomerDictionary(DEAL_TYPE_ROUTE_KIND, scopeVersion)
+  const dealTypesNeedOrganization = isCustomerDictionaryOrganizationRequired(dealTypeDictionary.error)
 
   const sections = React.useMemo<DictionarySortSection[]>(() => [
     {
@@ -66,6 +73,11 @@ export function DictionarySortSettings() {
       kind: 'deal-statuses',
       title: t('customers.config.dictionaries.sections.dealStatuses.title', 'Deal statuses'),
       description: t('customers.config.dictionaries.sections.dealStatuses.description', 'Manage the statuses available for deals.'),
+    },
+    {
+      kind: 'deal_types',
+      title: t('customers.config.dictionaries.sections.dealTypes.title'),
+      description: t('customers.config.dictionaries.sections.dealTypes.description'),
     },
     {
       kind: 'pipeline-stages',
@@ -188,7 +200,7 @@ export function DictionarySortSettings() {
             {
               method: 'PATCH',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ dictionarySortModes: next }),
+              body: JSON.stringify({ dictionarySortModes: { [kind]: mode } }),
             },
             { errorMessage: t('customers.config.dictionarySorting.errorSave', 'Failed to save dictionary sorting settings.') },
           )
@@ -200,6 +212,7 @@ export function DictionarySortSettings() {
         },
       })
       flash(t('customers.config.dictionarySorting.success', 'Dictionary sorting settings saved.'), 'success')
+      await invalidateCustomerDictionary(queryClient, kind)
     } catch (err) {
       setSortModes(previous)
       const message = err instanceof Error && err.message
@@ -210,7 +223,7 @@ export function DictionarySortSettings() {
     } finally {
       setSavingKind(null)
     }
-  }, [retryLastMutation, runMutation, sortModes, t])
+  }, [queryClient, retryLastMutation, runMutation, sortModes, t])
 
   return (
     <section className="space-y-4 rounded-lg border bg-background p-4">
@@ -232,6 +245,7 @@ export function DictionarySortSettings() {
           {sections.map((section) => {
             const value = sortModes[section.kind] ?? DEFAULT_DICTIONARY_ENTRY_SORT_MODE
             const saving = savingKind === section.kind
+            const organizationRequired = section.kind === DEAL_TYPE_ROUTE_KIND && dealTypesNeedOrganization
             return (
               <div key={section.kind} className="rounded border p-3">
                 <div className="mb-3 space-y-1">
@@ -244,7 +258,7 @@ export function DictionarySortSettings() {
                     if (!isDictionaryEntrySortMode(next) || next === value) return
                     handleChange(section.kind, next).catch(() => {})
                   }}
-                  disabled={savingKind !== null}
+                  disabled={savingKind !== null || organizationRequired}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -257,6 +271,11 @@ export function DictionarySortSettings() {
                     ))}
                   </SelectContent>
                 </Select>
+                {organizationRequired ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t('customers.config.dictionaries.organizationRequired')}
+                  </p>
+                ) : null}
                 {saving ? (
                   <div className="mt-2 inline-flex items-center gap-2 text-xs text-muted-foreground">
                     <Spinner className="h-3 w-3" />

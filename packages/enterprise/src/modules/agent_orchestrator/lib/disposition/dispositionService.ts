@@ -13,6 +13,7 @@ import type {
 } from '../../commands/dispose'
 import { invalidateAgentProposalCache } from '../crudCache'
 import { resolveTenantAutoApprovalPolicy } from './tenantAutoApprovalPolicy'
+import { resolveServerActionRisk } from '../runtime/actionVocabulary'
 import {
   autoApprovable,
   evaluateAutoApproval,
@@ -65,6 +66,12 @@ export type DispositionCtx = {
    * workflows §6.4 visibility model is a task nobody can act on.
    */
   review?: AgentDispositionReview
+  /**
+   * The action-type → command id map the effector will run the proposal with
+   * (`executeProposal`'s `actionCommandMap`). The server risk tier is read from the
+   * mapped command; absent, an action type is looked up as a command id itself.
+   */
+  actionCommandMap?: Readonly<Record<string, string>>
 }
 
 export type DispositionOutcome =
@@ -126,6 +133,7 @@ export class DispositionServiceImpl implements DispositionService {
     const decision = evaluateAutoApproval({
       options,
       onResult,
+      trustedActionRisk: (action) => resolveServerActionRisk(action.type, ctx.actionCommandMap),
       ...(await this.resolvePolicyEvidence(proposal)),
     })
     if (decision.kind === 'approve') {
@@ -195,6 +203,7 @@ export class DispositionServiceImpl implements DispositionService {
     const commandCtx: CommandRuntimeContext = {
       container: this.container,
       auth: null,
+      tenantId: proposal.tenantId,
       organizationScope: null,
       selectedOrganizationId: proposal.organizationId,
       organizationIds: [proposal.organizationId],

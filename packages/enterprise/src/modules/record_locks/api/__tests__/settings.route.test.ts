@@ -14,12 +14,49 @@ jest.mock('@open-mercato/enterprise/modules/record_locks/api/utils', () => ({
   resolveRecordLocksApiContext: jest.fn(),
 }))
 
-function makeRequest(body: unknown) {
+const TENANT_ID = '60000000-0000-4000-8000-000000000001'
+
+const STORED_AT = '2026-11-20T10:00:00.000Z'
+const SAVED_AT = '2026-11-20T10:05:00.000Z'
+const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
+
+function makeRequest(body: unknown, headers: Record<string, string> = {}) {
   return new Request('http://localhost/api/record_locks/settings', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
+}
+
+const VALID_SETTINGS = {
+  enabled: true,
+  strategy: 'pessimistic',
+  timeoutSeconds: 600,
+  heartbeatSeconds: 30,
+  enabledResources: ['sales.quote'],
+  allowForceUnlock: true,
+  allowIncomingOverride: true,
+  notifyOnConflict: true,
+}
+
+type AssertCurrent = (currentUpdatedAt: string | null) => void
+
+function mockService(currentUpdatedAt: string | null) {
+  const persist = jest.fn()
+  const saveSettingsRecord = jest.fn(async (
+    input: unknown,
+    _tenantId: string,
+    options?: { assertCurrent?: AssertCurrent },
+  ) => {
+    options?.assertCurrent?.(currentUpdatedAt)
+    persist(input)
+    return { settings: VALID_SETTINGS, updatedAt: SAVED_AT }
+  })
+  jest.mocked(resolveRecordLocksApiContext).mockResolvedValue({
+    auth: { tenantId: TENANT_ID },
+    recordLockService: { saveSettingsRecord },
+  } as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>)
+  return { saveSettingsRecord, persist }
 }
 
 describe('record_locks settings route', () => {
@@ -39,49 +76,36 @@ describe('record_locks settings route', () => {
       notifyOnConflict: true,
     }
 
-    ;(resolveRecordLocksApiContext as jest.Mock).mockResolvedValue({
-      recordLockService: {
-        getSettings: jest.fn().mockResolvedValue(settings),
-      },
-    })
+    const getSettingsRecord = jest.fn().mockResolvedValue({ settings, updatedAt: STORED_AT })
+    jest.mocked(resolveRecordLocksApiContext).mockResolvedValue({
+      auth: { tenantId: TENANT_ID },
+      recordLockService: { getSettingsRecord },
+    } as unknown as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>)
 
     const response = await GET(new Request('http://localhost/api/record_locks/settings'))
     expect(response.status).toBe(200)
     const body = await response.json()
-    expect(body).toEqual({ settings })
+    expect(body).toEqual({ settings, updatedAt: STORED_AT })
+    expect(getSettingsRecord).toHaveBeenCalledWith(TENANT_ID)
   })
 
   test('POST returns 400 when payload is invalid', async () => {
     ;(resolveRecordLocksApiContext as jest.Mock).mockResolvedValue({
-      recordLockService: { saveSettings: jest.fn() },
+      recordLockService: { saveSettingsRecord: jest.fn() },
     })
 
     const response = await POST(makeRequest({ enabled: 'yes' }))
     expect(response.status).toBe(400)
   })
 
-  test('POST saves and returns settings', async () => {
-    const settings = {
-      enabled: true,
-      strategy: 'pessimistic',
-      timeoutSeconds: 600,
-      heartbeatSeconds: 30,
-      enabledResources: ['sales.quote'],
-      allowForceUnlock: true,
-      allowIncomingOverride: true,
-      notifyOnConflict: true,
-    }
+  test('POST saves and returns settings with the new version', async () => {
+    const { saveSettingsRecord } = mockService(STORED_AT)
 
-    const saveSettings = jest.fn().mockResolvedValue(settings)
-    ;(resolveRecordLocksApiContext as jest.Mock).mockResolvedValue({
-      recordLockService: { saveSettings },
-    })
-
-    const response = await POST(makeRequest(settings))
+    const response = await POST(makeRequest(VALID_SETTINGS))
     expect(response.status).toBe(200)
     const body = await response.json()
-    expect(body).toEqual({ settings })
-    expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+    expect(body).toEqual({ settings: VALID_SETTINGS, updatedAt: SAVED_AT })
+    expect(saveSettingsRecord).toHaveBeenCalledWith(expect.objectContaining({
       enabled: true,
       strategy: 'pessimistic',
       timeoutSeconds: 600,
@@ -89,7 +113,31 @@ describe('record_locks settings route', () => {
       enabledResources: ['sales.quote'],
       allowForceUnlock: true,
       notifyOnConflict: true,
-    }))
+    }), TENANT_ID, { assertCurrent: expect.any(Function) })
+  })
+
+  test('POST saves when the expected version matches the stored settings', async () => {
+    const { persist } = mockService(STORED_AT)
+
+    const response = await POST(makeRequest(VALID_SETTINGS, { [LOCK_HEADER]: STORED_AT }))
+    expect(response.status).toBe(200)
+    expect(persist).toHaveBeenCalledTimes(1)
+  })
+
+  test('POST refuses a stale save with 409 and keeps the stored settings', async () => {
+    const staleAt = '2026-11-20T09:00:00.000Z'
+    const { persist } = mockService(STORED_AT)
+
+    const response = await POST(makeRequest(VALID_SETTINGS, { [LOCK_HEADER]: staleAt }))
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    expect(body).toEqual({
+      error: 'record_modified',
+      code: 'optimistic_lock_conflict',
+      currentUpdatedAt: STORED_AT,
+      expectedUpdatedAt: staleAt,
+    })
+    expect(persist).not.toHaveBeenCalled()
   })
 
   test('GET exposes repaired legacy settings after tenant setup and POST customizations survive a rerun', async () => {
@@ -99,14 +147,23 @@ describe('record_locks settings route', () => {
       tenantId: null,
       organizationId: null,
       valueJson: { timeoutSeconds: 450, enabledResources: ['', '   '] },
+      updatedAt: new Date(STORED_AT),
     })
-    const findOne = jest.fn(async () => row)
+    const rows = new Map<string | null, ModuleConfig>([[null, row]])
+    const findOne = jest.fn(async (_entity: typeof ModuleConfig, where: { tenantId: string | null }) =>
+      rows.get(where.tenantId) ?? null,
+    )
     const flush = jest.fn(async () => {})
     const em = {
       findOne,
       flush,
       getContext: () => em,
-      getRepository: () => ({ findOne }),
+      getRepository: () => ({
+        findOne: (where: Parameters<typeof findOne>[1]) => findOne(ModuleConfig, where),
+      }),
+      execute: jest.fn(async () => []),
+      create: (_entity: typeof ModuleConfig, data: Partial<ModuleConfig>) => Object.assign(new ModuleConfig(), data),
+      persist: (entity: ModuleConfig) => rows.set(entity.tenantId ?? null, entity),
       getTransactionContext: () => undefined,
       isInTransaction: () => false,
       transactional: async (run: (manager: EntityManager) => Promise<void>) => run(em as unknown as EntityManager),
@@ -120,9 +177,9 @@ describe('record_locks settings route', () => {
 
     const configService = container.resolve<ModuleConfigService>('moduleConfigService')
     const recordLockService = new RecordLockService({ em, moduleConfigService: configService })
-    const context = { recordLockService } as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>
+    const context = { auth: { tenantId: TENANT_ID }, recordLockService } as Awaited<ReturnType<typeof resolveRecordLocksApiContext>>
     jest.mocked(resolveRecordLocksApiContext).mockResolvedValue(context)
-    const scope = { em, container, tenantId: 'tenant-1', organizationId: 'org-1' }
+    const scope = { em, container, tenantId: TENANT_ID, organizationId: 'org-1' }
     const request = new Request('http://localhost/api/record_locks/settings')
 
     try {
@@ -130,17 +187,23 @@ describe('record_locks settings route', () => {
       await setup.onTenantCreated?.(scope)
       const repaired = await GET(request)
       expect(repaired.status).toBe(200)
-      expect(await repaired.json()).toEqual({ settings: { ...DEFAULT_RECORD_LOCK_SETTINGS, timeoutSeconds: 450 } })
+      expect(await repaired.json()).toEqual({
+        settings: { ...DEFAULT_RECORD_LOCK_SETTINGS, timeoutSeconds: 450 },
+        updatedAt: STORED_AT,
+      })
 
       const custom = { ...DEFAULT_RECORD_LOCK_SETTINGS, enabledResources: ['customers.*'], timeoutSeconds: 600 }
       const posted = await POST(makeRequest(custom))
       expect(posted.status).toBe(200)
-      expect(await posted.json()).toEqual({ settings: custom })
+      const saved = await posted.json()
+      expect(saved).toEqual({ settings: custom, updatedAt: expect.any(String) })
+      expect(rows.get(TENANT_ID)?.valueJson).toEqual(custom)
+      expect(row.valueJson).toEqual({ timeoutSeconds: 450, enabledResources: DEFAULT_RECORD_LOCK_SETTINGS.enabledResources })
 
       flush.mockClear()
       await setup.onTenantCreated?.(scope)
       expect(flush).not.toHaveBeenCalled()
-      expect(await (await GET(request)).json()).toEqual({ settings: custom })
+      expect(await (await GET(request)).json()).toEqual(saved)
     } finally {
       await container.dispose()
     }

@@ -70,6 +70,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
   findOneWithDecryption: (manager: MockEntityManager, entity: unknown, where: MockRecord) => manager.findOne(entity, where),
 }))
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
+}))
 jest.mock('../../../../events', () => ({
   emitWebhooksEvent: (...args: unknown[]) => emitWebhooksEvent(...args),
 }))
@@ -78,7 +82,7 @@ jest.mock('../../../../lib/queue', () => ({
   ensureLocalInboundQueueWorkerStarted: () => ensureLocalInboundQueueWorkerStarted(),
 }))
 
-import { POST } from '../route'
+import { POST, openApi } from '../route'
 import { clearWebhookSources, registerWebhookSource } from '../../../../lib/inbound-registry'
 
 function makeSource(overrides: Partial<WebhookSourceConfig> = {}): WebhookSourceConfig {
@@ -176,6 +180,106 @@ it('rejects a stale source webhook before signature verification or persistence'
   expect(flush).not.toHaveBeenCalled()
   expect(enqueueInboundDispatch).not.toHaveBeenCalled()
   expect(emitWebhooksEvent).not.toHaveBeenCalled()
+})
+
+describe('source replay window', () => {
+  const nowSeconds = 1_800_000_000
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(nowSeconds * 1000)
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_WEBHOOKS_INBOUND_TIMESTAMP_TOLERANCE_SECONDS: '10',
+    })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it.each([
+    ['Unix seconds', nowSeconds - 20],
+    ['decimal Unix seconds', String(nowSeconds)],
+    ['a zoned ISO timestamp', new Date(nowSeconds * 1000).toISOString()],
+    ['a date', new Date((nowSeconds + 20) * 1000)],
+  ])('admits %s after verification and uses the source override', async (_format, timestamp) => {
+    const verifier = jest.fn(async () => true)
+    const timestampExtractor = jest.fn(() => timestamp)
+    registerWebhookSource(makeSource({ verifier, timestampExtractor, toleranceSeconds: 20 }))
+
+    const response = await postTo('stripe', undefined, { 'webhook-timestamp': 'custom-format' })
+
+    expect(response.status).toBe(200)
+    expect(verifier.mock.invocationCallOrder[0]).toBeLessThan(timestampExtractor.mock.invocationCallOrder[0]!)
+    expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
+    expect(emitWebhooksEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['expired', nowSeconds - 11],
+    ['too far ahead', nowSeconds + 11],
+    ['missing', undefined],
+    ['unqualified date', '2027-01-15T08:00:00'],
+    ['non-date text', 'invalid'],
+    ['fractional', nowSeconds + 0.1],
+    ['invalid date', new Date(Number.NaN)],
+  ])('rejects a %s timestamp before recording a delivery', async (_reason, timestamp) => {
+    registerWebhookSource(makeSource({ timestampExtractor: () => timestamp }))
+
+    const response = await postTo('stripe')
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({ error: 'Webhook timestamp is outside the allowed replay window' })
+    expect(persist).not.toHaveBeenCalled()
+    expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+    expect(emitWebhooksEvent).not.toHaveBeenCalled()
+  })
+
+  it('uses the existing receiver tolerance when the source has no override', async () => {
+    registerWebhookSource(makeSource({ timestampExtractor: () => nowSeconds - 10 }))
+
+    expect((await postTo('stripe')).status).toBe(200)
+    expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an invalid source tolerance before recording a delivery', async () => {
+    registerWebhookSource(makeSource({ timestampExtractor: () => nowSeconds, toleranceSeconds: -1 }))
+
+    expect((await postTo('stripe')).status).toBe(400)
+    expect(persist).not.toHaveBeenCalled()
+  })
+
+  it('rejects a failed timestamp extractor before recording a delivery', async () => {
+    registerWebhookSource(makeSource({
+      timestampExtractor: () => { throw new Error('[internal] Invalid timestamp format') },
+    }))
+
+    expect((await postTo('stripe')).status).toBe(400)
+    expect(persist).not.toHaveBeenCalled()
+  })
+
+  it('keeps signature failures separate from freshness failures', async () => {
+    const timestampExtractor = jest.fn(() => nowSeconds)
+    registerWebhookSource(makeSource({ verifier: async () => false, timestampExtractor }))
+
+    expect((await postTo('stripe')).status).toBe(401)
+    expect(timestampExtractor).not.toHaveBeenCalled()
+    expect(persist).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates authenticated deliveries without a source message ID', async () => {
+    registerWebhookSource(makeSource({
+      timestampExtractor: () => nowSeconds,
+      messageIdExtractor: undefined,
+    }))
+
+    const first = await postTo('stripe')
+    const second = await postTo('stripe')
+
+    await expect(first.json()).resolves.toEqual({ ok: true })
+    await expect(second.json()).resolves.toEqual({ ok: true, duplicate: true })
+    expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
+  })
 })
 
 it('rejects an oversized source webhook before verification or persistence', async () => {
@@ -392,4 +496,69 @@ it('persists the scope selected by each source delivery own credentials', async 
     )
   }
   expect(enqueueInboundDispatch).toHaveBeenCalledTimes(scopes.length)
+})
+
+class CredentialsUnavailableDouble extends Error {
+  readonly code = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+  constructor(readonly reason: string) {
+    super('[internal] credentials cannot be opened')
+  }
+}
+
+it('skips a config whose credentials no key opens, reports that tenant and verifies the others (D17)', async () => {
+  reportError.mockReset()
+  findWithDecryption.mockResolvedValue([
+    { tenantId: 'tenant-1', organizationId: 'org-1', sourceKey: 'stripe', isActive: true },
+    { tenantId: 'tenant-2', organizationId: 'org-2', sourceKey: 'stripe', isActive: true },
+  ])
+  credentialsResolve.mockImplementation(async (_integrationId: string, scope: { tenantId: string; organizationId: string }) => {
+    if (scope.tenantId === 'tenant-1') throw new CredentialsUnavailableDouble('undecryptable')
+    return { webhookSigningSecret: 'tenant-2-secret' }
+  })
+  const verifier = jest.fn(async (_request: unknown, credentials: Record<string, string>) => (
+    credentials.webhookSigningSecret === 'tenant-2-secret'
+  ))
+  registerWebhookSource(makeSource({ verifier }))
+
+  const response = await postTo('stripe')
+
+  await expect(response.json()).resolves.toEqual({ ok: true })
+  expect(verifier).toHaveBeenCalledTimes(1)
+  expect(persist).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-2', organizationId: 'org-2' }))
+  expect(reportError).toHaveBeenCalledWith(
+    expect.any(CredentialsUnavailableDouble),
+    expect.objectContaining({
+      code: 'webhooks.inbound_credentials_unavailable',
+      attributes: expect.objectContaining({ tenantId: 'tenant-1', reason: 'undecryptable' }),
+    }),
+  )
+})
+
+it('treats a config with unopenable credentials as not verified', async () => {
+  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('undecryptable'))
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(401)
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('answers a retryable 503 when no config verifies and one was skipped because its key is unavailable', async () => {
+  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('no-dek'))
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(503)
+  expect(response.headers.get('Retry-After')).toBe('30')
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('documents the key-outage meaning of the 503 next to the disabled integration', () => {
+  const unavailable = openApi.methods.POST?.errors?.find((entry) => entry.status === 503)
+
+  expect(unavailable?.description).toContain('Webhook integration disabled')
+  expect(unavailable?.description).toContain('temporarily unavailable')
+  expect(unavailable?.description).toContain('Retry-After')
 })

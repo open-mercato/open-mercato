@@ -1,0 +1,1033 @@
+import crypto from 'node:crypto'
+import type { AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  DATA_EXIT_SUBJECT_SERVICE_DI_KEY,
+  DataExitSubjectError,
+  type DataExitSubjectActor,
+  type DataExitSubjectRunSummary,
+  type DataExitSubjectService,
+} from '../../../lib/data-exit-subject-contract'
+import { PrivacyRequest, PrivacyRequestAction, PrivacyRequestEvent } from '../data/entities'
+import { resolveScopedOrganizations } from '../lib/access'
+import { matchesConfirmationPhrase } from '../lib/phrases'
+import { createPrivacyRequestService } from '../lib/requestService'
+
+jest.mock('../events', () => ({
+  emitPrivacyEvent: jest.fn(async () => {}),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn((em: { findOne: Function }, entity: unknown, where: unknown, opts?: unknown) =>
+    em.findOne(entity, where, opts),
+  ),
+  findWithDecryption: jest.fn((em: { find: Function }, entity: unknown, where: unknown, opts?: unknown) =>
+    em.find(entity, where, opts),
+  ),
+  findAndCountWithDecryption: jest.fn((em: { findAndCount: Function }, entity: unknown, where: unknown, opts?: unknown) =>
+    em.findAndCount(entity, where, opts),
+  ),
+}))
+
+jest.mock('@open-mercato/queue', () => ({
+  createModuleQueue: jest.fn(() => ({ enqueue: jest.fn(async () => {}) })),
+}))
+
+function createInMemoryEm() {
+  const tables = new Map<unknown, Array<Record<string, unknown>>>([
+    [PrivacyRequest, []],
+    [PrivacyRequestAction, []],
+    [PrivacyRequestEvent, []],
+  ])
+
+  function matchesWhere(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
+    for (const [key, cond] of Object.entries(where)) {
+      if (key === '$or' && Array.isArray(cond)) {
+        if (!cond.some((sub) => matchesWhere(row, sub as Record<string, unknown>))) return false
+        continue
+      }
+      const val = row[key]
+      if (cond === null) {
+        if (val !== null && val !== undefined) return false
+      } else if (typeof cond === 'object' && cond !== null && !(cond instanceof Date)) {
+        const obj = cond as Record<string, unknown>
+        if ('$ne' in obj && val === obj.$ne) return false
+        if ('$in' in obj && Array.isArray(obj.$in) && !obj.$in.includes(val)) return false
+        if ('$lte' in obj && (!(val instanceof Date) || val.getTime() > (obj.$lte as Date).getTime())) return false
+        if ('$gte' in obj && (!(val instanceof Date) || val.getTime() < (obj.$gte as Date).getTime())) return false
+        if ('$ilike' in obj && typeof obj.$ilike === 'string') {
+          const needle = obj.$ilike.replace(/%/g, '').toLowerCase()
+          if (typeof val !== 'string' || !val.toLowerCase().includes(needle)) return false
+        }
+      } else if (val !== cond) {
+        return false
+      }
+    }
+    return true
+  }
+
+  const em: Record<string, unknown> = {
+    tables,
+    fork: () => em,
+    execute: jest.fn(async () => []),
+    transactional: async <T>(fn: (tx: unknown) => Promise<T>) => fn(em),
+    create: (EntityClass: new () => Record<string, unknown>, data: Record<string, unknown>) => {
+      if (EntityClass === PrivacyRequestEvent && !data.requestId) {
+        throw new Error("ValidationError: Value for PrivacyRequestEvent.requestId is required, 'undefined' found")
+      }
+      const instance = Object.assign(new EntityClass(), {
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+        ...(EntityClass === PrivacyRequestEvent && !data.id ? { id: crypto.randomUUID() } : {}),
+      })
+      return instance
+    },
+    persist: (entity: Record<string, unknown>) => {
+      const ctor = entity.constructor
+      const list = tables.get(ctor) ?? []
+      if (!list.includes(entity)) list.push(entity)
+      tables.set(ctor, list)
+    },
+    flush: jest.fn(async () => {}),
+    findOne: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>) => {
+      const list = tables.get(EntityClass) ?? []
+      return list.find((row) => matchesWhere(row, where)) ?? null
+    }),
+    find: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>) => {
+      const list = tables.get(EntityClass) ?? []
+      return list.filter((row) => matchesWhere(row, where))
+    }),
+    findAndCount: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>) => {
+      const list = (tables.get(EntityClass) ?? []).filter((row) => matchesWhere(row, where))
+      return [list, list.length]
+    }),
+  }
+  return em as unknown as EntityManager & { tables: Map<unknown, Array<Record<string, unknown>>> }
+}
+
+describe('PrivacyRequestService', () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001'
+  const orgId = '00000000-0000-4000-8000-000000000002'
+  const staffUserId = '00000000-0000-4000-8000-000000000010'
+  const secondStaffId = '00000000-0000-4000-8000-000000000020'
+  const customerUserId = '00000000-0000-4000-8000-000000000030'
+
+  const staffActor: DataExitSubjectActor = {
+    userId: staffUserId,
+    tenantId,
+    organizationId: orgId,
+    isSuperAdmin: false,
+    features: [
+      'privacy.requests.view',
+      'privacy.requests.intake',
+      'privacy.requests.review',
+      'privacy.requests.evidence.view',
+      'privacy.requests.execute',
+      'data_exit.subject_export',
+      'data_exit.subject_anonymize',
+      'data_exit.subject_delete',
+      'data_exit.subject_erasure_approve',
+    ],
+    allowedOrganizationIds: [orgId],
+  }
+
+  function makeHarness(overrides: {
+    subjectService?: Partial<DataExitSubjectService> | null
+    actorFeatures?: string[]
+  } = {}) {
+    const em = createInMemoryEm()
+    const runsByOrigin = new Map<string, DataExitSubjectRunSummary>()
+    const runsById = new Map<string, DataExitSubjectRunSummary>()
+
+    const defaultSubjectService: DataExitSubjectService = {
+      getCapabilities: jest.fn(async () => ({
+        available: true,
+        actions: { export: true, anonymize: true, hard_delete: true },
+        requireTwoPersonErasureApproval: false,
+      })),
+      resolveSubjects: jest.fn(async (_actor, input) => ({
+        subjects: input.identifiers.filter(({ value }) => value.startsWith('person-')).map(({ kind, value }) => ({
+          kind: 'customers:person',
+          id: value,
+          maskedLabel: 'alice@example.com',
+          matchedBy: [{ kind, moduleId: 'customers' }],
+          defaultSelected: true,
+        })),
+        unmatchedKinds: [],
+        scanIncomplete: false,
+      })),
+      previewAction: jest.fn(async (_actor, input) => ({
+        planReference: `plan-${input.action}`,
+        planDigest: `digest-${input.action}`,
+        action: input.action,
+        scope: input.scope,
+        subjects: input.subjects,
+        modules: [{ moduleId: 'customers', classId: 'customers.people', records: 2, files: 0, bytes: 128 }],
+        retainedCategories: [],
+        blockers: [],
+        totals: { records: 2, files: 0, bytes: 128 },
+        requiresIndependentApproval: input.action === 'hard_delete',
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      })),
+      admitAction: jest.fn(async (input) => {
+        const existing = runsByOrigin.get(input.originKey)
+        if (existing) return { run: existing, created: false }
+        const run: DataExitSubjectRunSummary = {
+          runId: crypto.randomUUID(),
+          kind: 'subject',
+          action: input.action,
+          status: input.action === 'hard_delete' ? 'pending_approval' : 'queued',
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId,
+          originKey: input.originKey,
+          progressJobId: null,
+          requiresIndependentApproval: input.action === 'hard_delete',
+          appliedEffects: false,
+          archiveExpired: false,
+          retentionExpiresAt: null,
+          createdAt: new Date().toISOString(),
+          finishedAt: null,
+          errorCode: null,
+          retryable: false,
+        }
+        runsByOrigin.set(input.originKey, run)
+        runsById.set(run.runId, run)
+        return { run, created: true }
+      }),
+      findRunByOriginKey: jest.fn(async (_actor, _scope, originKey) => runsByOrigin.get(originKey) ?? null),
+      getRunStatus: jest.fn(async (_actor, _scope, runId) => runsById.get(runId) ?? null),
+      approveRun: jest.fn(async (_actor, input) => {
+        const run = runsById.get(input.runId)!
+        const updated: DataExitSubjectRunSummary = { ...run, status: 'queued' }
+        runsById.set(run.runId, updated)
+        return updated
+      }),
+      retryRun: jest.fn(async (_actor, input) => {
+        const run = runsById.get(input.runId)!
+        const updated: DataExitSubjectRunSummary = { ...run, status: 'queued' }
+        runsById.set(run.runId, updated)
+        return updated
+      }),
+    }
+
+    const subjectService =
+      overrides.subjectService === null
+        ? null
+        : ({ ...defaultSubjectService, ...(overrides.subjectService ?? {}) } as DataExitSubjectService)
+
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({
+        isSuperAdmin: false,
+        features: overrides.actorFeatures ?? [...staffActor.features],
+        organizations: [orgId],
+      })),
+    }
+
+    const container = {
+      hasRegistration: (key: string) =>
+        (key === DATA_EXIT_SUBJECT_SERVICE_DI_KEY && Boolean(subjectService)) || key === 'rbacService',
+      resolve: (key: string, opts?: { allowUnregistered?: boolean }) => {
+        if (key === DATA_EXIT_SUBJECT_SERVICE_DI_KEY && subjectService) return subjectService
+        if (key === 'rbacService') return rbacService
+        if (opts?.allowUnregistered) return undefined
+        const err = new Error(`Could not resolve '${key}'`)
+        err.name = 'AwilixResolutionError'
+        throw err
+      },
+    } as unknown as AwilixContainer
+
+    const service = createPrivacyRequestService({ container, em })
+    return { em, service, subjectService, runsById, runsByOrigin, rbacService }
+  }
+
+  it.each(['staff_api', 'mcp'] as const)('redacts labels in %s intake and legacy projections', async (source) => {
+    const { em, service } = makeHarness()
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source,
+      recorderActorKind: source === 'mcp' ? 'mcp' : 'staff',
+      recordedByUserId: staffUserId,
+      subjectRef: { kind: 'customers:person', id: 'person-42', maskedLabel: 'alice@example.com' },
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    expect(request.candidateSubject?.maskedLabel).toBe('a***@example.com')
+
+    const stored = await em.findOne(PrivacyRequest, { id: request.id })
+    if (!stored?.candidateSubject) throw new Error('[internal] Missing test subject')
+    stored.candidateSubject.maskedLabel = 'alice@example.com'
+
+    const list = await service.listStaffRequests({ actor: staffActor, page: 1, pageSize: 20 })
+    const detail = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(list.items[0]?.subjectLabel).toBe('a***@example.com')
+    expect(detail.candidateSubject?.maskedLabel).toBe('a***@example.com')
+  })
+
+  it('rejects missing and ledger-only subjects without recording verification', async () => {
+    const { service, subjectService } = makeHarness()
+    const subjectRef = { kind: 'customers:person', id: 'missing-person' }
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      subjectRef,
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    const verify = {
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef,
+      verificationMethod: 'controller_attestation' as const,
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    }
+    await expect(service.verifySubject(verify)).rejects.toMatchObject({ code: 'unverified_subject' })
+    jest.mocked(subjectService!.resolveSubjects).mockResolvedValueOnce({
+      subjects: [{
+        ...subjectRef,
+        maskedLabel: 'a***@example.com',
+        matchedBy: [{ kind: 'person_id', moduleId: 'privacy' }],
+        defaultSelected: true,
+      }],
+      unmatchedKinds: [],
+      scanIncomplete: false,
+    })
+    await expect(service.verifySubject(verify)).rejects.toMatchObject({ code: 'unverified_subject' })
+    await expect(service.verifySubject({
+      ...verify, subjectRef: { ...subjectRef, kind: 'unknown:subject' },
+    })).rejects.toMatchObject({ code: 'unverified_subject' })
+    const detail = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(detail.identityAssuranceState).toBe('unverified')
+    expect(detail.verifiedSubject).toBeNull()
+  })
+
+  it('records staff intake with opaque receipt, idempotent replay, conflict on payload drift, and rejects future receivedAt', async () => {
+    const { service, subjectService } = makeHarness()
+
+    await expect(
+      service.createStaffRequest({
+        actor: staffActor,
+        tenantId,
+        organizationId: orgId,
+        requestedRight: 'access_export',
+        source: 'staff_api',
+        recorderActorKind: 'staff',
+        recordedByUserId: staffUserId,
+        controllerReference: 'TICKET-1',
+        receivedAt: new Date(Date.now() + 3600_000).toISOString(),
+        sourceIp: '203.0.113.5',
+        sourceIpAttribution: 'recorder_transport',
+      }),
+    ).rejects.toMatchObject({ code: 'received_at_future', status: 422 })
+
+    const first = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'TICKET-1',
+      sourceIp: '203.0.113.5',
+      sourceIpAttribution: 'recorder_transport',
+      idempotencyKey: 'idem-1',
+    })
+    expect(first.created).toBe(true)
+    expect(first.request.receipt).toMatch(/^PRV-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+    expect(subjectService!.admitAction).not.toHaveBeenCalled()
+
+    const replay = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'TICKET-1',
+      sourceIp: '203.0.113.5',
+      sourceIpAttribution: 'recorder_transport',
+      idempotencyKey: 'idem-1',
+    })
+    expect(replay.created).toBe(false)
+    expect(replay.request.receipt).toBe(first.request.receipt)
+
+    await expect(
+      service.createStaffRequest({
+        actor: staffActor,
+        tenantId,
+        organizationId: orgId,
+        requestedRight: 'removal',
+        source: 'staff_api',
+        recorderActorKind: 'staff',
+        recordedByUserId: staffUserId,
+        controllerReference: 'TICKET-1',
+        sourceIp: '203.0.113.5',
+        sourceIpAttribution: 'recorder_transport',
+        idempotencyKey: 'idem-1',
+      }),
+    ).rejects.toMatchObject({ code: 'idempotency_conflict', status: 409 })
+
+    // List and detail never expose sourceIp; restricted evidence endpoint audits access
+    const list = await service.listStaffRequests({ actor: staffActor, page: 1, pageSize: 20 })
+    expect(list.items).toHaveLength(1)
+    expect('sourceIp' in list.items[0]).toBe(false)
+
+    const detail = await service.getStaffRequestDetail(staffActor, first.request.id)
+    expect('sourceIp' in detail).toBe(false)
+
+    const evidence = await service.getRestrictedEvidence(staffActor, first.request.id)
+    expect(evidence.sourceIp).toBe('203.0.113.5')
+    const detailAfterEvidence = await service.getStaffRequestDetail(staffActor, first.request.id)
+    expect(detailAfterEvidence.events.some((e) => e.decisionCode === 'evidence_viewed')).toBe(true)
+  })
+
+  it('deduplicates open portal removal requests and isolates receipts per customer', async () => {
+    const { service, subjectService } = makeHarness()
+    const first = await service.createPortalRemovalRequest({
+      tenantId,
+      organizationId: orgId,
+      customerUserId,
+      sourceIp: '198.51.100.7',
+      sourceIpAttribution: 'portal_transport',
+      idempotencyKey: 'portal-1',
+    })
+    expect(first.created).toBe(true)
+    expect(subjectService!.admitAction).not.toHaveBeenCalled()
+
+    const secondOpen = await service.createPortalRemovalRequest({
+      tenantId,
+      organizationId: orgId,
+      customerUserId,
+      sourceIp: '198.51.100.7',
+      sourceIpAttribution: 'portal_transport',
+      idempotencyKey: 'portal-2',
+    })
+    expect(secondOpen.created).toBe(false)
+    expect(secondOpen.request.receipt).toBe(first.request.receipt)
+
+    const foreignLookup = await service.getPortalRequestByReceipt({
+      tenantId,
+      organizationId: orgId,
+      customerUserId: '00000000-0000-4000-8000-000000000099',
+      receipt: first.request.receipt,
+    })
+    expect(foreignLookup).toBeNull()
+  })
+
+  it('enforces optimistic locking, two-step confirmation, phrase check, actor binding, replay, and separate response closure', async () => {
+    const { service, subjectService, runsById } = makeHarness()
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_ui',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'DSAR-42',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+
+    // Cannot preview before verification
+    await expect(
+      service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' }),
+    ).rejects.toMatchObject({ code: 'unverified_subject', status: 422 })
+
+    // Stale optimistic lock rejected
+    await expect(
+      service.verifySubject({
+        actor: staffActor,
+        requestId: request.id,
+        subjectRef: { kind: 'customers:person', id: 'person-42' },
+        verificationMethod: 'verified_email_challenge',
+        expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      }),
+    ).rejects.toMatchObject({ code: 'optimistic_lock_conflict', status: 409 })
+
+    const verified = await service.verifySubject({
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef: { kind: 'customers:person', id: 'person-42' },
+      verificationMethod: 'verified_email_challenge',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    expect(verified.state).toBe('in_review')
+
+    // Removal action disallowed on access_export request
+    await expect(
+      service.previewAction({ actor: staffActor, requestId: request.id, action: 'hard_delete' }),
+    ).rejects.toMatchObject({ code: 'action_not_allowed', status: 422 })
+
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' })
+    const reviewed = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'export',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+    expect(subjectService!.admitAction).not.toHaveBeenCalled()
+
+    // Different operator cannot consume reviewToken
+    await expect(
+      service.confirmAction({
+        actor: { ...staffActor, userId: secondStaffId },
+        requestId: request.id,
+        reviewToken: reviewed.reviewToken,
+        confirmation: reviewed.phrase,
+        expectedUpdatedAt: reviewed.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'review_token_invalid', status: 409 })
+
+    // Wrong phrase rejected
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: request.id,
+        reviewToken: reviewed.reviewToken,
+        confirmation: 'WRONG PHRASE',
+        expectedUpdatedAt: reviewed.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'confirmation_phrase_mismatch', status: 422 })
+
+    // Valid final confirmation dispatches to Data Exit
+    const confirmed = await service.confirmAction({
+      actor: staffActor,
+      requestId: request.id,
+      reviewToken: reviewed.reviewToken,
+      confirmation: reviewed.phrase,
+      expectedUpdatedAt: reviewed.requestVersion,
+    })
+    expect(confirmed.runId).toBeTruthy()
+    expect(confirmed.status).toBe('processing')
+    expect(subjectService!.admitAction).toHaveBeenCalledTimes(1)
+
+    // Same-actor replay returns the linked run without starting a second run
+    const replayConfirm = await service.confirmAction({
+      actor: staffActor,
+      requestId: request.id,
+      reviewToken: reviewed.reviewToken,
+      confirmation: reviewed.phrase,
+      expectedUpdatedAt: reviewed.requestVersion,
+    })
+    expect(replayConfirm.replayed).toBe(true)
+    expect(replayConfirm.runId).toBe(confirmed.runId)
+    expect(subjectService!.admitAction).toHaveBeenCalledTimes(1)
+
+    // Cannot close while processing
+    const liveDetail = await service.getStaffRequestDetail(staffActor, request.id)
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'withdrawn',
+        expectedUpdatedAt: liveDetail.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'cannot_close_active_run', status: 409 })
+
+    // Complete run in Data Exit -> reconciles to ready_for_response -> record response sent closes case
+    const run = runsById.get(confirmed.runId!)!
+    runsById.set(run.runId, { ...run, status: 'completed', appliedEffects: true })
+    const readyDetail = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(readyDetail.state).toBe('ready_for_response')
+
+    const closed = await service.closeRequest({
+      actor: staffActor,
+      requestId: request.id,
+      disposition: 'response_sent',
+      expectedUpdatedAt: readyDetail.updatedAt,
+    })
+    expect(closed.state).toBe('closed')
+    expect(closed.disposition).toBe('response_sent')
+
+    // Closed case cannot start a second run
+    await expect(
+      service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' }),
+    ).rejects.toMatchObject({ code: 'already_closed', status: 409 })
+  })
+
+  it('handles hard_delete independent approval, worker revocation, expired export replacement, and retention sweep', async () => {
+    const { service, em, runsById, rbacService } = makeHarness()
+
+    // 1. Hard delete with pending_approval -> approve
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'removal',
+      source: 'staff_ui',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'ERASE-1',
+      sourceIp: '203.0.113.99',
+      sourceIpAttribution: 'recorder_transport',
+    })
+    const verified = await service.verifySubject({
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef: { kind: 'customers:person', id: 'person-erase' },
+      verificationMethod: 'government_id_in_person',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'hard_delete' })
+    const reviewed = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'hard_delete',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+    expect(reviewed.requiresIndependentApproval).toBe(true)
+
+    const confirmed = await service.confirmAction({
+      actor: staffActor,
+      requestId: request.id,
+      reviewToken: reviewed.reviewToken,
+      confirmation: reviewed.phrase,
+      expectedUpdatedAt: reviewed.requestVersion,
+    })
+    expect(confirmed.status).toBe('pending_approval')
+
+    const approved = await service.approveLinkedRun({
+      actor: { ...staffActor, userId: secondStaffId },
+      requestId: request.id,
+      runId: confirmed.runId!,
+      approvalProof: 'signed-proof',
+    })
+    expect(approved.state).toBe('processing')
+
+    // 2. Role revocation before first admission unfreezes case
+    const { request: revReq } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'removal',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'ERASE-REV',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    const revVerified = await service.verifySubject({
+      actor: staffActor,
+      requestId: revReq.id,
+      subjectRef: { kind: 'customers:person', id: 'person-rev' },
+      verificationMethod: 'support_kba',
+      expectedUpdatedAt: revReq.updatedAt.toISOString(),
+    })
+    const revPreview = await service.previewAction({ actor: staffActor, requestId: revReq.id, action: 'anonymize' })
+    const revReview = await service.reviewAction({
+      actor: staffActor,
+      requestId: revReq.id,
+      action: 'anonymize',
+      planReference: revPreview.planReference,
+      expectedUpdatedAt: revVerified.updatedAt,
+    })
+    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: ['privacy.requests.view'], organizations: [orgId] })
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: revReq.id,
+        reviewToken: revReview.reviewToken,
+        confirmation: revReview.phrase,
+        expectedUpdatedAt: revReview.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+    const afterRevDetail = await service.getStaffRequestDetail(staffActor, revReq.id)
+    expect(afterRevDetail.linkedRunId).toBeNull()
+    expect(afterRevDetail.state).toBe('in_review')
+
+    // 3. Retention sweep scrubs expired IP even on open cases
+    request.sourceIpExpiresAt = new Date(Date.now() - 10_000)
+    const sweep = await service.runRetentionSweep(new Date())
+    expect(sweep.scrubbedIps).toBeGreaterThanOrEqual(1)
+    expect(request.sourceIp).toBeNull()
+    expect(request.sourceIpAttribution).toBe('scrubbed')
+    void em
+    void runsById
+  })
+
+  it('reopens expired completed export via delivery_expired while preserving prior run reference and blocking premature duplicate exports', async () => {
+    const { service, runsById } = makeHarness()
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_ui',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'EXP-1',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    const verified = await service.verifySubject({
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef: { kind: 'customers:person', id: 'person-exp' },
+      verificationMethod: 'controller_attestation',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' })
+    const review = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'export',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+    const confirmed = await service.confirmAction({
+      actor: staffActor,
+      requestId: request.id,
+      reviewToken: review.reviewToken,
+      confirmation: review.phrase,
+      expectedUpdatedAt: review.requestVersion,
+    })
+    const run = runsById.get(confirmed.runId!)!
+    runsById.set(run.runId, { ...run, status: 'completed', appliedEffects: true, archiveExpired: true })
+    const ready = await service.getStaffRequestDetail(staffActor, request.id)
+
+    // Duplicate export blocked until delivery_expired is recorded
+    await expect(
+      service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' }),
+    ).rejects.toMatchObject({ code: 'delivery_not_expired', status: 409 })
+
+    const reopened = await service.closeRequest({
+      actor: staffActor,
+      requestId: request.id,
+      disposition: 'delivery_expired',
+      expectedUpdatedAt: ready.updatedAt,
+    })
+    expect(reopened.state).toBe('in_review')
+    expect(reopened.linkedRunId).toBe(confirmed.runId)
+
+    // After delivery_expired, response_sent is rejected on that expired export
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'response_sent',
+        expectedUpdatedAt: reopened.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'response_requires_completed_run', status: 422 })
+
+    // Duplicate delivery_expired is blocked, while non-run closure (e.g., withdrawn) succeeds after expired export
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'delivery_expired',
+        expectedUpdatedAt: reopened.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'delivery_not_expired', status: 409 })
+
+    const withdrawn = await service.closeRequest({
+      actor: staffActor,
+      requestId: request.id,
+      disposition: 'withdrawn',
+      expectedUpdatedAt: reopened.updatedAt,
+    })
+    expect(withdrawn.state).toBe('closed')
+    expect(withdrawn.disposition).toBe('withdrawn')
+  })
+
+  it('handles multi-byte confirmation phrases safely, rejects replaying pre-admission refused tokens, and narrows RBAC feature org access', async () => {
+    // Multi-byte UTF-8 phrases of same JS string length as ASCII must return false without throwing RangeError
+    expect(matchesConfirmationPhrase('LÖSCHEN', 'AAAAAAA')).toBe(false)
+    expect(matchesConfirmationPhrase('삭제확인', 'ABCD')).toBe(false)
+    expect(matchesConfirmationPhrase('  LÖSCHEN  ', 'LÖSCHEN')).toBe(true)
+
+    // Replay of a reviewToken whose action was refused pre-admission throws terminal error instead of returning 202
+    const { service, rbacService } = makeHarness()
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'removal',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'REPLAY-REFUSE',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    const verified = await service.verifySubject({
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef: { kind: 'customers:person', id: 'person-refuse' },
+      verificationMethod: 'support_kba',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'anonymize' })
+    const review = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'anonymize',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: ['privacy.requests.view'], organizations: [orgId] })
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: request.id,
+        reviewToken: review.reviewToken,
+        confirmation: review.phrase,
+        expectedUpdatedAt: review.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+
+    // Replaying the same refused token must still reject cleanly, never returning 202 with runId: null
+    await expect(
+      service.confirmAction({
+        actor: staffActor,
+        requestId: request.id,
+        reviewToken: review.reviewToken,
+        confirmation: review.phrase,
+        expectedUpdatedAt: review.requestVersion,
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+
+    // resolveScopedOrganizations honors filterOrganizationIds and fails closed when restricted without narrowing
+    const orgA = '00000000-0000-4000-8000-0000000000a1'
+    const orgB = '00000000-0000-4000-8000-0000000000b2'
+    const mockContainer = {
+      hasRegistration: (k: string) => k === 'em',
+      resolve: () => ({
+        fork: () => ({
+          getConnection: () => ({
+            execute: jest.fn(async () => [
+              { id: orgA, ancestorIds: [] },
+              { id: orgB, ancestorIds: [] },
+            ]),
+          }),
+        }),
+      }),
+    } as unknown as AwilixContainer
+    const narrowed = await resolveScopedOrganizations(
+      mockContainer,
+      {
+        loadAcl: jest.fn(),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: (candidates) => candidates.filter((c) => c.id === orgB).map((c) => c.id),
+        })),
+      },
+      staffUserId,
+      tenantId,
+      [orgA, orgB],
+      ['privacy.requests.view'],
+      false,
+    )
+    expect(narrowed).toEqual([orgB])
+
+    const failClosed = await resolveScopedOrganizations(
+      mockContainer,
+      {
+        loadAcl: jest.fn(),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false })),
+      },
+      staffUserId,
+      tenantId,
+      [orgA, orgB],
+      ['privacy.requests.view'],
+      false,
+    )
+    expect(failClosed).toEqual([])
+  })
+
+  it('gracefully handles missing Data Exit service: intake/triage work while verify/preview return 503', async () => {
+    const { service } = makeHarness({ subjectService: null })
+    const caps = await service.getDataExitCapabilities({ tenantId, organizationId: orgId })
+    expect(caps.available).toBe(false)
+
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_ui',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'NO-DX',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    await expect(
+      service.verifySubject({
+        actor: staffActor,
+        requestId: request.id,
+        subjectRef: { kind: 'customers:person', id: 'p-1' },
+        verificationMethod: 'controller_attestation',
+        expectedUpdatedAt: request.updatedAt.toISOString(),
+      }),
+    ).rejects.toMatchObject({ code: 'data_exit_unavailable', status: 503 })
+
+    // Triage/close still works without Data Exit
+    const closed = await service.closeRequest({
+      actor: staffActor,
+      requestId: request.id,
+      disposition: 'rejected_unverified',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    expect(closed.state).toBe('closed')
+    void DataExitSubjectError
+  })
+
+  it('keeps deferred dispatch frozen, reconciles post-admission even after actor revocation, validates planReference, protects retry/approve, and avoids cross-scope existence oracle', async () => {
+    const { service, subjectService, runsById, runsByOrigin, rbacService } = makeHarness()
+
+    // Non-UUID & cross-tenant/org return 404 not_found (never 403/500)
+    await expect(service.getStaffRequestDetail(staffActor, 'not-a-uuid')).rejects.toMatchObject({ code: 'not_found', status: 404 })
+
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      controllerReference: 'DEFER-1',
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    await expect(
+      service.getStaffRequestDetail({ ...staffActor, allowedOrganizationIds: ['00000000-0000-4000-8000-000000000999'] }, request.id),
+    ).rejects.toMatchObject({ code: 'not_found', status: 404 })
+
+    // Retry rejects when no linkedRunId exists (even if caller passes a foreign runId)
+    await expect(
+      service.retryLinkedRun({ actor: staffActor, requestId: request.id, runId: '00000000-0000-4000-8000-000000000888' }),
+    ).rejects.toMatchObject({ code: 'retry_unavailable', status: 422 })
+
+    const verified = await service.verifySubject({
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef: { kind: 'customers:person', id: 'person-defer', maskedLabel: 'alice@example.com' },
+      verificationMethod: 'controller_attestation',
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    })
+    // Unmasked email in maskedLabel is sanitized
+    expect(verified.verifiedSubject?.maskedLabel).not.toContain('alice@example.com')
+
+    const preview = await service.previewAction({ actor: staffActor, requestId: request.id, action: 'export' })
+    // Bogus planReference rejected at reviewAction
+    await expect(
+      service.reviewAction({
+        actor: staffActor,
+        requestId: request.id,
+        action: 'export',
+        planReference: 'bogus-tampered-plan-reference',
+        expectedUpdatedAt: verified.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'plan_mismatch', status: 409 })
+
+    const reviewed = await service.reviewAction({
+      actor: staffActor,
+      requestId: request.id,
+      action: 'export',
+      planReference: preview.planReference,
+      expectedUpdatedAt: verified.updatedAt,
+    })
+
+    // Simulate transient run_limit on first dispatch -> attention_required, STILL FROZEN
+    ;(subjectService!.admitAction as jest.Mock).mockRejectedValueOnce(new DataExitSubjectError('run_limit', 'busy'))
+    const deferred = await service.confirmAction({
+      actor: staffActor,
+      requestId: request.id,
+      reviewToken: reviewed.reviewToken,
+      confirmation: reviewed.phrase,
+      expectedUpdatedAt: reviewed.requestVersion,
+    })
+    expect(deferred.status).toBe('attention_required')
+    expect(deferred.runId).toBeNull()
+
+    const deferredDetail = await service.getStaffRequestDetail(staffActor, request.id)
+    // Verify and close are both blocked while live dispatching action exists
+    await expect(
+      service.verifySubject({
+        actor: staffActor,
+        requestId: request.id,
+        subjectRef: { kind: 'customers:person', id: 'person-hijack' },
+        verificationMethod: 'controller_attestation',
+        expectedUpdatedAt: deferredDetail.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'case_frozen', status: 409 })
+    await expect(
+      service.closeRequest({
+        actor: staffActor,
+        requestId: request.id,
+        disposition: 'withdrawn',
+        expectedUpdatedAt: deferredDetail.updatedAt,
+      }),
+    ).rejects.toMatchObject({ code: 'cannot_close_active_run', status: 409 })
+
+    // Simulate crash-after-admission: Data Exit already has the run by originKey AND actor permissions were revoked
+    const originKey = `privacy:${request.id}:${reviewed.attemptId}`
+    const recoveredRunId = '00000000-0000-4000-8000-000000000444'
+    const recoveredRun: DataExitSubjectRunSummary = {
+      runId: recoveredRunId,
+      kind: 'subject',
+      action: 'export',
+      status: 'incomplete',
+      tenantId,
+      organizationId: orgId,
+      originKey,
+      progressJobId: null,
+      requiresIndependentApproval: false,
+      appliedEffects: true,
+      archiveExpired: false,
+      retentionExpiresAt: null,
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+      errorCode: 'worker_crash',
+      retryable: true,
+    }
+    runsById.set(recoveredRunId, recoveredRun)
+    runsByOrigin.set(originKey, recoveredRun)
+    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: [], organizations: [] })
+    const recovered = await service.recoverPendingDispatches()
+    expect(recovered.processed).toBe(1)
+
+    const afterRecover = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(afterRecover.linkedRunId).toBe(recoveredRunId)
+    expect(afterRecover.linkedRunStatus).toBe('incomplete')
+
+    // Incomplete linked run can be retried and logs action_retried
+    const afterRetry = await service.retryLinkedRun({ actor: staffActor, requestId: request.id })
+    expect(afterRetry.events.some((e) => e.decisionCode === 'action_retried')).toBe(true)
+
+    // Independent approver without privacy.requests.execute can still call approveLinkedRun
+    const approverOnlyActor = {
+      ...staffActor,
+      userId: secondStaffId,
+      features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_export'],
+    }
+    const afterApprove = await service.approveLinkedRun({
+      actor: approverOnlyActor,
+      requestId: request.id,
+      runId: recoveredRunId,
+      approvalProof: 'independent-proof',
+    })
+    expect(afterApprove.events.some((e) => e.decisionCode === 'action_approved')).toBe(true)
+  })
+})
