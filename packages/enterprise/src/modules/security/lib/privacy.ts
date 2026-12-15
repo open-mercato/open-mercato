@@ -12,10 +12,14 @@ import type {
   PrivacyScope,
 } from '@open-mercato/shared/modules/privacy'
 import {
+  KnownDevice,
   MfaChallenge,
   MfaRecoveryCode,
   MfaVerificationState,
   PrincipalType,
+  SignInAttempt,
+  SignInMfaReceipt,
+  SignInNotificationIntent,
   SudoSession,
   UserMfaMethod,
 } from '../data/entities'
@@ -50,6 +54,10 @@ export async function deleteSecurityDataForUser(
   challenges: number
   verificationStates: number
   sudoSessions: number
+  signInAttempts: number
+  knownDevices: number
+  signInMfaReceipts: number
+  signInNotificationIntents: number
 }> {
   const methods = await em.nativeDelete(UserMfaMethod, {
     ...orgScopeWhere(scope),
@@ -78,6 +86,34 @@ export async function deleteSecurityDataForUser(
           userId,
         })
       : 0
+  const signInAttempts =
+    principalType === PrincipalType.USER
+      ? await em.nativeDelete(SignInAttempt, {
+          ...orgScopeWhere(scope),
+          userId,
+        })
+      : 0
+  const knownDevices =
+    principalType === PrincipalType.USER
+      ? await em.nativeDelete(KnownDevice, {
+          tenantId: scope.tenantId,
+          userId,
+        })
+      : 0
+  const signInMfaReceipts =
+    principalType === PrincipalType.USER
+      ? await em.nativeDelete(SignInMfaReceipt, {
+          tenantId: scope.tenantId,
+          userId,
+        })
+      : 0
+  const signInNotificationIntents =
+    principalType === PrincipalType.USER
+      ? await em.nativeDelete(SignInNotificationIntent, {
+          ...orgScopeWhere(scope),
+          userId,
+        })
+      : 0
 
   return {
     methods,
@@ -85,6 +121,10 @@ export async function deleteSecurityDataForUser(
     challenges,
     verificationStates,
     sudoSessions,
+    signInAttempts,
+    knownDevices,
+    signInMfaReceipts,
+    signInNotificationIntents,
   }
 }
 
@@ -96,7 +136,17 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
     if (!principalType) return null
     const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
 
-    const [methods, recoveryCodes, challenges, verificationStates, sudoSessions] = await Promise.all([
+    const [
+      methods,
+      recoveryCodes,
+      challenges,
+      verificationStates,
+      sudoSessions,
+      signInAttempts,
+      knownDevices,
+      signInMfaReceipts,
+      signInNotificationIntents,
+    ] = await Promise.all([
       findWithDecryption(
         em,
         UserMfaMethod,
@@ -134,9 +184,56 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
             decryptScope,
           )
         : Promise.resolve([] as SudoSession[]),
+      principalType === PrincipalType.USER
+        ? findWithDecryption(
+            em,
+            SignInAttempt,
+            { ...orgScopeWhere(request.scope), userId: subject.id },
+            { orderBy: { occurredAt: 'asc' } },
+            decryptScope,
+          )
+        : Promise.resolve([] as SignInAttempt[]),
+      principalType === PrincipalType.USER
+        ? findWithDecryption(
+            em,
+            KnownDevice,
+            { tenantId: request.scope.tenantId, userId: subject.id },
+            { orderBy: { firstSeenAt: 'asc' } },
+            decryptScope,
+          )
+        : Promise.resolve([] as KnownDevice[]),
+      principalType === PrincipalType.USER
+        ? findWithDecryption(
+            em,
+            SignInMfaReceipt,
+            { tenantId: request.scope.tenantId, userId: subject.id },
+            { orderBy: { createdAt: 'asc' } },
+            decryptScope,
+          )
+        : Promise.resolve([] as SignInMfaReceipt[]),
+      principalType === PrincipalType.USER
+        ? findWithDecryption(
+            em,
+            SignInNotificationIntent,
+            { ...orgScopeWhere(request.scope), userId: subject.id },
+            { orderBy: { createdAt: 'asc' } },
+            decryptScope,
+          )
+        : Promise.resolve([] as SignInNotificationIntent[]),
     ])
 
-    return { principalType, methods, recoveryCodes, challenges, verificationStates, sudoSessions }
+    return {
+      principalType,
+      methods,
+      recoveryCodes,
+      challenges,
+      verificationStates,
+      sudoSessions,
+      signInAttempts,
+      knownDevices,
+      signInMfaReceipts,
+      signInNotificationIntents,
+    }
   }
 
   return {
@@ -149,6 +246,10 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
         ...(data.challenges.length > 0 ? [{ key: 'mfa_challenges', records: data.challenges.length }] : []),
         ...(data.verificationStates.length > 0 ? [{ key: 'mfa_verification_states', records: data.verificationStates.length }] : []),
         ...(data.sudoSessions.length > 0 ? [{ key: 'sudo_sessions', records: data.sudoSessions.length }] : []),
+        ...(data.signInAttempts.length > 0 ? [{ key: 'security_sign_in_attempts', records: data.signInAttempts.length }] : []),
+        ...(data.knownDevices.length > 0 ? [{ key: 'security_known_devices', records: data.knownDevices.length }] : []),
+        ...(data.signInMfaReceipts.length > 0 ? [{ key: 'security_sign_in_mfa_receipts', records: data.signInMfaReceipts.length }] : []),
+        ...(data.signInNotificationIntents.length > 0 ? [{ key: 'security_sign_in_notification_intents', records: data.signInNotificationIntents.length }] : []),
       ]
       return { sections, files: 0 }
     },
@@ -201,6 +302,38 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
         })
       }
 
+      if (data.signInAttempts.length > 0) {
+        sections.push({
+          key: 'security_sign_in_attempts',
+          records: data.signInAttempts.map((attempt) => ({
+            id: attempt.id,
+            email: attempt.email,
+            result: attempt.result,
+            reason: attempt.reason ?? null,
+            ipAddress: attempt.ipAddress ?? null,
+            userAgent: attempt.userAgent ?? null,
+            browserName: attempt.browserName ?? null,
+            browserMajor: attempt.browserMajor ?? null,
+            osName: attempt.osName ?? null,
+            deviceType: attempt.deviceType,
+            isNewDevice: attempt.isNewDevice,
+            mfaStatus: attempt.mfaStatus ?? null,
+            occurredAt: toIso(attempt.occurredAt),
+          })),
+        })
+      }
+
+      if (data.knownDevices.length > 0) {
+        sections.push({
+          key: 'security_known_devices',
+          records: data.knownDevices.map((device) => ({
+            id: device.id,
+            firstSeenAt: toIso(device.firstSeenAt),
+            lastSeenAt: toIso(device.lastSeenAt),
+          })),
+        })
+      }
+
       return { sections }
     },
 
@@ -246,6 +379,26 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
           recordId: row.id,
           organizationId: row.scopeOrganizationId ?? null,
         })),
+        ...data.signInAttempts.map((row) => ({
+          entityType: 'security:sign_in_attempt',
+          recordId: row.id,
+          organizationId: row.organizationId ?? null,
+        })),
+        ...data.knownDevices.map((row) => ({
+          entityType: 'security:known_device',
+          recordId: row.id,
+          organizationId: null,
+        })),
+        ...data.signInMfaReceipts.map((row) => ({
+          entityType: 'security:sign_in_mfa_receipt',
+          recordId: row.id,
+          organizationId: null,
+        })),
+        ...data.signInNotificationIntents.map((row) => ({
+          entityType: 'security:sign_in_notification_intent',
+          recordId: row.id,
+          organizationId: row.organizationId ?? null,
+        })),
       ]
 
       const tableBreakdown: PrivacyEraseTableBreakdown[] = [
@@ -254,6 +407,10 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
         ...(data.challenges.length > 0 ? [{ table: 'mfa_challenges', action: 'delete' as const, count: data.challenges.length }] : []),
         ...(data.verificationStates.length > 0 ? [{ table: 'mfa_verification_states', action: 'delete' as const, count: data.verificationStates.length }] : []),
         ...(data.sudoSessions.length > 0 ? [{ table: 'sudo_sessions', action: 'delete' as const, count: data.sudoSessions.length }] : []),
+        ...(data.signInAttempts.length > 0 ? [{ table: 'security_sign_in_attempts', action: 'delete' as const, count: data.signInAttempts.length }] : []),
+        ...(data.knownDevices.length > 0 ? [{ table: 'security_known_devices', action: 'delete' as const, count: data.knownDevices.length }] : []),
+        ...(data.signInMfaReceipts.length > 0 ? [{ table: 'security_sign_in_mfa_receipts', action: 'delete' as const, count: data.signInMfaReceipts.length }] : []),
+        ...(data.signInNotificationIntents.length > 0 ? [{ table: 'security_sign_in_notification_intents', action: 'delete' as const, count: data.signInNotificationIntents.length }] : []),
       ]
 
       const total = touched.length
