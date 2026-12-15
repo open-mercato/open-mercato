@@ -325,13 +325,12 @@ export function computeLowStockCounts(
         { reorderPoint: profile.reorderPoint, safetyStock: profile.safetyStock },
         available,
       )
-      if (!evaluation) continue
+      const isReorderCritical = safetyStock > 0 && available <= safetyStock
+      if (!evaluation && !isReorderCritical) continue
       if (seenLowStockKeys.has(key)) continue
       seenLowStockKeys.add(key)
-      lowStockCount += 1
-      if (evaluation.state === 'below_safety_stock') {
-        reorderCriticalCount += 1
-      }
+      if (evaluation) lowStockCount += 1
+      if (isReorderCritical) reorderCriticalCount += 1
     }
   }
 

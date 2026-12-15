@@ -92,6 +92,30 @@ describe('loadOperationalDashboard helpers', () => {
     })
   })
 
+  it('computeLowStockCounts counts reorder critical at or below safety stock above the reorder point', () => {
+    const profiles = [makeProfile({ reorderPoint: '2', safetyStock: '5' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '3' }),
+      makeBalance({ warehouseId: '22222222-2222-4222-8222-222222222222', quantityOnHand: '5' }),
+      makeBalance({ warehouseId: '33333333-3333-4333-8333-333333333333', quantityOnHand: '6' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 2,
+    })
+  })
+
+  it('computeLowStockCounts does not count reorder critical without a safety stock', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '0' })]
+    const balances = [makeBalance({ quantityOnHand: '0' })]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 0,
+    })
+  })
+
   it('computeLowStockCounts falls back to a product-level profile for its variants', () => {
     const productId = '55555555-5555-4555-8555-555555555555'
     const variantId = '44444444-4444-4444-8444-444444444444'
