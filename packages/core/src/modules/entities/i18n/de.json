@@ -217,6 +217,7 @@
   "entities.rotation.unprotectedRefused": "Schlüsselrotation vor Datenänderungen abgelehnt",
   "entities.rotation.unprotectedWarning": "Die fortsetzbare verschlüsselte Enterprise-Sicherung und Prüfung nach der Schlüsselrotation sind nicht verfügbar. Eine unterbrochene oder fehlerhafte Rotation kann Daten unwiederbringlich machen. Bewahren Sie eine getestete unabhängige Sicherung und alle bisherigen Schlüssel auf. Um das Risiko zu akzeptieren, wiederholen Sie den Befehl mit --acknowledge-unprotected-key-rotation.",
   "entities.rotation.unreadableCredential": "Der innere Anmeldedaten-Blob in {entityId}.{field} wird übersprungen: Der verschlüsselte Inhalt konnte weder mit dem alten noch mit dem aktuellen Mandantenschlüssel geöffnet und geprüft werden.",
+  "entities.rotation.vectorReindexSummary": "{prefix}Vektoreinträge werden neu erstellt, nicht rotiert: Führen Sie `{command}` aus",
   "entities.settings.description": "Globale Konfigurationen für benutzerdefinierte Entitäten verwalten.",
   "entities.settings.errors.conflict": "Die Einstellungen wurden von einem anderen Benutzer geändert. Bitte neu laden.",
   "entities.settings.errors.loadFailed": "Laden der Einstellungen fehlgeschlagen",

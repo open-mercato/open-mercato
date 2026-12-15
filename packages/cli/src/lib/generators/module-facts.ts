@@ -1922,7 +1922,10 @@ function extractPrivacyFacts(
           ...(subjectKinds.length > 0 ? { subjectKinds } : {}),
           ...(tables.length > 0 ? { tables } : {}),
           ...(derivedStores.length > 0 ? { derivedStores } : {}),
+          ...(supportedEraseModes.length > 0 ? { supportedEraseModes } : {}),
           ...(capabilities.length > 0 ? { capabilities } : {}),
+          ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
+          ...(retentionSetting ? { retentionSetting } : {}),
         },
       })
     }
@@ -1948,6 +1951,7 @@ function extractPrivacyFacts(
         metadata: {
           entryKind: 'exempt_table',
           table,
+          ...(reason ? { reason } : {}),
         },
       })
     }
@@ -2773,8 +2777,10 @@ function renderLookedUpSource(
 
 function renderSafeScalar(value: ModuleFactSafeScalar | ModuleFactSafeScalar[] | undefined): string {
   if (value === undefined || value === null) return '—'
-  if (Array.isArray(value)) return value.length > 0 ? value.map((entry) => String(entry)).join(', ') : '—'
-  return String(value)
+  const sanitize = (entry: ModuleFactSafeScalar): string =>
+    String(entry).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')
+  if (Array.isArray(value)) return value.length > 0 ? value.map(sanitize).join(', ') : '—'
+  return sanitize(value)
 }
 
 function renderOwnedContractMetadata(metadata: ModuleOwnedContractFact['metadata']): string {

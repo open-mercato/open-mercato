@@ -195,6 +195,7 @@ export function serializeSubmission(submission: FormSubmission) {
     submitMetadata: submission.submitMetadata ?? null,
     pdfSnapshotAttachmentId: submission.pdfSnapshotAttachmentId ?? null,
     anonymizedAt: submission.anonymizedAt?.toISOString() ?? null,
+    erasedAt: submission.erasedAt?.toISOString() ?? null,
     createdAt: submission.createdAt?.toISOString() ?? null,
     updatedAt: submission.updatedAt?.toISOString() ?? null,
   }

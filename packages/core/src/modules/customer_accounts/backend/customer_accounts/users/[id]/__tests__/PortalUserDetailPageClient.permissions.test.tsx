@@ -46,7 +46,7 @@ const user = {
 }
 
 function expectNoSecurityControls() {
-  for (const name of ['Reset Password', 'Send Reset Link', 'Revoke']) {
+  for (const name of ['Change sign-in email', 'Reset Password', 'Send Reset Link', 'Revoke']) {
     expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
   }
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -82,6 +82,7 @@ it.each(['customer_accounts.manage', 'customer_accounts.*', '*'])('retains secur
   mockChrome = { isReady: true, payload: { grantedFeatures: [grant] } }
   const { rerender } = render(<PortalUserDetailPageClient params={{ id: user.id }} portalOrigin="https://portal.example.com" />)
   const reset = await screen.findByRole('button', { name: 'Reset Password' })
+  expect(screen.getByRole('button', { name: 'Change sign-in email' })).toBeEnabled()
   expect(screen.getByRole('button', { name: 'Send Reset Link' })).toBeEnabled()
   expect(screen.getByRole('button', { name: 'Revoke' })).toBeEnabled()
   fireEvent.click(reset)

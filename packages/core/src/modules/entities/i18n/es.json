@@ -217,6 +217,7 @@
   "entities.rotation.unprotectedRefused": "Rotación de claves rechazada antes de modificar datos",
   "entities.rotation.unprotectedWarning": "La copia de seguridad cifrada reanudable y la verificación posterior a la rotación de Enterprise no están disponibles. Una rotación interrumpida o incorrecta puede hacer que los datos sean irrecuperables. Conserve una copia independiente probada y todas las claves anteriores. Para aceptar el riesgo, ejecute de nuevo el comando con --acknowledge-unprotected-key-rotation.",
   "entities.rotation.unreadableCredential": "Se omite el bloque interno de credenciales en {entityId}.{field}: no se pudo abrir y validar con la clave anterior ni con la actual del inquilino.",
+  "entities.rotation.vectorReindexSummary": "{prefix}las entradas vectoriales se reconstruyen, no se rotan: ejecute `{command}`",
   "entities.settings.description": "Administrar configuraciones globales de entidades personalizadas.",
   "entities.settings.errors.conflict": "La configuración fue modificada por otro usuario. Por favor recarga.",
   "entities.settings.errors.loadFailed": "Error al cargar la configuración",

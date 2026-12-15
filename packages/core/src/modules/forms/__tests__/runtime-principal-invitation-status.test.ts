@@ -210,6 +210,14 @@ describe('resolveRuntimePrincipal — token branch honours the invitation and ac
     await resolveFor(fixture)
     expect(getCustomerAuthFromRequest).not.toHaveBeenCalled()
   })
+
+  it('rejects a bearer token once the submission has erasedAt stamped', async () => {
+    const fixture = buildFixture({ status: 'submitted', submittedAt: SUBMITTED_AT })
+    const submission = (fixture.tables.get(FormSubmission) as Row[])[0]
+    submission.erasedAt = new Date('2026-10-14T00:00:00Z')
+    await expect(resolveFor(fixture)).resolves.toBeNull()
+    expect(getCustomerAuthFromRequest).not.toHaveBeenCalled()
+  })
 })
 
 describe('resolveRuntimePrincipal — customer session branch is unchanged', () => {
@@ -273,6 +281,34 @@ describe('DistributionService — invitation token lifetime', () => {
 
     expect(issued.expiresAt).toBe(expiresAt.toISOString())
     expect(refreshed).toBe(issued.accessToken)
+  })
+
+  it('refuses to resume an erased submission instead of minting a fresh access token', async () => {
+    const fixture = buildFixture({ role: 'participant' })
+    const formId = randomUUID()
+    fixture.tables.set(Form, [{ id: formId, key: 'test-form', organizationId: ORG_ID, tenantId: TENANT_ID }])
+    const em = createFakeEm(fixture.tables)
+    const service = new DistributionService({
+      emFactory: () => em as never,
+      submissionService: {
+        getCurrent: async () => ({
+          submission: { id: fixture.submissionId, erasedAt: new Date('2026-10-14T00:00:00Z') },
+          actors: [fixture.actor],
+        }),
+      } as never,
+      emitEvent: async () => undefined,
+      now: () => SUBMITTED_AT,
+    })
+
+    await expect(
+      service.beginAnonymous({
+        distribution: { formId, status: 'active', organizationId: ORG_ID, tenantId: TENANT_ID } as FormDistribution,
+        invitation: fixture.invitation as unknown as FormInvitation,
+      }),
+    ).rejects.toMatchObject({
+      code: 'SUBMISSION_ERASED',
+      httpStatus: 409,
+    })
   })
 })
 

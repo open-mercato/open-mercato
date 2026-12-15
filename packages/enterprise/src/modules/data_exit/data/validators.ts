@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DATA_EXIT_PROFILES, type DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import { PRIVACY_ERASE_MODES, PRIVACY_HARD_DELETE_POLICIES } from '@open-mercato/shared/modules/privacy'
 import {
   DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
@@ -16,7 +17,7 @@ export const dataExitScopeInputSchema = z.object({
   moduleIds: moduleIdsSchema,
   includeFiles: z.boolean().default(true),
   partSizeBytes: partSizeSchema.default(DATA_EXIT_DEFAULT_PART_SIZE_BYTES),
-  profile: z.literal('standard').optional(),
+  profile: z.enum(DATA_EXIT_PROFILES).optional(),
 })
 
 export const dataExitEstimateRequestSchema = dataExitScopeInputSchema
@@ -45,7 +46,7 @@ export const dataExitArchivePasswordSchema = z
 export const dataExitCreateRunSchema = dataExitScopeInputSchema
   .extend({
     kind: z.enum(['scope', 'subject']).default('scope'),
-    mode: z.enum(['encrypted', 'plain']).default('encrypted'),
+    mode: z.enum(['encrypted', 'plain']).optional(),
     scheduledFor: z.coerce.date().nullable().optional(),
     subjects: z.array(dataExitSubjectRefSchema).min(1).max(20).optional(),
     identifiers: z.array(dataExitSubjectIdentifierSchema).max(10).optional(),
@@ -59,8 +60,31 @@ export const dataExitCreateRunSchema = dataExitScopeInputSchema
         message: 'Select at least one subject to export.',
       })
     }
+    if (value.kind === 'subject' && value.profile === 'gdpr_return') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['profile'],
+        message: 'The gdpr_return profile applies only to scope runs.',
+      })
+    }
+    if (value.kind === 'scope' && value.profile === 'gdpr_return' && value.mode === 'encrypted') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['mode'],
+        message: 'The gdpr_return profile requires plain (decrypted) mode.',
+      })
+    }
   })
 export type DataExitCreateRunRequest = z.infer<typeof dataExitCreateRunSchema>
+
+export function resolveScopeRunMode(input: {
+  kind?: string
+  profile?: DataExitProfile
+  mode?: 'encrypted' | 'plain'
+}): 'encrypted' | 'plain' {
+  if (input.kind === 'subject' || input.profile === 'gdpr_return') return 'plain'
+  return input.mode ?? 'encrypted'
+}
 
 export const dataExitListRunsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

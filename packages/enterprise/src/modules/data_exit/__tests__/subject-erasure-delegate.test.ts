@@ -85,4 +85,72 @@ describe('privacy intake erasure delegate', () => {
     expect(create).toHaveBeenCalledTimes(1)
     expect(enqueue).not.toHaveBeenCalled()
   })
+
+  it('fails closed on admitErasure and retryRun when registry coverage is incomplete', async () => {
+    const now = new Date('2026-12-12T08:00:00Z')
+    const incompleteRun = {
+      id: 'run-incomplete-1',
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      kind: 'subject_anonymize',
+      status: 'incomplete',
+      createdAt: now,
+      finishedAt: null,
+      errorCode: 'erasure_incomplete',
+    }
+    const findOne = jest.fn(async (_entity: unknown, query: Record<string, unknown>) =>
+      query.id === incompleteRun.id ? incompleteRun : null,
+    )
+    const em = {
+      fork: () => ({ findOne }),
+      transactional: jest.fn(),
+    } as unknown as EntityManager
+    const container = createContainer().register({
+      em: asValue(em),
+      moduleConfigService: asValue({ getRecord: async () => ({ value: false }) }),
+    })
+    const enqueue = jest.fn()
+    const uncoveredRegistry = buildSubjectPrivacyRegistry([{ id: 'fixture_uncovered' }], undefined, {
+      activeTables: [{ tableName: 'fixture_uncovered_records', moduleId: 'fixture_uncovered' }],
+      requireOrmMetadata: true,
+    })
+    const delegate = createDataExitSubjectErasureDelegate({
+      em,
+      container,
+      enqueue,
+      now: () => now,
+      secret: 'delegate-test-key',
+      registry: uncoveredRegistry,
+    })
+    container.register(DATA_EXIT_SUBJECT_ERASURE_DELEGATE_DI_KEY, asValue(delegate))
+    const service = createDataExitSubjectService({ em, container })
+
+    const action = {
+      scope,
+      action: 'anonymize' as const,
+      subjects: [{ kind: 'customers:person', id: 'person-one' }],
+    }
+    const preview = await service.previewAction(actor, action)
+    expect(preview.blockers).toEqual([
+      { moduleId: 'fixture_uncovered', code: 'coverage_unknown', reason: 'coverage_unknown' },
+    ])
+
+    await expect(
+      service.admitAction({
+        ...action,
+        actor,
+        planReference: preview.planReference,
+        planDigest: preview.planDigest,
+        originKey: 'privacy:req-uncovered:1',
+        originRef: { kind: 'privacy_request', requestId: 'req-uncovered', attemptId: '1', receipt: 'r1' },
+      }),
+    ).rejects.toMatchObject({ code: 'plan_blocked', status: 422 })
+
+    await expect(
+      service.retryRun(actor, { scope, runId: incompleteRun.id }),
+    ).rejects.toMatchObject({ code: 'plan_blocked', status: 422 })
+
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
 })

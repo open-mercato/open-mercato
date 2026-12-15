@@ -47,6 +47,11 @@ import { canPostToChannelThread, canUseChannelThreadFallback, canUseMessageEmail
 import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { assertExternalEmailBudget } from '../lib/externalEmailBudget'
+import {
+  assertOutboundPoliciesAllowed,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+} from '../lib/outboundPolicy'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
 import {
   assertOrganizationAccess,
@@ -342,6 +347,35 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
         { tenantId: input.tenantId, userId: input.userId },
         input.externalEmailRecipients ? [input.externalEmail, ...input.externalEmailRecipients] : input.externalEmail,
       )
+      if (
+        !input.inboundFromChannel &&
+        input.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE &&
+        hasOutboundPoliciesToEvaluate()
+      ) {
+        const externalRecipients = input.externalEmailRecipients?.length
+          ? input.externalEmailRecipients
+          : [input.externalEmail]
+        await assertOutboundPoliciesAllowed({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          channel: 'email',
+          recipients: normalizeOutboundRecipients({ to: externalRecipients }),
+          policyContext: {
+            version: 1,
+            channel: 'email',
+            ...(input.objects?.length
+              ? {
+                  objects: input.objects.map((obj) => ({
+                    entityModule: obj.entityModule,
+                    entityType: obj.entityType,
+                    entityId: obj.entityId,
+                  })),
+                }
+              : {}),
+          },
+          container: ctx.container,
+        })
+      }
     }
 
     let messageId = ''
@@ -656,6 +690,26 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       if (!(input.body ?? message.body)?.trim()) throw new Error('body is required')
       if (!senderChannelId && (delivery.visibility === 'public' || delivery.sendViaEmail) && delivery.externalEmail) {
         await assertExternalEmailBudget(ctx.container, { tenantId: scope.tenantId, userId: scope.userId }, delivery.externalEmail)
+        if (hasOutboundPoliciesToEvaluate()) {
+          const draftObjects = await em.find(MessageObject, { messageId: message.id })
+          await assertOutboundPoliciesAllowed({
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            messageId: message.id,
+            channel: 'email',
+            recipients: normalizeOutboundRecipients({ to: [delivery.externalEmail] }),
+            policyContext: {
+              version: 1,
+              channel: 'email',
+              objects: draftObjects.map((obj) => ({
+                entityModule: obj.entityModule,
+                entityType: obj.entityType,
+                entityId: obj.entityId,
+              })),
+            },
+            container: ctx.container,
+          })
+        }
       }
     }
 
@@ -999,6 +1053,25 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
         { tenantId: input.tenantId, userId: input.userId },
         original.externalEmail ?? [],
       )
+      if (hasOutboundPoliciesToEvaluate()) {
+        const replyObjects = await em.find(MessageObject, { messageId: original.id })
+        await assertOutboundPoliciesAllowed({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          channel: channelThread?.channelType ?? 'email',
+          recipients: original.externalEmail ? normalizeOutboundRecipients({ to: [original.externalEmail] }) : [],
+          policyContext: {
+            version: 1,
+            channel: channelThread?.channelType ?? 'email',
+            objects: replyObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+      }
     }
 
     let messageId = ''
@@ -1173,6 +1246,24 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
         { tenantId: input.tenantId, userId: input.userId },
         original.externalEmail,
       )
+      if (hasOutboundPoliciesToEvaluate()) {
+        await assertOutboundPoliciesAllowed({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          channel: 'email',
+          recipients: normalizeOutboundRecipients({ to: [original.externalEmail] }),
+          policyContext: {
+            version: 1,
+            channel: 'email',
+            objects: originalObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+      }
     }
     let newMessageId = ''
     let responseExternalEmail: string | null = null

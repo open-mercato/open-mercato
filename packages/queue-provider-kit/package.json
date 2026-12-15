@@ -45,6 +45,10 @@
     "./default-provider": {
       "types": "./src/default-provider.ts",
       "default": "./dist/default-provider.js"
+    },
+    "./failed-retention": {
+      "types": "./src/failed-retention.ts",
+      "default": "./dist/failed-retention.js"
     }
   },
   "scripts": {

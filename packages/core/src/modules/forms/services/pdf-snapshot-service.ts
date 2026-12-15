@@ -61,7 +61,7 @@ type Scope = {
   tenantId: string
 }
 
-export type PdfSnapshotServiceErrorCode = 'NOT_FOUND' | 'NOT_SUBMITTED'
+export type PdfSnapshotServiceErrorCode = 'NOT_FOUND' | 'NOT_SUBMITTED' | 'SUBMISSION_ERASED'
 
 /**
  * `Symbol.for` so the brand survives module duplication across bundle
@@ -254,7 +254,7 @@ export class PdfSnapshotService {
       tenantId: args.tenantId,
       deletedAt: null,
     })
-    if (!submission || !submission.pdfSnapshotAttachmentId) return null
+    if (!submission || submission.erasedAt || !submission.pdfSnapshotAttachmentId) return null
     return this.readStored(em, args, submission.pdfSnapshotAttachmentId)
   }
 
@@ -270,6 +270,13 @@ export class PdfSnapshotService {
     })
     if (!submission) {
       throw new PdfSnapshotServiceError('NOT_FOUND', 'Submission not found.', 404)
+    }
+    if (submission.erasedAt) {
+      throw new PdfSnapshotServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and its PDF snapshot cannot be regenerated.',
+        409,
+      )
     }
     if (submission.status !== 'submitted') {
       throw new PdfSnapshotServiceError('NOT_SUBMITTED', 'Submission is not submitted.', 409)

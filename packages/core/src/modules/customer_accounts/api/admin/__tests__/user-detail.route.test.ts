@@ -141,7 +141,27 @@ describe('admin customer-user detail routes — target organization scope', () =
     expect(res.status).toBe(404)
     expect(mockSoftDelete).not.toHaveBeenCalled()
     expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('anonymizes/soft-deletes, revokes sessions, invalidates RBAC cache, and emits delete event for an in-scope DELETE target', async () => {
+    mockEmFindOne.mockResolvedValueOnce(targetUser)
+
+    const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ ok: true })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId })
+    expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(userId)
+    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.deleted', {
+      id: userId,
+      email: targetUser.email,
+      tenantId,
+      organizationId: orgId,
+      deletedBy: adminId,
+    })
   })
 })
 

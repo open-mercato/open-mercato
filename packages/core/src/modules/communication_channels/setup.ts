@@ -5,6 +5,7 @@ import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CommunicationChannel } from './data/entities'
 import { isAutomaticSyncAvailable, pollTickScheduleId, stableScheduleUuid } from './lib/automatic-sync'
 import { COMMUNICATION_CHANNELS_QUEUES } from './lib/queue'
+import { registerCommunicationChannelsRetentionSchedule } from './lib/retention'
 import { isTestChannelSeedingEnabled, TEST_SEED_PROVIDER_KEY } from './lib/test-seed'
 
 const logger = createLogger('communication_channels')
@@ -234,6 +235,7 @@ export const setup: ModuleSetupConfig = {
      * test harnesses; the profile page reports that automatic sync is off.
      */
     await ensureCommunicationChannelSchedules({ container, tenantId, organizationId })
+    await registerCommunicationChannelsRetentionSchedule(container)
   },
 
   async onOrganizationCreated({ container, tenantId, organizationId }) {

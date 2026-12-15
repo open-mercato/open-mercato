@@ -11,7 +11,7 @@ import {
 } from '../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../lib/apiSchemas'
 import { isErasureRunKind } from '../../../../lib/constants'
-import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
+import { createDataExitSubjectErasureService, ErasureBlockedError } from '../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../lib/tableJsonExporter'
 
 export const metadata = {
@@ -58,6 +58,12 @@ export async function POST(req: Request, route: RouteContext) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    if (error instanceof ErasureBlockedError) {
+      return apiError('blocked', 422, {
+        errorCode: 'data_exit.erasure.blocked',
+        blockers: error.blockers,
+      })
+    }
     if (error instanceof DataExitError && error.code === 'not_retryable') {
       return apiError('not_retryable', 409)
     }

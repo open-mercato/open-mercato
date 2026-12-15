@@ -115,3 +115,24 @@ test('expired pending registrations cannot be activated', async () => {
   expect(mockUpdatePassword).not.toHaveBeenCalled()
   expect(mockEmit).not.toHaveBeenCalled()
 })
+
+test('staff-initiated email change verification preserves existing password hash even for older never-logged-in accounts', async () => {
+  mockFindUser.mockResolvedValueOnce({
+    ...signup,
+    createdAt: new Date(0),
+    lastLoginAt: null,
+    sessionsRevokedAt: new Date(),
+    passwordHash: '$2a$10$existing-hash',
+  })
+
+  const response = await verifyEmail(request('email/verify'))
+
+  expect(response.status).toBe(200)
+  expect(mockTx.nativeUpdate).toHaveBeenCalledWith(CustomerUser, scope, {
+    emailVerifiedAt: expect.any(Date),
+  })
+  expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
+  expect(mockEmit).toHaveBeenCalledWith('customer_accounts.email.verified', expect.objectContaining({
+    userId: identity.userId, tenantId: identity.tenantId, organizationId,
+  }))
+})

@@ -119,4 +119,21 @@ describe('GET /api/data_exit/runs/:id/parts/:seq', () => {
   it('rejects a malformed sequence', async () => {
     expect((await call('abc')).status).toBe(404)
   })
+
+  it('requires export_plain and audits profile for gdpr_return downloads', async () => {
+    run = { ...run, mode: 'plain', checkpoint: { failedFiles: [], profile: 'gdpr_return' } }
+    grantedFeatures = ['data_exit.view', 'data_exit.download']
+    expect((await call()).status).toBe(403)
+    expect(mockOpen).not.toHaveBeenCalled()
+
+    grantedFeatures = ['data_exit.view', 'data_exit.download', 'data_exit.export_plain']
+    expect((await call()).status).toBe(200)
+    expect(mockLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandId: 'data_exit.part.download',
+        resourceId: RUN_ID,
+        context: expect.objectContaining({ seq: 1, mode: 'plain', profile: 'gdpr_return' }),
+      }),
+    )
+  })
 })

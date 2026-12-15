@@ -95,16 +95,28 @@ export default function DataExitRunsPage() {
           const scopeLabel = row.original.organizationId
             ? organizationNames.get(row.original.organizationId) ?? row.original.organizationId
             : t('data_exit.scope.tenant', 'Whole tenant')
-          if (row.original.kind !== 'subject') return scopeLabel
-          const count = row.original.subjectSummary?.count ?? 0
-          return (
-            <div className="flex flex-col gap-0.5">
-              <span className="font-medium">
-                {t('data_exit.list.subjectBadge', 'GDPR subject ({count})', { count: formatNumber(count) })}
-              </span>
-              <span className="text-xs text-muted-foreground">{scopeLabel}</span>
-            </div>
-          )
+          if (row.original.kind === 'subject') {
+            const count = row.original.subjectSummary?.count ?? 0
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {t('data_exit.list.subjectBadge', 'GDPR subject ({count})', { count: formatNumber(count) })}
+                </span>
+                <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+              </div>
+            )
+          }
+          if (row.original.profile === 'gdpr_return') {
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {t('data_exit.profile.gdpr_return', 'GDPR tenant return')}
+                </span>
+                <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+              </div>
+            )
+          }
+          return scopeLabel
         },
       },
       {

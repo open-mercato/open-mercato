@@ -31,6 +31,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
   fieldErrors: z.record(z.string(), z.string()).optional(),
@@ -435,6 +436,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   } catch (error) {
     const budgetResponse = getExternalEmailBudgetErrorResponse(error)
     if (budgetResponse) return budgetResponse
+    const policyResponse = getOutboundPolicyErrorResponse(error)
+    if (policyResponse) return policyResponse
     if (isCrudHttpError(error)) {
       return Response.json(error.body, { status: error.status })
     }

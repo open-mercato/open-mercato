@@ -7,6 +7,7 @@ import {
   getLookupValuesByKind,
   resolveEffectiveEraseMode,
   type PrivacyCountResult,
+  type PrivacyEraseBlocker,
   type PrivacyEraseOptions,
   type PrivacyEraseResult,
   type PrivacyEraseTableBreakdown,
@@ -63,6 +64,93 @@ function inferSubjectKindFromSubmissionType(subjectType: string): string | null 
     return 'auth:user'
   }
   return null
+}
+
+/**
+ * Checks whether a submission's polymorphic `subject_type` can validly identify
+ * the given canonical privacy subject kind. Notably, portal self-submissions
+ * bind `subject_type = 'customer'` to `customer_accounts:user` (`auth.sub`),
+ * per `lib/portal-subject-policy.ts`, while CRM records may also use `customer`
+ * with a `customers:person` UUID.
+ */
+function matchesSubmissionSubjectKind(subjectType: string, subjectKind: string): boolean {
+  const normalized = subjectType.trim().toLowerCase()
+  if (subjectKind === 'customers:person') {
+    return (
+      normalized === 'customers:person'
+      || normalized === 'customer:person'
+      || normalized === 'person'
+      || normalized === 'customer'
+      || normalized === 'patient'
+    )
+  }
+  if (subjectKind === 'customer_accounts:user') {
+    return (
+      normalized === 'customer_accounts:user'
+      || normalized === 'portal_user'
+      || normalized === 'customer_user'
+      || normalized === 'customer'
+    )
+  }
+  if (subjectKind === 'auth:user') {
+    return normalized === 'auth:user' || normalized === 'user' || normalized === 'staff'
+  }
+  return false
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isInvitationOwnedByRequest(
+  invitation: FormInvitation,
+  matchedInvitationIds: ReadonlySet<string>,
+  normalizedLookupEmails: ReadonlySet<string>,
+  subject?: PrivacySubject,
+  submissionAnonymizedAt?: Date | null,
+): boolean {
+  if (looksLikeEncryptedPayload(invitation.recipientEmail)) return false
+  if (matchedInvitationIds.has(invitation.id)) return true
+  if (typeof invitation.recipientEmail === 'string' && invitation.recipientEmail.trim().length > 0) {
+    return normalizedLookupEmails.has(invitation.recipientEmail.trim().toLowerCase())
+  }
+  if (subject && invitation.recipientRef === subject.id && !invitation.recipientEmail) {
+    return true
+  }
+  if (
+    submissionAnonymizedAt
+    && !invitation.recipientEmail
+    && !invitation.recipientName
+    && !invitation.recipientRef
+  ) {
+    return true
+  }
+  return false
+}
+
+function addBreakdown(
+  map: Map<string, PrivacyEraseTableBreakdown>,
+  entry: PrivacyEraseTableBreakdown,
+): void {
+  if (entry.count <= 0) return
+  const key = `${entry.table}\0${entry.action}\0${entry.reason ?? ''}`
+  const existing = map.get(key)
+  if (!existing) {
+    map.set(key, { ...entry })
+  } else {
+    existing.count += entry.count
+  }
+}
+
+function groupBySubmissionId<T extends { submissionId?: string | null }>(rows: readonly T[]): Map<string, T[]> {
+  const grouped = new Map<string, T[]>()
+  for (const row of rows) {
+    if (!row.submissionId) continue
+    const list = grouped.get(row.submissionId)
+    if (list) list.push(row)
+    else grouped.set(row.submissionId, [row])
+  }
+  return grouped
 }
 
 function tombstoneAllFields(decoded: Record<string, unknown>): Record<string, unknown> {
@@ -143,6 +231,9 @@ type ResolvedFormsRecords = {
   accessAudits: FormAccessAudit[]
   invitations: FormInvitation[]
   consentRecords: FormConsentRecord[]
+  matchedInvitationIds: Set<string>
+  normalizedLookupEmails: Set<string>
+  foreignAuthoredSubmissionIds: Set<string>
 }
 
 export function createFormsPrivacyHandler(
@@ -151,7 +242,44 @@ export function createFormsPrivacyHandler(
 ): PrivacyHandler {
   const readRevisionAnswers = async (enc: EncryptionService, revision: FormSubmissionRevision) => {
     const plaintext = await enc.decrypt(revision.organizationId, revision.data)
-    return JSON.parse(plaintext.toString('utf-8')) as Record<string, unknown>
+    const parsed: unknown = JSON.parse(plaintext.toString('utf-8'))
+    if (!isPlainRecord(parsed)) {
+      throw new Error('[internal] Forms revision payload is not a JSON object')
+    }
+    return parsed
+  }
+  const inspectFallbackRevisions = async (
+    revisions: readonly FormSubmissionRevision[],
+  ): Promise<{ ok: true; answersByRevisionId: Map<string, Record<string, unknown>> } | { ok: false }> => {
+    if (revisions.length === 0) {
+      return { ok: true, answersByRevisionId: new Map() }
+    }
+    let service: EncryptionService | null | undefined
+    try {
+      service = typeof encryptionService === 'function' ? encryptionService() : encryptionService
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'forms',
+        code: 'forms.privacy_fallback_encryption_unavailable',
+      })
+      return { ok: false }
+    }
+    if (!service) return { ok: false }
+
+    const answersByRevisionId = new Map<string, Record<string, unknown>>()
+    for (const revision of revisions) {
+      try {
+        const answers = await readRevisionAnswers(service, revision)
+        answersByRevisionId.set(revision.id, answers)
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'forms',
+          code: 'forms.privacy_fallback_revision_unreadable',
+        })
+        return { ok: false }
+      }
+    }
+    return { ok: true, answersByRevisionId }
   }
   const withRevisionEncryption = async <Result>(
     code: string,
@@ -179,6 +307,9 @@ export function createFormsPrivacyHandler(
       accessAudits: [],
       invitations: [],
       consentRecords: [],
+      matchedInvitationIds: new Set<string>(),
+      normalizedLookupEmails: new Set<string>(),
+      foreignAuthoredSubmissionIds: new Set<string>(),
     }
     if (!request.scope.tenantId) return empty
 
@@ -187,12 +318,15 @@ export function createFormsPrivacyHandler(
     const subject = request.subject
     const submissionOptions = lockSubmissions ? { lockMode: LockMode.PESSIMISTIC_WRITE as const } : undefined
     const emails = getLookupValuesByKind(request.lookup, 'email')
+    const normalizedLookupEmails = new Set(emails.map((email) => email.trim().toLowerCase()).filter(Boolean))
 
     const submissionMap = new Map<string, FormSubmission>()
     const invitationMap = new Map<string, FormInvitation>()
+    const matchedInvitationIds = new Set<string>()
     const actorMap = new Map<string, FormSubmissionActor>()
     const accessAuditMap = new Map<string, FormAccessAudit>()
     const consentMap = new Map<string, FormConsentRecord>()
+    const foreignAuthoredSubmissionIds = new Set<string>()
 
     if (subject && UUID_RE.test(subject.id)) {
       const directSubmissions = await targetEm.find(FormSubmission, {
@@ -257,6 +391,7 @@ export function createFormsPrivacyHandler(
       const linkedSubmissionIds: string[] = []
       for (const invitation of emailInvitations) {
         invitationMap.set(invitation.id, invitation)
+        matchedInvitationIds.add(invitation.id)
         if (invitation.submissionId && !submissionMap.has(invitation.submissionId)) {
           linkedSubmissionIds.push(invitation.submissionId)
         }
@@ -268,6 +403,42 @@ export function createFormsPrivacyHandler(
         }, submissionOptions)
         for (const submission of linkedSubmissions) {
           submissionMap.set(submission.id, submission)
+        }
+      }
+    }
+
+    if (subject && UUID_RE.test(subject.id) && (subject.kind === 'auth:user' || subject.kind === 'customer_accounts:user')) {
+      const foreignActorSubmissionIds = Array.from(
+        new Set(
+          Array.from(actorMap.values())
+            .map((actor) => actor.submissionId)
+            .filter((submissionId) => !submissionMap.has(submissionId)),
+        ),
+      )
+      if (foreignActorSubmissionIds.length > 0) {
+        const foreignSet = new Set(foreignActorSubmissionIds)
+        const orgFilter = request.scope.organizationId ? { organizationId: request.scope.organizationId } : {}
+        const [foreignRevisions, foreignAttachments] = await Promise.all([
+          targetEm.find(
+            FormSubmissionRevision,
+            { submissionId: { $in: foreignActorSubmissionIds }, savedBy: subject.id, ...orgFilter },
+            { fields: ['submissionId', 'savedBy'] },
+          ),
+          targetEm.find(
+            FormAttachment,
+            { submissionId: { $in: foreignActorSubmissionIds }, uploadedBy: subject.id, ...orgFilter },
+            { fields: ['submissionId', 'uploadedBy'] },
+          ),
+        ])
+        for (const rev of foreignRevisions) {
+          if (foreignSet.has(rev.submissionId) && rev.savedBy === subject.id) {
+            foreignAuthoredSubmissionIds.add(rev.submissionId)
+          }
+        }
+        for (const att of foreignAttachments) {
+          if (foreignSet.has(att.submissionId) && att.uploadedBy === subject.id) {
+            foreignAuthoredSubmissionIds.add(att.submissionId)
+          }
         }
       }
     }
@@ -325,6 +496,9 @@ export function createFormsPrivacyHandler(
       accessAudits: Array.from(accessAuditMap.values()),
       invitations: Array.from(invitationMap.values()),
       consentRecords: Array.from(consentMap.values()),
+      matchedInvitationIds,
+      normalizedLookupEmails,
+      foreignAuthoredSubmissionIds,
     }
   }
 
@@ -407,9 +581,6 @@ export function createFormsPrivacyHandler(
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
       const records = await resolveSubjectRecords(em, request)
       const fileIds = new Set<string>()
-      for (const submission of records.submissions) {
-        if (submission.pdfSnapshotAttachmentId) fileIds.add(submission.pdfSnapshotAttachmentId)
-      }
       for (const attachment of records.attachments) {
         if (attachment.fileId) fileIds.add(attachment.fileId)
       }
@@ -436,29 +607,20 @@ export function createFormsPrivacyHandler(
       if (records.submissions.length > 0) {
         sections.push({
           key: 'submissions',
-          records: records.submissions.map((sub) => {
-            if (sub.pdfSnapshotAttachmentId && !seenFiles.has(sub.pdfSnapshotAttachmentId)) {
-              seenFiles.add(sub.pdfSnapshotAttachmentId)
-              files.push({
-                attachmentId: sub.pdfSnapshotAttachmentId,
-                fileName: `submission-${sub.id}.pdf`,
-              })
-            }
-            return {
-              id: sub.id,
-              organizationId: sub.organizationId,
-              formVersionId: sub.formVersionId,
-              subjectType: sub.subjectType,
-              subjectId: sub.subjectId,
-              status: sub.status,
-              currentRevisionId: sub.currentRevisionId ?? null,
-              firstSavedAt: toIso(sub.firstSavedAt),
-              submittedAt: toIso(sub.submittedAt),
-              anonymizedAt: toIso(sub.anonymizedAt),
-              createdAt: toIso(sub.createdAt),
-              updatedAt: toIso(sub.updatedAt),
-            }
-          }),
+          records: records.submissions.map((sub) => ({
+            id: sub.id,
+            organizationId: sub.organizationId,
+            formVersionId: sub.formVersionId,
+            subjectType: sub.subjectType,
+            subjectId: sub.subjectId,
+            status: sub.status,
+            currentRevisionId: sub.currentRevisionId ?? null,
+            firstSavedAt: toIso(sub.firstSavedAt),
+            submittedAt: toIso(sub.submittedAt),
+            anonymizedAt: toIso(sub.anonymizedAt),
+            createdAt: toIso(sub.createdAt),
+            updatedAt: toIso(sub.updatedAt),
+          })),
         })
       }
 
@@ -508,7 +670,8 @@ export function createFormsPrivacyHandler(
               seenFiles.add(att.fileId)
               files.push({
                 attachmentId: att.fileId,
-                fileName: att.filename ?? `attachment-${att.id}`,
+                fileName: att.filename
+                  ?? (att.kind === 'snapshot' ? `submission-${att.submissionId}.pdf` : `attachment-${att.id}`),
               })
             }
             return {
@@ -582,14 +745,9 @@ export function createFormsPrivacyHandler(
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const runErase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
         const records = await resolveSubjectRecords(ownerEm, request, !opts.dryRun)
-        const filesToDeleteSet = new Set<string>()
-        for (const submission of records.submissions) {
-          if (submission.pdfSnapshotAttachmentId) filesToDeleteSet.add(submission.pdfSnapshotAttachmentId)
-        }
-        for (const attachment of records.attachments) {
-          if (attachment.fileId) filesToDeleteSet.add(attachment.fileId)
-        }
-        const filesToDelete = Array.from(filesToDeleteSet)
+        const subject = request.subject
+        const effectiveMode = resolveEffectiveEraseMode(opts)
+        const fallbackToAnonymize = opts.fallbackToAnonymize === true
 
         const retained: PrivacyEraseResult['retained'] = records.consentRecords.length > 0
           ? [
@@ -599,180 +757,389 @@ export function createFormsPrivacyHandler(
                 reason: 'legal_retention',
                 retainedUntil: null,
                 disposition: 'independent_evidence',
-                ...(request.subject ? { subject: request.subject } : {}),
+                ...(subject ? { subject } : {}),
               },
             ]
           : []
 
-        if (resolveEffectiveEraseMode(opts) === 'hard_delete') {
-          const subject = request.subject
-          const sharedSubmissionIds = new Set([
-            ...records.actors.filter((actor) => actor.userId !== subject?.id).map((actor) => actor.submissionId),
-            ...records.accessAudits.filter((audit) => audit.accessedBy !== subject?.id).map((audit) => audit.submissionId),
-          ])
-          const sharedSubmissions = records.submissions.filter((submission) =>
-            !subject
-            || submission.subjectId !== subject.id
-            || inferSubjectKindFromSubmissionType(submission.subjectType) !== subject.kind
-            || sharedSubmissionIds.has(submission.id),
+        const revisionsBySub = groupBySubmissionId(records.revisions)
+        const actorsBySub = groupBySubmissionId(records.actors)
+        const attachmentsBySub = groupBySubmissionId(records.attachments)
+        const auditsBySub = groupBySubmissionId(records.accessAudits)
+        const invitationsBySub = groupBySubmissionId(records.invitations)
+        const consentsBySub = groupBySubmissionId(records.consentRecords)
+
+        type DirectSubmissionPlan = {
+          submission: FormSubmission
+          allowedPrincipals: Set<string>
+          revisions: FormSubmissionRevision[]
+          actors: FormSubmissionActor[]
+          attachments: FormAttachment[]
+          audits: FormAccessAudit[]
+          invitations: FormInvitation[]
+        }
+        type FallbackSubmissionPlan = {
+          submission: FormSubmission
+          allowedPrincipals: Set<string>
+          revisions: FormSubmissionRevision[]
+          targetedActors: FormSubmissionActor[]
+          attachments: FormAttachment[]
+          targetedAudits: FormAccessAudit[]
+          invitations: FormInvitation[]
+          decodedAnswers: Map<string, Record<string, unknown>>
+        }
+
+        const directSubmissions: DirectSubmissionPlan[] = []
+        const safeFallbackSubmissions: FallbackSubmissionPlan[] = []
+        const unsafeSubmissions: FormSubmission[] = []
+
+        for (const submission of records.submissions) {
+          const subRevisions = revisionsBySub.get(submission.id) ?? []
+          const subActors = actorsBySub.get(submission.id) ?? []
+          const subAttachments = attachmentsBySub.get(submission.id) ?? []
+          const subAudits = auditsBySub.get(submission.id) ?? []
+          const subInvitations = invitationsBySub.get(submission.id) ?? []
+          const subConsents = consentsBySub.get(submission.id) ?? []
+
+          const isDirectSubject = Boolean(
+            subject
+            && submission.subjectId === subject.id
+            && matchesSubmissionSubjectKind(submission.subjectType, subject.kind),
           )
-          if (sharedSubmissions.length > 0) {
+          const isMatchedPublicInvitation =
+            submission.subjectType.trim().toLowerCase() === 'forms_invitation'
+            && records.matchedInvitationIds.has(submission.subjectId)
+            && subInvitations.length > 0
+            && subInvitations.every((inv) => records.matchedInvitationIds.has(inv.id))
+
+          if (!isDirectSubject && !isMatchedPublicInvitation) {
+            unsafeSubmissions.push(submission)
+            continue
+          }
+
+          const allowedPrincipals = new Set<string>(
+            isDirectSubject
+              ? [subject!.id]
+              : [submission.subjectId, ...(subject ? [subject.id] : [])],
+          )
+
+          const hasOtherStarter =
+            typeof submission.startedBy === 'string'
+            && submission.startedBy.length > 0
+            && !allowedPrincipals.has(submission.startedBy)
+          const hasOtherSubmitter =
+            typeof submission.submittedBy === 'string'
+            && submission.submittedBy.length > 0
+            && !allowedPrincipals.has(submission.submittedBy)
+          const hasOtherActor = subActors.some((actor) => !allowedPrincipals.has(actor.userId))
+          const hasOtherRevisionSaver = subRevisions.some(
+            (rev) => typeof rev.savedBy === 'string' && rev.savedBy.length > 0 && !allowedPrincipals.has(rev.savedBy),
+          )
+          const hasOtherAttachmentUploader = subAttachments.some(
+            (att) => typeof att.uploadedBy === 'string' && att.uploadedBy.length > 0 && !allowedPrincipals.has(att.uploadedBy),
+          )
+          const hasOtherInvitation = subInvitations.some(
+            (inv) => !isInvitationOwnedByRequest(
+              inv,
+              records.matchedInvitationIds,
+              records.normalizedLookupEmails,
+              subject,
+              submission.anonymizedAt,
+            ),
+          )
+          const hasOtherConsentSubject = subConsents.some(
+            (consent) => consent.subjectId !== submission.subjectId || consent.subjectType !== submission.subjectType,
+          )
+
+          if (
+            hasOtherStarter
+            || hasOtherSubmitter
+            || hasOtherActor
+            || hasOtherRevisionSaver
+            || hasOtherAttachmentUploader
+            || hasOtherInvitation
+            || hasOtherConsentSubject
+          ) {
+            unsafeSubmissions.push(submission)
+            continue
+          }
+
+          const targetedAudits = subAudits.filter((audit) => allowedPrincipals.has(audit.accessedBy))
+          const otherAudits = subAudits.filter((audit) => !allowedPrincipals.has(audit.accessedBy))
+          const targetedActors = subActors.filter((actor) => allowedPrincipals.has(actor.userId))
+
+          if (isDirectSubject && otherAudits.length === 0) {
+            directSubmissions.push({
+              submission,
+              allowedPrincipals,
+              revisions: subRevisions,
+              actors: subActors,
+              attachments: subAttachments,
+              audits: subAudits,
+              invitations: subInvitations,
+            })
+            continue
+          }
+
+          // Public invitation submissions (`subject_type = 'forms_invitation'`) and direct submissions
+          // carrying another party's access-audit trail cannot be hard-deleted without dropping
+          // subject-identity separation or another party's audit evidence, but CAN fall back to
+          // per-subject anonymization once every revision is proven decryptable as a JSON object.
+          if (effectiveMode === 'hard_delete') {
+            const inspected = await inspectFallbackRevisions(subRevisions)
+            if (!inspected.ok) {
+              unsafeSubmissions.push(submission)
+              continue
+            }
+            safeFallbackSubmissions.push({
+              submission,
+              allowedPrincipals,
+              revisions: subRevisions,
+              targetedActors,
+              attachments: subAttachments,
+              targetedAudits,
+              invitations: subInvitations,
+              decodedAnswers: inspected.answersByRevisionId,
+            })
+          } else {
+            safeFallbackSubmissions.push({
+              submission,
+              allowedPrincipals,
+              revisions: subRevisions,
+              targetedActors,
+              attachments: subAttachments,
+              targetedAudits,
+              invitations: subInvitations,
+              decodedAnswers: new Map(),
+            })
+          }
+        }
+
+        const unsafeCount = unsafeSubmissions.length + records.foreignAuthoredSubmissionIds.size
+        if (unsafeCount > 0) {
+          const blockedCount =
+            effectiveMode === 'hard_delete' && !fallbackToAnonymize
+              ? unsafeCount + safeFallbackSubmissions.length
+              : unsafeCount
+          return {
+            deleted: 0,
+            anonymized: 0,
+            retained,
+            touched: [],
+            filesToDelete: [],
+            deletedRefs: [],
+            anonymizedRefs: [],
+            blockers: [{
+              table: 'forms_form_submission',
+              count: blockedCount,
+              reason: 'other_party',
+              canFallbackAnonymize: false,
+              ...(subject ? { subject, requiresRootRef: subject } : {}),
+            }],
+            tableBreakdown: [{
+              table: 'forms_form_submission',
+              action: 'blocked',
+              count: blockedCount,
+              reason: 'other_party',
+            }],
+          }
+        }
+
+        const submissionIdSet = new Set(records.submissions.map((submission) => submission.id))
+        const standaloneInvitations = records.invitations.filter(
+          (inv) => !inv.submissionId || !submissionIdSet.has(inv.submissionId),
+        )
+        const standaloneActors = records.actors.filter(
+          (actor) => !submissionIdSet.has(actor.submissionId) && Boolean(subject && actor.userId === subject.id),
+        )
+        const standaloneAudits = records.accessAudits.filter(
+          (audit) => !submissionIdSet.has(audit.submissionId),
+        )
+
+        if (effectiveMode === 'hard_delete' && !fallbackToAnonymize) {
+          if (safeFallbackSubmissions.length > 0 || standaloneAudits.length > 0) {
+            const blockers: PrivacyEraseBlocker[] = []
+            const tableBreakdown: PrivacyEraseTableBreakdown[] = []
+            if (safeFallbackSubmissions.length > 0) {
+              blockers.push({
+                table: 'forms_form_submission',
+                count: safeFallbackSubmissions.length,
+                reason: 'other_party',
+                canFallbackAnonymize: true,
+                ...(subject ? { subject, requiresRootRef: subject } : {}),
+              })
+              tableBreakdown.push({
+                table: 'forms_form_submission',
+                action: 'blocked',
+                count: safeFallbackSubmissions.length,
+                reason: 'other_party',
+              })
+            }
+            if (standaloneAudits.length > 0) {
+              blockers.push({
+                table: 'forms_form_access_audit',
+                count: standaloneAudits.length,
+                reason: 'other_party',
+                canFallbackAnonymize: true,
+                ...(subject ? { subject, requiresRootRef: subject } : {}),
+              })
+              tableBreakdown.push({
+                table: 'forms_form_access_audit',
+                action: 'blocked',
+                count: standaloneAudits.length,
+                reason: 'other_party',
+              })
+            }
             return {
               deleted: 0,
               anonymized: 0,
               retained,
               touched: [],
               filesToDelete: [],
-              blockers: [{
-                table: 'forms_form_submission',
-                count: sharedSubmissions.length,
-                reason: 'other_party',
-                canFallbackAnonymize: false,
-                ...(subject ? { subject, requiresRootRef: subject } : {}),
-              }],
-              tableBreakdown: [{
-                table: 'forms_form_submission',
-                action: 'blocked',
-                count: sharedSubmissions.length,
-                reason: 'other_party',
-              }],
+              deletedRefs: [],
+              anonymizedRefs: [],
+              blockers,
+              tableBreakdown,
             }
-          }
-          const deletionGroups = [
-            { entity: FormSubmissionRevision, kind: 'form_submission_revision', table: 'forms_form_submission_revision', rows: records.revisions },
-            { entity: FormSubmissionActor, kind: 'form_submission_actor', table: 'forms_form_submission_actor', rows: records.actors },
-            { entity: FormAttachment, kind: 'form_attachment', table: 'forms_form_attachment', rows: records.attachments },
-            { entity: FormAccessAudit, kind: 'form_access_audit', table: 'forms_form_access_audit', rows: records.accessAudits },
-            { entity: FormInvitation, kind: 'form_invitation', table: 'forms_invitation', rows: records.invitations },
-            { entity: FormSubmission, kind: 'form_submission', table: 'forms_form_submission', rows: records.submissions },
-          ] as const
-          const deletedRefs: PrivacyRecordRef[] = []
-          const tableBreakdown: PrivacyEraseTableBreakdown[] = []
-          for (const { entity, kind, table, rows } of deletionGroups) {
-            if (rows.length === 0) continue
-            for (const row of rows) {
-              deletedRefs.push({ entityType: `forms:${kind}`, recordId: row.id, organizationId: row.organizationId })
-            }
-            tableBreakdown.push({ table, action: 'delete', count: rows.length })
-            if (!opts.dryRun) await ownerEm.nativeDelete<{ id: string }>(entity, { id: { $in: rows.map((row) => row.id) } })
-          }
-          tableBreakdown.push(...retained.map(({ table, count, reason }) => ({ table, action: 'retain' as const, count, reason })))
-          return {
-            deleted: deletedRefs.length,
-            anonymized: 0,
-            retained,
-            touched: deletedRefs,
-            filesToDelete,
-            deletedRefs,
-            anonymizedRefs: [],
-            blockers: [],
-            tableBreakdown,
           }
         }
 
-        const actorIdsToDelete = records.actors
-          .filter((actor) => request.subject && actor.userId === request.subject.id)
-          .map((actor) => actor)
+        const submissionsToDelete: FormSubmission[] = []
+        const revisionsToDelete: FormSubmissionRevision[] = []
+        const actorsToDelete: FormSubmissionActor[] = []
+        const attachmentsToDelete: FormAttachment[] = []
+        const auditsToDelete: FormAccessAudit[] = []
+        const invitationsToDelete: FormInvitation[] = []
 
-        const touched: PrivacyRecordRef[] = []
+        const submissionsToAnonymize: FormSubmission[] = []
+        const revisionsToAnonymize: FormSubmissionRevision[] = []
+        const attachmentsToAnonymize: FormAttachment[] = []
+        const auditsToAnonymize: FormAccessAudit[] = []
+        const invitationsToAnonymize: FormInvitation[] = []
+        const decodedAnswersByRevisionId = new Map<string, Record<string, unknown>>()
+
+        if (effectiveMode === 'hard_delete') {
+          for (const plan of directSubmissions) {
+            revisionsToDelete.push(...plan.revisions)
+            actorsToDelete.push(...plan.actors)
+            attachmentsToDelete.push(...plan.attachments)
+            auditsToDelete.push(...plan.audits)
+            invitationsToDelete.push(...plan.invitations)
+            submissionsToDelete.push(plan.submission)
+          }
+          invitationsToDelete.push(...standaloneInvitations)
+          actorsToDelete.push(...standaloneActors)
+
+          for (const plan of safeFallbackSubmissions) {
+            submissionsToAnonymize.push(plan.submission)
+            revisionsToAnonymize.push(...plan.revisions)
+            attachmentsToAnonymize.push(...plan.attachments)
+            invitationsToAnonymize.push(...plan.invitations)
+            auditsToAnonymize.push(...plan.targetedAudits)
+            actorsToDelete.push(...plan.targetedActors)
+            for (const [revId, answers] of plan.decodedAnswers.entries()) {
+              decodedAnswersByRevisionId.set(revId, answers)
+            }
+          }
+          auditsToAnonymize.push(...standaloneAudits)
+        } else {
+          for (const plan of directSubmissions) {
+            submissionsToAnonymize.push(plan.submission)
+            revisionsToAnonymize.push(...plan.revisions)
+            attachmentsToAnonymize.push(...plan.attachments)
+            invitationsToAnonymize.push(...plan.invitations)
+            auditsToAnonymize.push(...plan.audits)
+            actorsToDelete.push(...plan.actors.filter((actor) => plan.allowedPrincipals.has(actor.userId)))
+          }
+          for (const plan of safeFallbackSubmissions) {
+            submissionsToAnonymize.push(plan.submission)
+            revisionsToAnonymize.push(...plan.revisions)
+            attachmentsToAnonymize.push(...plan.attachments)
+            invitationsToAnonymize.push(...plan.invitations)
+            auditsToAnonymize.push(...plan.targetedAudits)
+            actorsToDelete.push(...plan.targetedActors)
+          }
+          invitationsToAnonymize.push(...standaloneInvitations)
+          auditsToAnonymize.push(...standaloneAudits)
+          actorsToDelete.push(...standaloneActors)
+        }
+
+        const filesToDeleteSet = new Set<string>()
+        for (const attachment of [...attachmentsToDelete, ...attachmentsToAnonymize]) {
+          if (attachment.fileId) filesToDeleteSet.add(attachment.fileId)
+        }
+        const filesToDelete = Array.from(filesToDeleteSet).sort((a, b) => a.localeCompare(b))
+
+        const deletionGroups = [
+          { entity: FormSubmissionRevision, kind: 'form_submission_revision', table: 'forms_form_submission_revision', rows: revisionsToDelete },
+          { entity: FormSubmissionActor, kind: 'form_submission_actor', table: 'forms_form_submission_actor', rows: actorsToDelete },
+          { entity: FormAttachment, kind: 'form_attachment', table: 'forms_form_attachment', rows: attachmentsToDelete },
+          { entity: FormAccessAudit, kind: 'form_access_audit', table: 'forms_form_access_audit', rows: auditsToDelete },
+          { entity: FormInvitation, kind: 'form_invitation', table: 'forms_invitation', rows: invitationsToDelete },
+          { entity: FormSubmission, kind: 'form_submission', table: 'forms_form_submission', rows: submissionsToDelete },
+        ] as const
+
         const deletedRefs: PrivacyRecordRef[] = []
         const anonymizedRefs: PrivacyRecordRef[] = []
+        const breakdownMap = new Map<string, PrivacyEraseTableBreakdown>()
 
-        for (const sub of records.submissions) {
-          const ref: PrivacyRecordRef = {
-            entityType: 'forms:form_submission',
-            recordId: sub.id,
-            organizationId: sub.organizationId,
+        for (const { kind, table, rows } of deletionGroups) {
+          if (rows.length === 0) continue
+          for (const row of rows) {
+            deletedRefs.push({ entityType: `forms:${kind}`, recordId: row.id, organizationId: row.organizationId })
           }
-          touched.push(ref)
-          anonymizedRefs.push(ref)
-        }
-        for (const rev of records.revisions) {
-          const ref: PrivacyRecordRef = {
-            entityType: 'forms:form_submission_revision',
-            recordId: rev.id,
-            organizationId: rev.organizationId,
-          }
-          touched.push(ref)
-          anonymizedRefs.push(ref)
-        }
-        for (const att of records.attachments) {
-          const ref: PrivacyRecordRef = {
-            entityType: 'forms:form_attachment',
-            recordId: att.id,
-            organizationId: att.organizationId,
-          }
-          touched.push(ref)
-          anonymizedRefs.push(ref)
-        }
-        for (const inv of records.invitations) {
-          const ref: PrivacyRecordRef = {
-            entityType: 'forms:form_invitation',
-            recordId: inv.id,
-            organizationId: inv.organizationId,
-          }
-          touched.push(ref)
-          anonymizedRefs.push(ref)
-        }
-        for (const audit of records.accessAudits) {
-          const ref: PrivacyRecordRef = {
-            entityType: 'forms:form_access_audit',
-            recordId: audit.id,
-            organizationId: audit.organizationId,
-          }
-          touched.push(ref)
-          anonymizedRefs.push(ref)
-        }
-        for (const actor of actorIdsToDelete) {
-          const ref: PrivacyRecordRef = {
-            entityType: 'forms:form_submission_actor',
-            recordId: actor.id,
-            organizationId: actor.organizationId,
-          }
-          touched.push(ref)
-          deletedRefs.push(ref)
+          addBreakdown(breakdownMap, { table, action: 'delete', count: rows.length })
         }
 
-        const tableBreakdown: PrivacyEraseTableBreakdown[] = [
-          ...(records.submissions.length > 0 ? [{ table: 'forms_form_submission', action: 'anonymize' as const, count: records.submissions.length }] : []),
-          ...(records.revisions.length > 0 ? [{ table: 'forms_form_submission_revision', action: 'anonymize' as const, count: records.revisions.length }] : []),
-          ...(records.attachments.length > 0 ? [{ table: 'forms_form_attachment', action: 'anonymize' as const, count: records.attachments.length }] : []),
-          ...(records.invitations.length > 0 ? [{ table: 'forms_invitation', action: 'anonymize' as const, count: records.invitations.length }] : []),
-          ...(records.accessAudits.length > 0 ? [{ table: 'forms_form_access_audit', action: 'anonymize' as const, count: records.accessAudits.length }] : []),
-          ...(actorIdsToDelete.length > 0 ? [{ table: 'forms_form_submission_actor', action: 'delete' as const, count: actorIdsToDelete.length }] : []),
-          ...(records.consentRecords.length > 0
-            ? [{ table: 'forms_consent_record', action: 'retain' as const, count: records.consentRecords.length, reason: 'legal_retention' as const }]
-            : []),
-        ]
+        for (const sub of submissionsToAnonymize) {
+          anonymizedRefs.push({ entityType: 'forms:form_submission', recordId: sub.id, organizationId: sub.organizationId })
+        }
+        for (const rev of revisionsToAnonymize) {
+          anonymizedRefs.push({ entityType: 'forms:form_submission_revision', recordId: rev.id, organizationId: rev.organizationId })
+        }
+        for (const att of attachmentsToAnonymize) {
+          anonymizedRefs.push({ entityType: 'forms:form_attachment', recordId: att.id, organizationId: att.organizationId })
+        }
+        for (const inv of invitationsToAnonymize) {
+          anonymizedRefs.push({ entityType: 'forms:form_invitation', recordId: inv.id, organizationId: inv.organizationId })
+        }
+        for (const audit of auditsToAnonymize) {
+          anonymizedRefs.push({ entityType: 'forms:form_access_audit', recordId: audit.id, organizationId: audit.organizationId })
+        }
 
-        const anonymizedCount =
-          records.submissions.length
-          + records.revisions.length
-          + records.attachments.length
-          + records.invitations.length
-          + records.accessAudits.length
-        const deletedCount = actorIdsToDelete.length
+        addBreakdown(breakdownMap, { table: 'forms_form_submission', action: 'anonymize', count: submissionsToAnonymize.length })
+        addBreakdown(breakdownMap, { table: 'forms_form_submission_revision', action: 'anonymize', count: revisionsToAnonymize.length })
+        addBreakdown(breakdownMap, { table: 'forms_form_attachment', action: 'anonymize', count: attachmentsToAnonymize.length })
+        addBreakdown(breakdownMap, { table: 'forms_invitation', action: 'anonymize', count: invitationsToAnonymize.length })
+        addBreakdown(breakdownMap, { table: 'forms_form_access_audit', action: 'anonymize', count: auditsToAnonymize.length })
+        for (const entry of retained) {
+          addBreakdown(breakdownMap, { table: entry.table, action: 'retain', count: entry.count, reason: entry.reason })
+        }
+
+        const touched: PrivacyRecordRef[] = [...deletedRefs, ...anonymizedRefs]
+        const tableBreakdown = Array.from(breakdownMap.values())
+        const result: PrivacyEraseResult = {
+          deleted: deletedRefs.length,
+          anonymized: anonymizedRefs.length,
+          retained,
+          touched,
+          filesToDelete,
+          deletedRefs,
+          anonymizedRefs,
+          blockers: [],
+          tableBreakdown,
+        }
 
         if (opts.dryRun) {
-          return {
-            deleted: deletedCount,
-            anonymized: anonymizedCount,
-            retained,
-            touched,
-            filesToDelete,
-            deletedRefs,
-            anonymizedRefs,
-            blockers: [],
-            tableBreakdown,
-          }
+          return result
         }
 
         const now = new Date()
 
-        if (records.revisions.length > 0) {
+        if (revisionsToAnonymize.length > 0) {
           const encryptedTombstones = await withRevisionEncryption('forms.privacy_erase_revision_failed', async (enc) =>
-            Promise.all(records.revisions.map(async (revision) => {
-              const answers = await readRevisionAnswers(enc, revision)
+            Promise.all(revisionsToAnonymize.map(async (revision) => {
+              const answers = decodedAnswersByRevisionId.get(revision.id) ?? await readRevisionAnswers(enc, revision)
               const data = await enc.encrypt(
                 revision.organizationId,
                 Buffer.from(JSON.stringify(tombstoneAllFields(answers)), 'utf-8'),
@@ -789,7 +1156,7 @@ export function createFormsPrivacyHandler(
           }
         }
 
-        for (const attachment of records.attachments) {
+        for (const attachment of attachmentsToAnonymize) {
           attachment.removedAt = attachment.removedAt ?? now
           attachment.payloadInline = null
           attachment.fileId = null
@@ -799,19 +1166,22 @@ export function createFormsPrivacyHandler(
           attachment.uploadedBy = null
         }
 
-        for (const invitation of records.invitations) {
+        for (const invitation of invitationsToAnonymize) {
           invitation.recipientEmail = null
           invitation.recipientName = null
           invitation.recipientRef = null
+          invitation.lastError = null
+          invitation.tokenHash = null
         }
 
-        for (const audit of records.accessAudits) {
+        for (const audit of auditsToAnonymize) {
           audit.ip = null
           audit.ua = null
         }
 
-        for (const submission of records.submissions) {
+        for (const submission of submissionsToAnonymize) {
           submission.anonymizedAt = now
+          submission.erasedAt = submission.erasedAt ?? now
           submission.pdfSnapshotAttachmentId = null
           submission.submitMetadata = {
             anonymized_at: now.toISOString(),
@@ -819,25 +1189,16 @@ export function createFormsPrivacyHandler(
           }
         }
 
-        if (actorIdsToDelete.length > 0) {
-          await ownerEm.nativeDelete(FormSubmissionActor, {
-            id: { $in: actorIdsToDelete.map((actor) => actor.id) },
-          })
+        for (const { entity, rows } of deletionGroups) {
+          if (rows.length === 0) continue
+          await ownerEm.nativeDelete<{ id: string }>(entity, { id: { $in: rows.map((row) => row.id) } })
         }
 
-        await ownerEm.flush()
-
-        return {
-          deleted: deletedCount,
-          anonymized: anonymizedCount,
-          retained,
-          touched,
-          filesToDelete,
-          deletedRefs,
-          anonymizedRefs,
-          blockers: [],
-          tableBreakdown,
+        if (anonymizedRefs.length > 0) {
+          await ownerEm.flush()
         }
+
+        return result
       }
 
       if (!opts.dryRun && opts.execution?.withReceipt) {

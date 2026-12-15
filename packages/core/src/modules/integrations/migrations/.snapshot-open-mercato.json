@@ -448,6 +448,16 @@
           "keyName": "integration_logs_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [
+            "created_at"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "integration_logs_created_at_idx",
+          "primary": false,
+          "unique": false
         }
       ],
       "checks": [],

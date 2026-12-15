@@ -1,0 +1,208 @@
+import { createHash } from 'node:crypto'
+import { RETENTION_PRUNE_QUEUE } from '../prune'
+import {
+  buildRetentionScheduleRegistration,
+  DEFAULT_RETENTION_SCHEDULE_CRON,
+  DEFAULT_RETENTION_SCHEDULE_TIMEZONE,
+  registerRetentionSchedule,
+  stableScheduleUuid,
+  type RetentionScheduleContainer,
+  type RetentionScheduleRegistration,
+} from '../schedule'
+
+describe('retention schedule helpers', () => {
+  describe('stableScheduleUuid', () => {
+    it('hashes keys deterministically with SHA-256 into 8-4-4-4-12 UUID format', () => {
+      const key = 'auth:retention-prune'
+      const hex = createHash('sha256').update(key).digest('hex')
+      const expected = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+
+      expect(stableScheduleUuid(key)).toBe(expected)
+      expect(stableScheduleUuid(key)).toBe(stableScheduleUuid(key))
+      expect(stableScheduleUuid('auth:retention-prune')).not.toBe(stableScheduleUuid('messages:retention-prune'))
+    })
+
+    it('rejects empty keys', () => {
+      expect(() => stableScheduleUuid('')).toThrow('[internal]')
+      expect(() => stableScheduleUuid('   ')).toThrow('[internal]')
+    })
+  })
+
+  describe('buildRetentionScheduleRegistration', () => {
+    it('builds a system UTC cron registration on the shared retention-prune queue and omits isEnabled', () => {
+      const registration = buildRetentionScheduleRegistration({
+        moduleId: 'webhooks',
+        key: 'webhooks:retention-prune',
+      })
+
+      expect(registration).toEqual({
+        id: stableScheduleUuid('webhooks:retention-prune'),
+        name: 'webhooks operational retention prune',
+        scopeType: 'system',
+        scheduleType: 'cron',
+        scheduleValue: DEFAULT_RETENTION_SCHEDULE_CRON,
+        timezone: DEFAULT_RETENTION_SCHEDULE_TIMEZONE,
+        targetType: 'queue',
+        targetQueue: RETENTION_PRUNE_QUEUE,
+        targetPayload: { module: 'webhooks' },
+        sourceType: 'module',
+        sourceModule: 'webhooks',
+      })
+      expect(registration.scheduleValue).toBe('0 3 * * *')
+      expect(registration.timezone).toBe('UTC')
+      expect('isEnabled' in registration).toBe(false)
+    })
+
+    it('uses an empty targetPayload {} by default for existing dedicated queues', () => {
+      const sessions = buildRetentionScheduleRegistration({
+        moduleId: 'customer_accounts',
+        queue: 'customer-accounts-cleanup-sessions',
+        key: 'customer_accounts:cleanup-sessions',
+        name: 'Customer portal expired sessions cleanup',
+        description: 'Prunes expired and revoked customer_user_sessions rows.',
+      })
+
+      expect(sessions).toEqual({
+        id: stableScheduleUuid('customer_accounts:cleanup-sessions'),
+        name: 'Customer portal expired sessions cleanup',
+        description: 'Prunes expired and revoked customer_user_sessions rows.',
+        scopeType: 'system',
+        scheduleType: 'cron',
+        scheduleValue: '0 3 * * *',
+        timezone: 'UTC',
+        targetType: 'queue',
+        targetQueue: 'customer-accounts-cleanup-sessions',
+        targetPayload: {},
+        sourceType: 'module',
+        sourceModule: 'customer_accounts',
+      })
+      expect('isEnabled' in sessions).toBe(false)
+    })
+
+    it('defaults the schedule key when omitted', () => {
+      const shared = buildRetentionScheduleRegistration({ moduleId: 'auth' })
+      expect(shared.id).toBe(stableScheduleUuid('auth:retention-prune'))
+
+      const dedicated = buildRetentionScheduleRegistration({
+        moduleId: 'integrations',
+        queue: 'integration-log-pruner',
+      })
+      expect(dedicated.id).toBe(stableScheduleUuid('integrations:integration-log-pruner'))
+      expect(dedicated.targetPayload).toEqual({})
+    })
+  })
+
+  describe('registerRetentionSchedule', () => {
+    it('does not resolve schedulerService when it is not registered in the container', async () => {
+      const resolve = jest.fn()
+      const container: RetentionScheduleContainer = {
+        hasRegistration: () => false,
+        resolve,
+      }
+
+      const result = await registerRetentionSchedule(container, {
+        moduleId: 'auth',
+        key: 'auth:retention-prune',
+      })
+
+      expect(result).toEqual({
+        registered: false,
+        scheduleId: stableScheduleUuid('auth:retention-prune'),
+        key: 'auth:retention-prune',
+        queue: 'retention-prune',
+        reason: 'scheduler_unavailable',
+      })
+      expect(resolve).not.toHaveBeenCalled()
+
+      const missingContainerResult = await registerRetentionSchedule(undefined, {
+        moduleId: 'auth',
+        key: 'auth:retention-prune',
+      })
+      expect(missingContainerResult.registered).toBe(false)
+      expect(missingContainerResult.reason).toBe('scheduler_unavailable')
+    })
+
+    it('registers with schedulerService and forwards upgrade-action transaction options when supplied', async () => {
+      const register = jest.fn().mockResolvedValue(undefined)
+      const container: RetentionScheduleContainer = {
+        hasRegistration: (name) => name === 'schedulerService',
+        resolve: jest.fn(() => ({ register })),
+      }
+
+      const first = await registerRetentionSchedule(container, {
+        moduleId: 'integrations',
+        queue: 'integration-log-pruner',
+        key: 'integrations:log-pruner',
+      })
+
+      expect(first).toEqual({
+        registered: true,
+        scheduleId: stableScheduleUuid('integrations:log-pruner'),
+        key: 'integrations:log-pruner',
+        queue: 'integration-log-pruner',
+      })
+      expect(register).toHaveBeenCalledTimes(1)
+      expect(register.mock.calls[0]).toHaveLength(1)
+      expect(register.mock.calls[0][0]).toMatchObject({
+        id: stableScheduleUuid('integrations:log-pruner'),
+        scopeType: 'system',
+        scheduleType: 'cron',
+        scheduleValue: '0 3 * * *',
+        timezone: 'UTC',
+        targetType: 'queue',
+        targetQueue: 'integration-log-pruner',
+        targetPayload: {},
+        sourceType: 'module',
+        sourceModule: 'integrations',
+      })
+      expect('isEnabled' in register.mock.calls[0][0]).toBe(false)
+
+      const em = { marker: 'upgrade-transaction' } as never
+      const afterCommit = jest.fn()
+      await registerRetentionSchedule(
+        container,
+        { moduleId: 'forms', queue: 'forms-retention-purge', key: 'forms:retention-purge' },
+        { em, afterCommit },
+      )
+
+      expect(register).toHaveBeenCalledTimes(2)
+      expect(register.mock.calls[1]).toHaveLength(2)
+      expect(register.mock.calls[1][1]).toEqual({ em, afterCommit })
+    })
+
+    it('preserves an administrator disabled toggle across repeated registrations', async () => {
+      const rows = new Map<string, RetentionScheduleRegistration & { isEnabled: boolean }>()
+      const schedulerService = {
+        register: jest.fn(async (registration: RetentionScheduleRegistration & { isEnabled?: boolean }) => {
+          const existing = rows.get(registration.id)
+          const nextIsEnabled = registration.isEnabled !== undefined
+            ? registration.isEnabled
+            : (existing?.isEnabled ?? true)
+          rows.set(registration.id, { ...registration, isEnabled: nextIsEnabled })
+        }),
+      }
+      const container: RetentionScheduleContainer = {
+        hasRegistration: (name) => name === 'schedulerService',
+        resolve: () => schedulerService,
+      }
+
+      const first = await registerRetentionSchedule(container, {
+        moduleId: 'notifications',
+        key: 'notifications:retention-prune',
+      })
+      expect(rows.get(first.scheduleId)?.isEnabled).toBe(true)
+
+      // Administrator disables the retention schedule in the scheduler UI.
+      rows.get(first.scheduleId)!.isEnabled = false
+
+      // Re-running seedDefaults for a new tenant or an upgrade action must keep it disabled.
+      await registerRetentionSchedule(container, {
+        moduleId: 'notifications',
+        key: 'notifications:retention-prune',
+      })
+      expect(rows.get(first.scheduleId)?.isEnabled).toBe(false)
+      expect(rows.get(first.scheduleId)?.scheduleType).toBe('cron')
+      expect(rows.get(first.scheduleId)?.scheduleValue).toBe('0 3 * * *')
+    })
+  })
+})

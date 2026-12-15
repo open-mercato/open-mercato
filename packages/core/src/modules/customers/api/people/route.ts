@@ -114,6 +114,8 @@ const personAdvancedFilterFields = [
   'person_profile.timezone',
   'person_profile.linked_in_url',
   'person_profile.twitter_url',
+  'person_profile.do_not_contact',
+  'person_profile.do_not_email',
   'tag_assignments.tag_id',
 ]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
@@ -522,6 +524,8 @@ const crud = makeCrudRoute({
           timezone: profile?.timezone ?? null,
           linked_in_url: profile?.linkedInUrl ?? null,
           twitter_url: profile?.twitterUrl ?? null,
+          do_not_contact: profile?.doNotContact === true,
+          do_not_email: profile?.doNotEmail === true,
           company_entity_id:
             profile?.company && typeof profile.company === 'object'
               ? profile.company.id
@@ -560,6 +564,8 @@ const personListItemSchema = z.object({
   next_interaction_color: z.string().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
+  do_not_contact: z.boolean().optional(),
+  do_not_email: z.boolean().optional(),
   created_at: z.string().nullable().optional(),
 })
 

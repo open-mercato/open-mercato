@@ -187,7 +187,7 @@ export class CustomerEntity {
     `create index "idx_customer_people_entity_id" on "customer_people" ("entity_id")`,
 })
 export class CustomerPersonProfile {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'doNotContact' | 'doNotEmail' | 'createdAt' | 'updatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -224,6 +224,12 @@ export class CustomerPersonProfile {
 
   @Property({ name: 'twitter_url', type: 'text', nullable: true })
   twitterUrl?: string | null
+
+  @Property({ name: 'do_not_contact', type: 'boolean', default: false })
+  doNotContact: boolean = false
+
+  @Property({ name: 'do_not_email', type: 'boolean', default: false })
+  doNotEmail: boolean = false
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

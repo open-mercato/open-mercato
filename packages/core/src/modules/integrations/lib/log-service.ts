@@ -6,6 +6,7 @@ import { groupableCode } from '@open-mercato/shared/lib/telemetry/error-code'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import type { ListIntegrationLogsQuery } from '../data/validators'
 import { IntegrationLog } from '../data/entities'
+import { pruneIntegrationLogs } from './retention'
 
 const logger = createLogger('integrations')
 
@@ -189,13 +190,13 @@ export function createIntegrationLogService(em: EntityManager) {
     },
 
     async pruneOlderThan(days: number, scope: IntegrationScope): Promise<number> {
-      const threshold = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
-      const deletedCount = await em.nativeDelete(IntegrationLog, {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        createdAt: { $lt: threshold },
+      const result = await pruneIntegrationLogs({
+        em,
+        scope,
+        retentionDays: days,
+        continuationQueue: null,
       })
-      return deletedCount
+      return result.affected
     },
 
     async aggregateAnalytics(

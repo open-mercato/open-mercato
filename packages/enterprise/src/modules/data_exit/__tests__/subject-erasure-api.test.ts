@@ -9,6 +9,7 @@ import { POST as batchSubmitPost } from '../api/subjects/erasure/batch/route'
 import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { POST as submitPost } from '../api/subjects/erasure/route'
 import { POST as approvePost } from '../api/runs/[id]/approve/route'
+import { POST as retryPost } from '../api/runs/[id]/retry/route'
 import { GET as certificateGet } from '../api/runs/[id]/certificate/route'
 import { DataExitError } from '../lib/tableJsonExporter'
 
@@ -326,5 +327,161 @@ describe('GDPR subject erasure API routes', () => {
     expect(resOk.status).toBe(200)
     expect(resOk.headers.get('X-Certificate-SHA256')).toBe('deadbeef1234')
     expect(resOk.headers.get('Content-Disposition')).toContain(`erasure-certificate-${runId}.json`)
+  })
+
+  it('rejects single, batch, and retry destructive API requests when coverage is unknown or preview is forged/stale', async () => {
+    const subject = { kind: 'customers:person', id: personId }
+    const actor = { actorUserId: 'user-1', tenantId, organizationId: orgId, via: 'api' as const }
+    const em = { fork: jest.fn(), transactional: jest.fn() }
+    const enqueue = jest.fn()
+    const container = createContainer().register({
+      em: asValue(em),
+      moduleConfigService: asValue({ getRecord: async () => ({ value: false }) }),
+    })
+
+    const cleanRegistry = buildSubjectPrivacyRegistry([], undefined, { activeTables: [], requireOrmMetadata: true })
+    const uncoveredRegistry = buildSubjectPrivacyRegistry([{ id: 'fixture_uncovered' }], undefined, {
+      activeTables: [{ tableName: 'fixture_uncovered_records', moduleId: 'fixture_uncovered' }],
+      requireOrmMetadata: true,
+    })
+
+    const cleanService = subjectServiceMod.createDataExitSubjectErasureService({
+      container,
+      em: em as any,
+      enqueue,
+      registry: cleanRegistry,
+      secret: 'api-coverage-test-secret',
+    })
+    const uncoveredService = subjectServiceMod.createDataExitSubjectErasureService({
+      container,
+      em: em as any,
+      enqueue,
+      registry: uncoveredRegistry,
+      secret: 'api-coverage-test-secret',
+    })
+
+    const cleanPreview = await cleanService.previewErasure(actor, {
+      mode: 'hard_delete',
+      hardDeletePolicy: 'fallback_anonymize',
+      target: { subjects: [subject] },
+    })
+    expect(cleanPreview.canApply).toBe(true)
+
+    const blockedPreview = await uncoveredService.previewErasure(actor, {
+      mode: 'hard_delete',
+      hardDeletePolicy: 'fallback_anonymize',
+      target: { subjects: [subject] },
+    })
+    expect(blockedPreview.canApply).toBe(false)
+    expect(blockedPreview.blockers[0]).toMatchObject({
+      moduleId: 'fixture_uncovered',
+      table: 'fixture_uncovered_records',
+      reason: 'coverage_unknown',
+      canFallbackAnonymize: false,
+    })
+
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({
+      ok: true,
+      ctx: { ...mockCtx(), container, em },
+    })
+    jest.spyOn(apiContextMod, 'authorizeErasureScope').mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({
+      ok: true,
+      payload: {},
+      afterSuccess: async () => undefined,
+    })
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue(uncoveredService)
+
+    const makeSubmitReq = (planHash: string) =>
+      new Request('http://localhost/api/data_exit/subjects/erasure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: orgId,
+          mode: 'hard_delete',
+          hardDeletePolicy: 'fallback_anonymize',
+          target: { subjects: [subject] },
+          planHash,
+          confirmationText: blockedPreview.confirmationPhrase,
+        }),
+      })
+
+    // 1. Blocked preview's own planHash -> 422 coverage_unknown
+    const blockedRes = await submitPost(makeSubmitReq(blockedPreview.planHash))
+    expect(blockedRes.status).toBe(422)
+    expect(await blockedRes.json()).toMatchObject({
+      errorCode: 'data_exit.erasure.blocked',
+      blockers: [expect.objectContaining({ moduleId: 'fixture_uncovered', reason: 'coverage_unknown' })],
+    })
+
+    // 2. Stale clean preview planHash (issued before uncovered module was enabled) -> 409 plan_stale
+    const staleRes = await submitPost(makeSubmitReq(cleanPreview.planHash))
+    expect(staleRes.status).toBe(409)
+    expect(await staleRes.json()).toMatchObject({ errorCode: 'data_exit.erasure.plan_stale' })
+
+    // 3. Forged planHash -> 409 plan_stale
+    const forgedRes = await submitPost(makeSubmitReq(`${cleanPreview.planHash}forged`))
+    expect(forgedRes.status).toBe(409)
+    expect(await forgedRes.json()).toMatchObject({ errorCode: 'data_exit.erasure.plan_stale' })
+
+    // 4. Batch submit under unknown coverage -> 422 blocked (for blocked preview) & 409 plan_stale (for stale clean preview)
+    const blockedBatchPreview = await uncoveredService.previewBatchErasure(actor, {
+      mode: 'anonymize',
+      subjects: [subject],
+    })
+    const cleanBatchPreview = await cleanService.previewBatchErasure(actor, {
+      mode: 'anonymize',
+      subjects: [subject],
+    })
+    const makeBatchReq = (planHash: string, confirmationText: string) =>
+      new Request('http://localhost/api/data_exit/subjects/erasure/batch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: orgId,
+          mode: 'anonymize',
+          subjects: [subject],
+          planHash,
+          confirmationText,
+        }),
+      })
+
+    const batchBlockedRes = await batchSubmitPost(makeBatchReq(blockedBatchPreview.planHash, blockedBatchPreview.confirmationPhrase))
+    expect(batchBlockedRes.status).toBe(422)
+    expect(await batchBlockedRes.json()).toMatchObject({
+      errorCode: 'data_exit.erasure.blocked',
+      blockers: [expect.objectContaining({ moduleId: 'fixture_uncovered', reason: 'coverage_unknown' })],
+    })
+
+    const batchStaleRes = await batchSubmitPost(makeBatchReq(cleanBatchPreview.planHash, cleanBatchPreview.confirmationPhrase))
+    expect(batchStaleRes.status).toBe(409)
+    expect(await batchStaleRes.json()).toMatchObject({ errorCode: 'data_exit.erasure.plan_stale' })
+
+    // 5. Retry incomplete erasure run while coverage is unknown -> 422 coverage_unknown
+    jest.spyOn(apiContextMod, 'loadAccessibleRun').mockResolvedValue({
+      id: runId,
+      tenantId,
+      organizationId: orgId,
+      kind: 'subject_delete',
+      erasurePolicy: 'strict',
+      status: 'incomplete',
+    } as any)
+    jest.spyOn(apiContextMod, 'authorizeRunAction').mockResolvedValue(true)
+
+    const retryRes = await retryPost(
+      new Request(`http://localhost/api/data_exit/runs/${runId}/retry`, { method: 'POST' }),
+      { params: Promise.resolve({ id: runId }) },
+    )
+    expect(retryRes.status).toBe(422)
+    expect(await retryRes.json()).toMatchObject({
+      errorCode: 'data_exit.erasure.blocked',
+      blockers: [expect.objectContaining({ moduleId: 'fixture_uncovered', reason: 'coverage_unknown' })],
+    })
+
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
   })
 })

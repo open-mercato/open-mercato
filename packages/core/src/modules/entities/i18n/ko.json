@@ -217,6 +217,7 @@
   "entities.rotation.unprotectedRefused": "데이터 변경 전 키 교체 거부",
   "entities.rotation.unprotectedWarning": "Enterprise의 재개 가능한 암호화 백업과 키 교체 후 검증을 사용할 수 없습니다. 키 교체가 중단되거나 잘못되면 데이터를 복구하지 못할 수 있습니다. 검증된 독립 백업과 모든 이전 키를 보관하세요. 위험을 수락하려면 --acknowledge-unprotected-key-rotation 옵션으로 명령을 다시 실행하세요.",
   "entities.rotation.unreadableCredential": "{entityId}.{field}의 내부 자격 증명 블롭을 건너뜁니다. 이전 또는 현재 테넌트 키로 암호를 해제하고 검증할 수 없습니다.",
+  "entities.rotation.vectorReindexSummary": "{prefix}벡터 항목은 교체되지 않고 다시 생성됩니다. `{command}` 명령을 실행하세요",
   "entities.settings.description": "전역 사용자 지정 엔터티 구성을 관리합니다.",
   "entities.settings.errors.conflict": "다른 사용자가 설정을 수정했습니다. 새로고침하세요.",
   "entities.settings.errors.loadFailed": "설정을 로드하지 못했습니다.",

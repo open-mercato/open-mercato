@@ -311,12 +311,16 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService | null | undefined
 
   await customerUserService.softDelete(user.id, {
     tenantId: user.tenantId,
     organizationId: user.organizationId,
   })
   await customerSessionService.revokeAllUserSessions(user.id)
+  if (customerRbacService && typeof customerRbacService.invalidateUserCache === 'function') {
+    await customerRbacService.invalidateUserCache(user.id)
+  }
 
   void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
     id: user.id,
@@ -382,7 +386,7 @@ const putMethodDoc: OpenApiMethodDoc = {
 
 const deleteMethodDoc: OpenApiMethodDoc = {
   summary: 'Delete customer user (admin)',
-  description: 'Soft deletes a customer user and revokes all their active sessions.',
+  description: 'Anonymizes and soft deletes a customer user and revokes all their active sessions.',
   tags: ['Customer Accounts Admin'],
   responses: [{ status: 200, description: 'User deleted', schema: successSchema }],
   errors: [

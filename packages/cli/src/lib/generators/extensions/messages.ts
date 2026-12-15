@@ -27,6 +27,8 @@ export function createMessagesExtension(): GeneratorExtension {
   const messageTypeEntries: WriterFunction[] = []
   const messageObjectTypeImports: Array<ReturnType<typeof namespaceImportSpec>> = []
   const messageObjectTypeEntries: WriterFunction[] = []
+  const messageObjectClientImports: Array<ReturnType<typeof namespaceImportSpec>> = []
+  const messageObjectClientEntries: WriterFunction[] = []
 
   return {
     id: 'registry.messages',
@@ -59,6 +61,7 @@ export function createMessagesExtension(): GeneratorExtension {
           ]),
       })
 
+      const messageObjectImportCountBefore = messageObjectTypeImports.length
       ctx.processStandaloneConfig({
         roots: ctx.roots,
         imps: ctx.imps,
@@ -81,6 +84,34 @@ export function createMessagesExtension(): GeneratorExtension {
             },
           ]),
       })
+
+      const clientImportName = ctx.processStandaloneConfig({
+        roots: ctx.roots,
+        imps: ctx.imps,
+        modId: ctx.moduleId,
+        relativePath: 'message-objects.client.ts',
+        prefix: 'MSG_OBJECTS_CLIENT',
+        importIdRef: ctx.importIdRef,
+        standaloneImports: messageObjectClientImports,
+        standaloneEntries: messageObjectClientEntries,
+        writeConfig: ({ importName, moduleId }) =>
+          moduleEntry(moduleId, [
+            {
+              name: 'types',
+              value: namespaceFallback({
+                importName,
+                members: ['default', 'messageObjectTypes'],
+                fallback: emptyArray(),
+                castType: 'MessageObjectTypeDefinition[]',
+              }),
+            },
+          ]),
+      })
+
+      if (!clientImportName && messageObjectTypeImports.length > messageObjectImportCountBefore) {
+        messageObjectClientImports.push(messageObjectTypeImports[messageObjectTypeImports.length - 1]!)
+        messageObjectClientEntries.push(messageObjectTypeEntries[messageObjectTypeEntries.length - 1]!)
+      }
     },
     generateOutput() {
       const messageTypesOutput = renderGeneratedTsSource({
@@ -238,7 +269,7 @@ export function createMessagesExtension(): GeneratorExtension {
           { namedImports: ['registerMessageObjectTypes'], moduleSpecifier: '@open-mercato/core/modules/messages/lib/message-objects-registry' },
           { namedImports: ['configureMessageUiComponentRegistry'], moduleSpecifier: '@open-mercato/core/modules/messages/components/utils/typeUiRegistry' },
           ...messageTypeImports,
-          ...messageObjectTypeImports,
+          ...messageObjectClientImports,
         ],
         build(sourceFile) {
           sourceFile.addTypeAlias({ name: 'MessageTypeEntry', type: '{ moduleId: string; types: MessageTypeDefinition[] }' })
@@ -257,7 +288,7 @@ export function createMessagesExtension(): GeneratorExtension {
             declarationKind: VariableDeclarationKind.Const,
             declarations: [
               { name: 'messageTypeEntriesRaw', type: 'MessageTypeEntry[]', initializer: arrayLiteral(messageTypeEntries, writeValue) },
-              { name: 'messageObjectTypeEntriesRaw', type: 'MessageObjectTypeEntry[]', initializer: arrayLiteral(messageObjectTypeEntries, writeValue) },
+              { name: 'messageObjectTypeEntriesRaw', type: 'MessageObjectTypeEntry[]', initializer: arrayLiteral(messageObjectClientEntries, writeValue) },
               {
                 name: 'allMessageTypes',
                 initializer: methodCall(identifier('messageTypeEntriesRaw'), 'flatMap', [

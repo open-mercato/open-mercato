@@ -32,6 +32,7 @@ import {
   type NotCoveredModuleEntry,
   type PrivacyOperationHandler,
   type RegisteredPrivacyClass,
+  type SubjectPrivacyCoverageStatus,
   type SubjectPrivacyRegistry,
 } from './subjectRegistry'
 import { resolveSubjects } from './subjectResolver'
@@ -228,6 +229,70 @@ export function buildErasureConfirmationPhrase(input: {
   return `${verb} ${count} ${noun}`
 }
 
+export function buildCoverageUnknownBlockers(
+  registry: Pick<SubjectPrivacyRegistry, 'notCovered'> & {
+    coverageStatus?: SubjectPrivacyCoverageStatus
+  },
+): SubjectErasurePreviewBlocker[] {
+  const blockers: SubjectErasurePreviewBlocker[] = []
+  for (const entry of registry.notCovered) {
+    const tables = (entry.tables ?? []).map((table) => table.trim()).filter(Boolean)
+    const detailKey = `data_exit.erasure.coverageReasons.${entry.reason}`
+    if (tables.length > 0) {
+      for (const table of Array.from(new Set(tables)).sort((a, b) => a.localeCompare(b))) {
+        blockers.push({
+          classId: `${entry.moduleId}.coverage`,
+          moduleId: entry.moduleId,
+          table,
+          count: 1,
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+          detailKey,
+        })
+      }
+    } else {
+      blockers.push({
+        classId: `${entry.moduleId}.coverage`,
+        moduleId: entry.moduleId,
+        table: entry.moduleId,
+        count: 1,
+        reason: 'coverage_unknown',
+        canFallbackAnonymize: false,
+        detailKey,
+      })
+    }
+  }
+
+  if (blockers.length === 0 && registry.coverageStatus === 'incomplete') {
+    blockers.push({
+      classId: 'data_exit.coverage',
+      moduleId: 'data_exit',
+      table: 'data_exit',
+      count: 1,
+      reason: 'coverage_unknown',
+      canFallbackAnonymize: false,
+      detailKey: 'data_exit.erasure.coverageReasons.coverage_incomplete',
+    })
+  }
+
+  return blockers.sort(
+    (a, b) =>
+      a.moduleId.localeCompare(b.moduleId) ||
+      a.table.localeCompare(b.table) ||
+      (a.detailKey ?? '').localeCompare(b.detailKey ?? ''),
+  )
+}
+
+function canonicalNotCovered(notCovered: readonly NotCoveredModuleEntry[]) {
+  return [...notCovered]
+    .map((entry) => ({
+      moduleId: entry.moduleId,
+      reason: entry.reason,
+      tables: [...(entry.tables ?? [])].sort((a, b) => a.localeCompare(b)),
+    }))
+    .sort((a, b) => a.moduleId.localeCompare(b.moduleId) || a.reason.localeCompare(b.reason))
+}
+
 export function computeCanonicalPlanDigest(input: {
   tenantId: string
   organizationId: string | null
@@ -244,7 +309,11 @@ export function computeCanonicalPlanDigest(input: {
     filesToDelete: number
   }>
   notCovered: NotCoveredModuleEntry[]
+  coverageStatus?: SubjectPrivacyCoverageStatus
+  topLevelBlockers?: readonly SubjectErasurePreviewBlocker[]
 }): string {
+  const coverageStatus: SubjectPrivacyCoverageStatus =
+    input.coverageStatus ?? (input.notCovered.length === 0 ? 'complete' : 'incomplete')
   return sha256Hex(
     canonicalJson({
       tenantId: input.tenantId,
@@ -263,7 +332,15 @@ export function computeCanonicalPlanDigest(input: {
           blockerReasons: entry.blockers.map((b) => `${b.reason}:${b.table}:${b.count}`).sort((a, b) => a.localeCompare(b)),
         }))
         .sort((a, b) => a.classId.localeCompare(b.classId)),
-      notCovered: input.notCovered.map((entry) => entry.moduleId).sort((a, b) => a.localeCompare(b)),
+      coverageStatus,
+      notCovered: canonicalNotCovered(input.notCovered),
+      ...(input.topLevelBlockers?.length
+        ? {
+            topLevelBlockers: input.topLevelBlockers
+              .map((b) => `${b.moduleId}:${b.classId}:${b.reason}:${b.table}:${b.count}:${b.detailKey ?? ''}`)
+              .sort((a, b) => a.localeCompare(b)),
+          }
+        : {}),
     }),
   )
 }
@@ -824,7 +901,9 @@ export async function previewSubjectErasure(
     }
   }
 
-  const allBlockers = [...targetBlockers, ...classResults.flatMap((entry) => entry.blockers)]
+  const coverageBlockers = buildCoverageUnknownBlockers(deps.registry)
+  const topLevelBlockers = [...coverageBlockers, ...targetBlockers]
+  const allBlockers = [...topLevelBlockers, ...classResults.flatMap((entry) => entry.blockers)]
   const totals: SubjectErasurePreviewTotals = {
     deleted: classResults.reduce((acc, entry) => acc + entry.deleted, 0),
     anonymized: classResults.reduce((acc, entry) => acc + entry.anonymized, 0),
@@ -852,6 +931,8 @@ export async function previewSubjectErasure(
     subjectKeys,
     classes: classResults,
     notCovered: deps.registry.notCovered,
+    coverageStatus: deps.registry.coverageStatus,
+    topLevelBlockers,
   })
 
   const exp = now.getTime() + (input.ttlMs ?? DATA_EXIT_ERASURE_PLAN_TTL_MS)
@@ -871,7 +952,10 @@ export async function previewSubjectErasure(
     deps.secret,
   )
 
-  const canApply = allBlockers.length === 0 && (subjects.length > 0 || verifiedIdentifiers.length > 0)
+  const canApply =
+    allBlockers.length === 0 &&
+    deps.registry.coverageStatus !== 'incomplete' &&
+    (subjects.length > 0 || verifiedIdentifiers.length > 0)
   const confirmationPhrase = buildErasureConfirmationPhrase({
     mode: input.mode,
     subjectCount: subjects.length,
@@ -956,6 +1040,9 @@ export async function previewBatchSubjectErasure(
       organizationId,
       mode: input.mode,
       hardDeletePolicy,
+      coverageStatus:
+        deps.registry.coverageStatus ?? (deps.registry.notCovered.length === 0 ? 'complete' : 'incomplete'),
+      notCovered: canonicalNotCovered(deps.registry.notCovered),
       batchItems,
     }),
   )

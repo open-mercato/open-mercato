@@ -34,15 +34,21 @@ import {
   type ProcessInstanceStatus,
 } from '../data/entities'
 
+import {
+  buildStorageOutcomeEntries,
+  erasePlannedStorageObjects,
+  planProcessTreeStorageCleanup,
+  type ArtifactStorageRemover,
+  type TraceArtifactStorageRemover,
+} from './privacyStorage'
+
+export type { ArtifactStorageRemover, TraceArtifactStorageRemover } from './privacyStorage'
+
 const TERMINAL_PROCESS_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
 const TERMINAL_PROCESS_STATUS_LIST: ProcessInstanceStatus[] = ['completed', 'failed', 'cancelled']
 
 export type WorkflowTerminalDeleter = {
   deleteTerminalInstance(scope: PrivacyScope, instanceId: string): Promise<{ touched: PrivacyRecordRef[] }>
-}
-
-export type ArtifactStorageRemover = {
-  remove?(scope: { tenantId: string; organizationId: string | null }, storageKey: string): Promise<void>
 }
 
 function toIso(value: Date | string | null | undefined): string | null {
@@ -243,24 +249,12 @@ async function prepareArtifactCleanup(
   scope: PrivacyScope,
   artifacts: AgentRunArtifact[],
 ): Promise<void> {
+  if (artifacts.length === 0) return
   await tx.nativeUpdate(AgentRunArtifact, {
     ...scopeWhere(scope),
     id: { $in: artifacts.map((artifact) => artifact.id) },
     deletedAt: null,
   }, { deletedAt: new Date() })
-}
-
-async function removeArtifactFiles(
-  artifacts: AgentRunArtifact[],
-  storage?: ArtifactStorageRemover | null,
-): Promise<void> {
-  if (!storage?.remove) throw new Error('[internal] agent_artifact_storage_unavailable')
-  for (const artifact of artifacts) {
-    await storage.remove(
-      { tenantId: artifact.tenantId, organizationId: artifact.organizationId ?? null },
-      artifact.storageKey,
-    )
-  }
 }
 
 function emptyEraseResult(): PrivacyEraseResult {
@@ -282,6 +276,7 @@ export function createAgentOrchestratorPrivacyHandler(
   deps?: {
     workflowPrivacyService?: WorkflowTerminalDeleter | null
     artifactStorage?: ArtifactStorageRemover | null
+    traceArtifactStorage?: TraceArtifactStorageRemover | null
   },
 ): PrivacyHandler {
   const findProcessesForSubject = async (request: PrivacyRequest): Promise<ProcessInstance[]> => {
@@ -440,10 +435,24 @@ export function createAgentOrchestratorPrivacyHandler(
           : []),
         ...(tree.processes.length > 0 ? [{ table: 'process_instances', action: 'delete' as const, count: tree.processes.length }] : []),
         ...(tree.runs.length > 0 ? [{ table: 'agent_runs', action: 'delete' as const, count: tree.runs.length }] : []),
+        ...(tree.spans.length > 0 ? [{ table: 'agent_spans', action: 'delete' as const, count: tree.spans.length }] : []),
+        ...(tree.toolCalls.length > 0 ? [{ table: 'agent_tool_calls', action: 'delete' as const, count: tree.toolCalls.length }] : []),
+        ...(tree.contextBundles.length > 0 ? [{ table: 'agent_context_bundles', action: 'delete' as const, count: tree.contextBundles.length }] : []),
+        ...(tree.guardrailChecks.length > 0 ? [{ table: 'agent_guardrail_checks', action: 'delete' as const, count: tree.guardrailChecks.length }] : []),
         ...(tree.proposals.length > 0 ? [{ table: 'agent_proposals', action: 'delete' as const, count: tree.proposals.length }] : []),
         ...(tree.corrections.length > 0 ? [{ table: 'agent_corrections', action: 'delete' as const, count: tree.corrections.length }] : []),
         ...(tree.artifacts.length > 0 ? [{ table: 'agent_run_artifacts', action: 'delete' as const, count: tree.artifacts.length }] : []),
       ]
+
+      const storagePlan =
+        blockers.length === 0 && deletedRefs.length > 0
+          ? await planProcessTreeStorageCleanup(em, request.scope, tree)
+          : { eligible: [], preserved: [] }
+      if (blockers.length === 0 && deletedRefs.length > 0) {
+        const storageOutcomes = buildStorageOutcomeEntries(storagePlan, request.subject)
+        retained.push(...storageOutcomes.retained)
+        tableBreakdown.push(...storageOutcomes.tableBreakdown)
+      }
 
       if (opts.dryRun || blockers.length > 0 || deletedRefs.length === 0) {
         return {
@@ -475,16 +484,16 @@ export function createAgentOrchestratorPrivacyHandler(
         }
       }
 
-      if (tree.artifacts.length > 0) {
+      if (storagePlan.eligible.length > 0) {
         const prepare = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
           await prepareArtifactCleanup(tx, request.scope, tree.artifacts)
-          return { ...emptyEraseResult(), pending: { cursor: 'agent_artifact_storage_cleanup' } }
+          return { ...emptyEraseResult(), pending: { cursor: 'agent_storage_cleanup' } }
         }
         const prepared = withReceipt
           ? await withReceipt('erase', prepare)
           : await em.fork().transactional(prepare)
         if (!prepared.pending) return prepared
-        await removeArtifactFiles(tree.artifacts, deps?.artifactStorage)
+        await erasePlannedStorageObjects(storagePlan, deps)
       }
       return withReceipt ? withReceipt('erase', mutate) : em.fork().transactional(mutate)
     },
@@ -520,9 +529,12 @@ export function createAgentOrchestratorPrivacyHandler(
         tree.evalCaseRuns.length +
         tree.evalResults.length
       if (!opts.dryRun) {
-        if (tree.artifacts.length > 0) {
-          await em.fork().transactional((tx) => prepareArtifactCleanup(tx, scope, tree.artifacts))
-          await removeArtifactFiles(tree.artifacts, deps?.artifactStorage)
+        const storagePlan = await planProcessTreeStorageCleanup(em, scope, tree)
+        if (storagePlan.eligible.length > 0) {
+          if (tree.artifacts.length > 0) {
+            await em.fork().transactional((tx) => prepareArtifactCleanup(tx, scope, tree.artifacts))
+          }
+          await erasePlannedStorageObjects(storagePlan, deps)
         }
         await em.fork().transactional(async (tx) => {
           await deleteProcessTree(tx, scope, tree, deps)

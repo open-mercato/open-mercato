@@ -175,10 +175,17 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                     ? t('data_exit.detail.erasureAnonymizeHeading', 'GDPR subject anonymization: {scope}', { scope: organizationName })
                     : run.kind === 'subject'
                       ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
-                      : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
+                      : run.profile === 'gdpr_return'
+                        ? t('data_exit.detail.gdprReturnHeading', 'GDPR tenant return: {scope}', { scope: organizationName })
+                        : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
               </h1>
               <div className="flex items-center gap-2">
                 <DataExitStatusBadge status={run.status} abandoned={run.abandoned} cancelRequested={run.cancelRequested} />
+                {run.profile === 'gdpr_return' ? (
+                  <Badge variant="outline" data-testid="data-exit-profile-badge">
+                    {t('data_exit.profile.gdpr_return', 'GDPR tenant return')}
+                  </Badge>
+                ) : null}
                 {run.archiveEncrypted ? (
                   <Badge variant="outline" className="gap-1" data-testid="data-exit-archive-encrypted-badge">
                     <Lock className="size-3" aria-hidden="true" />
@@ -238,6 +245,13 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                 .join(' · ')}
             />
             <dl className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
+              {!erasure && run.kind !== 'subject' ? (
+                <Fact label={t('data_exit.form.profile', 'Export profile')}>
+                  {run.profile === 'gdpr_return'
+                    ? t('data_exit.profile.gdpr_return', 'GDPR tenant return')
+                    : t('data_exit.profile.standard', 'Standard export')}
+                </Fact>
+              ) : null}
               <Fact label={t('data_exit.list.columns.mode', 'Encrypted data')}>
                 {run.mode === 'plain' ? t('data_exit.mode.plain', 'Decrypted (plain)') : t('data_exit.mode.encrypted', 'Kept encrypted')}
               </Fact>
@@ -278,6 +292,50 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                   count: formatNumber(detail.failedFiles),
                 })}
               </p>
+            ) : null}
+            {run.gdprReturnSummary ? (
+              <div className="mt-4 flex flex-col gap-2" data-testid="data-exit-gdpr-return-summary">
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    'data_exit.detail.gdprSummary',
+                    'GDPR tenant return summary: {covered} covered module(s) · {exemptions} policy exemption(s) · {externalOk} external object(s) exported · {unresolved} unresolved source(s)',
+                    {
+                      covered: formatNumber(run.gdprReturnSummary.coveredModules),
+                      exemptions: formatNumber(run.gdprReturnSummary.policyExemptionsCount),
+                      externalOk: formatNumber(run.gdprReturnSummary.externalObjectsOk),
+                      unresolved: formatNumber(run.gdprReturnSummary.unresolvedCount),
+                    },
+                  )}
+                </p>
+                {run.gdprReturnSummary.unresolvedSources.length > 0 ? (
+                  <Alert status="warning" data-testid="data-exit-gdpr-unresolved">
+                    <AlertDescription>
+                      <div className="flex flex-col gap-1">
+                        <span>
+                          {t(
+                            'data_exit.detail.gdprUnresolvedTitle',
+                            'This GDPR tenant return is incomplete because required projections or external sources were unavailable:',
+                          )}
+                        </span>
+                        <ul className="list-disc pl-5 text-xs">
+                          {run.gdprReturnSummary.unresolvedSources.slice(0, 15).map((entry) => (
+                            <li key={`${entry.kind}:${entry.moduleId}:${entry.target}:${entry.reason}`}>
+                              {entry.moduleId} · {entry.target} ({entry.reason})
+                            </li>
+                          ))}
+                          {run.gdprReturnSummary.unresolvedSources.length > 15 ? (
+                            <li>
+                              {t('data_exit.form.dryRun.gdprUnresolvedMore', '+ {count} more unresolved source(s)', {
+                                count: formatNumber(run.gdprReturnSummary.unresolvedSources.length - 15),
+                              })}
+                            </li>
+                          ) : null}
+                        </ul>
+                      </div>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+              </div>
             ) : null}
           </section>
 

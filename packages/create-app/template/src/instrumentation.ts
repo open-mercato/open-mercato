@@ -68,7 +68,10 @@ export async function register(): Promise<void> {
     }
     const { enabledModuleIds } = await import('@/.mercato/generated/enabled-module-ids.generated')
     if (enabledModuleIds.includes('maintenance')) {
-      await import('@open-mercato/enterprise/modules/maintenance/di')
+      // Load the optional maintenance DI module at runtime only when enabled,
+      // keeping public-only TypeScript and Next.js builds free of static Enterprise imports.
+      const maintenanceDiSpecifier = ['@open-mercato', 'enterprise', 'modules', 'maintenance', 'di'].join('/')
+      await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ maintenanceDiSpecifier)
     }
 
     if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {

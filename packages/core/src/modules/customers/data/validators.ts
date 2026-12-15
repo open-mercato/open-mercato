@@ -135,6 +135,8 @@ const personDetailsSchema = {
   timezone: z.string().trim().max(120).optional(),
   linkedInUrl: clearableUrlSchema,
   twitterUrl: clearableUrlSchema,
+  doNotContact: z.boolean().optional(),
+  doNotEmail: z.boolean().optional(),
   companyEntityId: uuid().nullable().optional(),
 }
 

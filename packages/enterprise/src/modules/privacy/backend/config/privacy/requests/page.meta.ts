@@ -22,7 +22,7 @@ export const metadata = {
   pageTitle: 'Privacy requests',
   pageTitleKey: 'privacy.title',
   pageGroup: 'Data & compliance',
-  pageGroupKey: 'privacy.nav.group',
+  pageGroupKey: 'data_exit.settings.section',
   pageOrder: 905,
   icon: privacyInboxIcon,
   pageContext: 'settings' as const,

@@ -4,6 +4,7 @@
   "directory.audit.organizations.update": "Organisation aktualisieren",
   "directory.audit.tenants.create": "Mandanten anlegen",
   "directory.audit.tenants.delete": "Mandanten löschen",
+  "directory.audit.tenants.restore": "Mandanten wiederherstellen",
   "directory.audit.tenants.update": "Mandanten aktualisieren",
   "directory.branding.actions.reset": "Standardlogo verwenden",
   "directory.branding.actions.save": "Branding speichern",

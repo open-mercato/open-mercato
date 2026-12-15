@@ -1,4 +1,4 @@
-import type { DataExitMode, DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import type { DataExitMode, DataExitProfile, DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { DATA_EXIT_MANIFEST_SCHEMA_VERSION } from './constants'
 import type { PlanSkip } from './planner'
 
@@ -31,9 +31,38 @@ export type ManifestPartRef = {
   final?: boolean
 }
 
+export type ManifestUnresolvedSourceReason =
+  | 'missing_projection'
+  | 'unmapped_table_missing_projection'
+  | 'strategy_without_gdpr_projection'
+  | 'missing_external_object_source'
+  | 'source_enumeration_failed'
+  | 'invalid_object_id'
+  | 'invalid_object_path'
+  | 'invalid_storage_path'
+  | 'out_of_scope_or_not_found'
+  | 'storage_unavailable'
+  | 'unreadable'
+
+export type ManifestUnresolvedSource = {
+  kind: 'entity_projection' | 'strategy_projection' | 'external_object_source' | 'external_object'
+  moduleId: string
+  target: string
+  reason: ManifestUnresolvedSourceReason
+}
+
+export type ManifestExternalObjectEntry = {
+  sourceId: string
+  moduleId: string
+  kind: string
+  ok: number
+  failed: Array<{ objectId: string | null; reason: ManifestUnresolvedSourceReason }>
+}
+
 export type DataExitManifest = {
   schemaVersion: number
   format: 'open-mercato.data-exit'
+  profile: DataExitProfile
   runId: string
   scope: DataExitScope & { kind: 'tenant' | 'organization' }
   mode: DataExitMode
@@ -43,7 +72,11 @@ export type DataExitManifest = {
   status: 'complete' | 'incomplete'
   modules: ManifestItem[]
   omittedColumns: Record<string, string[]>
+  omittedNestedPaths?: Record<string, string[]>
   excludedTables: PlanSkip[]
+  policyExemptions?: PlanSkip[]
+  unresolvedSources?: ManifestUnresolvedSource[]
+  externalObjects?: ManifestExternalObjectEntry[]
   excludedTenantShared: Record<string, number>
   files: { ok: number; failed: Array<{ attachmentId: string; reason: string }> }
   oversizeParts: number[]
@@ -51,23 +84,47 @@ export type DataExitManifest = {
   parts: ManifestPartRef[]
 }
 
-export function buildManifest(input: Omit<DataExitManifest, 'schemaVersion' | 'format' | 'consistency' | 'status' | 'scope'> & {
-  scope: DataExitScope
-}): DataExitManifest {
+export function buildManifest(
+  input: Omit<DataExitManifest, 'schemaVersion' | 'format' | 'consistency' | 'status' | 'scope' | 'profile'> & {
+    scope: DataExitScope
+    profile?: DataExitProfile
+  },
+): DataExitManifest {
+  const profile: DataExitProfile = input.profile ?? 'standard'
   const failedItems = input.modules.some((item) => item.status === 'failed')
+  const unresolvedCount = input.unresolvedSources?.length ?? 0
+  const failedExternalObjects = (input.externalObjects ?? []).some((entry) => entry.failed.length > 0)
+  const incomplete =
+    failedItems ||
+    input.files.failed.length > 0 ||
+    (profile === 'gdpr_return' && (unresolvedCount > 0 || failedExternalObjects))
+
   return {
     schemaVersion: DATA_EXIT_MANIFEST_SCHEMA_VERSION,
     format: 'open-mercato.data-exit',
+    profile,
     runId: input.runId,
     scope: { ...input.scope, kind: input.scope.organizationId ? 'organization' : 'tenant' },
     mode: input.mode,
     includeFiles: input.includeFiles,
     consistency: 'per-batch',
     generatedAt: input.generatedAt,
-    status: failedItems || input.files.failed.length > 0 ? 'incomplete' : 'complete',
+    status: incomplete ? 'incomplete' : 'complete',
     modules: input.modules,
     omittedColumns: input.omittedColumns,
+    ...(profile === 'gdpr_return' || input.omittedNestedPaths !== undefined
+      ? { omittedNestedPaths: input.omittedNestedPaths ?? {} }
+      : {}),
     excludedTables: input.excludedTables,
+    ...(profile === 'gdpr_return' || input.policyExemptions !== undefined
+      ? { policyExemptions: input.policyExemptions ?? [] }
+      : {}),
+    ...(profile === 'gdpr_return' || input.unresolvedSources !== undefined
+      ? { unresolvedSources: input.unresolvedSources ?? [] }
+      : {}),
+    ...(profile === 'gdpr_return' || input.externalObjects !== undefined
+      ? { externalObjects: input.externalObjects ?? [] }
+      : {}),
     excludedTenantShared: input.excludedTenantShared,
     files: input.files,
     oversizeParts: input.oversizeParts,
@@ -84,9 +141,11 @@ export function buildReadme(input: {
   runId: string
   scope: DataExitScope
   mode: DataExitMode
+  profile?: DataExitProfile
   seq: number
   archiveEncrypted?: boolean
 }): string {
+  const profile = input.profile ?? 'standard'
   const scopeLine = input.scope.organizationId
     ? `organization ${input.scope.organizationId} of tenant ${input.scope.tenantId}`
     : `tenant ${input.scope.tenantId} (all organizations)`
@@ -101,6 +160,9 @@ export function buildReadme(input: {
     `Part: ${input.seq} (each part is a standalone ZIP archive; manifest.json and index.json are in the last part)`,
     `Scope: ${scopeLine}`,
     `Mode: ${modeLine}`,
+    ...(profile === 'gdpr_return'
+      ? ['Profile: gdpr_return — default-deny allowlist projection with policy exemptions and unresolved sources recorded in manifest.json.']
+      : []),
     ...(input.archiveEncrypted ? ['Archive encryption: AES-256 (WinZip AE-2, password-protected)'] : []),
     '',
     'Layout:',
@@ -108,6 +170,9 @@ export function buildReadme(input: {
     '                                   Large files continue as <file>.0002.jsonl, <file>.0003.jsonl, ...',
     '  files/<attachmentId>             Stored file bytes.',
     '  files/<attachmentId>.json        Attachment metadata including the original file name.',
+    ...(profile === 'gdpr_return'
+      ? ['  external/<moduleId>/<source>/<id> Module-owned external objects enumerated for GDPR return.']
+      : []),
     '  encryption/maps.json             Encrypted mode only: encrypted fields per entity and key identifiers.',
     '',
     'Consistency: rows are read in short per-batch transactions; see generatedAt in manifest.json.',

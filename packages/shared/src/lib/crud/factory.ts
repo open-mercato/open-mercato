@@ -57,6 +57,7 @@ import {
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { hasCrudExportFilters, logDataExport } from './export-audit'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
@@ -2375,6 +2376,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScopeParam = (queryParams as any).exportScope ?? (queryParams as any).export_scope
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
+      const exportResourceKind = opts.list.entityId
+        ? String(opts.list.entityId)
+        : opts.indexer?.entityType
+          ? String(opts.indexer.entityType)
+          : resourceKind
+      const exportFiltered = hasCrudExportFilters({
+        rawQueryParams,
+        exportFullRequested,
+        interceptorRewroteQuery,
+        interceptorQuery: interceptorRequest.query ?? null,
+        idsParamProvided,
+      })
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
       const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
       const listFieldHook = getRecordAccess(ctx.container).fieldHook
@@ -2959,6 +2972,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
           const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
           const serialized = serializeExport(prepared, requestedExport)
+          await logDataExport({
+            container: ctx.container,
+            auth: ctx.auth,
+            tenantId: ctx.auth.tenantId ?? null,
+            organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+            resourceKind: exportResourceKind,
+            format: requestedExport,
+            scope: exportFullRequested ? 'full' : 'page',
+            rowCount: prepared.rows.length,
+            filtered: exportFiltered,
+          })
           const response = new Response(serialized.body, {
             headers: {
               'content-type': serialized.contentType,
@@ -3192,6 +3216,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
         const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
         const serialized = serializeExport(prepared, requestedExport)
+        await logDataExport({
+          container: ctx.container,
+          auth: ctx.auth,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+          resourceKind: exportResourceKind,
+          format: requestedExport,
+          scope: exportFullRequested ? 'full' : 'page',
+          rowCount: prepared.rows.length,
+          filtered: exportFiltered,
+        })
         const response = new Response(serialized.body, {
           headers: {
             'content-type': serialized.contentType,

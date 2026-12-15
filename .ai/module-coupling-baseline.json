@@ -46,7 +46,6 @@
     "R1:communication_channels:attachments",
     "R1:communication_channels:messages",
     "R1:communication_channels:notifications",
-    "R1:configs:query_index",
     "R1:customer_accounts:customers",
     "R1:customer_accounts:notifications",
     "R1:customer_accounts:scheduler",

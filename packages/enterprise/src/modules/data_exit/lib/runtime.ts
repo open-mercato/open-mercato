@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
@@ -8,15 +9,46 @@ import {
   getDataExitDeclarations,
   type DataExitContext,
   type DataExitMode,
+  type DataExitProfile,
   type DataExitScope,
 } from '@open-mercato/shared/modules/data-exit'
-import { createAttachmentFileReader, type AttachmentFileReader } from './fileStreamer'
+import {
+  createAttachmentFileReader,
+  createExternalObjectFileReader,
+  isSafeAttachmentId,
+  type AttachmentFileReader,
+  type ExternalObjectReader,
+  type ExternalObjectReaderInput,
+} from './fileStreamer'
 import { buildTableInventory, getCachedPhysicalSchema, listUnmappedTenantTables, reconcileWithPhysicalSchema } from './inventory'
 import { buildDataExitPlan, type DataExitPlan, type PlannedItem } from './planner'
 import { createEmSqlExecutor } from './sql'
-import { readTableBatch, type RowDecryptor, type SqlExecutor, type TableExportPlan } from './tableJsonExporter'
+import { DataExitError, readTableBatch, type RowDecryptor, type SqlExecutor, type TableExportPlan } from './tableJsonExporter'
 import { DATA_EXIT_BATCH_SIZE } from './constants'
 import { createCustomFieldDecryptor } from './customFieldDecryptor'
+
+const AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY = 'agentArtifactDataExitService'
+const AGENT_ARTIFACT_SOURCE_ID = 'agent_orchestrator.run_artifacts'
+
+type AgentArtifactDataExitServiceLike = {
+  openArtifactStream(
+    scope: DataExitScope,
+    artifactId: string,
+  ): Promise<{
+    id: string
+    fileName: string
+    mimeType: string
+    fileSize: number
+    stream: Readable
+  }>
+}
+
+function isAgentArtifactExternalObject(input: ExternalObjectReaderInput): boolean {
+  return (
+    input.sourceId === AGENT_ARTIFACT_SOURCE_ID ||
+    (input.moduleId === 'agent_orchestrator' && input.kind === 'artifact')
+  )
+}
 
 type EncryptionMapDescription = {
   entityId: string
@@ -100,7 +132,12 @@ function toSnakeCase(value: string): string {
 
 export async function loadDataExitPlan(
   container: AwilixContainer,
-  input: { scope: DataExitScope; moduleIds?: readonly string[] | null },
+  input: {
+    scope: DataExitScope
+    profile?: DataExitProfile
+    includeFiles?: boolean
+    moduleIds?: readonly string[] | null
+  },
 ): Promise<DataExitRuntime> {
   const em = container.resolve<EntityManager>('em')
   const exec = createEmSqlExecutor(em)
@@ -115,6 +152,8 @@ export async function loadDataExitPlan(
     tables: [...mapped, ...unmapped],
     declarations: getDataExitDeclarations(getModules()),
     scope: input.scope,
+    profile: input.profile ?? 'standard',
+    includeFiles: input.includeFiles ?? true,
     moduleIds: input.moduleIds ?? null,
     hashFieldsByEntity,
   })
@@ -134,6 +173,32 @@ export function createRowDecryptor(container: AwilixContainer, em: EntityManager
 export function createAttachmentReader(container: AwilixContainer): AttachmentFileReader | undefined {
   const factory = tryResolve<Parameters<typeof createAttachmentFileReader>[0]>(container, 'storageDriverFactory')
   return factory ? createAttachmentFileReader(factory) : undefined
+}
+
+export function createExternalObjectReader(container: AwilixContainer): ExternalObjectReader | undefined {
+  const factory = tryResolve<Parameters<typeof createExternalObjectFileReader>[0]>(container, 'storageDriverFactory')
+  const agentArtifactService = tryResolve<AgentArtifactDataExitServiceLike>(container, AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY)
+  if (!factory && !agentArtifactService) return undefined
+  const storageReader = factory ? createExternalObjectFileReader(factory) : null
+  return async (input) => {
+    if (isAgentArtifactExternalObject(input)) {
+      if (!agentArtifactService || typeof agentArtifactService.openArtifactStream !== 'function') {
+        throw new DataExitError('storage_unavailable', '[internal] Agent artifact data exit service unavailable')
+      }
+      if (!input.objectId || !isSafeAttachmentId(input.objectId)) {
+        throw new DataExitError('invalid_object_id', '[internal] Invalid agent artifact object id')
+      }
+      const opened = await agentArtifactService.openArtifactStream(input.scope, input.objectId)
+      if (!opened?.stream) {
+        throw new DataExitError('unreadable', '[internal] Agent artifact stream unavailable')
+      }
+      return opened.stream
+    }
+    if (!storageReader) {
+      throw new DataExitError('storage_unavailable', '[internal] External object storage driver unavailable')
+    }
+    return storageReader(input)
+  }
 }
 
 export function createStrategyContextFactory(input: {

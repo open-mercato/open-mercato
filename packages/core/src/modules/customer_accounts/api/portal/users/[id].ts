@@ -42,14 +42,19 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     id: params.id,
     customerEntityId: auth.customerEntityId,
     tenantId: auth.tenantId,
+    ...(auth.orgId ? { organizationId: auth.orgId } : {}),
     deletedAt: null,
   })
   if (!targetUser) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
 
-  await customerUserService.softDelete(targetUser.id)
+  await customerUserService.softDelete(targetUser.id, {
+    tenantId: targetUser.tenantId,
+    organizationId: targetUser.organizationId,
+  })
   await customerSessionService.revokeAllUserSessions(targetUser.id)
+  await customerRbacService.invalidateUserCache(targetUser.id)
 
   void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
     id: targetUser.id,
@@ -66,7 +71,7 @@ const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Delete a company portal user',
-  description: 'Soft deletes a portal user and revokes all their sessions.',
+  description: 'Anonymizes and soft deletes a portal user and revokes all their sessions.',
   tags: ['Customer Portal'],
   responses: [{ status: 200, description: 'User deleted', schema: successSchema }],
   errors: [

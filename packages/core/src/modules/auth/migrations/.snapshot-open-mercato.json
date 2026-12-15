@@ -1187,6 +1187,25 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "sessions_expires_at_idx",
+          "columnNames": [
+            "expires_at"
+          ],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "keyName": "sessions_deleted_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"sessions_deleted_at_idx\" on \"sessions\" (\"deleted_at\") where \"deleted_at\" is not null"
         }
       ],
       "checks": [],
@@ -1342,6 +1361,34 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "password_resets_expires_at_idx",
+          "columnNames": [
+            "expires_at"
+          ],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "keyName": "password_resets_used_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"password_resets_used_at_idx\" on \"password_resets\" (\"used_at\") where \"used_at\" is not null"
+        },
+        {
+          "keyName": "password_resets_deleted_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"password_resets_deleted_at_idx\" on \"password_resets\" (\"deleted_at\") where \"deleted_at\" is not null"
         }
       ],
       "checks": [],

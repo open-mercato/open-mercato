@@ -5,6 +5,11 @@ export type SyncExcelUploadStatus = 'uploaded' | 'previewed' | 'importing' | 'co
 
 @Entity({ tableName: 'sync_excel_uploads' })
 @Index({ properties: ['organizationId', 'tenantId', 'status'] })
+@Index({
+  name: 'sync_excel_uploads_retention_created_at_idx',
+  expression:
+    'create index "sync_excel_uploads_retention_created_at_idx" on "sync_excel_uploads" ("created_at", "id") where "status" in (\'uploaded\', \'previewed\', \'completed\', \'failed\')',
+})
 export class SyncExcelUpload {
   [OptionalProps]?: 'delimiter' | 'encoding' | 'status' | 'syncRunId' | 'createdAt' | 'updatedAt'
 

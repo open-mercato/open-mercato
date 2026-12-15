@@ -30,6 +30,11 @@ export type PrivacyErrorCode =
   | 'approval_invalid'
   | 'retry_unavailable'
   | 'received_at_future'
+  | 'operation_in_progress'
+  | 'tenant_purge_in_progress'
+  | 'tenant_ineligible'
+  | 'scheduler_unavailable'
+  | 'configs_unavailable'
 
 const privacyRequestErrorBrand = Symbol.for('open-mercato.enterprise.privacy.request-error')
 
@@ -81,6 +86,8 @@ function defaultStatus(code: PrivacyErrorCode): number {
     case 'run_limit':
     case 'cannot_close_active_run':
     case 'delivery_not_expired':
+    case 'operation_in_progress':
+    case 'tenant_purge_in_progress':
       return 409
     case 'validation_failed':
     case 'unverified_subject':
@@ -91,11 +98,14 @@ function defaultStatus(code: PrivacyErrorCode): number {
     case 'approval_invalid':
     case 'retry_unavailable':
     case 'received_at_future':
+    case 'tenant_ineligible':
       return 422
     case 'rate_limited':
       return 429
     case 'data_exit_unavailable':
     case 'erasure_runner_unavailable':
+    case 'scheduler_unavailable':
+    case 'configs_unavailable':
       return 503
   }
 }
@@ -132,4 +142,9 @@ export const PRIVACY_ERROR_MESSAGES: Record<PrivacyErrorCode, string> = {
   approval_invalid: 'The approval proof or target run is invalid.',
   retry_unavailable: 'Only incomplete retryable runs can be retried.',
   received_at_future: 'Received date cannot be in the future.',
+  operation_in_progress: 'Another privacy governance operation of this kind is already active for this tenant.',
+  tenant_purge_in_progress: 'Cannot restore or modify this tenant while a tenant purge is active or incomplete.',
+  tenant_ineligible: 'The target tenant is not eligible for this privacy governance operation.',
+  scheduler_unavailable: 'The scheduler service is not available in this deployment.',
+  configs_unavailable: 'The configuration service is not available in this deployment.',
 }

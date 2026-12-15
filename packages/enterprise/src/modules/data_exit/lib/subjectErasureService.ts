@@ -38,6 +38,7 @@ import {
 } from './runStore'
 import { recordSubjectDsrAction, recordSubjectErasureDsrAction } from './subjectAudit'
 import {
+  buildCoverageUnknownBlockers,
   canonicalJson,
   createPlanHashToken,
   previewBatchSubjectErasure,
@@ -128,7 +129,13 @@ function toStoredSubjectRequest(
 export function createDataExitSubjectErasureService(deps: DataExitSubjectErasureServiceDeps) {
   const nowFn = deps.now ?? (() => new Date())
   const enqueue = deps.enqueue ?? ((runId: string) => enqueueDataExitRun(runId))
-  const getRegistry = () => deps.registry ?? buildSubjectPrivacyRegistry()
+  const getRegistry = () =>
+    deps.registry ??
+    buildSubjectPrivacyRegistry(undefined, undefined, {
+      orm: deps.em,
+      container: deps.container,
+      requireOrmMetadata: true,
+    })
 
   const scopeOf = (operator: DataExitSubjectOperator): PrivacyScope => ({
     tenantId: operator.tenantId,
@@ -393,6 +400,17 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         throw new DataExitError('confirmation_mismatch', 'Confirmation phrase does not match.')
       }
 
+      const coverageBlockers = buildCoverageUnknownBlockers(registry)
+      if (coverageBlockers.length > 0) {
+        if (eligibleConfirmedCount > 0) {
+          throw new DataExitError('plan_stale', 'Erasure coverage changed since preview; run a fresh preview.')
+        }
+        throw new ErasureBlockedError(
+          coverageBlockers,
+          'Batch erasure is blocked while privacy coverage is unknown.',
+        )
+      }
+
       const requiresApproval = await isTwoPersonErasureApprovalRequired(deps.container, operator.tenantId)
       const items: BatchSubmitItemOutcome[] = []
       let queuedCount = 0
@@ -616,6 +634,13 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       operator: DataExitSubjectOperator,
       run: DataExitRun,
     ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
+      const coverageBlockers = buildCoverageUnknownBlockers(getRegistry())
+      if (coverageBlockers.length > 0) {
+        throw new ErasureBlockedError(
+          coverageBlockers,
+          'Erasure retry is blocked while privacy coverage is unknown.',
+        )
+      }
       const updated = await retryErasureRun(deps.em, run.id, nowFn())
       await enqueue(updated.id)
       return {

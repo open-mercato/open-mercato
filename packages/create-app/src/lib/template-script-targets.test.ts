@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { SCAFFOLD_INCLUDED_TEST_FILES } from '../index.js'
 
 const TEMPLATE_DIR = new URL('../../template/', import.meta.url)
 const PACKAGE_JSON_TEMPLATE = new URL('package.json.template', TEMPLATE_DIR)
@@ -291,21 +292,32 @@ test('the standalone integration lane uses the configured Verdaccio registry', (
   )
 })
 
-test('`yarn test` succeeds on a scaffold that ships no test files', () => {
-  const scaffoldedTestFiles = listScaffoldedTestFiles(fileURLToPath(new URL('src/', TEMPLATE_DIR)))
+test('`yarn test` ships only the allowlisted standalone privacy coverage guard and keeps passWithNoTests', () => {
+  const unexpectedTestFiles = listScaffoldedTestFiles(fileURLToPath(new URL('src/', TEMPLATE_DIR)))
   const jestConfig = createRequire(import.meta.url)(
     fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
   ) as { passWithNoTests?: boolean }
 
   assert.equal(
-    scaffoldedTestFiles.length,
+    unexpectedTestFiles.length,
     0,
-    'template test files live in __tests__/__integration__, which create-mercato-app skips',
+    'unrelated template test files live in __tests__/__integration__, which create-mercato-app skips',
   )
+  assert.deepEqual(
+    [...SCAFFOLD_INCLUDED_TEST_FILES],
+    ['src/__tests__/privacy-coverage.test.ts'],
+    'only the standalone privacy coverage test is allowlisted for scaffold copy',
+  )
+  for (const relativePath of SCAFFOLD_INCLUDED_TEST_FILES) {
+    assert.ok(
+      fs.existsSync(new URL(relativePath, TEMPLATE_DIR)),
+      `allowlisted scaffold test ${relativePath} must exist in template/`,
+    )
+  }
   assert.equal(
     jestConfig.passWithNoTests,
     true,
-    'the scaffold copies no test files, so `yarn test` needs passWithNoTests to avoid exiting 1 on a clean app',
+    'keep passWithNoTests so filtered or minimal Jest runs do not exit 1 on zero matches',
   )
 })
 

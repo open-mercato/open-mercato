@@ -14,6 +14,7 @@ import { resolveAuthActorId } from '../../../../lib/interactionRequestContext'
 import { CustomerEntity } from '../../../../data/entities'
 import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../../../../lib/conversationShares'
 import { isMessageOnPersonEmailHistory } from '../../../../lib/personEmailThreads'
+import { CRM_OUTREACH_POLICY_ID } from '../../../../lib/outreachSuppression'
 import type { SendAsUserService } from '@open-mercato/core/modules/communication_channels/lib/send-as-user'
 
 export const metadata = {
@@ -200,11 +201,25 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         crmVisibility: body.visibility,
         crmPersonId: personId,
       },
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: {
+        version: 1,
+        channel: 'email',
+        personId,
+      },
     },
   )
 
   if (!sendResult.ok) {
-    return NextResponse.json({ error: sendResult.error }, { status: sendResult.status, headers: sendResult.headers })
+    return NextResponse.json(
+      {
+        error: sendResult.error,
+        ...(sendResult.code ? { code: sendResult.code } : {}),
+        ...(sendResult.reasonCode ? { reasonCode: sendResult.reasonCode } : {}),
+        ...(sendResult.recipients ? { recipients: sendResult.recipients } : {}),
+      },
+      { status: sendResult.status, headers: sendResult.headers },
+    )
   }
 
   await guardResult.runAfterSuccess()
@@ -231,7 +246,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing customers.email.compose feature or mutation guard rejection' },
         { status: 404, description: 'Person or channel not found, or the reply parent is not an email the caller can see on this Person' },
-        { status: 409, description: 'Channel not connected' },
+        { status: 409, description: 'Channel not connected or CRM outreach suppressed (do_not_contact / do_not_email)' },
         { status: 422, description: 'Invalid request body' },
         { status: 500, description: 'Send failed' },
       ],

@@ -6,6 +6,11 @@ import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 @Index({ properties: ['paymentId', 'organizationId', 'tenantId'] })
 @Index({ properties: ['providerKey', 'providerSessionId', 'organizationId'] })
 @Index({ properties: ['organizationId', 'tenantId', 'unifiedStatus'] })
+@Index({
+  name: 'gateway_transactions_retention_clear_updated_at_idx',
+  expression:
+    'create index "gateway_transactions_retention_clear_updated_at_idx" on "gateway_transactions" ("updated_at") where "unified_status" in (\'failed\', \'cancelled\', \'expired\') and ("gateway_metadata" is not null or "client_secret" is not null or "redirect_url" is not null)',
+})
 export class GatewayTransaction {
   [OptionalProps]?: 'unifiedStatus' | 'gatewayStatus' | 'providerSessionId' | 'gatewayPaymentId' | 'gatewayRefundId' | 'redirectUrl' | 'clientSecret' | 'capturedAmount' | 'gatewayMetadata' | 'webhookLog' | 'lastWebhookAt' | 'lastPolledAt' | 'expiresAt' | 'createdAt' | 'updatedAt' | 'deletedAt'
 

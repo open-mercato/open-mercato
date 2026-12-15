@@ -935,4 +935,169 @@ describe('entities rotate-encryption-key CLI', () => {
     })
   })
 
+  describe('derived vector:vector_search map handling (GDPR WP3 prerequisite a)', () => {
+    const vectorStockFields = [
+      { field: 'links' },
+      { field: 'payload' },
+      { field: 'result_title' },
+      { field: 'result_subtitle' },
+      { field: 'result_icon' },
+      { field: 'result_badge' },
+      { field: 'result_snapshot' },
+      { field: 'primary_link_href' },
+      { field: 'primary_link_label' },
+    ]
+
+    it('rotates a tenant carrying vector:vector_search, exits 0, and prints the explicit vector reindex command', async () => {
+      const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'fixture-old-root-secret-0123456789abcdef'
+      const encryptedValue = shapeValidCiphertext('cipher')
+      find.mockImplementation(async (entity: unknown) => {
+        if (entity === EncryptionMap) {
+          return [
+            {
+              id: 'map-vector',
+              entityId: 'vector:vector_search',
+              tenantId: 'tenant-1',
+              organizationId: null,
+              fieldsJson: vectorStockFields,
+              isActive: true,
+              deletedAt: null,
+            },
+            {
+              id: 'map-access',
+              entityId: 'audit_logs:access_log',
+              tenantId: 'tenant-1',
+              organizationId: 'org-1',
+              fieldsJson: [{ field: 'resource_id' }],
+              isActive: true,
+              deletedAt: null,
+            },
+          ]
+        }
+        if (entity === Organization) return [{ id: 'org-1', tenantId: 'tenant-1' }]
+        return []
+      })
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([
+        { id: 'row-1', resource_id: encryptedValue },
+      ])
+      ;(decryptWithAesGcm as jest.Mock).mockReturnValueOnce('rotated-value')
+
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        await rotate.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1'])
+
+        const logs = logSpy.mock.calls.flat().map(String).join('\n')
+        const warns = warnSpy.mock.calls.flat().map(String).join('\n')
+        expect(logs).toContain('vector entries are rebuilt, not rotated: run `mercato search reindex --tenant tenant-1 --purgeFirst`')
+        expect(warns).toContain('Skipping vector:vector_search')
+        expect(warns).toContain('mercato search reindex --tenant tenant-1 --purgeFirst')
+        expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(true)
+      } finally {
+        logSpy.mockRestore()
+        warnSpy.mockRestore()
+      }
+    })
+
+    it('rotates cleanly when vector:vector_search is the only map for the tenant and prints the reindex instruction', async () => {
+      const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'fixture-old-root-secret-0123456789abcdef'
+      find.mockImplementation(async (entity: unknown) => {
+        if (entity === EncryptionMap) {
+          return [{
+            id: 'map-vector-only',
+            entityId: 'vector:vector_search',
+            tenantId: 'tenant-1',
+            organizationId: null,
+            fieldsJson: vectorStockFields,
+            isActive: true,
+            deletedAt: null,
+          }]
+        }
+        return []
+      })
+
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        await rotate.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1'])
+
+        const logs = logSpy.mock.calls.flat().map(String).join('\n')
+        expect(logs).toContain('vector entries are rebuilt, not rotated: run `mercato search reindex --tenant tenant-1 --purgeFirst`')
+        expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+      } finally {
+        logSpy.mockRestore()
+        warnSpy.mockRestore()
+      }
+    })
+
+    it('continues failing before modifying rows when an unknown unresolvable map is present alongside vector:vector_search', async () => {
+      const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'fixture-old-root-secret-0123456789abcdef'
+      find.mockImplementation(async (entity: unknown) => {
+        if (entity === EncryptionMap) {
+          return [
+            {
+              id: 'map-vector',
+              entityId: 'vector:vector_search',
+              tenantId: 'tenant-1',
+              organizationId: null,
+              fieldsJson: vectorStockFields,
+              isActive: true,
+              deletedAt: null,
+            },
+            {
+              id: 'map-unknown',
+              entityId: 'unknown:ghost_entity',
+              tenantId: 'tenant-1',
+              organizationId: null,
+              fieldsJson: [{ field: 'secret' }],
+              isActive: true,
+              deletedAt: null,
+            },
+          ]
+        }
+        return []
+      })
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const error = await rotate
+          .run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1'])
+          .then(() => null, (caught: Error) => caught)
+
+        expect(error).toBeInstanceOf(Error)
+        expect(error!.message).toContain('unknown:ghost_entity')
+        expect(error!.message).toContain('No rows were changed')
+        expect(execute).not.toHaveBeenCalled()
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+
+    it('fails before modifying rows when vector:vector_search contains an unknown non-projection field', async () => {
+      const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+      find.mockImplementation(async (entity: unknown) => {
+        if (entity === EncryptionMap) {
+          return [{
+            id: 'map-vector-custom',
+            entityId: 'vector:vector_search',
+            tenantId: 'tenant-1',
+            organizationId: null,
+            fieldsJson: [{ field: 'custom_secret_field' }],
+            isActive: true,
+            deletedAt: null,
+          }]
+        }
+        return []
+      })
+
+      await expect(
+        rotate.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1']),
+      ).rejects.toThrow('vector:vector_search')
+      expect(execute).not.toHaveBeenCalled()
+    })
+  })
+
 })

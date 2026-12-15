@@ -1,3 +1,41 @@
+export type DataExitProfileUi = 'standard' | 'gdpr_return'
+
+export type DataExitUnresolvedSourceUi = {
+  kind: 'entity_projection' | 'strategy_projection' | 'external_object_source' | 'external_object'
+  moduleId: string
+  target: string
+  reason: string
+}
+
+export type DataExitPlanSkipUi = {
+  moduleId: string
+  table: string
+  entityId: string | null
+  reason: string
+  detail?: string
+}
+
+export type DataExitExternalSourceEstimateUi = {
+  sourceId: string
+  moduleId: string
+  kind: string
+  objects: number
+  bytes: number
+  status: 'ok' | 'failed'
+}
+
+export type DataExitGdprReturnSummaryUi = {
+  profile: 'gdpr_return'
+  coveredModules: number
+  policyExemptionsCount: number
+  unresolvedCount: number
+  unresolvedSources: DataExitUnresolvedSourceUi[]
+  omittedColumnsCount: number
+  omittedNestedPathsCount: number
+  externalObjectsOk: number
+  externalObjectsFailed: number
+}
+
 export type DataExitTotals = { records: number; files: number; bytes: number; parts: number }
 
 export type DataExitEstimateModule = {
@@ -12,10 +50,15 @@ export type DataExitEstimateModule = {
 }
 
 export type DataExitEstimate = {
+  profile?: DataExitProfileUi
   modules: DataExitEstimateModule[]
   totals: { records: number; files: number; bytes: number }
   estimatedParts: number
   skippedTables?: number
+  policyExemptions?: DataExitPlanSkipUi[]
+  unresolvedSources?: DataExitUnresolvedSourceUi[]
+  externalObjectSources?: DataExitExternalSourceEstimateUi[]
+  incomplete?: boolean
 }
 
 export type DataExitSubjectSummary = {
@@ -39,6 +82,7 @@ export type DataExitRunRow = {
   tenantId: string
   organizationId: string | null
   kind?: DataExitRunKindUi
+  profile?: DataExitProfileUi
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
   archiveEncrypted?: boolean
@@ -56,6 +100,7 @@ export type DataExitRunRow = {
   progressJobId: string | null
   totals: DataExitTotals
   estimate: DataExitEstimate | null
+  gdprReturnSummary?: DataExitGdprReturnSummaryUi | null
   subjectSummary?: DataExitSubjectSummary | null
   erasurePolicy?: 'strict' | 'fallback_anonymize' | null
   reasonCode?: string | null
@@ -202,7 +247,7 @@ export type SubjectErasurePreviewResponse = {
     filesToDelete: number
   }
   blockers: SubjectErasureBlockerRow[]
-  notCovered: Array<{ moduleId: string; reason: string }>
+  notCovered: Array<{ moduleId: string; reason: string; tables?: string[] }>
   subjectKeys: string[]
   confirmationPhrase: string
 }
@@ -235,7 +280,7 @@ export type DataExitErasureReportPayload = {
   subjects: Array<{ kind: string; id: string }>
   identifierKinds: string[]
   classes: ErasureReportClassRow[]
-  notCovered: Array<{ moduleId: string; reason: string }>
+  notCovered: Array<{ moduleId: string; reason: string; tables?: string[] }>
   knownLimits: string[]
   backupRestoreNotice: string
   certificateSha256: string
@@ -258,7 +303,7 @@ export type InterimErasureSummaryPayload = {
     files: number
     incompleteClasses: number
   }
-  notCovered: Array<{ moduleId: string; reason: string }>
+  notCovered: Array<{ moduleId: string; reason: string; tables?: string[] }>
   knownLimits: string[]
   backupRestoreNotice: string
 }
@@ -310,5 +355,5 @@ export type SubjectEstimateClassRow = {
 export type SubjectEstimateResponse = {
   classes: SubjectEstimateClassRow[]
   totals: { records: number; files: number; bytes: number }
-  notCovered: Array<{ moduleId: string; reason: string }>
+  notCovered: Array<{ moduleId: string; reason: string; tables?: string[] }>
 }

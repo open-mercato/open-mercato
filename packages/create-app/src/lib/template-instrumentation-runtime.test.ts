@@ -30,3 +30,13 @@ test('universal instrumentation keeps JWT startup enforcement Node-only and fail
       < mainAppInstrumentation.indexOf('registerTelemetryForNextjs()'),
   )
 })
+
+test('universal instrumentation loads maintenance DI lazily at runtime without a static Enterprise import', () => {
+  assert.doesNotMatch(mainAppInstrumentation, /import\s*\(\s*['"]@open-mercato\/enterprise/)
+  assert.doesNotMatch(mainAppInstrumentation, /@open-mercato\/enterprise\/modules\/maintenance\/di/)
+  assert.match(mainAppInstrumentation, /enabledModuleIds\.includes\('maintenance'\)/)
+  assert.match(
+    mainAppInstrumentation,
+    /await import\(\s*\/\* webpackIgnore: true \*\/\s*\/\* turbopackIgnore: true \*\/\s*maintenanceDiSpecifier\s*\)/,
+  )
+})

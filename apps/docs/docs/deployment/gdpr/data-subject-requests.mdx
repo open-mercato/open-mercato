@@ -1,0 +1,150 @@
+---
+title: Data subject requests
+description: Operator procedures for GDPR Art. 12 and 15–21 rights — intake, identity checks, access, portability, rectification, erasure, restriction, objection, consent withdrawal, and Art. 19 notices.
+---
+
+> **Not legal advice:** This page describes operational procedures for handling data-subject requests in Open Mercato. It is not legal advice and does not certify GDPR compliance. The controller decides how each request is assessed and answered.
+
+References: [GDPR Art. 7(3), 12, 15–21](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB Guidelines 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en), [EDPB Guidelines 05/2020](https://www.edpb.europa.eu/documents/guideline/guidelines-052020-on-consent-under-regulation-2016679_en), [CNIL sheet 13](https://www.cnil.fr/en/sheet-ndeg13-prepare-exercise-peoples-rights), [WP242](https://ec.europa.eu/newsroom/article29/items/611233), [CJEU C-487/21](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62021CJ0487), and [WP216](https://ec.europa.eu/justice/article-29/documentation/opinion-recommendation/files/2014/wp216_en.pdf).
+
+## Intake, identity verification, and deadline
+
+- **Intake (OSS / Enterprise):** Any channel counts, including email, phone, or support tickets ([EDPB 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en) §136; [CNIL sheet 13](https://www.cnil.fr/en/sheet-ndeg13-prepare-exercise-peoples-rights)). Do not refuse a request because it did not arrive through a portal. Requests must be handled free of charge unless manifestly unfounded or excessive (Art. 12(5)).
+  - **Enterprise:** When the Enterprise `privacy` module is enabled, signed-in portal customers can also submit removal requests at `/{orgSlug}/portal/privacy-requests`, and authorized staff can record access/export or removal requests from any channel in **Settings → Data & compliance → Privacy requests** (`/backend/config/privacy/requests`), via `mercato privacy requests create`, or via the intake-only MCP tool `privacy.record_request`. See [Privacy request inbox](../../enterprise/privacy-request-inbox).
+  - **OSS:** Maintain a controller-owned intake register outside Open Mercato (or in a restricted internal tracking system).
+- **Identity verification (OSS / Enterprise):** Request additional identifying information only when there is reasonable doubt about the requester's identity (Art. 12(6)). Prefer confirming via the account's already verified email address rather than collecting unnecessary ID documents.
+- **Deadline (OSS / Enterprise):** Respond without undue delay and at the latest within **one month** of receipt (Art. 12(3)). The deadline may be extended by up to **two further months** when necessary taking into account complexity and volume, provided you inform the requester within the first month and give reasons.
+
+## Finding the person's data
+
+- **OSS:** Search across the modules enabled in your deployment using global search and the per-module inventory on [Records of processing](./records-of-processing#per-module-data-inventory). Remember that a single natural person may exist simultaneously as a CRM person (`customers`), a customer portal user (`customer_accounts`), a staff user (`auth`), a form respondent (`forms`), or an external email/call participant (`messages`, `communication_channels`, `inbox_ops`, `phone_calls`).
+- **Enterprise:** Open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`) — or open a verified case in **Privacy requests** (`/backend/config/privacy/requests`) — and resolve the person by verified identifier (`email`, `phone`, `national_id`, `tax_id`, `person_id`, `user_id`, `portal_user_id`, or configured custom-field identifiers). Review every matched record, confirm the exact target subjects (noting secondary `auth:user` matches are unchecked by default), and inspect `notCovered` modules. See [GDPR subject export](../../enterprise/gdpr-subject-export).
+
+## Access (Art. 15) and portability (Art. 20)
+
+- **OSS:**
+  1. Export filtered records from each module holding data about the person (list exports support CSV, JSON, XML, and Markdown with `exportScope=full`).
+  2. Open detail pages for data not included in list exports (such as notes, comments, interactions, custom fields, and consent history under `/backend/auth/users/[id]/edit`) and download any attached files.
+  3. Remove other individuals' personal data and internal credentials/secrets before assembling the response package.
+- **Enterprise:**
+  1. Open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`), select **Export (Art. 15 / 20)**, resolve the identifier, run **Dry run**, verify the matched subjects and per-module counts, and click **Export N people** (or start via a verified case in `/backend/config/privacy/requests`).
+  2. Equivalently from the CLI (`packages/enterprise/src/modules/data_exit/cli.ts:376`):
+     ```bash
+     mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] --actor <userUuid> --preview --identifier email:person@example.com
+     mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] --actor <userUuid> --subject customers:person:<uuid> --apply --plan-hash <planHash>
+     ```
+  3. Download the multi-part ZIP archive containing `subject.json`, decrypted per-module JSONL sections, and attached files. Check `subject.json` for `notCovered` modules or `failed` classes and supplement manually where needed.
+  4. See [GDPR subject export](../../enterprise/gdpr-subject-export#api-endpoints) for the `/api/data_exit/subjects/*` and `/api/data_exit/runs` contracts.
+- **Portability scope (Art. 20):** Portability applies only to personal data **provided by the data subject** processed by automated means on the basis of consent or contract ([WP242](https://ec.europa.eu/newsroom/article29/items/611233)). The copy must be faithful, intelligible, and include sufficient context to exercise GDPR rights ([CJEU C-487/21](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62021CJ0487)).
+- **Cover letter (OSS / Enterprise):** Accompany the exported data with the Art. 15(1)(a)–(h) and Art. 15(2) disclosures: purposes, categories of data, recipients or categories of recipients, retention periods (or criteria), rights (rectification, erasure, restriction, objection), right to complain to a supervisory authority, data source (if not collected directly), existence of automated decision-making, and international transfer safeguards. Pull these from your [Records of processing](./records-of-processing) and your published privacy notice.
+- **Backups disclosure (OSS / Enterprise):** Inform the requester if personal data may still remain in encrypted, access-restricted backups until those backups expire ([EDPB 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en) §110).
+
+## Rectification (Art. 16)
+
+- **Standard records (OSS / Enterprise):** Update inaccurate fields in the owning module's edit screens. A staff user's email address is directly editable under **Users → Edit user** (`/backend/auth/users/[id]/edit`).
+- **Portal user sign-in email (OSS / Enterprise):** Open **Customer Users**, select the user, and choose **Change sign-in email**. The account keeps its existing relationships, including orders and claims. The change ends active sessions and revokes unused sign-in and reset tokens. The user must verify the new address before signing in. The previous address receives a notice without a link.
+- After completing any rectification, carry out the [Art. 19 recipient notification](#art-19-recipient-notifications) step.
+
+## Erasure (Art. 17)
+
+Decide whether the request requires permanent deletion or irreversible anonymization. Under [WP216](https://ec.europa.eu/justice/article-29/documentation/opinion-recommendation/files/2014/wp216_en.pdf), anonymization must be **irreversible**; reversible masking, pseudonymization, or simple hashing does not constitute erasure.
+
+### Enterprise erasure workflow
+
+1. **Resolve and preview:** Open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`) and choose **Anonymize (Art. 17)** or **Permanent Delete (Art. 17)** (or progress a verified case from **Privacy requests** `/backend/config/privacy/requests`). Alternatively run the CLI (`packages/enterprise/src/modules/data_exit/cli.ts:483`):
+   ```bash
+   # Preview (dry run by default — writes nothing)
+   mercato data_exit subject-erase \
+     --tenant <tenantUuid> [--organization <orgUuid>] \
+     --actor <userUuid> \
+     --mode anonymize|hard_delete [--policy strict|fallback_anonymize] \
+     --subject customers:person:<uuid>
+
+   # Confirm and apply using the 15-minute signed planHash
+   mercato data_exit subject-erase \
+     --tenant <tenantUuid> [--organization <orgUuid>] \
+     --actor <userUuid> \
+     --mode anonymize \
+     --subject customers:person:<uuid> \
+     --apply --plan-hash <planHash> \
+     --confirm "ANONYMIZE 1 SUBJECT" \
+     --out certificate.json
+   ```
+   See [GDPR subject export](../../enterprise/gdpr-subject-export#gdpr-subject-anonymization--permanent-deletion-art-17) for the `/api/data_exit/subjects/erasure/*` endpoints and batch erasure (`--subjects-file`).
+2. **Inspect coverage and blockers carefully:** Review blockers, legally retained classes (for example invoiced or paid sales orders under Art. 17(3)(b)), `notCovered` modules, and registered `post_erase` cleanup drivers.
+   :::caution Coverage boundaries and remaining limits (`notCovered`)
+   Uncovered modules or tables (`notCovered`) block destructive apply (fail-closed, verified by `TC-PRIVACY-014`). Resolve each coverage gap with its module owner and request a new preview. Built-in default and opt-in Enterprise modules (including `forms` public/portal submissions, live scoped `storage_s3` deletion, `agent_orchestrator` offloaded S3 trace/content cleanup, `marketing_automation`, `sso`, `security`, and `backups`) have verified local tandem export/erasure (`TC-PRIVACY-013`) and schema-wide residue (`TC-PRIVACY-016`, encryption on/off) coverage. Remaining boundaries that still require operator or owner action: external `external/official-modules` (not yet verified; depends on official-modules maintainers), custom user-defined entities (`custom_entities_storage`, pending a subject-ownership contract decision), direct uploads through raw `storage_s3` routes outside owning modules, and external provider copies. Verify affected search indexes and object storage in your own deployment after any run.
+   :::
+3. **Confirm, approve, and collect the certificate:** Submit with the exact confirmation phrase, complete two-person approval when `requireTwoPersonErasureApproval` is enabled, verify the run reaches a completed state (retrying any `incomplete` run), and download the PII-minimized Erasure Certificate (`/api/data_exit/runs/{id}/certificate` with `X-Certificate-SHA256`).
+4. **Log in the external erasure register:** Record the run ID and scope in your off-database erasure register for backup restore replay. See [Backups and restore](./backups-and-restore).
+
+### OSS manual erasure procedure
+
+1. Work module by module using the [per-module inventory](./records-of-processing#per-module-data-inventory):
+   - **CRM person (`customers`):** Delete addresses, comments, activities, interactions, tags/labels, and custom values, then delete the person (or irreversibly overwrite personal fields if linked to legally retained commercial records or deals). Deleting a person automatically cascades `customer_person_company_roles` and `customer_entity_roles` (`packages/core/src/modules/customers/commands/entityDeleteDependencies.ts:82-105`).
+   - **Portal user (`customer_accounts`):** Ordinary admin DELETE (`DELETE /api/customer_accounts/admin/users/[id]`) and portal DELETE now call `customerUserService.softDelete` → `anonymize` (`packages/core/src/modules/customer_accounts/services/customerUserService.ts:374-447`), which replaces `email` with `erased+<userId>@erased.invalid`, updates `emailHash`, clears `passwordHash` and `personEntityId`, replaces `displayName` with `'Anonymized user'`, revokes sessions, verifications, password resets, roles, ACLs, and matching invitations, and marks the account inactive and anonymized. Linked records in other modules (such as orders, claims, or forms) still require module-by-module handling in OSS or Enterprise subject erasure.
+   - **Staff user (`auth`):** Delete the user in the admin UI (which emits `auth.user.deleted` and triggers shipped cleanup subscribers across `sso`, `security`, `communication_channels`, `notifications`, `push_notifications`, `devices`, `api_keys`, `perspectives`, `dashboards`, `integrations`, and `onboarding`). To irreversibly erase consent evidence linkage while preserving the tamper-evident ledger, run:
+     ```bash
+     yarn mercato auth erase-consent-subject --user-id <userUuid> --tenant-id <tenantUuid> --yes
+     ```
+     (`packages/core/src/modules/auth/cli.ts:1385`).
+   - **Other modules:** Delete or anonymize records in `sales` (preserving VAT-required buyer fields during statutory retention), `checkout`, `cart`, `warranty_claims`, `forms`, `messages`, `communication_channels`, `inbox_ops`, `phone_calls`, `workflows`, `ai_assistant`, `staff`, `planner`, `documents`, `promotions`, `customer_groups`, `marketing_automation`, and `guided_tours`.
+2. Reindex search (`yarn mercato search reindex --tenant <tenantId> --force` and `yarn mercato query_index reindex --tenant <tenantId> --force`) and remove orphaned attachment blobs from local storage or S3.
+3. Record the manual erasure in your external erasure register.
+
+### Both editions (OSS and Enterprise)
+
+- **Manual free-text review:** Search notes, comments, message bodies, support tickets, and documents for the person's name, email, and address, and redact/edit mentions by hand.
+- **Operational copies:** Tell the requester that operational logs, queue jobs, and webhook deliveries are not scrubbed individually and expire according to their retention windows (see [Retention](./retention)).
+- **Legal claims or obligations (Art. 17(3)):** If specific records must be kept for compliance with a legal obligation (such as VAT invoicing) or for the establishment, exercise, or defence of legal claims, do not erase those records; document the legal ground and notify the requester.
+- **SSO / IdP re-provisioning:** If Enterprise SSO/SCIM is enabled, deprovision the user at the identity provider **before** erasing so the next sync or login does not recreate the account.
+
+## Restriction (Art. 18)
+
+Open Mercato does not ship a per-record technical restriction flag. Choose one of the two Recital 67 workarounds below:
+
+- **Option A — Move out (OSS / Enterprise):** Export a complete copy of the person's data to a separate, encrypted, access-controlled store outside the live application, then erase the live record (via Enterprise subject erasure or OSS manual deletion). If the restriction is later lifted, re-enter or re-import from the stored copy; original record IDs and cross-record links are not restored.
+- **Option B — Mark and narrow (OSS / Enterprise):**
+  1. Mark the person visibly with a `restricted` tag and a pinned note stating the date and Art. 18 ground.
+  2. Narrow access through roles, ACL feature grants, and organization visibility (`organizations_json` on role/user ACLs). Note that visibility narrows **per organization**, not per individual record.
+  3. Pause automated processing: cancel running workflow instances, exclude the person from outreach/campaigns, and pause external syncs carrying that person.
+
+**In both options:** permit only storage and the Art. 18(2) exceptions (consent, legal claims, protecting another person's rights, or important public interest), and notify the person **before** lifting the restriction (Art. 18(3)).
+
+:::caution Recital 67 limitation
+GDPR Recital 67 states that restriction in automated filing systems should "in principle" be ensured by technical means. Both procedures above are operational workarounds: Option A loses IDs and links, while Option B narrows access at organization granularity rather than per record and allows remaining authorized users, reports, and AI assistant tools to read the record. This may fall short of Recital 67 depending on your risk profile. Document the compensating organizational measures you apply and why.
+:::
+
+## Objection (Art. 21)
+
+- **Direct marketing objection (Art. 21(2)–(3)) — absolute:**
+  - **CRM person suppression flags (`customers` — OSS / Enterprise, API and sender enforcement shipped):** `customer_people` stores `do_not_contact` (`doNotContact`) and `do_not_email` (`doNotEmail`) boolean flags (`packages/core/src/modules/customers/data/entities.ts:228-232`), writable via the CRM people API (`POST`/`PUT /api/customers/people`). Outbound enforcement (`customers.crm_outreach` in `packages/core/src/modules/customers/lib/outreachSuppression.ts:16`) blocks suppressed recipients across CRM person email compose (`POST /api/customers/people/[id]/emails`, returning `409`), `communication_channels` send-as-user and outbound delivery (`POST /api/communication_channels/send-as-user`), and `messages` compose/reply/forward and outbound email delivery (`packages/core/src/modules/messages/workers/send-email.worker.ts`), verified by `TC-CRM-SUPPRESSION-001`.
+  - **Remaining limits & manual procedure (OSS / Enterprise):** Backoffice UI toggle controls on the CRM person screen are **not yet available** (owned by the CRM UI follow-up), so set `doNotContact` / `doNotEmail` through the people API (and tag the person visibly for staff awareness if needed). Suppress the person's email/phone manually in any external sending tool or email provider outside Open Mercato. If the optional `marketing_automation` module is enabled, update the person's `marketing_contact_preferences` / `marketing_consents` records as well.
+- **General objection (Art. 21(1)):** Assess whether you have compelling legitimate grounds that override the individual's interests, rights, and freedoms. While assessing, apply the [Restriction (Art. 18)](#restriction-art-18) procedure (Art. 18(1)(d)).
+
+## Consent withdrawal (Art. 7(3))
+
+Under Art. 7(3) and [EDPB Guidelines 05/2020](https://www.edpb.europa.eu/documents/guideline/guidelines-052020-on-consent-under-regulation-2016679_en) §114, withdrawing consent must be as easy as giving it. Stop processing that relies on the withdrawn consent immediately; withdrawal does not affect the lawfulness of prior processing.
+
+- **Self-service staff withdrawal toggle & admin "Record withdrawal" UI action — not yet available** in this release (`UserConsentsPanel.tsx` currently displays consent status and history read-only; owned by the `auth` consent UI follow-up).
+- **Manual procedure (OSS / Enterprise):** Accept withdrawal requests through any channel (such as your published privacy email), immediately remove the user from the consented processing (for example marketing email lists), and record the withdrawal date and channel in your controller DSR/consent log until the UI withdrawal action ships.
+
+## Art. 19 recipient notifications
+
+Whenever you carry out a rectification (Art. 16), erasure (Art. 17), or restriction (Art. 18):
+
+1. **Identify recipients (OSS / Enterprise):** Check your active rows in [Sub-processors](./sub-processors), plus `integration_logs`, `webhook_deliveries`, sync mappings, and connected external provider dashboards (payment gateways, shipping carriers, mail/telephony providers, Shopify/Akeneo, CRM/marketing tools).
+2. **Notify each recipient:** Inform every recipient to whom the affected personal data was disclosed, unless doing so proves impossible or involves disproportionate effort — in which case document that assessment.
+3. **Inform the requester if asked:** Provide the identity of those recipients to the data subject upon request.
+
+## DSR accountability log (Art. 5(2))
+
+Maintain a controller-owned DSR register recording for every request:
+
+- request ID and receipt date/channel;
+- identity verification method (no unnecessary ID copies);
+- statutory deadline (and any Art. 12(3) extension notice date/reason);
+- scope, actions taken, and any retained legal-obligation classes;
+- outcome, response date, and Art. 19 recipient notifications sent.
+
+Store minimal identifiers only. In **Enterprise**, the [Privacy request inbox](../../enterprise/privacy-request-inbox) (`/backend/config/privacy/requests`) and **Data Exit** runs store minimized execution metadata and Erasure Certificates; link each execution run ID to your controller intake record and keep only the evidence needed to demonstrate accountability.

@@ -1,5 +1,8 @@
+import type { EntityMetadata } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
+import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { getEntityIds, resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import {
   getPrivacyDeclarations,
@@ -33,6 +36,31 @@ export type AvailableIdentifierKind = {
 export type NotCoveredModuleEntry = {
   moduleId: string
   reason: string
+  /** Uncovered active ORM table names associated with this coverage gap, when known. */
+  tables?: string[]
+}
+
+export type SubjectPrivacyCoverageStatus = 'complete' | 'incomplete'
+
+export type ActiveOrmTableDescriptor = {
+  tableName: string
+  moduleId?: string | null
+  entityId?: string | null
+}
+
+export type BuildSubjectPrivacyRegistryOptions = {
+  /** Active MikroORM / EntityManager metadata source (for example `em` or `orm`). */
+  orm?: unknown
+  /** Optional DI container used to resolve `em` when `orm` is omitted. */
+  container?: AwilixContainer
+  /** Explicit active ORM tables (for focused tests or pre-collected inventories). */
+  activeTables?: ReadonlyArray<ActiveOrmTableDescriptor>
+  /**
+   * When true, fail closed if active ORM metadata cannot be inspected
+   * (adds `{ moduleId: 'data_exit', reason: 'orm_metadata_unavailable' }`
+   * and sets `coverageStatus: 'incomplete'`).
+   */
+  requireOrmMetadata?: boolean
 }
 
 export type SubjectPrivacyRegistry = {
@@ -41,6 +69,63 @@ export type SubjectPrivacyRegistry = {
   identifierKinds: AvailableIdentifierKind[]
   normalizeModes: Map<string, PrivacyIdentifierNormalizeMode>
   notCovered: NotCoveredModuleEntry[]
+  coverageStatus: SubjectPrivacyCoverageStatus
+  ormMetadataChecked: boolean
+}
+
+const IGNORED_ORM_TABLES = new Set(['mikro_orm_migrations'])
+const MODULE_PATH_SEGMENT = /(?:^|[\\/])modules[\\/]([a-z][a-z0-9_]*)(?:[\\/]|$)/
+
+function safeResolveEntityId(meta: EntityMetadata): string | null {
+  try {
+    const registered = getEntityIds(false)
+    if (!registered || Object.keys(registered).length === 0) return null
+    return resolveEntityIdFromMetadata(meta)
+  } catch {
+    return null
+  }
+}
+
+function resolveModuleIdFromMetadata(meta: EntityMetadata): { entityId: string | null; moduleId: string } {
+  const entityId = safeResolveEntityId(meta)
+  if (entityId) {
+    const colon = entityId.indexOf(':')
+    if (colon > 0) return { entityId, moduleId: entityId.slice(0, colon) }
+  }
+  const metaLike = meta as unknown as { moduleId?: unknown; path?: unknown }
+  if (typeof metaLike.moduleId === 'string' && metaLike.moduleId.trim().length > 0) {
+    return { entityId, moduleId: metaLike.moduleId.trim() }
+  }
+  if (typeof metaLike.path === 'string') {
+    const match = MODULE_PATH_SEGMENT.exec(metaLike.path)
+    if (match?.[1]) return { entityId, moduleId: match[1] }
+  }
+  return { entityId, moduleId: '_unmapped' }
+}
+
+function extractActiveOrmTables(metadata: readonly EntityMetadata[]): ActiveOrmTableDescriptor[] {
+  const byTable = new Map<string, ActiveOrmTableDescriptor>()
+  for (const meta of metadata) {
+    const metaLike = meta as unknown as {
+      tableName?: unknown
+      abstract?: boolean
+      embeddable?: boolean
+      virtual?: boolean
+    }
+    if (metaLike.abstract || metaLike.embeddable || metaLike.virtual) continue
+    if (typeof metaLike.tableName !== 'string' || metaLike.tableName.trim().length === 0) continue
+    const tableName = metaLike.tableName.trim()
+    if (IGNORED_ORM_TABLES.has(tableName) || byTable.has(tableName)) continue
+    const { entityId, moduleId } = resolveModuleIdFromMetadata(meta)
+    byTable.set(tableName, { tableName, moduleId, entityId })
+  }
+  return Array.from(byTable.values()).sort((a, b) => a.tableName.localeCompare(b.tableName))
+}
+
+export function isPrivacyCoverageComplete(
+  registry: Pick<SubjectPrivacyRegistry, 'notCovered' | 'coverageStatus'>,
+): boolean {
+  return registry.notCovered.length === 0 && registry.coverageStatus !== 'incomplete'
 }
 
 const DEFAULT_IDENTIFIER_LABELS: Record<string, string> = {
@@ -57,10 +142,20 @@ const DEFAULT_IDENTIFIER_LABELS: Record<string, string> = {
 export function buildSubjectPrivacyRegistry(
   modules?: ReadonlyArray<Pick<Module, 'id' | 'privacy'>>,
   translate?: (key: string, fallback?: string) => string,
+  options?: BuildSubjectPrivacyRegistryOptions,
 ): SubjectPrivacyRegistry {
   const activeModules = modules ?? getModules()
   const declarations = getPrivacyDeclarations(activeModules)
   const declaredModuleIds = new Set(declarations.map((d) => d.moduleId))
+  const coveredTables = new Set<string>()
+  for (const decl of declarations) {
+    for (const dataClass of decl.dataClasses) {
+      for (const table of dataClass.tables) coveredTables.add(table)
+    }
+    for (const table of Object.keys(decl.exemptTables ?? {})) {
+      coveredTables.add(table)
+    }
+  }
 
   const classes: RegisteredPrivacyClass[] = declarations
     .flatMap((decl) =>
@@ -120,13 +215,73 @@ export function buildSubjectPrivacyRegistry(
     identifierKinds.map((entry) => [entry.kind, entry.normalize]),
   )
 
-  const notCovered: NotCoveredModuleEntry[] = activeModules
-    .filter((mod) => !declaredModuleIds.has(mod.id))
-    .map((mod) => ({
-      moduleId: mod.id,
+  let ormMetadataChecked = false
+  let activeTables: ActiveOrmTableDescriptor[] = []
+  if (options?.activeTables) {
+    ormMetadataChecked = true
+    activeTables = [...options.activeTables]
+  } else {
+    const ormSource =
+      options?.orm ?? (options?.container ? tryResolve<unknown>(options.container, 'em') : undefined)
+    if (ormSource) {
+      const metadata = listEntityMetadata(ormSource)
+      if (metadata.length > 0) {
+        ormMetadataChecked = true
+        activeTables = extractActiveOrmTables(metadata)
+      }
+    }
+  }
+
+  const uncoveredTablesByModule = new Map<string, Set<string>>()
+  for (const entry of activeTables) {
+    const tableName = entry.tableName?.trim()
+    if (!tableName || IGNORED_ORM_TABLES.has(tableName) || coveredTables.has(tableName)) continue
+    const moduleId = entry.moduleId?.trim() || '_unmapped'
+    const bucket = uncoveredTablesByModule.get(moduleId) ?? new Set<string>()
+    bucket.add(tableName)
+    uncoveredTablesByModule.set(moduleId, bucket)
+  }
+
+  const undeclaredModuleIds = new Set(
+    activeModules.filter((mod) => !declaredModuleIds.has(mod.id)).map((mod) => mod.id),
+  )
+
+  const notCovered: NotCoveredModuleEntry[] = []
+  for (const moduleId of undeclaredModuleIds) {
+    const tables = Array.from(uncoveredTablesByModule.get(moduleId) ?? []).sort((a, b) =>
+      a.localeCompare(b),
+    )
+    uncoveredTablesByModule.delete(moduleId)
+    notCovered.push({
+      moduleId,
       reason: 'no_privacy_declaration',
-    }))
-    .sort((a, b) => a.moduleId.localeCompare(b.moduleId))
+      ...(tables.length > 0 ? { tables } : {}),
+    })
+  }
+
+  for (const [moduleId, tableSet] of uncoveredTablesByModule.entries()) {
+    const tables = Array.from(tableSet).sort((a, b) => a.localeCompare(b))
+    if (tables.length === 0) continue
+    notCovered.push({
+      moduleId,
+      reason: 'uncovered_table',
+      tables,
+    })
+  }
+
+  if (options?.requireOrmMetadata && !ormMetadataChecked) {
+    notCovered.push({
+      moduleId: 'data_exit',
+      reason: 'orm_metadata_unavailable',
+    })
+  }
+
+  notCovered.sort((a, b) => a.moduleId.localeCompare(b.moduleId) || a.reason.localeCompare(b.reason))
+
+  const coverageStatus: SubjectPrivacyCoverageStatus =
+    notCovered.length === 0 && (!options?.requireOrmMetadata || ormMetadataChecked)
+      ? 'complete'
+      : 'incomplete'
 
   return {
     declarations,
@@ -134,6 +289,8 @@ export function buildSubjectPrivacyRegistry(
     identifierKinds,
     normalizeModes,
     notCovered,
+    coverageStatus,
+    ormMetadataChecked,
   }
 }
 

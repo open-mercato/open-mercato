@@ -2364,6 +2364,108 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           }
         },
       },
+      {
+        command: 'prune-failed',
+        help: [
+          'Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]',
+          'Prunes expired failed queue jobs (async) or quarantined queue files (local) without starting workers.',
+          'Retention window is controlled by QUEUE_FAILED_JOB_RETENTION_HOURS (default 168; 0 disables age pruning).',
+        ].join('\n'),
+        run: async (args: string[]) => {
+          let queueName: string | undefined
+          let allQueues = false
+          let dryRun = false
+
+          for (let index = 0; index < args.length; index += 1) {
+            const arg = args[index]!
+            if (arg === '--all') {
+              allQueues = true
+              continue
+            }
+            if (arg === '--dry-run') {
+              dryRun = true
+              continue
+            }
+            if (arg === '--queue') {
+              const next = args[index + 1]
+              if (!next || next.startsWith('-')) {
+                throw new Error('[internal] Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              if (queueName !== undefined) {
+                throw new Error('[internal] Specify --queue at most once. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              queueName = next
+              index += 1
+              continue
+            }
+            if (arg.startsWith('--queue=')) {
+              const value = arg.slice('--queue='.length).trim()
+              if (!value) {
+                throw new Error('[internal] Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              if (queueName !== undefined) {
+                throw new Error('[internal] Specify --queue at most once. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+              }
+              queueName = value
+              continue
+            }
+            throw new Error(`[internal] Unknown argument "${arg}". Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]`)
+          }
+
+          if (queueName && allQueues) {
+            throw new Error('[internal] Cannot combine --queue and --all. Usage: mercato queue prune-failed [--queue <name> | --all] [--dry-run]')
+          }
+
+          try {
+            const { pruneFailedQueues } = await import('@open-mercato/queue')
+            const knownQueueNames = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            const report = await pruneFailedQueues({
+              queueName,
+              all: queueName ? false : true,
+              dryRun,
+              knownQueueNames,
+            })
+
+            if (report.retentionHours === null) {
+              console.log(
+                'Failed-job age retention is disabled (QUEUE_FAILED_JOB_RETENTION_HOURS=0, count-only mode). No failed entries pruned.',
+              )
+              return
+            }
+
+            if (report.queues.length === 0) {
+              console.log(`No queues found to prune (strategy=${report.strategy}, retention=${report.retentionHours}h).`)
+              return
+            }
+
+            const modeLabel = report.dryRun ? 'dry-run' : 'pruned'
+            for (const item of report.queues) {
+              if (item.skipped) {
+                console.log(`  ${item.queue}: skipped (${item.reason})`)
+                continue
+              }
+              const skippedAbandonedSuffix = item.skippedUnacknowledgedAbandoned > 0
+                ? `, skippedUnacknowledgedAbandoned=${item.skippedUnacknowledgedAbandoned}`
+                : ''
+              const truncatedSuffix = item.truncated ? ', truncated=true' : ''
+              console.log(
+                `  ${item.queue}: scanned=${item.scanned}, eligible=${item.eligible}, removed=${item.removed}${skippedAbandonedSuffix}${truncatedSuffix}`,
+              )
+            }
+            console.log(
+              `Queue failed-job retention (${modeLabel}, strategy=${report.strategy}, retention=${report.retentionHours}h): ` +
+              `queues=${report.queues.length - report.skippedQueues}, scanned=${report.totalScanned}, ` +
+              `eligible=${report.totalEligible}, removed=${report.totalRemoved}` +
+              (report.totalSkippedUnacknowledgedAbandoned > 0
+                ? `, skippedUnacknowledgedAbandoned=${report.totalSkippedUnacknowledgedAbandoned}`
+                : '') +
+              (report.skippedQueues > 0 ? `, skippedQueues=${report.skippedQueues}` : ''),
+            )
+          } finally {
+            await closeQueueProviders()
+          }
+        },
+      },
     ],
   } as any)
 

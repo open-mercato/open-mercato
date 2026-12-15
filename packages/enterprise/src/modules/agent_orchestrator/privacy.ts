@@ -26,6 +26,7 @@ export const privacy: PrivacyModuleDeclaration = {
       eraseOrder: 40,
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase', 'retention'],
+      derivedStores: ['agent-run-artifacts', 'agent-trace-artifacts', 'agent-trace-content'],
       identifierKinds: ['person_id'],
     },
     {

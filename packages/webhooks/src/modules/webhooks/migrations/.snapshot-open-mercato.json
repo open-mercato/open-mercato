@@ -438,6 +438,15 @@
           "keyName": "webhook_deliveries_webhook_id_status_index",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "webhook_deliveries_terminal_updated_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"webhook_deliveries_terminal_updated_at_idx\" on \"webhook_deliveries\" (\"updated_at\") where \"status\" in ('delivered', 'failed', 'expired')"
         }
       ],
       "checks": [],
@@ -1232,6 +1241,15 @@
           "keyName": "webhook_ingestions_source_key_status_created_at_index",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "webhook_ingestions_terminal_updated_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"webhook_ingestions_terminal_updated_at_idx\" on \"webhook_ingestions\" (\"updated_at\") where \"status\" in ('processed', 'failed', 'duplicate')"
         }
       ],
       "checks": [],

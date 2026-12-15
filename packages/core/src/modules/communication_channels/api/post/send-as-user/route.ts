@@ -98,6 +98,8 @@ export async function POST(req: Request): Promise<Response> {
       {
         error: result.error,
         ...(result.code ? { code: result.code } : {}),
+        ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+        ...(result.recipients ? { recipients: result.recipients } : {}),
         ...(result.fieldErrors ? { fieldErrors: result.fieldErrors } : {}),
       },
       { status: result.status, headers: result.headers },

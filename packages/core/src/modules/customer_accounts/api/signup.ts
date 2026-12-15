@@ -128,7 +128,7 @@ export async function POST(req: Request) {
         const now = new Date()
         const cutoff = signupExpiryCutoff(now)
         if (existing?.isActive && !existing.emailVerifiedAt
-          && !existing.lastLoginAt && existing.createdAt <= cutoff) {
+          && !existing.lastLoginAt && !existing.sessionsRevokedAt && existing.createdAt <= cutoff) {
           const retired = await em.nativeUpdate(CustomerUser, {
             id: existing.id,
             tenantId,

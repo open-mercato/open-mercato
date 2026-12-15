@@ -4,6 +4,7 @@
   "directory.audit.organizations.update": "Update organization",
   "directory.audit.tenants.create": "Create tenant",
   "directory.audit.tenants.delete": "Delete tenant",
+  "directory.audit.tenants.restore": "Restore tenant",
   "directory.audit.tenants.update": "Update tenant",
   "directory.branding.actions.reset": "Use default logo",
   "directory.branding.actions.save": "Save branding",

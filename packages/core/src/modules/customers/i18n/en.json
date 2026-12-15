@@ -2146,6 +2146,7 @@
   "customers.errors.lookup_failed": "Failed to load dictionary entries",
   "customers.errors.organization_forbidden": "Organization not accessible",
   "customers.errors.organization_required": "Organization context is required",
+  "customers.errors.person_anonymized": "This person has been anonymized and cannot be restored.",
   "customers.errors.person_company_employment_changed": "The employment link changed. Reload the record and try again.",
   "customers.errors.person_company_link_not_found": "Person-company link not found",
   "customers.errors.person_not_found": "Person not found",

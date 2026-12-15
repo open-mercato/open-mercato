@@ -1077,6 +1077,15 @@
           "unique": false
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "notifications_resolved_created_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"notifications_resolved_created_at_idx\" on \"notifications\" (\"created_at\") where \"status\" in ('read', 'actioned', 'dismissed')"
+        },
+        {
           "columnNames": [
             "source_entity_type",
             "source_entity_id"

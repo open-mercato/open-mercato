@@ -31,7 +31,10 @@ export async function GET(req: Request) {
     if (!hasAny) return apiError('subject_forbidden', 403)
   }
   const { translate } = await resolveTranslations()
-  const registry = buildSubjectPrivacyRegistry(undefined, translate)
+  const registry = buildSubjectPrivacyRegistry(undefined, translate, {
+    orm: ctx.em,
+    container: ctx.container,
+  })
   return NextResponse.json({
     items: registry.identifierKinds.map((entry) => ({
       kind: entry.kind,

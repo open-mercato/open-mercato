@@ -8,6 +8,7 @@ import * as containerModule from '@open-mercato/shared/lib/di/container'
 import * as modulesRegistry from '@open-mercato/shared/lib/modules/registry'
 import cli from '../cli'
 import { DataExitPart, DataExitRun, DataExitRunItem } from '../data/entities'
+import dataExitPrivacy from '../privacy'
 import * as runHooks from '../lib/runHooks'
 import * as runService from '../lib/runService'
 import * as runWorker from '../lib/runWorker'
@@ -118,6 +119,16 @@ describeWithPostgres('data_exit subject erasure CLI operator persistence', () =>
         }),
       }),
       moduleConfigService: asValue({ getRecord: async () => ({ value: true }) }),
+      dataExitPrivacyHandler: asValue({
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({
+          deleted: 0,
+          anonymized: 0,
+          touched: [],
+          retained: [],
+          filesToDelete: [],
+        }),
+      }),
       fixturePrivacyHandler: asValue({
         findSubjects: async (_scope: unknown, lookup: { emails?: string[] }) =>
           lookup.emails?.includes('matching-root@example.test') ? [{ kind: 'auth:user', id: subjectId }] : [],
@@ -133,21 +144,27 @@ describeWithPostgres('data_exit subject erasure CLI operator persistence', () =>
     jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue(
       container as unknown as Awaited<ReturnType<typeof containerModule.createRequestContainer>>,
     )
-    jest.spyOn(modulesRegistry, 'getModules').mockReturnValue([{
-      id: 'auth',
-      privacy: {
-        dataClasses: [{
-          id: 'auth.users',
-          subjectKinds: ['auth:user'],
-          tables: ['users'],
-          handler: 'fixturePrivacyHandler',
-          eraseMode: 'anonymize',
-          erasePhase: 'root',
-          identifierKinds: ['email'],
-          capabilities: ['erase'],
-        }],
+    jest.spyOn(modulesRegistry, 'getModules').mockReturnValue([
+      {
+        id: 'auth',
+        privacy: {
+          dataClasses: [{
+            id: 'auth.users',
+            subjectKinds: ['auth:user'],
+            tables: ['users'],
+            handler: 'fixturePrivacyHandler',
+            eraseMode: 'anonymize',
+            erasePhase: 'root',
+            identifierKinds: ['email'],
+            capabilities: ['erase'],
+          }],
+        },
       },
-    }])
+      {
+        id: 'data_exit',
+        privacy: dataExitPrivacy,
+      },
+    ])
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
     const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     const command = cli.find((entry) => entry.command === 'subject-erase')!

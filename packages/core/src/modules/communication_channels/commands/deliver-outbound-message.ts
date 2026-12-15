@@ -33,9 +33,17 @@ import {
 import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { isUniqueViolation } from '../lib/pg-errors'
-import { Message } from '../../messages/data/entities'
+import { Message, MessageObject } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
+  defaultOutboundDenialMessage,
+  evaluateOutboundPolicies,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+  type OutboundPolicyContext,
+} from '../../messages/lib/outboundPolicy'
+import {
+  ExternalConversation,
   ExternalMessage,
   MessageChannelLink,
   type ChannelThreadMapping,
@@ -495,6 +503,142 @@ const deliverOutboundMessageCommand: CommandHandler<
             capabilities: adapter.capabilities,
           })
         : undefined
+      // Authoritative delivery-time outbound policy check (fresh DB state,
+      // immediately before converting/sending to the external provider).
+      const storedRequiredPolicyIds = Array.isArray(baseMetadata.outboundRequiredPolicyIds)
+        ? baseMetadata.outboundRequiredPolicyIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0,
+          )
+        : []
+      if (hasOutboundPoliciesToEvaluate(storedRequiredPolicyIds)) {
+        const readEmailList = (value: unknown): string[] =>
+          Array.isArray(value)
+            ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+            : typeof value === 'string' && value.trim().length > 0
+              ? [value]
+              : []
+        const toList = readEmailList(baseMetadata.to)
+        const ccList = readEmailList(baseMetadata.cc)
+        const bccList = readEmailList(baseMetadata.bcc)
+        const effectiveTo =
+          toList.length > 0
+            ? toList
+            : channel.channelType === 'email' && typeof message.externalEmail === 'string' && message.externalEmail.trim().length > 0
+              ? [message.externalEmail]
+              : []
+
+        const storedPolicyContext =
+          baseMetadata.outboundPolicyContext && typeof baseMetadata.outboundPolicyContext === 'object'
+            ? (baseMetadata.outboundPolicyContext as Partial<OutboundPolicyContext>)
+            : null
+        const personIdSet = new Set<string>()
+        const addPersonId = (candidate: unknown) => {
+          if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            personIdSet.add(candidate.trim())
+          }
+        }
+        addPersonId(baseMetadata.crmPersonId)
+        addPersonId(storedPolicyContext?.personId)
+        if (Array.isArray(storedPolicyContext?.personIds)) {
+          for (const pid of storedPolicyContext.personIds) addPersonId(pid)
+        }
+
+        const conversation = await findOneWithDecryption(
+          em,
+          ExternalConversation,
+          {
+            id: mapping.externalConversationId,
+            tenantId: input.scope.tenantId,
+            organizationId: input.scope.organizationId ?? null,
+          },
+          undefined,
+          dscope,
+        )
+        addPersonId(conversation?.contactPersonId)
+
+        const messageObjects = await em.find(MessageObject, { messageId: message.id })
+        const policyDecision = await evaluateOutboundPolicies({
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          messageId: message.id,
+          channel: channel.channelType,
+          recipients: normalizeOutboundRecipients({ to: effectiveTo, cc: ccList, bcc: bccList }),
+          requiredPolicyIds: storedRequiredPolicyIds,
+          policyContext: {
+            version: 1,
+            channel: channel.channelType,
+            personIds: Array.from(personIdSet),
+            objects: messageObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+        if (!policyDecision.allowed) {
+          const reasonCode =
+            policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+          const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
+          const { lastErrorMetadata: _ignoredErrorMeta, ...previousMetadata } = link.channelMetadata ?? {}
+          link.deliveryStatus = 'failed'
+          link.channelMetadata = {
+            ...previousMetadata,
+            lastError: denialMessage,
+            lastErrorAt: new Date().toISOString(),
+            transient: false,
+            requiresReauth: false,
+            policyDenied: true,
+            policyReasonCode: reasonCode,
+            policyDecisionRefs: policyDecision.decisionRefs,
+          }
+          await em.flush()
+
+          try {
+            await integrationLog?.warn?.({
+              integrationId: `channel_${channel.providerKey}`,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+              channelId: channel.id,
+              messageId: message.id,
+              transient: false,
+              reasonCode,
+              message: denialMessage,
+            })
+          } catch {
+            // best-effort logging
+          }
+
+          await emitCommunicationChannelsEvent(
+            'communication_channels.message.delivery_failed',
+            {
+              messageId: message.id,
+              channelLinkId: link.id,
+              conversationId: mapping.externalConversationId,
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              transient: false,
+              error: denialMessage,
+              status: 409,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+            },
+            { persistent: true },
+          )
+
+          return {
+            status: 'failed',
+            messageId: message.id,
+            channelLinkId: link.id,
+            providerKey: channel.providerKey,
+            error: denialMessage,
+            transient: false,
+            requiresReauth: false,
+          }
+        }
+      }
+
       converted = await adapter.convertOutbound({
         body: outboundBody,
         bodyFormat: outboundBodyFormat,

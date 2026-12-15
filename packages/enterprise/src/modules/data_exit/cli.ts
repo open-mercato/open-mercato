@@ -29,8 +29,10 @@ import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
 import { DATA_EXIT_MAX_ATTEMPTS, isErasureRunKind } from './lib/constants'
 import { createDataExitSubjectErasureService, ErasureBlockedError } from './lib/subjectErasureService'
 import { DataExitError } from './lib/tableJsonExporter'
+import { runProfile } from './lib/gdprReturn'
 import {
   createAttachmentReader,
+  createExternalObjectReader,
   createRowDecryptor,
   createStrategyContextFactory,
   loadDataExitPlan,
@@ -38,8 +40,8 @@ import {
 
 const USAGE = [
   'Usage:',
-  '  mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard] [--modules a,b] [--no-files] [--part-size 1GB]',
-  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
+  '  mercato data_exit estimate --tenant <id> [--organization <id>] [--actor <userUuid>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]',
+  '  mercato data_exit export --tenant <id> [--organization <id>] [--actor <userUuid>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
   '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] (--subject <kind:id> | --identifier <kind:value>) [--preview | --apply --plan-hash <token>] [--no-files] [--archive-password <password>]',
   '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userUuid>] --status <runId>',
   '  mercato data_exit subject-erase --tenant <id> [--organization <id>] --actor <userUuid> --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
@@ -86,17 +88,46 @@ const estimateCommand: ModuleCli = {
     }
     await withContainer(async (container) => {
       const scope = { tenantId: args.tenantId, organizationId: args.organizationId }
+      const requiredFeatures = [
+        'data_exit.view',
+        args.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant',
+        ...(args.profile === 'gdpr_return' ? ['data_exit.export_plain'] : []),
+      ]
+      try {
+        await authorizeCliOperator(container, {
+          actorUserId: args.actorUserId ?? '',
+          tenantId: args.tenantId,
+          organizationId: args.organizationId,
+          requiredFeatures,
+        })
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+        return
+      }
       const result = await computeDataExitEstimate(container, {
         scope,
+        profile: args.profile,
         moduleIds: args.moduleIds,
         includeFiles: args.includeFiles,
         partSizeBytes: args.partSizeBytes,
       })
+      if (args.profile === 'gdpr_return') {
+        console.log(`Profile: ${args.profile}`)
+      }
       for (const entry of result.modules) {
         console.log(`${entry.moduleId.padEnd(24)} ${entry.strategyId.padEnd(48)} ${String(entry.records).padStart(10)}${entry.exact ? ' ' : '~'} ${String(entry.files).padStart(7)} ${formatBytes(entry.bytes).padStart(10)}`)
       }
       console.log(`Total: ${result.totals.records} records, ${result.totals.files} files, ${formatBytes(result.totals.bytes)}, ~${result.estimatedParts} part(s)`)
       console.log(`Skipped tables: ${result.skippedTables}`)
+      if (args.profile === 'gdpr_return') {
+        console.log(`Policy exemptions: ${result.policyExemptions?.length ?? 0}`)
+        console.log(`External object sources: ${result.externalObjectSources?.length ?? 0}`)
+        console.log(`Unresolved sources: ${result.unresolvedSources?.length ?? 0}`)
+        for (const unresolved of result.unresolvedSources ?? []) {
+          console.log(`  unresolved [${unresolved.kind}] ${unresolved.moduleId} ${unresolved.target}: ${unresolved.reason}`)
+        }
+      }
     })
   },
 }
@@ -119,21 +150,39 @@ const exportCommand: ModuleCli = {
       process.exitCode = 1
       return
     }
+    const requiredFeatures = [
+      'data_exit.view',
+      args.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant',
+      ...(args.mode === 'plain' || args.profile === 'gdpr_return' ? ['data_exit.export_plain'] : []),
+    ]
     if (args.store) {
       await withContainer(async (container) => {
+        try {
+          await authorizeCliOperator(container, {
+            actorUserId: args.actorUserId ?? '',
+            tenantId: args.tenantId,
+            organizationId: args.organizationId,
+            requiredFeatures,
+          })
+        } catch (error) {
+          console.error(error instanceof Error ? error.message : String(error))
+          process.exitCode = 1
+          return
+        }
         const em = container.resolve('em') as EntityManager
         let run: DataExitRun
         try {
           run = await createRunRecord(em, {
             tenantId: args.tenantId,
             organizationId: args.organizationId,
+            profile: args.profile,
             mode: args.mode,
             includeFiles: args.includeFiles,
             archivePassword: args.archivePassword,
             partSizeBytes: args.partSizeBytes,
             moduleIds: args.moduleIds,
             scheduledFor: null,
-            requestedByUserId: null,
+            requestedByUserId: args.actorUserId,
           })
         } catch (error) {
           if (error instanceof DataExitError && error.code === 'run_limit') {
@@ -150,11 +199,35 @@ const exportCommand: ModuleCli = {
       return
     }
     if (!args.out) return
-    const outputDir = await prepareFreshOutputDir(args.out)
     const config = resolveDataExitConfig()
     await withContainer(async (container) => {
+      try {
+        await authorizeCliOperator(container, {
+          actorUserId: args.actorUserId ?? '',
+          tenantId: args.tenantId,
+          organizationId: args.organizationId,
+          requiredFeatures,
+        })
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+        return
+      }
+      let outputDir: string
+      try {
+        outputDir = await prepareFreshOutputDir(args.out!)
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+        return
+      }
       const scope = { tenantId: args.tenantId, organizationId: args.organizationId }
-      const runtime = await loadDataExitPlan(container, { scope, moduleIds: args.moduleIds })
+      const runtime = await loadDataExitPlan(container, {
+        scope,
+        profile: args.profile,
+        includeFiles: args.includeFiles,
+        moduleIds: args.moduleIds,
+      })
       const decrypt = createRowDecryptor(container, runtime.em)
       const strategyContext = createStrategyContextFactory({
         container,
@@ -171,6 +244,7 @@ const exportCommand: ModuleCli = {
           runId,
           scope,
           mode: args.mode,
+          profile: args.profile,
           includeFiles: args.includeFiles,
           partSizeBytes: args.partSizeBytes,
           plan: runtime.plan,
@@ -181,8 +255,10 @@ const exportCommand: ModuleCli = {
           exec: runtime.exec,
           decrypt,
           strategyContext,
-          readAttachment: createAttachmentReader(container),
-          encryptionMaps: async () => runtime.encryptionMaps,
+          externalObjectContext: (signal) => strategyContext(null, null, signal),
+          readAttachment: args.includeFiles ? createAttachmentReader(container) : undefined,
+          readExternalObject: args.includeFiles ? createExternalObjectReader(container) : undefined,
+          encryptionMaps: args.mode === 'encrypted' ? async () => runtime.encryptionMaps : undefined,
           batchDelayMs: config.batchDelayMs,
           onSeal: async (part) => {
             await moveIntoOutputDir(part.filePath, outputDir, part.fileName)
@@ -190,7 +266,13 @@ const exportCommand: ModuleCli = {
           },
         },
       )
-      console.log(`Data exit ${runId} ${result.status}: ${result.totals.records} records, ${result.totals.files} files, ${result.totals.parts} part(s) in ${outputDir}`)
+      console.log(`Data exit ${runId} (${args.profile}) ${result.status}: ${result.totals.records} records, ${result.totals.files} files, ${result.totals.parts} part(s) in ${outputDir}`)
+      if (args.profile === 'gdpr_return' && (result.manifest?.unresolvedSources?.length ?? 0) > 0) {
+        console.log(`Unresolved sources (${result.manifest!.unresolvedSources!.length}):`)
+        for (const unresolved of result.manifest!.unresolvedSources!) {
+          console.log(`  [${unresolved.kind}] ${unresolved.moduleId} ${unresolved.target}: ${unresolved.reason}`)
+        }
+      }
       if (result.status !== 'completed') process.exitCode = 2
     })
   },
@@ -230,9 +312,13 @@ async function printStatus(em: EntityManager, runId: string): Promise<boolean> {
   const items = await fork.find(DataExitRunItem, { runId, deletedAt: null }, { orderBy: { position: 'asc' } })
   const parts = await fork.find(DataExitPart, { runId, deletedAt: null }, { orderBy: { seq: 'asc' } })
   const totals = run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 }
+  const profile = runProfile(run)
   console.log(`Run ${run.id}: ${run.status}${run.errorCode ? ` (${run.errorCode})` : ''}${run.resumable ? ', resumable' : ''}`)
-  console.log(`Scope: tenant ${run.tenantId}${run.organizationId ? `, organization ${run.organizationId}` : ' (whole tenant)'}; mode ${run.mode}; attempt ${run.attempt}`)
+  console.log(`Scope: tenant ${run.tenantId}${run.organizationId ? `, organization ${run.organizationId}` : ' (whole tenant)'}; mode ${run.mode}${profile === 'gdpr_return' ? '; profile gdpr_return' : ''}; attempt ${run.attempt}`)
   console.log(`Totals: ${totals.records} records, ${totals.files} files, ${formatBytes(totals.bytes)}, ${totals.parts} part(s)`)
+  if (run.checkpoint?.gdprReturnSummary && run.checkpoint.gdprReturnSummary.unresolvedCount > 0) {
+    console.log(`Unresolved sources: ${run.checkpoint.gdprReturnSummary.unresolvedCount}`)
+  }
   const failedItems = items.filter((item) => item.status === 'failed')
   if (failedItems.length > 0) console.log(`Failed items: ${failedItems.map((item) => `${item.strategyId} (${item.errorCode ?? 'error'})`).join(', ')}`)
   for (const part of parts) {

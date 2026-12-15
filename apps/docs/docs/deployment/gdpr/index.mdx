@@ -1,0 +1,100 @@
+---
+title: GDPR and Open Mercato
+description: Roles, product capabilities, controller responsibilities, current limits, first-party cookie inventory, and browser third-party calls for Open Mercato deployments.
+---
+
+> **Not legal advice:** This page describes how Open Mercato currently behaves and outlines operator procedures. It is not legal advice and does not certify compliance with the GDPR, ePrivacy Directive, AI Act, or any other law. The controller decides how to configure and operate the deployment.
+
+This section covers what an Open Mercato deployment sends to external services, how to harden production settings, and how to handle data-subject requests, retention, backup restores, breaches, records of processing, impact assessments, and tenant exit.
+
+- **Guides in this section:** [Sub-processors](./sub-processors) · [Hardening](./hardening) · [Data subject requests](./data-subject-requests) · [Retention](./retention) · [Backups and restore](./backups-and-restore) · [Breach response](./breach-response) · [Records of processing](./records-of-processing) · [Impact assessment notes](./impact-assessment-notes) · [Tenant offboarding](./tenant-offboarding)
+- **Editions:** Every procedure step in these guides is labelled **OSS** or **Enterprise**. Steps for capabilities that do not yet ship in this release are marked **not yet available** with the manual procedure beside them.
+
+## Roles
+
+Under [GDPR](https://eur-lex.europa.eu/eli/reg/2016/679/oj) Art. 4(7)–(8), [EDPB Guidelines 07/2020](https://www.edpb.europa.eu/documents/guideline/guidelines-072020-on-the-concepts-of-controller-and-processor-in-the-gdpr_en), and [EDPB Guidelines 4/2019](https://www.edpb.europa.eu/documents/guideline/guidelines-42019-on-article-25-data-protection-by-design-and-by-default_en) §94:
+
+- **The Open Mercato project** is neither controller nor processor of data stored in your deployment unless it actually accesses that data (for example under a separate hosting or support arrangement). The runtime sends no telemetry by default: leaving `TELEMETRY_BACKEND` unset (or set to `noop`) keeps telemetry as a no-op (`packages/telemetry/src/init.ts:69`, `packages/telemetry/src/env.ts:80`, `apps/mercato/src/instrumentation.ts:28`).
+- **A self-hoster** operating Open Mercato for its own business is the **controller**.
+- **A SaaS operator** hosting Open Mercato for customer tenants is a **processor** for each tenant's business data (GDPR Art. 28) and the **controller** of its own operator/account administration data.
+- **Each tenant** is the **controller** of its CRM, portal, forms, sales, staff, and communication data.
+
+## What the product provides
+
+- **Isolation and access control (OSS):** tenant and organization scoping, role-based access control (RBAC), per-tenant field encryption (`TENANT_DATA_ENCRYPTION`), action logs (including value-free `data.export` entries on list, form, and audit-log exports), and access logs.
+- **Record management, suppression, retention, and pluggable providers (OSS):** edit and delete screens, filtered list exports (CSV, JSON, XML, Markdown), API-managed CRM contact suppression flags (`do_not_contact` / `do_not_email`) with outbound sender enforcement, scheduled operational retention pruners across core and package tables, and switchable providers for email, storage, search, OCR, KMS, queues, cache, and AI models.
+- **Tenant-owned legal documents and consent ledger (OSS):** tenant-scoped `/privacy` and `/terms` pages, data-controller identity management (`/backend/config/legal-entity`), versioned legal documents (`/backend/content/legal-documents`), append-only consent evidence, and CLI consent erasure (`mercato auth erase-consent-subject`). See [Legal Documents & Consent Versioning](../../user-guide/legal-documents-and-consent).
+- **Enterprise subject workflows and tenant export (Enterprise):**
+  - Installed and enabled Enterprise **Data Exit** (`data_exit`) provides tenant/organization exports (including the `gdpr_return` profile runtime) and the subject export and erasure workspace (`/backend/config/data-exit/subject`) with API and CLI parity. See [Data exit](../../enterprise/data-exit) and [GDPR subject export](../../enterprise/gdpr-subject-export).
+  - Installed and enabled Enterprise **Privacy requests** (`privacy`) provides the staff review inbox (`/backend/config/privacy/requests`), customer portal removal intake (`/{orgSlug}/portal/privacy-requests`), CLI (`mercato privacy requests`), and intake-only MCP tool (`privacy.record_request`). See [Privacy request inbox](../../enterprise/privacy-request-inbox).
+  - Enterprise provides tenant-set retention through `/backend/privacy` and whole-tenant purge for explicitly soft-deleted tenants. See [Retention](./retention) and [Tenant offboarding](./tenant-offboarding).
+
+## What stays with the controller
+
+The software cannot perform legal or governance duties on the controller's behalf. The controller remains responsible for:
+
+- drafting and publishing accurate privacy notices and lawful bases (Art. 6, 13–14);
+- choosing and enforcing retention periods (Art. 5(1)(e));
+- signing Data Processing Agreements (Art. 28) and verifying transfer mechanisms (Chapter V) with every external provider it enables;
+- maintaining Records of Processing Activities (Art. 30) and Data Protection Impact Assessments (Art. 35);
+- verifying requester identities, answering requests within statutory deadlines (Art. 12–22), and issuing Art. 19 recipient notices;
+- assessing and notifying personal-data breaches (Art. 33–34);
+- encrypting, retaining, and testing backups and re-applying erasures after any restore.
+
+## Known limits
+
+Read these limits before relying on automated workflows:
+
+- **Enterprise target vs. OSS:** The bundled cross-module subject export, subject erasure, and privacy request inbox workflows live in commercial Enterprise modules (`data_exit`, `privacy`). OSS-only installations include ordinary module screens, exports, and `privacy.ts` module declarations, but have no bundled cross-module subject-request runner; OSS operators follow the controller-led manual procedures in these guides.
+- **Enterprise coverage, verification, and remaining limits:** Platform `privacy.ts` table coverage has a `0`-table baseline (`packages/core/src/__tests__/privacy-table-coverage.test.ts`), and local disposable-stack integration runs verify fail-closed unknown-coverage refusal (`TC-PRIVACY-014`), default and opt-in tandem subject export/erasure (`TC-PRIVACY-013`, including `forms` public/portal submissions, live scoped `storage_s3` deletion, `agent_orchestrator` offloaded S3 trace/content cleanup, `marketing_automation`, `sso`, `security`, and `backups`), schema-wide residue checks under encryption-on and encryption-off (`TC-PRIVACY-016`), Enterprise retention settings/runner (`TC-PRIVACY-009/010`), whole-tenant purge with acknowledged Meilisearch and S3 clearing (`TC-PRIVACY-011`), isolated backup-restore erasure replay, standalone public-only/Enterprise-disabled release checks, and `gdpr_return` owner projections across all 68 data-owning workspace modules (`TC-PRIVACY-017`). The following limits and owner/maintainer dependencies remain open:
+  - **Uncovered modules (`notCovered`):** Enabled custom or third-party modules/tables without `privacy.ts` coverage block destructive erasure apply until resolved with the owning module.
+  - **External official modules (official-modules maintainers):** The optional `external/official-modules` submodule is outside this checkout, so its privacy coverage and release verification remain open until verified against the official-modules repository.
+  - **Custom user-defined entities (platform/owner contract dependency):** Records in `custom_entities_storage` have no subject-ownership/classification contract, so automated per-subject erasure of custom-entity records remains blocked pending a contract decision.
+  - **Tenant return (`gdpr_return`) physical-table and opaque-store boundaries (Data Exit / module owners):** Full tenant and organization `gdpr_return` runs support omitting `moduleIds`. The archive records exemptions for the derived pgvector index and known legacy tables and excludes opaque `agent_orchestrator` trace/content stores. Phone provider recordings without a scoped attachment and legacy `NULL` `tenant_id` SSO rows also remain explicit owner/operator boundaries. Any missing table projection appears under `unresolvedSources` with `reason: missing_projection` and makes the run incomplete.
+  - **Optional S3 direct uploads (operator responsibility):** `storage_s3` delegates subject manifests and object cleanup to data-owning modules. Track objects uploaded directly through raw S3 routes in your erasure and offboarding procedures, and verify residual data in your own environment.
+  - **Published encryption-key startup enforcement (compatibility-contract / maintainer review):** Passive key classification (`keyPolicy`), historical key backfill rotation, and `forms` master-key rewrap CLI prerequisites are shipped; automated production startup refusal of published keys and removing insecure Compose defaults remain pending compatibility review (see [Hardening](./hardening)).
+  - **Unshipped adjacent UI/Enterprise pruners (module owners):** Self-service/admin staff consent withdrawal UI (`UserConsentsPanel.tsx`), CRM backoffice UI toggles for `do_not_contact` / `do_not_email`, Enterprise sign-in activity logs, and automated physical purge workers for soft-deleted Enterprise `record_locks`, `sso` SCIM logs, `security` expired challenges, and `agent_orchestrator` process trees are not yet available.
+- **No per-record technical restriction:** Art. 18 restriction is an operator procedure, not a per-record technical lock. See [Restriction (Art. 18)](./data-subject-requests#restriction-art-18).
+- **No automatic Art. 19 recipient notifications:** External providers and webhook/integration recipients must be notified manually.
+- **Backups restore erased data:** Restoring a backup taken before an erasure brings erased records back until recorded erasures are re-applied in an isolated restore before reopening access. See [Backups and restore](./backups-and-restore).
+- **Operational copies expire by age, not per-subject erasure:** Access logs, queue jobs, webhook deliveries, integration logs, and similar operational tables are not scrubbed per person; they clear only when pruned or expired. OSS operational retention pruners ship across core and package operational tables (existing installs must register schedules via `configs.register-retention-schedules` and `seed:defaults`), while a few Enterprise operational stores (soft-deleted `record_locks`, `sso` SCIM logs, `security` expired challenges, and `agent_orchestrator` process trees) still require manual maintenance (see [Retention](./retention)).
+- **Free-text mentions and external copies:** Mentions of a person inside free-text notes, comments, message bodies, documents, or another person's records are not found automatically. Copies held by external providers (mail, payment gateways, carriers, telephony, AI models) are outside the platform.
+- **AI chat transcripts:** Assistant conversations that quote a person’s CRM or order records are outside that person’s erasure lookup. A tenant can configure conversation age retention with `ai_assistant.retention.conversationDays`. Unset keeps transcripts indefinitely.
+- **Custom and official modules:** Each enabled app or official module declares its data through `privacy.ts`. Always review `notCovered` in Data Exit previews and handle uncovered modules with the module owner, recording controller-led actions separately.
+
+## Cookie inventory
+
+Out of the box, Open Mercato sets only first-party cookies that are strictly necessary for authentication, security, tenant routing, or explicit user interface preferences. Under [ePrivacy Directive Art. 5(3)](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02002L0058-20091219) and [WP194](https://ec.europa.eu/justice/article-29/documentation/opinion-recommendation/files/2012/wp194_en.pdf), strictly necessary first-party cookies and explicit UI preference cookies do not require a consent banner.
+
+| Cookie | Purpose | Attributes & lifetime | Source |
+|---|---|---|---|
+| `auth_token` | Staff authentication JWT | `HttpOnly`, `SameSite=Lax`, `Secure` in production; 8 hours (`maxAge: 28800`) | `packages/core/src/modules/auth/api/login.ts:237,351-358`, `api/session/refresh.ts:163` |
+| `session_token` | Staff session / remember-me token | `HttpOnly`, `SameSite=Lax`, `Secure` in production; 8 hours (or `REMEMBER_ME_DAYS`, default 30 days) | `packages/core/src/modules/auth/api/login.ts:238,341,351-358` |
+| `customer_auth_token` | Customer portal authentication JWT | `HttpOnly`, `SameSite=Lax`, `Secure` in production; 8 hours | `packages/core/src/modules/customer_accounts/lib/sessionIssuance.ts:10-13,93-107` |
+| `customer_session_token` | Customer portal session token | `HttpOnly`, `SameSite=Lax`, `Secure` in production; 30 days | `packages/core/src/modules/customer_accounts/lib/sessionIssuance.ts:10-13,93-107` |
+| `sso_state` | Enterprise OIDC login CSRF/PKCE state | `HttpOnly`, `SameSite=Lax`, `Secure` outside development; 5 minutes (`maxAge: 300`) | `packages/enterprise/src/modules/sso/api/initiate/route.ts:63-69` |
+| `sso_hrd_binding` | Enterprise SSO Home Realm Discovery handoff binding | `HttpOnly`, `SameSite=Lax` | `packages/enterprise/src/modules/sso/lib/hrd-handoff.ts:5`, `api/hrd/route.ts:55` |
+| `om_cc_oauth_state` | Mailbox OAuth state token (`communication_channels`) | `HttpOnly`, `SameSite=Lax`, `Secure` in production; 5 minutes (`maxAge: 300`) | `packages/core/src/modules/communication_channels/lib/oauth-state.ts:42-47`, `api/post/oauth/[provider]/initiate/route.ts:199-207` |
+| `om_selected_tenant`, `om_selected_org` | Active tenant and organization scope in admin UI | `SameSite=Lax`; 30 days (`max-age=2592000`), cleared on login/logout | `apps/mercato/src/components/OrganizationSwitcher.tsx:155-186`, `packages/core/src/modules/auth/api/logout.ts:93-94` |
+| `om_login_tenant` | Preserves tenant slug across onboarding sign-in redirect | `SameSite=Lax`, `Secure` in production; 14 days | `packages/onboarding/src/modules/onboarding/lib/verify-redirects.ts:4,20-26` |
+| `om_onboarding_status` | Authorizes access to the onboarding verification status page | `HttpOnly` signed status cookie | `packages/onboarding/src/modules/onboarding/lib/status-authorization.ts:5,16` |
+| `locale` | User-selected interface language | `path=/`; 1 year (`60*60*24*365`) | `packages/core/src/modules/auth/api/locale/route.ts:66,86` |
+| `om_sidebar_collapsed` | Admin sidebar collapse state | `SameSite=Lax`; 1 year (`max-age=31536000`) | `packages/ui/src/backend/AppShell.tsx:957` |
+| `om_table_perspective:<tableId>` | Per-table column/filter perspective preference | `SameSite=Lax`; 1 year (`Max-Age=31536000`) | `packages/ui/src/backend/perspectiveState.ts:1`, `DataTable.tsx:871-885` |
+| `customers_notes_markdown` | CRM notes markdown editor toggle | `SameSite=Lax`; 1 year | `packages/core/src/modules/customers/lib/markdownPreference.ts:1-8` |
+| `om_checkout_access` | Password-protected checkout pay-link access | `HttpOnly`, `Secure`, `SameSite=Strict`; 1 hour (`maxAge: 3600`) | `packages/checkout/src/modules/checkout/lib/constants.ts:7`, `api/pay/[slug]/verify-password/route.ts:56-65` |
+| `om_cookie_notice_ack`, `start_page_dismissed` | Notice bar and start-page dismissal flags | `SameSite=Lax`; 1 year | `apps/mercato/src/components/GlobalNoticeBars.tsx:12,20-24`, `StartPageContent.tsx:99-103` |
+| `om_feedback_shown`, `om_feedback_suppress` | Demo-only feedback widget pacing/dismissal (inactive when `DEMO_MODE=false`) | `SameSite=Lax`; 1 day / 1 year | `apps/mercato/src/components/DemoFeedbackWidget.tsx:20-21,145,198` |
+
+`localStorage` is used only for client-side UI flags and form drafts.
+
+:::note Adding analytics or third-party embeds
+If you add analytics, tracking pixels, session replay, or third-party embeds to your deployment, those technologies require prior consent under [ePrivacy Art. 5(3)](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02002L0058-20091219) and [EDPB Guidelines 2/2023](https://www.edpb.europa.eu/documents/guideline/guidelines-22023-on-technical-scope-of-art-53-of-eprivacy-directive_en). Open Mercato does not ship a third-party cookie consent manager; the deployer must add and enforce one.
+:::
+
+## Third-party calls from the browser
+
+The admin UI uses bundled/system fonts and loads no third-party CDN scripts or external avatar services by default. Two runtime exceptions make direct browser-to-third-party requests when their screens are opened:
+
+1. **Map tiles (OpenStreetMap):** The CRM deals map (`packages/core/src/modules/customers/backend/customers/deals/map/components/DealsMapCanvasImpl.tsx:29-32`) and the EUDR plot map (`packages/core/src/modules/eudr/components/PlotMapPreviewImpl.tsx:13-16`) load tiles from `https://tile.openstreetmap.org/{z}/{x}/{y}.png` by default. Every map view sends the viewer's IP address, user agent, and viewed map coordinates to the tile host; an IP address is personal data under [CJEU C-582/14 (Breyer)](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62014CJ0582). Point `NEXT_PUBLIC_OM_DEALS_MAP_TILE_URL` (build-time variable) at a self-hosted or contracted tile server ([CNIL sheet 09](https://www.cnil.fr/en/sheet-ndeg09-control-your-libraries-and-sdks)).
+2. **Stripe.js on payment pages:** When `gateway_stripe` is enabled and a payment page renders, the browser loads Stripe.js from `https://js.stripe.com` (`packages/gateway-stripe/src/modules/gateway_stripe/widgets/payments/client.tsx:9,176`, `packages/gateway-stripe/src/contentSecurityPolicy.ts:2-4`), transmitting payer IP and tokenized card details directly to Stripe.

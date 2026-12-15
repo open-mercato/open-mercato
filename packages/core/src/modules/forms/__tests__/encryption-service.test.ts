@@ -142,6 +142,63 @@ describe('FormsEncryptionService', () => {
     bogus.writeUInt16BE(1, 2)
     await expect(service.decrypt('org-1', bogus)).rejects.toBeInstanceOf(FormsEncryptionError)
   })
+
+  it('recovers from a unique-constraint collision on initial key creation without execute()', async () => {
+    const sharedEm = new FakeEntityManager()
+    const winner = new FormsEncryptionService({ emFactory: () => sharedEm as unknown as never })
+    const winningCiphertext = await winner.encrypt('org-race', Buffer.from('winner-payload', 'utf8'))
+
+    let findCount = 0
+    const racingEm = {
+      create: (entity: unknown, data: Record<string, unknown>) => sharedEm.create(entity, data),
+      persist: () => {},
+      flush: async () => {
+        const err = Object.assign(new Error('duplicate key value violates unique constraint'), {
+          code: '23505',
+          constraint: 'forms_encryption_key_org_version_unique',
+        })
+        throw err
+      },
+      findOne: async (entity: unknown, where: Record<string, unknown>, opts?: { orderBy?: Record<string, 'asc' | 'desc'> }) => {
+        findCount += 1
+        // Simulate stale pre-insert read returning null, then post-conflict reload finding winner's row.
+        if (findCount === 1) return null
+        return sharedEm.findOne(entity, where, opts)
+      },
+    }
+
+    const loser = new FormsEncryptionService({ emFactory: () => racingEm as unknown as never })
+    const loserCiphertext = await loser.encrypt('org-race', Buffer.from('loser-payload', 'utf8'))
+
+    expect((await winner.decrypt('org-race', loserCiphertext)).toString('utf8')).toBe('loser-payload')
+    expect((await loser.decrypt('org-race', winningCiphertext)).toString('utf8')).toBe('winner-payload')
+  })
+
+  it('does not populate DEK or version caches while inside an uncommitted transaction', async () => {
+    const committedEm = new FakeEntityManager()
+    const txEm = new FakeEntityManager()
+    let inTx = true
+    const emProxy = {
+      isInTransaction: () => inTx,
+      create: (entity: unknown, data: Record<string, unknown>) => (inTx ? txEm : committedEm).create(entity, data),
+      persist: (entity: Record<string, unknown>) => (inTx ? txEm : committedEm).persist(entity),
+      flush: () => (inTx ? txEm : committedEm).flush(),
+      findOne: (entity: unknown, where: Record<string, unknown>, opts?: { orderBy?: Record<string, 'asc' | 'desc'> }) =>
+        (inTx ? txEm : committedEm).findOne(entity, where, opts),
+    }
+
+    const service = new FormsEncryptionService({ emFactory: () => emProxy as unknown as never })
+    const txCiphertext = await service.encrypt('org-tx', Buffer.from('rolled-back', 'utf8'))
+    expect(txCiphertext.readUInt16BE(2)).toBe(1)
+
+    // Simulate rollback: switch to committedEm where no key row exists yet.
+    inTx = false
+    const committedCiphertext = await service.encrypt('org-tx', Buffer.from('committed-after-rollback', 'utf8'))
+    expect((await service.decrypt('org-tx', committedCiphertext)).toString('utf8')).toBe('committed-after-rollback')
+    // A fresh service backed by committedEm must decrypt committedCiphertext (proving it was not encrypted with rolled-back tx DEK).
+    const verifier = new FormsEncryptionService({ emFactory: () => committedEm as unknown as never })
+    expect((await verifier.decrypt('org-tx', committedCiphertext)).toString('utf8')).toBe('committed-after-rollback')
+  })
 })
 
 describe('DevDeterministicKmsAdapter', () => {

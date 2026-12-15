@@ -227,6 +227,11 @@ export class UserRole {
 export type SessionSsoProvenance = { configId: string; configUpdatedAt: number }
 
 @Entity({ tableName: 'sessions' })
+@Index({ name: 'sessions_expires_at_idx', properties: ['expiresAt'] })
+@Index({
+  name: 'sessions_deleted_at_idx',
+  expression: 'create index "sessions_deleted_at_idx" on "sessions" ("deleted_at") where "deleted_at" is not null',
+})
 export class Session {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -254,6 +259,15 @@ export class Session {
 }
 
 @Entity({ tableName: 'password_resets' })
+@Index({ name: 'password_resets_expires_at_idx', properties: ['expiresAt'] })
+@Index({
+  name: 'password_resets_used_at_idx',
+  expression: 'create index "password_resets_used_at_idx" on "password_resets" ("used_at") where "used_at" is not null',
+})
+@Index({
+  name: 'password_resets_deleted_at_idx',
+  expression: 'create index "password_resets_deleted_at_idx" on "password_resets" ("deleted_at") where "deleted_at" is not null',
+})
 export class PasswordReset {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string

@@ -49,6 +49,7 @@
   "audit_logs.actions.columns.tenant": "Mandant",
   "audit_logs.actions.columns.user": "Benutzer",
   "audit_logs.actions.columns.when": "Zeitpunkt",
+  "audit_logs.actions.dataExport": "Datenexport",
   "audit_logs.actions.details.after": "Nachher",
   "audit_logs.actions.details.before": "Vorher",
   "audit_logs.actions.details.changed_fields": "Geänderte Felder",

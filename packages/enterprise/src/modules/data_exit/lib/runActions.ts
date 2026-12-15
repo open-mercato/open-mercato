@@ -9,6 +9,7 @@ import {
   runDataExitGuards,
   type DataExitRequestContext,
 } from './apiContext'
+import { runProfile } from './gdprReturn'
 import type { RunTransition } from './runStore'
 
 export async function handleRunAction(
@@ -28,7 +29,7 @@ export async function handleRunAction(
     const code =
       run.kind === 'subject'
         ? 'subject_forbidden'
-        : action === 'resume' && run.mode === 'plain'
+        : action === 'resume' && (run.mode === 'plain' || runProfile(run) === 'gdpr_return')
           ? 'plain_forbidden'
           : 'forbidden'
     return apiError(code, 403)

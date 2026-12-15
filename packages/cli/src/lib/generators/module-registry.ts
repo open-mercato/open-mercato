@@ -1839,6 +1839,70 @@ export function warnIfRegisterCommandNotAtImportTime(sourcePath: string, quiet =
   )
 }
 
+const PRIVACY_DECLARATION_FILENAMES = ['privacy.ts', 'privacy.tsx', 'privacy.mts', 'privacy.js', 'privacy.mjs'] as const
+const ORM_ENTITY_CANDIDATES = ['data/entities.ts', 'data/entities.js', 'db/entities.ts', 'db/entities.js'] as const
+
+function readSnapshotTableNames(appBase: string): string[] {
+  const snapshotPath = path.join(appBase, 'migrations', '.snapshot-open-mercato.json')
+  if (!fs.existsSync(snapshotPath)) return []
+  try {
+    const raw = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as {
+      tables?: Array<{ name?: unknown }>
+    }
+    if (!Array.isArray(raw?.tables)) return []
+    const names = raw.tables
+      .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
+      .filter((name) => name.length > 0)
+    return Array.from(new Set(names)).sort((left, right) => left.localeCompare(right))
+  } catch {
+    return []
+  }
+}
+
+function hasDeclaredOrmEntities(appBase: string): boolean {
+  for (const relativePath of ORM_ENTITY_CANDIDATES) {
+    const candidate = path.join(appBase, relativePath)
+    if (!fs.existsSync(candidate)) continue
+    try {
+      const source = fs.readFileSync(candidate, 'utf8')
+      if (/@Entity\s*\(/.test(source) || /\bnew\s+EntitySchema\s*\(/.test(source)) {
+        return true
+      }
+    } catch {
+      // Ignore unreadable entity files; this diagnostic must stay non-fatal.
+    }
+  }
+  return false
+}
+
+/**
+ * Emits a non-fatal warning when an app-owned module (`from: '@app'`) defines ORM tables
+ * in its migration snapshot (or declares ORM entities) without a `privacy.ts` declaration.
+ *
+ * The standalone `src/__tests__/privacy-coverage.test.ts` gate enforces table registration
+ * during `yarn test`; surfacing the omission during `yarn generate` gives immediate feedback
+ * before tests run without breaking generation.
+ */
+export function warnIfAppModuleMissingPrivacyDeclaration(
+  moduleId: string,
+  appBase: string,
+  quiet = false,
+): void {
+  if (quiet) return
+  if (PRIVACY_DECLARATION_FILENAMES.some((fileName) => fs.existsSync(path.join(appBase, fileName)))) return
+  const snapshotTables = readSnapshotTableNames(appBase)
+  const hasOrmEntities = snapshotTables.length === 0 && hasDeclaredOrmEntities(appBase)
+  if (snapshotTables.length === 0 && !hasOrmEntities) return
+  if (alreadyWarned(`privacy:${appBase}`)) return
+  const tableDetail = snapshotTables.length > 0
+    ? `defines ${snapshotTables.length} table${snapshotTables.length === 1 ? '' : 's'} (${snapshotTables.join(', ')})`
+    : 'declares ORM entities'
+  console.warn(
+    `[generate] ⚠ App module "${moduleId}" ${tableDetail} without a privacy.ts declaration — `
+    + `register each table in dataClasses or exemptTables with a reason (checked by yarn test): ${appBase}`,
+  )
+}
+
 function toModuleImportSubpath(filePath: string, baseDir: string): string {
   const relativePath = path.relative(baseDir, filePath).replace(/\\/g, '/')
   return stripModuleCodeExtension(relativePath)
@@ -4157,6 +4221,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
       if (privacy) privacyImportName = privacy.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4799,6 +4864,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
       if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
       if (privacy) privacyImportName = privacy.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -5222,6 +5288,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
       if (privacy) privacyImportName = privacy.importName
+      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, discovered.roots.appBase, quiet)
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule

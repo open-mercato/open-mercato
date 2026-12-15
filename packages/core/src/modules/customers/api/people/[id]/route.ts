@@ -985,6 +985,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             timezone: profile.timezone,
             linkedInUrl: profile.linkedInUrl,
             twitterUrl: profile.twitterUrl,
+            doNotContact: profile.doNotContact === true,
+            doNotEmail: profile.doNotEmail === true,
             companyEntityId: canViewCompanies && profile.company
               ? (typeof profile.company === 'string' ? profile.company : profile.company.id)
               : null,
@@ -1247,6 +1249,8 @@ const personDetailResponseSchema = z.object({
       timezone: z.string().nullable().optional(),
       linkedInUrl: z.string().nullable().optional(),
       twitterUrl: z.string().nullable().optional(),
+      doNotContact: z.boolean().optional(),
+      doNotEmail: z.boolean().optional(),
       companyEntityId: z.string().uuid().nullable().optional(),
       updatedAt: z.string(),
     })

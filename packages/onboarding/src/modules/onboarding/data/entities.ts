@@ -4,6 +4,11 @@ type OnboardingStatus = 'pending' | 'processing' | 'completed' | 'expired'
 
 @Entity({ tableName: 'onboarding_requests' })
 @Index({ name: 'onboarding_requests_email_idx', properties: ['email'] })
+@Index({
+  name: 'onboarding_requests_retention_expires_at_idx',
+  expression:
+    'create index "onboarding_requests_retention_expires_at_idx" on "onboarding_requests" ("expires_at") where "status" in (\'pending\', \'expired\')',
+})
 @Unique({ properties: ['emailHash'] })
 @Unique({ properties: ['tokenHash'] })
 export class OnboardingRequest {

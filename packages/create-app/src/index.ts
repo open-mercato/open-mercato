@@ -29,6 +29,7 @@ import { parseTemplateArg } from './lib/templates/resolve-template.js'
 import { scaffoldFromTemplate } from './lib/templates/template-step.js'
 import type { TemplateArg } from './lib/templates/types.js'
 import { WITHOUT_DOCKER_GUIDE_URL, isDockerCliAvailable, missingDockerNotice } from './lib/docker-availability.js'
+import { isEnterpriseDistributionSelected, isPrivateEnterprisePackage } from './setup/tools/shared.js'
 import { runAgenticSetup, parseAgentsValue } from './setup/wizard.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -454,6 +455,33 @@ const TEMPLATE_ROOT_RENAMES: Record<string, string> = {
 
 const SKIP_DIRS = new Set(['__tests__', '__integration__'])
 
+// Template paths that depend on private Enterprise packages and are emitted
+// only when scaffolding an Enterprise distribution (OM_ENABLE_ENTERPRISE_MODULES=true).
+export const ENTERPRISE_ONLY_TEMPLATE_PATHS = new Set([
+  'src/modules/agent_examples',
+])
+
+// Monorepo mirror test directories stay excluded by SKIP_DIRS, except explicit
+// standalone app guard tests that every freshly scaffolded app must ship.
+export const SCAFFOLD_INCLUDED_TEST_FILES = [
+  'src/__tests__/privacy-coverage.test.ts',
+] as const
+
+export function stripPrivateEnterpriseDependencies(packageJsonContent: string): string {
+  const manifest = JSON.parse(packageJsonContent) as Record<string, unknown>
+  for (const section of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
+    const deps = manifest[section]
+    if (!deps || typeof deps !== 'object' || Array.isArray(deps)) continue
+    const filtered: Record<string, unknown> = {}
+    for (const [name, version] of Object.entries(deps as Record<string, unknown>)) {
+      if (isPrivateEnterprisePackage(name)) continue
+      filtered[name] = version
+    }
+    manifest[section] = filtered
+  }
+  return `${JSON.stringify(manifest, null, 2)}\n`
+}
+
 export function applyTemplatePlaceholders(content: string, placeholders: Record<string, string>): string {
   let rendered = content
   for (const [key, value] of Object.entries(placeholders)) {
@@ -466,8 +494,13 @@ function copyDirRecursive(
   src: string,
   dest: string,
   placeholders: Record<string, string>,
-  isTemplateRoot = false,
+  options: {
+    isTemplateRoot?: boolean
+    includeEnterprise?: boolean
+    relativeDir?: string
+  } = {},
 ): void {
+  const { isTemplateRoot = false, includeEnterprise = false, relativeDir = '' } = options
   if (!existsSync(dest)) {
     mkdirSync(dest, { recursive: true })
   }
@@ -477,16 +510,49 @@ function copyDirRecursive(
   for (const entry of entries) {
     const srcPath = join(src, entry)
     const destName = (isTemplateRoot ? TEMPLATE_ROOT_RENAMES[entry] : undefined) ?? FILE_RENAMES[entry] ?? entry
+    const entryRelPath = relativeDir ? `${relativeDir}/${destName}` : destName
     let destPath = join(dest, destName)
     const stat = statSync(srcPath)
 
     if (stat.isDirectory()) {
       if (SKIP_DIRS.has(entry)) continue
-      copyDirRecursive(srcPath, destPath, placeholders)
+      if (!includeEnterprise && ENTERPRISE_ONLY_TEMPLATE_PATHS.has(entryRelPath)) continue
+      copyDirRecursive(srcPath, destPath, placeholders, {
+        isTemplateRoot: false,
+        includeEnterprise,
+        relativeDir: entryRelPath,
+      })
     } else if (entry.endsWith('.template')) {
       const finalName = entry.replace('.template', '')
       destPath = join(dest, finalName)
-      writeFileSync(destPath, applyTemplatePlaceholders(readFileSync(srcPath, 'utf-8'), placeholders))
+      let rendered = applyTemplatePlaceholders(readFileSync(srcPath, 'utf-8'), placeholders)
+      if (isTemplateRoot && finalName === 'package.json' && !includeEnterprise) {
+        rendered = stripPrivateEnterpriseDependencies(rendered)
+      }
+      writeFileSync(destPath, rendered)
+    } else {
+      copyFileSync(srcPath, destPath)
+    }
+  }
+}
+
+function copyAllowlistedTemplateTestFiles(
+  srcRoot: string,
+  destRoot: string,
+  placeholders: Record<string, string>,
+): void {
+  for (const relativePath of SCAFFOLD_INCLUDED_TEST_FILES) {
+    const srcPath = join(srcRoot, relativePath)
+    if (!existsSync(srcPath)) {
+      throw new Error(`Required scaffold test file not found at ${srcPath}`)
+    }
+    const destPath = join(destRoot, relativePath)
+    mkdirSync(dirname(destPath), { recursive: true })
+    if (relativePath.endsWith('.template')) {
+      writeFileSync(
+        destPath.slice(0, -'.template'.length),
+        applyTemplatePlaceholders(readFileSync(srcPath, 'utf-8'), placeholders),
+      )
     } else {
       copyFileSync(srcPath, destPath)
     }
@@ -496,12 +562,17 @@ function copyDirRecursive(
 async function scaffoldTemplateApp(
   targetDir: string,
   placeholders: Record<string, string>,
+  includeEnterprise = isEnterpriseDistributionSelected(),
 ): Promise<void> {
   if (!existsSync(TEMPLATE_DIR)) {
     throw new Error(`Template directory not found at ${TEMPLATE_DIR}`)
   }
 
-  copyDirRecursive(TEMPLATE_DIR, targetDir, placeholders, true)
+  copyDirRecursive(TEMPLATE_DIR, targetDir, placeholders, {
+    isTemplateRoot: true,
+    includeEnterprise,
+  })
+  copyAllowlistedTemplateTestFiles(TEMPLATE_DIR, targetDir, placeholders)
   ensureGeneratedCssPlaceholder(targetDir)
 }
 

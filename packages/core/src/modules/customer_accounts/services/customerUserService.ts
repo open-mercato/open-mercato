@@ -1,4 +1,4 @@
-import type { FilterQuery } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -16,9 +16,69 @@ import { isPublicExamplePortalCredential } from '../lib/exampleAccounts'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { CustomerSessionService } from './customerSessionService'
+import { CustomerTokenService } from './customerTokenService'
 
 const MAX_FAILED_ATTEMPTS = 5
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
+const POSTGRES_UNIQUE_VIOLATION = '23505'
+
+const CUSTOMER_EMAIL_CHANGE_ERROR_MARKER = Symbol.for('@open-mercato/CustomerEmailChangeError')
+
+export type CustomerEmailChangeErrorReason =
+  | 'not_found'
+  | 'user_anonymized'
+  | 'email_unchanged'
+  | 'email_taken'
+
+export type CustomerEmailChangeErrorCode =
+  | 'customer_accounts.user_not_found'
+  | 'customer_accounts.user_anonymized'
+  | 'customer_accounts.email_unchanged'
+  | 'customer_accounts.email_taken'
+
+export class CustomerEmailChangeError extends Error {
+  readonly [CUSTOMER_EMAIL_CHANGE_ERROR_MARKER] = true
+  readonly reason: CustomerEmailChangeErrorReason
+  readonly status: 400 | 404 | 409
+  readonly code: CustomerEmailChangeErrorCode
+
+  constructor(
+    reason: CustomerEmailChangeErrorReason,
+    status: 400 | 404 | 409,
+    code: CustomerEmailChangeErrorCode,
+  ) {
+    super(code)
+    this.name = 'CustomerEmailChangeError'
+    this.reason = reason
+    this.status = status
+    this.code = code
+  }
+}
+
+export function isCustomerEmailChangeError(error: unknown): error is CustomerEmailChangeError {
+  return !!error
+    && typeof error === 'object'
+    && (error as Record<symbol, unknown>)[CUSTOMER_EMAIL_CHANGE_ERROR_MARKER] === true
+}
+
+function isUniqueConstraintViolation(error: unknown): boolean {
+  if (error instanceof UniqueConstraintViolationException) return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown; cause?: unknown }
+  if (candidate.name === 'UniqueConstraintViolationException') return true
+  if (candidate.code === POSTGRES_UNIQUE_VIOLATION) return true
+  const cause = candidate.cause as { code?: unknown } | undefined
+  return !!cause && typeof cause === 'object' && cause.code === POSTGRES_UNIQUE_VIOLATION
+}
+
+export type ChangeCustomerUserEmailResult = {
+  user: CustomerUser
+  previousEmail: string
+  newEmail: string
+  verificationToken: string
+  updatedAt: Date
+}
 
 const logger = createLogger('customer_accounts').child({ component: 'customer-user-service' })
 
@@ -203,18 +263,131 @@ export class CustomerUserService {
     user.displayName = data.displayName
   }
 
+  /**
+   * Staff-initiated GDPR Art. 16 sign-in email correction.
+   *
+   * Atomically updates the managed user entity (so the tenant encryption subscriber encrypts
+   * `email` on flush and the tenant partial unique index enforces uniqueness), clears
+   * `emailVerifiedAt`, revokes every session, deletes all unused verification / magic-link /
+   * password-reset tokens, and issues a fresh verification token for the new address.
+   */
+  async changeEmail(
+    userId: string,
+    scope: { tenantId: string; organizationId?: string | null },
+    email: string,
+    options?: {
+      customerSessionService?: CustomerSessionService
+      customerTokenService?: CustomerTokenService
+      ownerTx?: EntityManager
+    },
+  ): Promise<ChangeCustomerUserEmailResult> {
+    const normalizedEmail = email.toLowerCase().trim()
+    const newHashCandidates = lookupHashCandidates(normalizedEmail)
+    const newEmailHash = hashForLookup(normalizedEmail)
+    const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
+    if (scope.organizationId) baseWhere.organizationId = scope.organizationId
+
+    const mutate = async (tx: EntityManager): Promise<ChangeCustomerUserEmailResult> => {
+      const user = await findOneWithDecryption(
+        tx,
+        CustomerUser,
+        baseWhere,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
+      )
+      if (!user) {
+        throw new CustomerEmailChangeError('not_found', 404, 'customer_accounts.user_not_found')
+      }
+      if (user.anonymizedAt) {
+        throw new CustomerEmailChangeError('user_anonymized', 409, 'customer_accounts.user_anonymized')
+      }
+      if (user.deletedAt) {
+        throw new CustomerEmailChangeError('not_found', 404, 'customer_accounts.user_not_found')
+      }
+
+      const previousEmail = typeof user.email === 'string' ? user.email.toLowerCase().trim() : ''
+      if (
+        previousEmail === normalizedEmail
+        || (typeof user.emailHash === 'string' && newHashCandidates.includes(user.emailHash))
+      ) {
+        throw new CustomerEmailChangeError('email_unchanged', 400, 'customer_accounts.email_unchanged')
+      }
+
+      const conflicting = await tx.findOne(
+        CustomerUser,
+        {
+          tenantId: scope.tenantId,
+          emailHash: { $in: newHashCandidates },
+          deletedAt: null,
+          id: { $ne: user.id },
+        } as FilterQuery<CustomerUser>,
+        { fields: ['id'] },
+      )
+      if (conflicting) {
+        throw new CustomerEmailChangeError('email_taken', 409, 'customer_accounts.email_taken')
+      }
+
+      const now = new Date()
+      user.email = normalizedEmail
+      user.emailHash = newEmailHash
+      user.emailVerifiedAt = null
+      user.sessionsRevokedAt = now
+      user.updatedAt = now
+      await tx.flush()
+
+      const sessionService = options?.customerSessionService ?? new CustomerSessionService(tx)
+      await sessionService.revokeAllUserSessions(user.id, tx)
+
+      await tx.nativeDelete(CustomerUserEmailVerification, {
+        user: user.id as any,
+        usedAt: null,
+      })
+      await tx.nativeDelete(CustomerUserPasswordReset, {
+        user: user.id as any,
+        usedAt: null,
+      })
+
+      const tokenService = options?.customerTokenService ?? new CustomerTokenService(tx)
+      const verificationToken = await tokenService.createEmailVerification(user.id, user.tenantId, now, tx)
+
+      return {
+        user,
+        previousEmail,
+        newEmail: normalizedEmail,
+        verificationToken,
+        updatedAt: now,
+      }
+    }
+
+    try {
+      return options?.ownerTx
+        ? await mutate(options.ownerTx)
+        : await this.em.fork().transactional(mutate)
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) {
+        throw new CustomerEmailChangeError('email_taken', 409, 'customer_accounts.email_taken')
+      }
+      throw error
+    }
+  }
+
   async softDelete(
     userId: string,
     scope?: { tenantId: string; organizationId: string | null },
   ): Promise<void> {
-    const where: Record<string, unknown> = { id: userId }
     if (scope) {
-      where.tenantId = scope.tenantId
-      where.organizationId = scope.organizationId
+      await this.anonymize(userId, scope)
+      return
     }
-    await this.em.nativeUpdate(CustomerUser, where, {
-      deletedAt: new Date(),
-      isActive: false,
+    const existing = await this.em.findOne(
+      CustomerUser,
+      { id: userId },
+      { fields: ['id', 'tenantId', 'organizationId'] },
+    )
+    if (!existing) return
+    await this.anonymize(userId, {
+      tenantId: existing.tenantId,
+      organizationId: existing.organizationId,
     })
   }
 
@@ -237,7 +410,10 @@ export class CustomerUserService {
       )
       if (!user) return false
 
-      const emailHashes = typeof user.email === 'string' ? lookupHashCandidates(user.email) : []
+      const emailHashes = Array.from(new Set([
+        ...(typeof user.email === 'string' ? lookupHashCandidates(user.email) : []),
+        ...(typeof user.emailHash === 'string' && user.emailHash.length > 0 ? [user.emailHash] : []),
+      ]))
       await tx.nativeDelete(CustomerUserSession, { user: user.id })
       await tx.nativeDelete(CustomerUserEmailVerification, { user: user.id })
       await tx.nativeDelete(CustomerUserPasswordReset, { user: user.id })

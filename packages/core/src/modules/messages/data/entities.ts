@@ -291,6 +291,7 @@ export class MessageObject {
 @Entity({ tableName: 'message_access_tokens' })
 @Index({ name: 'message_access_tokens_token_idx', properties: ['token'] })
 @Index({ name: 'message_access_tokens_message_idx', properties: ['messageId'] })
+@Index({ name: 'message_access_tokens_expires_at_idx', properties: ['expiresAt'] })
 export class MessageAccessToken {
   [OptionalProps]?: 'createdAt'
 

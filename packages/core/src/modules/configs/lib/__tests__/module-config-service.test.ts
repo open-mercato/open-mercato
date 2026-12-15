@@ -28,6 +28,11 @@ function createFakeEm() {
   let seq = 0
   const findCalls: Array<Record<string, unknown>> = []
   const findOneCalls: Array<Record<string, unknown>> = []
+  const executeCalls: Array<{ sql: string; params: unknown[] }> = []
+  let flushCount = 0
+  let nextFlushHook: (() => Promise<void>) | null = null
+  const pending: Row[] = []
+  let inTransaction = false
   const repo = {
     async findOne(where: Record<string, unknown>): Promise<Row | null> {
       findOneCalls.push(where)
@@ -51,17 +56,59 @@ function createFakeEm() {
       }
     },
   }
+  const em: Record<string, unknown> = {
+    fork: () => em,
+    getRepository: () => repo,
+    execute: async (sql: string, params: unknown[] = []) => {
+      executeCalls.push({ sql, params })
+      return []
+    },
+    transactional: async <T>(run: (txEm: unknown) => Promise<T>): Promise<T> => {
+      const snapshot = rows.map((row) => ({ ...row }))
+      pending.length = 0
+      inTransaction = true
+      try {
+        return await run(em)
+      } catch (error) {
+        rows.splice(0, rows.length, ...snapshot)
+        pending.length = 0
+        throw error
+      } finally {
+        inTransaction = false
+      }
+    },
+    persist: (entity: Row) => {
+      if (inTransaction) {
+        if (!pending.includes(entity)) pending.push(entity)
+        return
+      }
+      if (!rows.includes(entity)) rows.push(entity)
+    },
+    flush: async () => {
+      flushCount += 1
+      if (nextFlushHook) {
+        const hook = nextFlushHook
+        nextFlushHook = null
+        await hook()
+      }
+      if (inTransaction) {
+        for (const entity of pending) {
+          if (!rows.includes(entity)) rows.push(entity)
+        }
+        pending.length = 0
+      }
+    },
+  }
   return {
     rows,
     findCalls,
     findOneCalls,
-    em: {
-      getRepository: () => repo,
-      persist: (entity: Row) => {
-        rows.push(entity)
-      },
-      flush: async () => {},
+    executeCalls,
+    getFlushCount: () => flushCount,
+    setNextFlush(hook: () => Promise<void>) {
+      nextFlushHook = hook
     },
+    em,
   }
 }
 
@@ -85,7 +132,7 @@ function createFakeCache() {
 }
 
 function createContainer(cacheOverride?: unknown) {
-  const { em, rows, findCalls, findOneCalls } = createFakeEm()
+  const { em, rows, findCalls, findOneCalls, executeCalls, getFlushCount, setNextFlush } = createFakeEm()
   const { cache: fakeCache, keys } = createFakeCache()
   const cache = cacheOverride ?? fakeCache
   const container = {
@@ -95,7 +142,7 @@ function createContainer(cacheOverride?: unknown) {
       throw new Error(`unknown token ${token}`)
     },
   } as unknown as AppContainer
-  return { container, rows, cacheKeys: keys, findCalls, findOneCalls }
+  return { container, rows, cacheKeys: keys, findCalls, findOneCalls, executeCalls, getFlushCount, setNextFlush }
 }
 
 const TENANT_A = '11111111-1111-1111-1111-111111111111'
@@ -327,5 +374,206 @@ describe('ModuleConfigService.getRecords', () => {
     expect(await service.getRecords!('staff.time_tracking', [])).toEqual({})
     expect(findCalls).toHaveLength(0)
     expect(findOneCalls).toHaveLength(0)
+  })
+})
+
+describe('ModuleConfigService tenant batch reads and atomic updates', () => {
+  it('getTenantRecords reads exact multi-module tenant rows without instance fallback or stale cache', async () => {
+    const cache = createCacheService({ strategy: 'memory' })
+    const { container, rows, findCalls } = createContainer(cache)
+    const service = createModuleConfigService(container)
+
+    await service.setValue('audit_logs', 'retention.actionLogDays', 999)
+    await service.setValue('audit_logs', 'retention.actionLogDays', 365, { tenantId: TENANT_A })
+    await service.setValue('sales', 'retention.commercialRecordsDays', 730, { tenantId: TENANT_B })
+    await service.setValue('sales', 'retention.actionLogDays', 180, { tenantId: TENANT_A })
+
+    // Prime cache with 365, then tamper DB directly to 30
+    expect(
+      await service.getValue('audit_logs', 'retention.actionLogDays', { scope: { tenantId: TENANT_A } }),
+    ).toBe(365)
+    const tenantRow = rows.find((row) => row.moduleId === 'audit_logs' && row.tenantId === TENANT_A)!
+    tenantRow.valueJson = 30
+
+    findCalls.length = 0
+    const records = await service.getTenantRecords!(TENANT_A, [
+      { moduleId: 'audit_logs', name: 'retention.actionLogDays' },
+      { moduleId: 'sales', name: 'retention.commercialRecordsDays' },
+    ])
+
+    expect(findCalls).toHaveLength(1)
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({
+      moduleId: 'audit_logs',
+      name: 'retention.actionLogDays',
+      value: 30,
+      tenantId: TENANT_A,
+      source: 'tenant',
+    })
+
+    // Empty key list is a DB-free no-op
+    findCalls.length = 0
+    expect(await service.getTenantRecords!(TENANT_A, [])).toEqual([])
+    expect(findCalls).toHaveLength(0)
+  })
+
+  it('updateTenantRecordsAtomic locks, upserts primary keys, clears existing legacy aliases only, and invalidates tenant cache after commit', async () => {
+    const cache = createCacheService({ strategy: 'memory' })
+    const { container, rows, executeCalls } = createContainer(cache)
+    const service = createModuleConfigService(container)
+
+    await service.setValue('sales', 'sales.retention.commercialRecordsDays', 730, { tenantId: TENANT_A })
+    await service.setValue('sales', 'retention.commercialRecordsDays', 999) // global row must stay untouched
+
+    // Prime tenant caches for both primary and legacy keys
+    expect(
+      await runWithCacheTenant(TENANT_A, () =>
+        service.getValue('sales', 'sales.retention.commercialRecordsDays', { scope: { tenantId: TENANT_A } }),
+      ),
+    ).toBe(730)
+    expect(
+      await runWithCacheTenant(null, () =>
+        service.getValue('audit_logs', 'retention.actionLogDays', { scope: { tenantId: TENANT_A } }),
+      ),
+    ).toBeNull()
+
+    const beforeWrite = jest.fn()
+    const result = await service.updateTenantRecordsAtomic!({
+      tenantId: TENANT_A,
+      keys: [
+        { moduleId: 'audit_logs', name: 'retention.actionLogDays' },
+        { moduleId: 'audit_logs', name: 'audit_logs.retention.actionLogDays' },
+        { moduleId: 'sales', name: 'retention.commercialRecordsDays' },
+        { moduleId: 'sales', name: 'sales.retention.commercialRecordsDays' },
+      ],
+      mutations: [
+        { moduleId: 'audit_logs', name: 'retention.actionLogDays', value: 365, mode: 'upsert' },
+        { moduleId: 'audit_logs', name: 'audit_logs.retention.actionLogDays', value: null, mode: 'updateIfExists' },
+        { moduleId: 'sales', name: 'retention.commercialRecordsDays', value: null, mode: 'upsert' },
+        { moduleId: 'sales', name: 'sales.retention.commercialRecordsDays', value: null, mode: 'updateIfExists' },
+      ],
+      lockKey: `privacy_retention_settings:${TENANT_A}`,
+      beforeWrite,
+    })
+
+    expect(executeCalls).toContainEqual({
+      sql: 'select pg_advisory_xact_lock(hashtext(?))',
+      params: [`privacy_retention_settings:${TENANT_A}`],
+    })
+    expect(beforeWrite).toHaveBeenCalledTimes(1)
+    expect(beforeWrite.mock.calls[0][0].maxUpdatedAt).toBeTruthy()
+
+    // Non-existent legacy alias for audit_logs was NOT created; existing sales legacy alias WAS cleared
+    expect(rows.find((row) => row.name === 'audit_logs.retention.actionLogDays')).toBeUndefined()
+    expect(rows.find((row) => row.name === 'sales.retention.commercialRecordsDays')?.valueJson).toBeNull()
+    expect(result.touchedKeys).toEqual([
+      { moduleId: 'audit_logs', name: 'retention.actionLogDays' },
+      { moduleId: 'sales', name: 'retention.commercialRecordsDays' },
+      { moduleId: 'sales', name: 'sales.retention.commercialRecordsDays' },
+    ])
+
+    // Cached readers immediately observe committed updates; global row stays intact
+    expect(
+      await runWithCacheTenant(null, () =>
+        service.getValue('audit_logs', 'retention.actionLogDays', { scope: { tenantId: TENANT_A } }),
+      ),
+    ).toBe(365)
+    expect(
+      await runWithCacheTenant(TENANT_A, () =>
+        service.getValue('sales', 'sales.retention.commercialRecordsDays', { scope: { tenantId: TENANT_A } }),
+      ),
+    ).toBeNull()
+    expect(await service.getValue('sales', 'retention.commercialRecordsDays')).toBe(999)
+  })
+
+  it('updateTenantRecordsAtomic rolls back without cache invalidation when beforeWrite throws and skips flush on empty mutations', async () => {
+    const cache = createCacheService({ strategy: 'memory' })
+    const { container, rows, getFlushCount } = createContainer(cache)
+    const service = createModuleConfigService(container)
+
+    await service.setValue('audit_logs', 'retention.actionLogDays', 180, { tenantId: TENANT_A })
+    const initialFlushCount = getFlushCount()
+
+    // Empty mutations still run beforeWrite without flushing
+    const beforeEmpty = jest.fn()
+    const noopResult = await service.updateTenantRecordsAtomic!({
+      tenantId: TENANT_A,
+      keys: [{ moduleId: 'audit_logs', name: 'retention.actionLogDays' }],
+      mutations: [],
+      beforeWrite: beforeEmpty,
+    })
+    expect(beforeEmpty).toHaveBeenCalledTimes(1)
+    expect(noopResult.touchedKeys).toEqual([])
+    expect(getFlushCount()).toBe(initialFlushCount)
+
+    // Throwing in beforeWrite aborts without mutating rows or flushing
+    await expect(
+      service.updateTenantRecordsAtomic!({
+        tenantId: TENANT_A,
+        keys: [{ moduleId: 'audit_logs', name: 'retention.actionLogDays' }],
+        mutations: [{ moduleId: 'audit_logs', name: 'retention.actionLogDays', value: 365 }],
+        beforeWrite: () => {
+          throw new Error('optimistic_lock_rejected')
+        },
+      }),
+    ).rejects.toThrow('optimistic_lock_rejected')
+    expect(getFlushCount()).toBe(initialFlushCount)
+    expect(rows.find((row) => row.tenantId === TENANT_A)?.valueJson).toBe(180)
+  })
+
+  it('updateTenantRecordsAtomic maps scoped unique violation via onUniqueViolation with post-abort winnerUpdatedAt', async () => {
+    const { container, rows, setNextFlush } = createContainer()
+    const service = createModuleConfigService(container)
+    const winnerTimestamp = new Date('2026-12-14T12:00:00.000Z')
+
+    setNextFlush(async () => {
+      throw Object.assign(new Error('duplicate key'), {
+        code: '23505',
+        constraint: 'module_configs_scoped_unique',
+      })
+    })
+
+    const onUniqueViolation = jest.fn(({ constraintName, winnerUpdatedAt }) => {
+      return Object.assign(new Error('mapped-conflict'), { constraintName, winnerUpdatedAt })
+    })
+
+    // Simulate the concurrent winner committing right after rollback when winner lookup reads
+    const originalFind = (container.resolve('em') as { getRepository: () => { find: (...args: unknown[]) => Promise<Row[]> } })
+      .getRepository().find
+    let readCall = 0
+    ;(container.resolve('em') as { getRepository: () => { find: (...args: unknown[]) => Promise<Row[]> } })
+      .getRepository().find = async (...args: unknown[]) => {
+      readCall += 1
+      if (readCall === 2) {
+        return [
+          {
+            id: 'winner-row',
+            moduleId: 'sales',
+            name: 'retention.commercialRecordsDays',
+            valueJson: 90,
+            tenantId: TENANT_A,
+            organizationId: null,
+            createdAt: winnerTimestamp,
+            updatedAt: winnerTimestamp,
+          },
+        ]
+      }
+      return originalFind(...args)
+    }
+
+    await expect(
+      service.updateTenantRecordsAtomic!({
+        tenantId: TENANT_A,
+        keys: [{ moduleId: 'sales', name: 'retention.commercialRecordsDays' }],
+        mutations: [{ moduleId: 'sales', name: 'retention.commercialRecordsDays', value: 180 }],
+        onUniqueViolation,
+      }),
+    ).rejects.toMatchObject({
+      message: 'mapped-conflict',
+      constraintName: 'module_configs_scoped_unique',
+      winnerUpdatedAt: '2026-12-14T12:00:00.000Z',
+    })
+    expect(onUniqueViolation).toHaveBeenCalledTimes(1)
+    expect(rows).toHaveLength(0)
   })
 })

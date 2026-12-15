@@ -46,6 +46,7 @@ export const partSizeSchema = z
 export type ExportCliArgs = {
   tenantId: string
   organizationId: string | null
+  actorUserId: string | null
   mode: 'encrypted' | 'plain'
   profile: DataExitProfile
   includeFiles: boolean
@@ -58,6 +59,7 @@ export type ExportCliArgs = {
 
 type DataExitExportCliArgumentErrorCode =
   | 'profileUnavailable'
+  | 'gdprReturnRequiresPlain'
   | 'conflictingModes'
   | 'missingTarget'
   | 'missingReviewedSubject'
@@ -79,6 +81,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
     options: {
       tenant: { type: 'string' },
       organization: { type: 'string' },
+      actor: { type: 'string' },
       mode: { type: 'string' },
       profile: { type: 'string' },
       'no-files': { type: 'boolean' },
@@ -91,9 +94,16 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
   })
   const tenantId = z.string().uuid().parse(values.tenant)
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
-  const mode = z.enum(['encrypted', 'plain']).parse(values.mode ?? 'encrypted')
+  const actorUserId = values.actor ? z.string().uuid().parse(values.actor) : null
   const profile = z.enum(DATA_EXIT_PROFILES).parse(values.profile ?? 'standard')
-  if (profile !== 'standard') throw new DataExitExportCliArgumentError('profileUnavailable')
+  const mode = values.mode
+    ? z.enum(['encrypted', 'plain']).parse(values.mode)
+    : profile === 'gdpr_return'
+      ? 'plain'
+      : 'encrypted'
+  if (profile === 'gdpr_return' && mode !== 'plain') {
+    throw new DataExitExportCliArgumentError('gdprReturnRequiresPlain')
+  }
   const partSizeBytes = partSizeSchema.parse(values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES)
   const moduleIds = values.modules ? parseCommaSeparatedList(values.modules) : null
   const archivePassword = values['archive-password']
@@ -107,6 +117,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
   return {
     tenantId,
     organizationId,
+    actorUserId,
     mode,
     profile,
     includeFiles: values['no-files'] !== true,

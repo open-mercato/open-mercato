@@ -138,7 +138,7 @@ describe('Queue - async strategy', () => {
         attempts: 3,
         backoff: { type: 'exponential', delay: 1000 },
         removeOnComplete: { count: 100 },
-        removeOnFail: 1000,
+        removeOnFail: { age: 168 * 3600, count: 1000 },
       }),
     )
 

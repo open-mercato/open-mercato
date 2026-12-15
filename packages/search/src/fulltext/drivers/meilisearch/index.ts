@@ -64,6 +64,37 @@ export function createMeilisearchDriver(
     return value.replace(/["\\]/g, '\\$&')
   }
 
+  function getMeilisearchErrorCode(error: unknown): string | undefined {
+    if (!error || typeof error !== 'object') return undefined
+    const direct = (error as { code?: unknown }).code
+    if (typeof direct === 'string') return direct
+    const cause = (error as { cause?: unknown }).cause
+    if (cause && typeof cause === 'object') {
+      const causeCode = (cause as { code?: unknown }).code
+      if (typeof causeCode === 'string') return causeCode
+    }
+    return undefined
+  }
+
+  async function waitForDeletionTask(
+    meiliClient: Meilisearch,
+    enqueued: { taskUid?: unknown } | null | undefined,
+    operation: string,
+    indexName?: string,
+  ): Promise<void> {
+    if (!enqueued || typeof enqueued.taskUid !== 'number' || !Number.isFinite(enqueued.taskUid)) {
+      throw new Error(`[internal] Meilisearch ${operation} did not return a taskUid`)
+    }
+    const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: requestTimeoutMs })
+    if (task.status === 'succeeded') return
+    if (task.error?.code === 'index_not_found') {
+      if (indexName) initializedIndexes.delete(indexName)
+      return
+    }
+    const errorCode = task.error?.code ? ` (${task.error.code})` : ''
+    throw new Error(`[internal] Meilisearch ${operation} task ${task.uid} ended with status ${task.status}${errorCode}`)
+  }
+
   async function deleteByFilter(tenantId: string, filter: string): Promise<void> {
     try {
       await getClient().index(buildIndexName(tenantId)).deleteDocuments({ filter })
@@ -283,16 +314,17 @@ export function createMeilisearchDriver(
 
     async deleteAndWait(recordId: string, tenantId: string): Promise<void> {
       const meiliClient = getClient()
-      const index = meiliClient.index(buildIndexName(tenantId))
+      const indexName = buildIndexName(tenantId)
+      const index = meiliClient.index(indexName)
       const enqueued = await index.deleteDocument(recordId).catch((error: unknown) => {
-        if ((error as { code?: string }).code === 'index_not_found') return null
+        if (getMeilisearchErrorCode(error) === 'index_not_found') {
+          initializedIndexes.delete(indexName)
+          return null
+        }
         throw error
       })
       if (!enqueued) return
-      const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: requestTimeoutMs })
-      if (task.status !== 'succeeded' && task.error?.code !== 'index_not_found') {
-        throw new Error(`[internal] Meilisearch deletion task ${task.uid} ended with status ${task.status}`)
-      }
+      await waitForDeletionTask(meiliClient, enqueued, 'deletion', indexName)
     },
 
     async bulkIndex(docs: FullTextSearchDocument[]): Promise<void> {
@@ -333,19 +365,21 @@ export function createMeilisearchDriver(
     },
 
     async clearIndex(tenantId: string): Promise<void> {
+      if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
+        throw new Error('[internal] Meilisearch clearIndex requires a non-empty tenantId')
+      }
       const meiliClient = getClient()
       const indexName = buildIndexName(tenantId)
-
-      try {
-        const index = meiliClient.index(indexName)
-        await index.deleteAllDocuments()
-      } catch (error: unknown) {
-        const meilisearchError = error as { code?: string }
-        if (meilisearchError.code === 'index_not_found') {
-          return
+      const index = meiliClient.index(indexName)
+      const enqueued = await index.deleteAllDocuments().catch((error: unknown) => {
+        if (getMeilisearchErrorCode(error) === 'index_not_found') {
+          initializedIndexes.delete(indexName)
+          return null
         }
         throw error
-      }
+      })
+      if (!enqueued) return
+      await waitForDeletionTask(meiliClient, enqueued, 'clearIndex', indexName)
     },
 
     async recreateIndex(tenantId: string): Promise<void> {

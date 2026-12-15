@@ -7,6 +7,8 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
+import { registerOutboundPolicy } from '../messages/lib/outboundPolicy'
+import { crmOutreachOutboundPolicy } from './lib/outreachSuppression'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
@@ -92,11 +94,13 @@ registerOptimisticLockReaders({
 })
 
 registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+registerOutboundPolicy(crmOutreachOutboundPolicy)
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+  registerOutboundPolicy(crmOutreachOutboundPolicy)
   container.register({
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),

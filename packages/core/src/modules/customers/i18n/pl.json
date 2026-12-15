@@ -2146,6 +2146,7 @@
   "customers.errors.lookup_failed": "Nie udało się załadować słownika",
   "customers.errors.organization_forbidden": "Organizacja jest niedostępna",
   "customers.errors.organization_required": "Wymagany jest kontekst organizacji",
+  "customers.errors.person_anonymized": "Ta osoba została zanonimizowana i nie można jej przywrócić.",
   "customers.errors.person_company_employment_changed": "Powiązanie zatrudnienia uległo zmianie. Odśwież rekord i spróbuj ponownie.",
   "customers.errors.person_company_link_not_found": "Nie znaleziono powiązania osoba-firma",
   "customers.errors.person_not_found": "Nie znaleziono osoby",

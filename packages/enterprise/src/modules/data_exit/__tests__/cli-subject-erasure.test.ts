@@ -153,10 +153,14 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
     expect(statusArgs.statusRunId).toBe(runId)
   })
 
-  it('rejects the unavailable minimized export profile', () => {
+  it('accepts the gdpr_return profile in plain mode and rejects encrypted mode for gdpr_return', () => {
     expect(parseExportArgs(['--tenant', tenantId, '--store']).profile).toBe('standard')
-    expect(() => parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--store']))
-      .toThrow('data_exit.export.cli.profileUnavailable')
+    expect(parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--store'])).toMatchObject({
+      profile: 'gdpr_return',
+      mode: 'plain',
+    })
+    expect(() => parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--mode', 'encrypted', '--store']))
+      .toThrow('data_exit.export.cli.gdprReturnRequiresPlain')
   })
 
   it('preserves the original subject-export invocation and requires a UUID for confirmed apply', () => {

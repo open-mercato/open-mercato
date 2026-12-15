@@ -10,6 +10,7 @@ export const metadata: ModuleInfo = {
 }
 
 export {
+  type AttachmentDataExitObjectRef,
   type AttachmentOwner,
   type AttachmentProviderCleanup,
   type AttachmentService,

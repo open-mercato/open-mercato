@@ -29,6 +29,21 @@ export const features = [
     dependsOn: ['privacy.requests.view'],
   },
   {
+    id: 'privacy.retention.manage',
+    title: 'Manage tenant data retention settings and runs',
+    module: 'privacy',
+  },
+  {
+    id: 'privacy.retention.schedule',
+    title: 'Register installation-wide data retention schedule',
+    module: 'privacy',
+  },
+  {
+    id: 'privacy.tenant_purge',
+    title: 'Preview and purge soft-deleted tenants',
+    module: 'privacy',
+  },
+  {
     id: 'portal.privacy_requests.submit',
     title: 'Submit personal-data removal requests in customer portal',
     module: 'privacy',

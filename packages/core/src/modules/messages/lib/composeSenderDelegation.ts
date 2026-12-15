@@ -28,11 +28,29 @@ export type ComposeSenderActor = {
 
 export type ComposeSenderResult =
   | { ok: true; messageId: string; threadId: string; deliveryEnqueueStatus?: 'unconfirmed' }
-  | { ok: false; status: number; error: string; fieldErrors: Record<string, string>; headers?: Record<string, string> }
+  | {
+      ok: false
+      status: number
+      error: string
+      fieldErrors: Record<string, string>
+      code?: string
+      reasonCode?: string
+      recipients?: unknown[]
+      headers?: Record<string, string>
+    }
 
 type SendAsUserResult =
   | (Extract<ComposeSenderResult, { ok: true }> & { channelId: string; providerKey: string })
-  | { ok: false; status: number; error: string; fieldErrors?: Record<string, string>; headers?: Record<string, string> }
+  | {
+      ok: false
+      status: number
+      error: string
+      fieldErrors?: Record<string, string>
+      code?: string
+      reasonCode?: string
+      recipients?: unknown[]
+      headers?: Record<string, string>
+    }
 
 type DraftDelivery = {
   em: EntityManager
@@ -206,6 +224,9 @@ export async function delegateComposeToSender(
     status: result.status,
     error: result.error,
     fieldErrors: { [COMPOSE_SENDER_FIELD]: fieldMessage },
+    ...(result.code ? { code: result.code } : {}),
+    ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+    ...(result.recipients ? { recipients: result.recipients } : {}),
     ...(result.headers ? { headers: result.headers } : {}),
   }
 }

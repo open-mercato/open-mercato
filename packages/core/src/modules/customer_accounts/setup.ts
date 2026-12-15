@@ -12,6 +12,8 @@ import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { syncDefaultCustomerRoleAcls } from './lib/customerRoleAclSync'
 import { DEFAULT_CUSTOMER_ROLE_FEATURES, provisionDefaultCustomerRoles } from './lib/defaultCustomerRoles'
 import { organizationCustomerRoleSlug } from './lib/customerRoleSlugs'
+import { registerCustomerAccountsRetentionSchedules } from './lib/retention'
+import type { RetentionScheduleContainer } from '@open-mercato/shared/lib/retention/schedule'
 
 export { DEFAULT_CUSTOMER_ROLE_SLUGS } from './lib/customerRoleSlugs'
 
@@ -108,10 +110,18 @@ export const setup: ModuleSetupConfig = {
     if (modules) await syncDefaultCustomerRoleAcls(em, tenantId, modules, organizationId)
 
     // System-scoped schedules: register is idempotent, so re-running setup
-    // (or running it for additional tenants) just upserts the same two rows.
+    // (or running it for additional tenants) just upserts the same rows.
     try {
       await registerDomainSchedules(
         container as { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown },
+      )
+    } catch {
+      // Scheduler may not be installed in this deployment; ignore.
+    }
+
+    try {
+      await registerCustomerAccountsRetentionSchedules(
+        container as RetentionScheduleContainer | null | undefined,
       )
     } catch {
       // Scheduler may not be installed in this deployment; ignore.

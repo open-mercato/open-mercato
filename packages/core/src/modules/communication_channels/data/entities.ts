@@ -327,6 +327,11 @@ export class ExternalMessage {
 @Index({ name: 'message_channel_links_message_idx', properties: ['messageId'] })
 @Index({ name: 'message_channel_links_ext_conv_idx', properties: ['externalConversationId'] })
 @Index({ name: 'message_channel_links_ext_msg_idx', properties: ['externalMessageId'] })
+@Index({
+  name: 'message_channel_links_payload_retention_created_at_idx',
+  expression:
+    `create index "message_channel_links_payload_retention_created_at_idx" on "message_channel_links" ("created_at") where "channel_payload" is not null and ("direction" = 'inbound' or ("direction" = 'outbound' and "delivery_status" not in ('pending', 'queued')))`,
+})
 @Unique({ name: 'message_channel_links_message_uq', properties: ['messageId'] })
 export class MessageChannelLink {
   [OptionalProps]?: 'createdAt' | 'deliveryStatus' | 'externalMessageId' | 'channelPayload' | 'channelContentType' | 'interactiveState' | 'channelMetadata' | 'organizationId'
@@ -563,6 +568,7 @@ export class ChannelThreadToken {
 @Entity({ tableName: 'channel_ingest_dead_letters' })
 @Index({ name: 'channel_ingest_dead_letters_channel_idx', properties: ['channelId', 'tenantId'] })
 @Index({ name: 'channel_ingest_dead_letters_created_idx', properties: ['tenantId', 'createdAt'] })
+@Index({ name: 'channel_ingest_dead_letters_created_at_idx', properties: ['createdAt'] })
 export class ChannelIngestDeadLetter {
   [OptionalProps]?:
     | 'createdAt'

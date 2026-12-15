@@ -31,6 +31,18 @@ type DriverFactoryLike = {
 
 export type AttachmentFileReader = (row: AttachmentFileRow) => Promise<Readable>
 
+export type ExternalObjectReaderInput = {
+  partitionCode: string
+  storagePath: string
+  scope: { tenantId: string; organizationId: string | null }
+  moduleId?: string
+  sourceId?: string
+  kind?: string
+  objectId?: string
+}
+
+export type ExternalObjectReader = (input: ExternalObjectReaderInput) => Promise<Readable>
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const STORED_MIME_PREFIXES = ['image/', 'video/', 'audio/']
@@ -88,6 +100,34 @@ export function createAttachmentFileReader(factory: DriverFactoryLike): Attachme
       logger.warn('Storage driver has no readStream; falling back to buffered reads per file')
     }
     const { buffer } = await driver.read(row.partition_code, row.storage_path)
+    return Readable.from([buffer])
+  }
+}
+
+export function createExternalObjectFileReader(factory: DriverFactoryLike): ExternalObjectReader {
+  return async ({ partitionCode, storagePath, scope }) => {
+    if (
+      !partitionCode ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(partitionCode) ||
+      partitionCode === 'data_exit' ||
+      !storagePath ||
+      storagePath.startsWith('/') ||
+      storagePath.includes('\\') ||
+      /[\x00-\x1f\x7f]/.test(storagePath) ||
+      storagePath.split('/').some((segment) => segment.length === 0 || segment === '.' || segment === '..')
+    ) {
+      throw new Error('[internal] Unsafe external object storage path')
+    }
+    const driver = await factory.resolveForPartition(partitionCode, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (typeof driver.readStream === 'function') return driver.readStream(partitionCode, storagePath)
+    if (!missingStreamWarned) {
+      missingStreamWarned = true
+      logger.warn('Storage driver has no readStream; falling back to buffered reads per file')
+    }
+    const { buffer } = await driver.read(partitionCode, storagePath)
     return Readable.from([buffer])
   }
 }

@@ -59,7 +59,7 @@ export async function resolveRuntimePrincipal(
         id: submissionId,
         deletedAt: null,
       })
-      if (!submission) return null
+      if (!submission || submission.erasedAt) return null
       const invitation = await em.findOne(FormInvitation, {
         id: verified.invitationId,
         organizationId: submission.organizationId,

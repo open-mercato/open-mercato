@@ -1,0 +1,107 @@
+{
+  "apps/docs": {
+    "reason": "Static Docusaurus documentation site with local search index; makes no runtime outbound network calls."
+  },
+  "apps/mercato": {
+    "reason": "Host Next.js application that wires installed modules and provider packages; direct calls are loopback-only, and external flows belong to the enabled provider packages."
+  },
+  "assisted-selling": {
+    "reason": "Business module backed strictly by local PostgreSQL/MikroORM with no outbound network clients."
+  },
+  "availability": {
+    "reason": "Scheduling and availability business module backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
+  "cache": {
+    "reason": "Cache service facade and scoping layer that delegates all backend I/O to the configured local or remote cache-provider package."
+  },
+  "cache-provider-jsonfile": {
+    "reason": "Local filesystem JSON cache strategy using node:fs only."
+  },
+  "cache-provider-kit": {
+    "reason": "Pure shared cache types, codecs, wildcard matching, and environment parsing helpers with no network I/O."
+  },
+  "cache-provider-memory": {
+    "reason": "In-process JavaScript Map cache strategy with no network I/O."
+  },
+  "cache-provider-sqlite": {
+    "reason": "Local SQLite file cache strategy using better-sqlite3 and local disk only."
+  },
+  "cart": {
+    "reason": "Shopping cart module backed by local PostgreSQL/MikroORM; delegates any downstream payment or fulfillment calls to other modules."
+  },
+  "checkout": {
+    "reason": "Checkout and pay-link module backed by local PostgreSQL/MikroORM; delegates payment execution to installed gateway-* packages."
+  },
+  "content": {
+    "reason": "Static and legal content pages module backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
+  "customer-groups": {
+    "reason": "Customer segmentation module backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
+  "ecommerce": {
+    "reason": "Ecommerce storefront/catalog domain module backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
+  "enterprise-cache-provider-managed-kit": {
+    "reason": "Enterprise activation gate and credential-caching wrapper that delegates all network transport to cache-redis-protocol and the calling provider package."
+  },
+  "enterprise-ocr-provider-tesseract": {
+    "reason": "On-host OCR provider that invokes the local tesseract CLI binary on private temp files with zero outbound network traffic."
+  },
+  "enterprise-queue-kit": {
+    "reason": "Pure Enterprise activation guard, abort/timeout helpers, and polling loop utilities with no network clients."
+  },
+  "eslint-plugin-ds": {
+    "reason": "Build and lint-time ESLint plugin enforcing design-system AST rules with no network calls."
+  },
+  "events": {
+    "reason": "In-process event bus and local PostgreSQL LISTEN/NOTIFY bridge; optional external broadcast transport is delegated to pluggable event-transport packages."
+  },
+  "guided-tours": {
+    "reason": "In-app guided tour runtime and UI overlays backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
+  "marketing-automation": {
+    "reason": "Campaign, consent, and preference entities/handlers backed by local PostgreSQL/MikroORM; makes no direct outbound email or AI network calls."
+  },
+  "onboarding": {
+    "reason": "Workspace onboarding module backed by local PostgreSQL/MikroORM; delegates email delivery to the registered channel transport (demo feedback goes to ADMIN_EMAIL)."
+  },
+  "promotions": {
+    "reason": "Promotions and discount rules engine backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
+  "queue": {
+    "reason": "Queue factory, registry, and worker runner facade delegating all backend I/O to selected queue-provider-* or enterprise-queue-* packages."
+  },
+  "queue-provider-kit": {
+    "reason": "Pure queue types, AES-GCM payload codec, coalescing, and tracing helpers with no network I/O."
+  },
+  "queue-provider-local": {
+    "reason": "In-process / local filesystem queue driver using node:fs only."
+  },
+  "rate-limit-provider-memory": {
+    "reason": "In-process memory rate limiter with no network I/O."
+  },
+  "scheduler": {
+    "reason": "Scheduled jobs module backed by local PostgreSQL/MikroORM; delegates trigger storage/dispatch to selected scheduler-provider-* packages."
+  },
+  "scheduler-provider-local": {
+    "reason": "In-process local timer scheduler trigger provider backed by local PostgreSQL/MikroORM only."
+  },
+  "scheduler-provider-postgres": {
+    "reason": "PostgreSQL advisory-lock and polling scheduler trigger provider using local PostgreSQL only."
+  },
+  "scheduler-trigger-postgres": {
+    "reason": "Deprecated compatibility re-export of scheduler-provider-postgres using local PostgreSQL only."
+  },
+  "search-token-provider-postgres": {
+    "reason": "PostgreSQL HMAC search token index provider using the local application database only."
+  },
+  "shared": {
+    "reason": "Shared utilities, types, crypto/email/KMS/OCR facades, and SSRF fetch helpers invoked by caller packages rather than initiating outbound calls itself."
+  },
+  "ui": {
+    "reason": "React component library and backend UI primitives; issues only relative same-origin API requests via apiCall."
+  },
+  "upgrade-actions": {
+    "reason": "Local database and application upgrade action runner backed by local PostgreSQL/MikroORM with no outbound network calls."
+  }
+}

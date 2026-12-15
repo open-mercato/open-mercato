@@ -9,6 +9,11 @@ export type ProgressJobStatus = 'pending' | 'running' | 'completed' | 'failed' |
 @Index({ name: 'progress_jobs_status_tenant_idx', properties: ['status', 'tenantId'] })
 @Index({ name: 'progress_jobs_type_tenant_idx', properties: ['jobType', 'tenantId'] })
 @Index({ name: 'progress_jobs_parent_idx', properties: ['parentJobId'] })
+@Index({
+  name: 'progress_jobs_terminal_finished_at_idx',
+  expression:
+    'create index "progress_jobs_terminal_finished_at_idx" on "progress_jobs" ("finished_at") where "status" in (\'completed\', \'failed\', \'cancelled\') and "finished_at" is not null',
+})
 export class ProgressJob {
   [OptionalProps]?: 'status' | 'progressPercent' | 'processedCount' | 'cancellable' | 'createdAt' | 'updatedAt'
 

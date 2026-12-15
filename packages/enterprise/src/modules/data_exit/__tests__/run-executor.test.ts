@@ -4,13 +4,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import * as telemetry from '@open-mercato/shared/lib/telemetry/runtime'
-import type { DataExitContext, DataExitStrategy } from '@open-mercato/shared/modules/data-exit'
+import type { DataExitContext, DataExitStrategy, ModuleDataExitDeclaration } from '@open-mercato/shared/modules/data-exit'
 import { DATA_EXIT_BATCH_SIZE } from '../lib/constants'
 import { buildDataExitPlan } from '../lib/planner'
-import { executeDataExit, type ExecutorCheckpoint, type ExecutorDeps } from '../lib/runExecutor'
+import { countExcludedTenantShared, executeDataExit, type ExecutorCheckpoint, type ExecutorDeps } from '../lib/runExecutor'
+import type { TableDescriptor } from '../lib/scope'
+import { DataExitError, type SqlExecutor } from '../lib/tableJsonExporter'
 import type { SealedPart } from '../lib/zipPartWriter'
 import { readZip } from './helpers/zip-reader'
-import { TENANT, makeDatabase, makeExec, tables, uuid, type Row } from './helpers/fake-db'
+import { OTHER, TENANT, makeDatabase, makeExec, tables, uuid, type Row } from './helpers/fake-db'
 
 let workspace: string
 let outDir: string
@@ -345,5 +347,405 @@ describe('executeDataExit', () => {
     )
     expect(result.status).toBe('incomplete')
     expect(result.manifest?.files.failed).toEqual([{ attachmentId: uuid(100001), reason: 'unreadable' }])
+  })
+})
+
+describe('executeDataExit excludedTenantShared', () => {
+  const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+  const deviceTable: TableDescriptor = {
+    entityId: 'devices:user_device',
+    moduleId: 'devices',
+    tableName: 'user_devices',
+    columns: ['id', 'tenant_id', 'organization_id', 'device_id', 'push_token'],
+    primaryKey: ['id'],
+    relations: [],
+  }
+  const sharedOptInTable: TableDescriptor = {
+    entityId: 'catalog:catalog_price_kind',
+    moduleId: 'catalog',
+    tableName: 'catalog_price_kinds',
+    columns: ['id', 'tenant_id', 'organization_id', 'code'],
+    primaryKey: ['id'],
+    relations: [],
+  }
+  const childTable: TableDescriptor = {
+    entityId: 'devices:user_device_tag',
+    moduleId: 'devices',
+    tableName: 'user_device_tags',
+    columns: ['id', 'device_row_id', 'label'],
+    primaryKey: ['id'],
+    relations: [{ fkColumns: ['device_row_id'], targetTable: 'user_devices', targetColumns: ['id'] }],
+  }
+  const zeroSharedTable: TableDescriptor = {
+    entityId: 'notes:note',
+    moduleId: 'notes',
+    tableName: 'notes',
+    columns: ['id', 'tenant_id', 'organization_id', 'body'],
+    primaryKey: ['id'],
+    relations: [],
+  }
+  const credentialTable: TableDescriptor = {
+    entityId: 'auth:session',
+    moduleId: 'auth',
+    tableName: 'sessions',
+    columns: ['id', 'tenant_id', 'organization_id', 'token'],
+    primaryKey: ['id'],
+    relations: [],
+  }
+  const unprojectedTable: TableDescriptor = {
+    entityId: 'legacy:opaque_item',
+    moduleId: 'legacy',
+    tableName: 'opaque_items',
+    columns: ['id', 'tenant_id', 'organization_id', 'payload'],
+    primaryKey: ['id'],
+    relations: [],
+  }
+
+  const declarations: ModuleDataExitDeclaration[] = [
+    {
+      moduleId: 'devices',
+      denyFields: { 'devices:user_device': ['push_token'] },
+      gdprReturn: {
+        entities: {
+          'devices:user_device': { allowFields: ['id', 'organization_id', 'device_id'] },
+          'devices:user_device_tag': { allowFields: ['id', 'device_row_id', 'label'] },
+        },
+      },
+    },
+    {
+      moduleId: 'catalog',
+      includeTenantSharedRowsInOrgScope: true,
+      gdprReturn: {
+        entities: {
+          'catalog:catalog_price_kind': { allowFields: ['id', 'organization_id', 'code'] },
+        },
+      },
+    },
+    {
+      moduleId: 'notes',
+      gdprReturn: {
+        entities: {
+          'notes:note': { allowFields: ['id', 'organization_id', 'body'] },
+        },
+      },
+    },
+  ]
+
+  function makeScopedDb(): {
+    rows: Record<string, Row[]>
+    queries: Array<{ sql: string; params: unknown[] }>
+    exec: SqlExecutor
+  } {
+    const rows: Record<string, Row[]> = {
+      user_devices: [
+        { id: uuid(1), tenant_id: TENANT, organization_id: ORG_A, device_id: 'dev-org-a', push_token: 'SECRET_ORG_A' },
+        { id: uuid(2), tenant_id: TENANT, organization_id: ORG_B, device_id: 'dev-org-b', push_token: 'SECRET_ORG_B' },
+        { id: uuid(3), tenant_id: TENANT, organization_id: null, device_id: 'dev-shared-1', push_token: 'SECRET_SHARED_1' },
+        { id: uuid(4), tenant_id: TENANT, organization_id: null, device_id: 'dev-shared-2', push_token: 'SECRET_SHARED_2' },
+        { id: uuid(5), tenant_id: OTHER, organization_id: null, device_id: 'dev-other-tenant', push_token: 'SECRET_OTHER' },
+      ],
+      user_device_tags: [
+        { id: uuid(11), device_row_id: uuid(1), label: 'tag-org-a' },
+        { id: uuid(12), device_row_id: uuid(3), label: 'tag-shared-1' },
+        { id: uuid(13), device_row_id: uuid(5), label: 'tag-other-tenant' },
+      ],
+      catalog_price_kinds: [
+        { id: uuid(21), tenant_id: TENANT, organization_id: ORG_A, code: 'retail' },
+        { id: uuid(22), tenant_id: TENANT, organization_id: null, code: 'global-shared' },
+      ],
+      notes: [
+        { id: uuid(31), tenant_id: TENANT, organization_id: ORG_A, body: 'hello' },
+      ],
+    }
+    const queries: Array<{ sql: string; params: unknown[] }> = []
+    const exec: SqlExecutor = async (sql, params) => {
+      queries.push({ sql, params: [...params] })
+      const table = /from "(\w+)"/.exec(sql)?.[1]
+      if (!table) return []
+      const tableRows = rows[table] ?? []
+
+      if (sql.startsWith('select count(*)::bigint as "count"')) {
+        if (table === 'user_device_tags' && sql.includes('join "user_devices" "p0"')) {
+          const tenantId = params[0]
+          const count = tableRows.filter((tag) => {
+            const parent = rows.user_devices.find((device) => device.id === tag.device_row_id)
+            return parent?.tenant_id === tenantId && parent?.organization_id === null
+          }).length
+          return [{ count: String(count) }]
+        }
+        const tenantId = params[0]
+        const count = tableRows.filter((row) => row.tenant_id === tenantId && row.organization_id === null).length
+        return [{ count: String(count) }]
+      }
+
+      if (table === 'user_device_tags' && sql.includes('join "user_devices" "p0"')) {
+        const tenantId = params[0]
+        const includeOrg = sql.includes('"p0"."organization_id" = ?')
+        const orgId = includeOrg ? params[1] : null
+        return tableRows.filter((tag) => {
+          const parent = rows.user_devices.find((device) => device.id === tag.device_row_id)
+          if (!parent || parent.tenant_id !== tenantId) return false
+          return includeOrg ? parent.organization_id === orgId : true
+        })
+      }
+
+      const tenantId = params[0]
+      if (sql.includes('or "t"."organization_id" is null')) {
+        const orgId = params[1]
+        return tableRows.filter((row) => row.tenant_id === tenantId && (row.organization_id === orgId || row.organization_id === null))
+      }
+      if (sql.includes('"t"."organization_id" = ?')) {
+        const orgId = params[1]
+        return tableRows.filter((row) => row.tenant_id === tenantId && row.organization_id === orgId)
+      }
+      return tableRows.filter((row) => row.tenant_id === tenantId)
+    }
+    return { rows, queries, exec }
+  }
+
+  it('records runtime excludedTenantShared counts in gdpr_return org scope using the scoped null-org predicate', async () => {
+    const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+    const plan = buildDataExitPlan({
+      tables: [deviceTable, childTable, sharedOptInTable, zeroSharedTable, credentialTable, unprojectedTable],
+      declarations,
+      scope: orgScope,
+      profile: 'gdpr_return',
+      includeFiles: false,
+    })
+    const { queries, exec } = makeScopedDb()
+    const sealed: SealedPart[] = []
+    const result = await executeDataExit(
+      {
+        runId: 'run-gdpr-shared',
+        scope: orgScope,
+        mode: 'plain',
+        profile: 'gdpr_return',
+        includeFiles: false,
+        partSizeBytes: 256 * 1024,
+        plan,
+        workspaceDir: workspace,
+      },
+      {
+        ...baseDeps({}, sealed),
+        exec,
+        decrypt: async (_entityId, row) => row,
+      },
+    )
+
+    // Unprojected table makes status incomplete, while excludedTenantShared is still accurately populated
+    expect(result.status).toBe('incomplete')
+    expect(result.manifest?.excludedTenantShared).toEqual({
+      'devices:user_device': 2,
+      'devices:user_device_tag': 1,
+    })
+
+    // Manifest in ZIP matches returned manifest and leaks no secrets
+    const manifestEntry = readZip(sealed[sealed.length - 1].filePath).find((entry) => entry.name === 'manifest.json')
+    const manifestText = manifestEntry!.data.toString('utf8')
+    expect(JSON.parse(manifestText).excludedTenantShared).toEqual({
+      'devices:user_device': 2,
+      'devices:user_device_tag': 1,
+    })
+    expect(manifestText).not.toContain('SECRET_SHARED_1')
+    expect(manifestText).not.toContain('SECRET_OTHER')
+
+    // Opted-in, credential, and unprojected tables were never queried for excluded tenant-shared counts
+    const sharedCountQueries = queries.filter((entry) => entry.sql.startsWith('select count(*)::bigint as "count"'))
+    expect(sharedCountQueries.map((entry) => entry.sql)).toEqual([
+      'select count(*)::bigint as "count" from "user_devices" "t" where "t"."tenant_id" = ? and "t"."organization_id" is null',
+      'select count(*)::bigint as "count" from "user_device_tags" "t" join "user_devices" "p0" on "p0"."id" = "t"."device_row_id" where "p0"."tenant_id" = ? and "p0"."organization_id" is null',
+      'select count(*)::bigint as "count" from "notes" "t" where "t"."tenant_id" = ? and "t"."organization_id" is null',
+    ])
+    for (const query of sharedCountQueries) {
+      expect(query.params).toEqual([TENANT])
+    }
+    expect(queries.some((entry) => entry.sql.includes('"sessions"') || entry.sql.includes('"opaque_items"'))).toBe(false)
+
+    // Verify exported JSONL rows match exclusion/opt-in boundaries
+    const zipEntries = sealed.flatMap((part) => readZip(part.filePath))
+    const exportedDevices = zipEntries
+      .filter((entry) => entry.name === 'modules/devices/user_device.jsonl')
+      .flatMap((entry) => entry.data.toString('utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)))
+    expect(exportedDevices.map((row) => row.device_id)).toEqual(['dev-org-a'])
+    const exportedPriceKinds = zipEntries
+      .filter((entry) => entry.name === 'modules/catalog/catalog_price_kind.jsonl')
+      .flatMap((entry) => entry.data.toString('utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)))
+    expect(exportedPriceKinds.map((row) => row.code)).toEqual(['retail', 'global-shared'])
+  })
+
+  it('keeps excludedTenantShared empty and skips null-org count queries in tenant-scoped gdpr_return', async () => {
+    const tenantScope = { tenantId: TENANT, organizationId: null }
+    const plan = buildDataExitPlan({
+      tables: [deviceTable, sharedOptInTable],
+      declarations,
+      scope: tenantScope,
+      profile: 'gdpr_return',
+      includeFiles: false,
+    })
+    const { queries, exec } = makeScopedDb()
+    const sealed: SealedPart[] = []
+    const result = await executeDataExit(
+      {
+        runId: 'run-gdpr-tenant',
+        scope: tenantScope,
+        mode: 'plain',
+        profile: 'gdpr_return',
+        includeFiles: false,
+        partSizeBytes: 256 * 1024,
+        plan,
+        workspaceDir: workspace,
+      },
+      {
+        ...baseDeps({}, sealed),
+        exec,
+        decrypt: async (_entityId, row) => row,
+      },
+    )
+
+    expect(result.status).toBe('completed')
+    expect(result.manifest?.excludedTenantShared).toEqual({})
+    expect(queries.some((entry) => entry.sql.startsWith('select count'))).toBe(false)
+  })
+
+  it('preserves standard profile behavior without running extra tenant-shared count queries', async () => {
+    const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+    const plan = buildDataExitPlan({
+      tables: [deviceTable],
+      declarations,
+      scope: orgScope,
+      profile: 'standard',
+      includeFiles: false,
+    })
+    const { queries, exec } = makeScopedDb()
+    const sealed: SealedPart[] = []
+    const result = await executeDataExit(
+      {
+        runId: 'run-standard-org',
+        scope: orgScope,
+        mode: 'encrypted',
+        includeFiles: false,
+        partSizeBytes: 256 * 1024,
+        plan,
+        workspaceDir: workspace,
+      },
+      {
+        ...baseDeps({}, sealed),
+        exec,
+      },
+    )
+
+    expect(result.status).toBe('completed')
+    expect(result.manifest?.excludedTenantShared).toEqual({})
+    expect(queries.some((entry) => entry.sql.startsWith('select count'))).toBe(false)
+
+    // Explicit caller-provided excludedTenantShared remains honored
+    const explicitSealed: SealedPart[] = []
+    const explicit = await executeDataExit(
+      {
+        runId: 'run-standard-explicit',
+        scope: orgScope,
+        mode: 'encrypted',
+        includeFiles: false,
+        partSizeBytes: 256 * 1024,
+        plan,
+        workspaceDir: workspace,
+        excludedTenantShared: { 'devices:user_device': 9 },
+      },
+      {
+        ...baseDeps({}, explicitSealed),
+        exec,
+      },
+    )
+    expect(explicit.manifest?.excludedTenantShared).toEqual({ 'devices:user_device': 9 })
+  })
+
+  it('fails closed when a tenant-shared count query errors or returns an invalid count in gdpr_return', async () => {
+    const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+    const plan = buildDataExitPlan({
+      tables: [deviceTable],
+      declarations,
+      scope: orgScope,
+      profile: 'gdpr_return',
+      includeFiles: false,
+    })
+    const sealed: SealedPart[] = []
+    const { exec } = makeScopedDb()
+
+    await expect(
+      executeDataExit(
+        {
+          runId: 'run-gdpr-count-error',
+          scope: orgScope,
+          mode: 'plain',
+          profile: 'gdpr_return',
+          includeFiles: false,
+          partSizeBytes: 256 * 1024,
+          plan,
+          workspaceDir: workspace,
+        },
+        {
+          ...baseDeps({}, sealed),
+          exec: async (sql, params) => {
+            if (sql.startsWith('select count')) throw new Error('db connection dropped')
+            return exec(sql, params)
+          },
+          decrypt: async (_entityId, row) => row,
+        },
+      ),
+    ).rejects.toThrow('db connection dropped')
+    expect(sealed).toEqual([])
+
+    await expect(
+      countExcludedTenantShared({
+        exec: async () => [{ count: '-1' }],
+        plan,
+        scope: orgScope,
+      }),
+    ).rejects.toThrow(DataExitError)
+
+    await expect(
+      countExcludedTenantShared({
+        exec: async () => [{ count: 'not-a-number' }],
+        plan,
+        scope: orgScope,
+      }),
+    ).rejects.toThrow(DataExitError)
+  })
+
+  it('aborts cleanly if cancellation is requested during excludedTenantShared counting', async () => {
+    const orgScope = { tenantId: TENANT, organizationId: ORG_A }
+    const plan = buildDataExitPlan({
+      tables: [deviceTable],
+      declarations,
+      scope: orgScope,
+      profile: 'gdpr_return',
+      includeFiles: false,
+    })
+    const { exec } = makeScopedDb()
+    const sealed: SealedPart[] = []
+    let cancelChecks = 0
+    const result = await executeDataExit(
+      {
+        runId: 'run-gdpr-cancel-count',
+        scope: orgScope,
+        mode: 'plain',
+        profile: 'gdpr_return',
+        includeFiles: false,
+        partSizeBytes: 256 * 1024,
+        plan,
+        workspaceDir: workspace,
+      },
+      {
+        ...baseDeps({}, sealed),
+        exec,
+        decrypt: async (_entityId, row) => row,
+        isCancelled: async () => ++cancelChecks >= 2,
+      },
+    )
+
+    expect(result.status).toBe('cancelled')
+    expect(result.manifest).toBeNull()
   })
 })

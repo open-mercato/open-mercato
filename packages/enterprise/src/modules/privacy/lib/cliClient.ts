@@ -85,7 +85,7 @@ export async function readConfidentialInput(inputPath: string | undefined): Prom
 export async function callPrivacyApi<T = Record<string, unknown>>(
   config: PrivacyCliClientConfig,
   input: {
-    method: 'GET' | 'POST'
+    method: 'GET' | 'POST' | 'PUT'
     path: string
     body?: Record<string, unknown>
     expectedUpdatedAt?: string

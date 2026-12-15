@@ -529,6 +529,8 @@ export function createCustomersPrivacyHandler(
             timezone: p.timezone ?? null,
             linkedInUrl: p.linkedInUrl ?? null,
             twitterUrl: p.twitterUrl ?? null,
+            doNotContact: p.doNotContact === true,
+            doNotEmail: p.doNotEmail === true,
             createdAt: toIso(p.createdAt),
             updatedAt: toIso(p.updatedAt),
           })),

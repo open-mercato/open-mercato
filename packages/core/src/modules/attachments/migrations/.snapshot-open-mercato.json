@@ -1919,6 +1919,15 @@
           "keyName": "attachments_storage_reference_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "attachments_ai_chat_draft_created_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"attachments_ai_chat_draft_created_at_idx\" on \"attachments\" (\"created_at\", \"id\") where \"entity_id\" = 'ai-chat-draft'"
         }
       ],
       "checks": [],

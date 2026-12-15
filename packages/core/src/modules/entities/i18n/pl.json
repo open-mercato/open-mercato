@@ -217,6 +217,7 @@
   "entities.rotation.unprotectedRefused": "Rotacja kluczy odrzucona przed zmianą danych",
   "entities.rotation.unprotectedWarning": "Wznawialna szyfrowana kopia zapasowa i weryfikacja po rotacji Enterprise są niedostępne. Przerwana lub błędna rotacja może uniemożliwić odzyskanie danych. Zachowaj sprawdzoną niezależną kopię zapasową i wszystkie poprzednie klucze. Aby zaakceptować ryzyko, uruchom polecenie ponownie z --acknowledge-unprotected-key-rotation.",
   "entities.rotation.unreadableCredential": "Pomijanie wewnętrznego bloku poświadczeń w {entityId}.{field}: nie udało się go odszyfrować i zweryfikować poprzednim ani obecnym kluczem tenanta.",
+  "entities.rotation.vectorReindexSummary": "{prefix}wpisy wektorowe są odbudowywane, a nie rotowane: uruchom `{command}`",
   "entities.settings.description": "Zarządzaj globalnymi ustawieniami niestandardowych encji.",
   "entities.settings.errors.conflict": "Ustawienia zostały zmodyfikowane przez innego użytkownika. Proszę przeładować.",
   "entities.settings.errors.loadFailed": "Nie udało się załadować ustawień",

@@ -20,11 +20,13 @@ export async function POST(req: Request) {
   const { ctx } = resolved
   const parsed = dataExitEstimateRequestSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
-  const authorized = await authorizeScope(ctx, parsed.data)
+  const profile = parsed.data.profile ?? 'standard'
+  const authorized = await authorizeScope(ctx, { ...parsed.data, profile })
   if (!authorized.ok) return authorized.response
   try {
     const result = await computeDataExitEstimate(ctx.container, {
       scope: authorized.scope,
+      profile,
       moduleIds: parsed.data.moduleIds ?? null,
       includeFiles: parsed.data.includeFiles,
       partSizeBytes: parsed.data.partSizeBytes,

@@ -239,6 +239,9 @@ function expectedGuideOutputNames(): string[] {
   }
 
   for (const packageName of fs.readdirSync(packagesRoot)) {
+    if (packageName === 'enterprise' || packageName.startsWith('enterprise-')) {
+      continue
+    }
     const packageGuide = path.join(packagesRoot, packageName, 'agentic', 'standalone-guide.md')
     if (fs.existsSync(packageGuide) && !UNROUTED_PACKAGE_GUIDES.has(packageName)) {
       collected.add(`${packageName}.md`)
@@ -348,6 +351,15 @@ test.describe('TC-INT-008: CLI agentic init mirrors standalone scaffolding asset
 
       const generatedGuideNames = listRelativeFiles(path.join(appDir, '.ai', 'guides'))
       expect(generatedGuideNames).toEqual(expectedGuideOutputNames())
+
+      for (const factsFile of ['module-facts.json', 'module-facts.v2.json']) {
+        const rawFacts = fs.readFileSync(path.join(appDir, '.ai', 'guides', factsFile), 'utf8')
+        expect(rawFacts).not.toContain('@open-mercato/enterprise')
+      }
+      expect(fs.readFileSync(path.join(appDir, '.ai', 'guides', 'modules', 'customers', 'privacy.md'), 'utf8'))
+        .toContain('supportedEraseModes=anonymize, hard_delete')
+      expect(fs.readFileSync(path.join(appDir, '.ai', 'guides', 'reference-modules', 'example', 'privacy.md'), 'utf8'))
+        .toContain('example.customer_priorities')
 
       const agentsSource = fs.readFileSync(path.join(appDir, 'AGENTS.md'), 'utf8')
       expect(agentsSource).toContain('<!-- CODEX_ENFORCEMENT_RULES_START -->')

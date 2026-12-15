@@ -315,6 +315,15 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "onboarding_requests_retention_expires_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"onboarding_requests_retention_expires_at_idx\" on \"onboarding_requests\" (\"expires_at\") where \"status\" in ('pending', 'expired')"
         }
       ],
       "checks": [],
