@@ -21,6 +21,22 @@
       "types": "./src/lib/backups/storage-driver.ts",
       "default": "./dist/lib/backups/storage-driver.js"
     },
+    "./lib/storage/storage-driver": {
+      "types": "./src/lib/storage/storage-driver.ts",
+      "default": "./dist/lib/storage/storage-driver.js"
+    },
+    "./lib/storage/storage-host": {
+      "types": "./src/lib/storage/storage-host.ts",
+      "default": "./dist/lib/storage/storage-host.js"
+    },
+    "./lib/storage/storage-service": {
+      "types": "./src/lib/storage/storage-service.ts",
+      "default": "./dist/lib/storage/storage-service.js"
+    },
+    "./lib/storage/testing": {
+      "types": "./src/lib/storage/testing/index.ts",
+      "default": "./dist/lib/storage/testing/index.js"
+    },
     "./lib/openapi": {
       "types": "./src/lib/openapi/index.ts",
       "default": "./dist/lib/openapi/index.js"

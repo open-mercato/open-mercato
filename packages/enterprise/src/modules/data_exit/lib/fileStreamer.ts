@@ -26,7 +26,14 @@ type StreamingDriver = {
 }
 
 type DriverFactoryLike = {
-  resolveForPartition(partitionCode: string, scope?: { tenantId?: string | null; organizationId?: string | null }): Promise<StreamingDriver>
+  resolveForPartition(
+    partitionCode: string,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<StreamingDriver>
+  resolveForAttachmentRecord?(
+    record: { partitionCode: string; storageDriver?: string | null },
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<StreamingDriver>
 }
 
 export type AttachmentFileReader = (row: AttachmentFileRow) => Promise<Readable>
@@ -78,10 +85,16 @@ let missingStreamWarned = false
 
 export function createAttachmentFileReader(factory: DriverFactoryLike): AttachmentFileReader {
   return async (row) => {
-    const driver = await factory.resolveForPartition(row.partition_code, {
+    const scope = {
       tenantId: row.tenant_id,
       organizationId: row.organization_id,
-    })
+    }
+    const driver = typeof factory.resolveForAttachmentRecord === 'function'
+      ? await factory.resolveForAttachmentRecord(
+          { partitionCode: row.partition_code, storageDriver: row.storage_driver },
+          scope,
+        )
+      : await factory.resolveForPartition(row.partition_code, scope)
     if (typeof driver.readStream === 'function') return driver.readStream(row.partition_code, row.storage_path)
     if (!missingStreamWarned) {
       missingStreamWarned = true

@@ -52,6 +52,10 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.errors.codes.invalidLocation',
     fallback: 'The location does not belong to this warehouse.',
   },
+  invalid_staging_location: {
+    key: 'wms.errors.codes.invalidStagingLocation',
+    fallback: 'Choose a staging or dock location.',
+  },
   invalid_putaway_quantity: {
     key: 'wms.errors.codes.invalidPutawayQuantity',
     fallback: 'Enter a valid quantity greater than zero.',

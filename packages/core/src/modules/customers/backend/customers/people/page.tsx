@@ -57,7 +57,12 @@ import {
   mapAssignableStaffToFilterOptions,
 } from '../../../components/detail/assignableStaff'
 import { CollectionPreviewCell, normalizeCollectionLabels } from '../../../components/list/CollectionPreviewCell'
-import { appendCustomerListSortParams } from '../listSorting'
+import {
+  appendCustomerListSortParams,
+  applyCustomerListColumnSorting,
+  parseCustomerListPageParam,
+  parseCustomerListSortParams,
+} from '../listSorting'
 import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
 import { getUserTimeZone } from '../../../lib/localDay'
 
@@ -211,15 +216,15 @@ export default function CustomersPeoplePage() {
   const { payload: chrome } = useBackendChrome()
   const canManagePeople = hasFeature(chrome?.grantedFeatures, 'customers.people.manage')
   const canViewRoles = hasFeature(chrome?.grantedFeatures, 'customers.roles.view')
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const [rows, setRows] = React.useState<PersonRow[]>([])
-  const [page, setPage] = React.useState(1)
+  const [page, setPage] = React.useState(() => parseCustomerListPageParam(searchParams))
   const [pageSize, setPageSize] = React.useState(20)
-  const [sorting, setSorting] = React.useState<SortingState>([])
+  const [sorting, setSorting] = React.useState<SortingState>(() => parseCustomerListSortParams(searchParams))
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const pathname = usePathname()
-  const searchParams = useSearchParams()
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
   // One-shot URL hydration used as the hook's initial value. The hook is the
   // single source of truth from this point on — the page MUST NOT keep a
@@ -275,8 +280,20 @@ export default function CustomersPeoplePage() {
     setPage(1)
   }, [])
   const handleSortingChange = React.useCallback((nextSorting: SortingState) => {
-    setSorting(nextSorting)
-    setPage(1)
+    setSorting((prev) => {
+      const same = prev.length === nextSorting.length && prev.every((item, index) => (
+        item.id === nextSorting[index]?.id && Boolean(item.desc) === Boolean(nextSorting[index]?.desc)
+      ))
+      if (!same) setPage(1)
+      return same ? prev : nextSorting
+    })
+  }, [])
+  const handleSearchChange = React.useCallback((value: string) => {
+    setSearch((prev) => {
+      if (prev === value) return prev
+      setPage(1)
+      return value
+    })
   }, [])
 
   const bulkMutationContextId = 'customers-people-list:bulk-delete'
@@ -426,10 +443,21 @@ export default function CustomersPeoplePage() {
         setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
+        const resolvedTotal = typeof payload.total === 'number' ? payload.total : items.length
+        const resolvedTotalPages = Math.max(1, typeof payload.totalPages === 'number' && Number.isFinite(payload.totalPages) ? payload.totalPages : 1)
+        const resolvedIsCapped = payload?.totalIsCapped === true
+        const requestedPage = Number.parseInt(new URLSearchParams(queryParams).get('page') ?? '1', 10)
+        if (!resolvedIsCapped && resolvedTotal > 0 && Number.isFinite(requestedPage) && requestedPage > resolvedTotalPages) {
+          setTotal(resolvedTotal)
+          setTotalPages(resolvedTotalPages)
+          setTotalIsCapped(false)
+          setPage(resolvedTotalPages)
+          return
+        }
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is PersonRow => !!row))
-        setTotal(typeof payload.total === 'number' ? payload.total : items.length)
-        setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
-        setTotalIsCapped(payload?.totalIsCapped === true)
+        setTotal(resolvedTotal)
+        setTotalPages(resolvedTotalPages)
+        setTotalIsCapped(resolvedIsCapped)
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)
@@ -569,7 +597,17 @@ export default function CustomersPeoplePage() {
       flash(message, 'error')
     }
 
-    return succeeded.length > 0
+    const succeededIds = succeeded.map((r) => r.id)
+    const failedIds = failures
+      .map((failure) => failure.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return {
+      ok: failures.length === 0,
+      succeededIds,
+      failedIds,
+      failures: failures.map((failure) => ({ id: failure.id, message: failure.message })),
+      suppressFlash: true,
+    }
   }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t])
 
   const columns = React.useMemo<ColumnDef<PersonRow>[]>(() => {
@@ -863,8 +901,8 @@ export default function CustomersPeoplePage() {
         cell: ({ getValue }) => renderCustomFieldCell(getValue()),
       }))
 
-    return [...baseColumns, ...customColumns]
-  }, [customFieldDefs, dictionaryMaps, dictionaryOptions, loadOwnerFilterOptions, locale, resolvedOwnerFilterOptions, t])
+    return applyCustomerListColumnSorting([...baseColumns, ...customColumns])
+  }, [canViewRoles, customFieldDefs, dictionaryMaps, dictionaryOptions, loadOwnerFilterOptions, locale, resolvedOwnerFilterOptions, t])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -916,7 +954,7 @@ export default function CustomersPeoplePage() {
           data={rows}
           exporter={exportConfig}
           searchValue={search}
-          onSearchChange={(value) => { setSearch(value); setPage(1) }}
+          onSearchChange={handleSearchChange}
           searchPlaceholder={t('customers.people.list.searchPlaceholder')}
           entityIds={FIELD_DEFINITION_ENTITY_IDS}
           definitions={fieldDefinitions}
