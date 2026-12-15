@@ -22,6 +22,7 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -45,6 +46,7 @@ import { AdjustInventoryDialog } from './AdjustInventoryDialog'
 import { ChangeLotStatusDialog } from './ChangeLotStatusDialog'
 import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
+import { loadAllInventoryBalances } from './inventoryBalancesLoader'
 
 const lotIdSchema = z.string().uuid()
 
@@ -506,6 +508,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
   const [distributionFilter, setDistributionFilter] = React.useState<DistributionFilter>('all')
   const [distributionPage, setDistributionPage] = React.useState(1)
   const [selectedBalanceIds, setSelectedBalanceIds] = React.useState<Set<string>>(() => new Set())
+  const [exportingDistribution, setExportingDistribution] = React.useState(false)
   const [adjustOpen, setAdjustOpen] = React.useState(false)
   const [adjustPreset, setAdjustPreset] = React.useState<InventoryMutationPreset>({})
   const [cycleOpen, setCycleOpen] = React.useState(false)
@@ -795,7 +798,21 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     }
   }, [pagedBalances, selectedBalanceIds])
 
-  const handleExportDistributionCsv = React.useCallback(() => {
+  const handleExportDistributionCsv = React.useCallback(async () => {
+    if (!scopedLotId) return
+    const filters: Record<string, string> = { lotId: scopedLotId }
+    if (warehouseId !== 'all') filters.warehouseId = warehouseId
+    setExportingDistribution(true)
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>(filters).finally(() =>
+      setExportingDistribution(false),
+    )
+    if (!loaded.ok) {
+      flash(t('wms.backend.lot.errors.balances', 'Failed to load lot locations.'), 'error')
+      return
+    }
+    const exportedBalances = loaded.items.filter((row) =>
+      matchesDistributionFilter(row, lotData, distributionFilter, nowMs),
+    )
     const headers = [
       t('wms.backend.lot.distribution.columns.warehouse', 'Warehouse'),
       t('wms.backend.lot.distribution.columns.location', 'Location'),
@@ -804,7 +821,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
       t('wms.backend.lot.distribution.columns.reserved', 'Reserved'),
       t('wms.backend.lot.distribution.columns.status', 'Status'),
     ]
-    const rows = filteredBalances.map((row) => {
+    const rows = exportedBalances.map((row) => {
       const status = resolveBalanceStatus(row, lotData, reorderPoint, nowMs)
       return [
         formatWarehouseLabel(row),
@@ -817,7 +834,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
     })
     const safeLot = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'lot'
     downloadInventoryCsv(`${safeLot}-locations.csv`, [headers, ...rows])
-  }, [filteredBalances, lastMoveByLocation, locale, lotData, nowMs, pageTitle, reorderPoint, t])
+  }, [distributionFilter, lastMoveByLocation, locale, lotData, nowMs, pageTitle, reorderPoint, scopedLotId, t, warehouseId])
 
   const selectedWarehouse = warehousesQuery.data?.find((warehouse) => warehouse.id === warehouseId)
   const warehouseLabel =
@@ -1165,7 +1182,7 @@ export default function WmsLotDetailPage({ lotId }: WmsLotDetailPageProps) {
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={handleExportDistributionCsv}>
+                  <Button type="button" variant="outline" size="sm" onClick={handleExportDistributionCsv} disabled={exportingDistribution}>
                     <Download className="size-4" />
                     {t('wms.backend.lot.distribution.actions.exportCsv', 'Export CSV')}
                   </Button>

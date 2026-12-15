@@ -22,6 +22,7 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { downloadInventoryCsv } from '../../lib/inventoryCsvExport'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -46,6 +47,7 @@ import { AdjustInventoryDialog } from './AdjustInventoryDialog'
 import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { LocationEditDialog } from './LocationEditDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
+import { loadAllInventoryBalances } from './inventoryBalancesLoader'
 
 const locationIdSchema = z.string().uuid()
 
@@ -437,6 +439,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
   const [cycleOpen, setCycleOpen] = React.useState(false)
   const [cyclePreset, setCyclePreset] = React.useState<Pick<InventoryMutationPreset, 'warehouseId' | 'locationId'>>({})
   const [editOpen, setEditOpen] = React.useState(false)
+  const [exportingItems, setExportingItems] = React.useState(false)
 
   const itemsPageSize = 20
 
@@ -729,7 +732,19 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     }
   }, [pagedBalances, selectedBalanceIds])
 
-  const handleExportItemsCsv = React.useCallback(() => {
+  const handleExportItemsCsv = React.useCallback(async () => {
+    if (!scopedLocationId) return
+    setExportingItems(true)
+    const loaded = await loadAllInventoryBalances<InventoryBalanceRow>({ locationId: scopedLocationId }).finally(() =>
+      setExportingItems(false),
+    )
+    if (!loaded.ok) {
+      flash(t('wms.backend.location.errors.balances', 'Failed to load items in location.'), 'error')
+      return
+    }
+    const exportedBalances = loaded.items.filter((row) =>
+      matchesItemFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, itemFilter, nowMs),
+    )
     const headers = [
       t('wms.backend.location.items.columns.sku', 'SKU'),
       t('wms.backend.location.items.columns.variant', 'Variant name'),
@@ -738,7 +753,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
       t('wms.backend.location.items.columns.reserved', 'Reserved'),
       t('wms.backend.location.items.columns.status', 'Status'),
     ]
-    const rows = filteredBalances.map((row) => {
+    const rows = exportedBalances.map((row) => {
       const lot = row.lot_id ? lotById.get(row.lot_id) : undefined
       const reorderPoint = reorderPointByVariant.get(row.catalog_variant_id?.trim() ?? '') ?? 0
       const status = resolveItemStatus(row, lot, reorderPoint, nowMs)
@@ -753,7 +768,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     })
     const safeCode = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'location'
     downloadInventoryCsv(`${safeCode}-items.csv`, [headers, ...rows])
-  }, [filteredBalances, locale, lotById, nowMs, pageTitle, reorderPointByVariant, t])
+  }, [itemFilter, locale, lotById, nowMs, pageTitle, reorderPointByVariant, scopedLocationId, t])
 
   const warehouseLabel = formatWarehouseLabel(locationQuery.data ?? {})
 
@@ -1111,7 +1126,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
                   ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" onClick={handleExportItemsCsv}>
+                  <Button type="button" variant="outline" onClick={handleExportItemsCsv} disabled={exportingItems}>
                     <Download className="size-4" />
                     {t('wms.backend.location.items.actions.exportCsv', 'Export CSV')}
                   </Button>
