@@ -3,7 +3,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalSuiteRun } from '../../../data/entities'
 import type { EvalScope } from '../evalReplayService'
 import { readEvalSetPointer } from '../manifest'
-import { loadSuiteAgentVersions } from './suiteAgentVersions'
+import { suiteAgentVersions } from '../suiteAgentVersion'
 import {
   computeEvalTrend,
   datasetKeyOf,
@@ -49,7 +49,6 @@ export async function buildEvalTrend(
     { orderBy: { createdAt: 'DESC' }, limit },
     scope,
   )
-  const versions = await loadSuiteAgentVersions(em, scope, suiteRuns.map((run) => run.id))
   return computeEvalTrend(
     agentDefinitionId,
     suiteRuns.map((run) => ({
@@ -64,7 +63,7 @@ export async function buildEvalTrend(
       errorCount: run.errorCount,
       evalSetVersion: run.evalSetVersion ?? null,
       manifestHash: readEvalSetPointer(run.summary)?.version ?? null,
-      agentVersions: versions.get(run.id) ?? [],
+      agentVersions: suiteAgentVersions(run),
       safetyRegressionCount: Array.isArray(run.safetyRegressions) ? run.safetyRegressions.length : 0,
     })),
   )

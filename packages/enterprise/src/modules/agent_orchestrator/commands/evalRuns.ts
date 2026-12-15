@@ -8,6 +8,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../data/entities'
 import { aggregateSuiteRun, compareToBaseline, resolveBaselineSuiteRun } from '../lib/eval/evalReplayService'
+import { resolveSuiteAgentVersion } from '../lib/eval/suiteAgentVersion'
 import {
   EvalSetTooLargeError,
   EvalSetUnresolvedError,
@@ -320,6 +321,7 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
     const baselineRun = pinnedBaseline ?? (await resolveBaselineSuiteRun(em, suiteRun, scope))
     const baselineSummary = baselineRun ? (await aggregateSuiteRun(em, baselineRun.id, scope)).summary : null
     const comparison = compareToBaseline(aggregate.summary, baselineSummary, baselineRun?.id ?? null)
+    const agentVersion = await resolveSuiteAgentVersion(em, scope, suiteRun.id)
 
     await withAtomicFlush(
       em,
@@ -330,6 +332,7 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
           suiteRun.passScore = aggregate.passScore
           suiteRun.scoreVariance = aggregate.scoreVariance
           suiteRun.summary = { ...aggregate.summary, __judgeDeltas: comparison.judgeDeltas }
+          suiteRun.agentVersion = agentVersion
           suiteRun.baselineSuiteRunId = comparison.baselineSuiteRunId
           suiteRun.safetyRegressions = comparison.safetyRegressions.length ? comparison.safetyRegressions : null
           suiteRun.finishedAt = new Date()

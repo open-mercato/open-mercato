@@ -13,7 +13,7 @@ import {
   type CaseRunStatusSummary,
   type LoadedSuite,
 } from '../report/suiteAggregation'
-import { loadSuiteAgentVersions } from './suiteAgentVersions'
+import { suiteAgentVersions } from '../suiteAgentVersion'
 
 export type CaseChange = 'regressed' | 'fixed' | 'changed' | 'added' | 'removed' | 'unchanged'
 
@@ -285,7 +285,7 @@ export function diffSuiteRuns(
   }
 }
 
-function toSummary(run: AgentEvalSuiteRun, agentVersions: Array<string | null>): SuiteRunSummary {
+function toSummary(run: AgentEvalSuiteRun): SuiteRunSummary {
   return {
     id: run.id,
     agentDefinitionId: run.agentDefinitionId,
@@ -296,7 +296,7 @@ function toSummary(run: AgentEvalSuiteRun, agentVersions: Array<string | null>):
     errorCount: run.errorCount,
     evalSetVersion: run.evalSetVersion ?? null,
     manifestHash: readEvalSetPointer(run.summary)?.version ?? null,
-    agentVersions,
+    agentVersions: suiteAgentVersions(run),
     createdAt: run.createdAt.toISOString(),
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
   }
@@ -327,7 +327,6 @@ export async function compareSuiteRuns(
 
   const baseSuite = await loadSuite(em, scope, baseRun.id)
   const headSuite = await loadSuite(em, scope, headRun.id)
-  const versions = await loadSuiteAgentVersions(em, scope, [baseRun.id, headRun.id])
   const baseManifest = await manifestOf(em, scope, baseRun)
   const headManifest = await manifestOf(em, scope, headRun)
 
@@ -348,8 +347,8 @@ export async function compareSuiteRuns(
   }
 
   return diffSuiteRuns(
-    { suite: baseSuite, summary: toSummary(baseRun, versions.get(baseRun.id) ?? []) },
-    { suite: headSuite, summary: toSummary(headRun, versions.get(headRun.id) ?? []) },
+    { suite: baseSuite, summary: toSummary(baseRun) },
+    { suite: headSuite, summary: toSummary(headRun) },
     assertionsById,
     labels,
   )

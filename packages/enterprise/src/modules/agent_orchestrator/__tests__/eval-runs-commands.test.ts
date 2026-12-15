@@ -6,6 +6,7 @@ import {
   AgentEvalResult,
   AgentEvalSetSnapshot,
   AgentEvalSuiteRun,
+  AgentRun,
 } from '../data/entities'
 import { cancelEvalRunCommand, completeEvalRunCommand, startEvalRunCommand } from '../commands/evalRuns'
 import {
@@ -54,6 +55,7 @@ function createFakeEm(seed: {
   caseRuns?: Array<Record<string, unknown>>
   results?: Array<Record<string, unknown>>
   assertions?: Array<Record<string, unknown>>
+  agentRuns?: Array<Record<string, unknown>>
 }) {
   const stores = new Map<unknown, Array<Record<string, unknown>>>([
     [AgentEvalCase, (seed.cases ?? []).map((row) => ({ ...row }))],
@@ -61,6 +63,7 @@ function createFakeEm(seed: {
     [AgentEvalCaseRun, (seed.caseRuns ?? []).map((row) => ({ ...row }))],
     [AgentEvalResult, (seed.results ?? []).map((row) => ({ ...row }))],
     [AgentEvalAssertion, (seed.assertions ?? []).map((row) => ({ ...row }))],
+    [AgentRun, (seed.agentRuns ?? []).map((row) => ({ ...row }))],
   ])
   const pending: Array<Record<string, unknown>> = []
   const storeFor = (entity: unknown) => {
@@ -745,5 +748,36 @@ describe('evalRuns.complete — summary', () => {
       callSettings: { seed: 1 },
       toolSummary: { mode: 'replay' },
     })
+  })
+
+  it('stamps the agent version of the newest versioned agent run the suite produced', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'deals.health_check', status: 'running', evalSetVersion: null }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1, agentRunId: 'run-old' },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1, agentRunId: 'run-new' },
+        { id: 'cr-3', suiteRunId: CASE_A, ...SCOPE, status: 'error', agentRunId: null },
+      ],
+      agentRuns: [
+        { id: 'run-old', ...SCOPE, agentVersion: 'v1', createdAt: 1 },
+        { id: 'run-new', ...SCOPE, agentVersion: 'v2', createdAt: 2 },
+        { id: 'run-foreign', tenantId: SCOPE.tenantId, organizationId: CASE_B, agentVersion: 'v9', createdAt: 3 },
+      ],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalSuiteRun)[0].agentVersion).toBe('v2')
+  })
+
+  it('stamps no agent version when no case run produced an agent run', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'deals.health_check', status: 'running', evalSetVersion: null }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'error', agentRunId: null }],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalSuiteRun)[0].agentVersion).toBeNull()
   })
 })
