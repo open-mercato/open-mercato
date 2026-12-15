@@ -103,6 +103,7 @@ function makeFormData(data: Record<string, string>) {
 
 describe('POST /api/auth/login with custom route interceptors', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true' })
     registerApiInterceptors([])
     jest.clearAllMocks()
     mockTenantLookup.mockResolvedValue({ id: tenantId })
@@ -110,6 +111,27 @@ describe('POST /api/auth/login with custom route interceptors', () => {
       error: null,
       compoundKey: compoundConfig ? 'login-key' : null,
     }))
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  test.each([undefined, 'false'])('preserves legacy login events with durable enrichment set to %s', async (setting) => {
+    if (setting === undefined) delete process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS
+    else process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = setting
+    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
+    const login = () => POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Example browser' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+
+    expect((await login()).status).toBe(200)
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    expect((await login()).status).toBe(401)
+    expect(jest.mocked(emitAuthEvent).mock.calls).toEqual([
+      ['auth.login.success', { id: expect.any(String), email: 'user@example.com', tenantId, organizationId: orgId }, { tenantId, organizationId: orgId }],
+      ['auth.login.failed', { email: 'user@example.com', reason: 'invalid_password' }],
+    ])
   })
 
   test.each(['inactive', 'soft-deleted', 'missing'])('rejects a correct password for an %s tenant with the generic 401', async () => {
@@ -176,10 +198,14 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     }))
     expect(response.status).toBe(401)
     expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
-    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
-      email: 'user@example.com',
-      reason: 'invalid_password',
-    })
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({
+        email: 'user@example.com',
+        reason: 'invalid_password',
+      }),
+      expect.objectContaining({ persistent: true, skipPersistentSubscribersInline: true }),
+    )
   })
 
   test('audits final session denial without recording successful login bookkeeping', async () => {
@@ -196,10 +222,14 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
     expect(resetAuthRateLimit).not.toHaveBeenCalled()
     expect(emitAuthEvent).toHaveBeenCalledTimes(1)
-    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
-      email: 'user@example.com',
-      reason: 'account_deactivated',
-    })
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({
+        email: 'user@example.com',
+        reason: 'account_deactivated',
+      }),
+      expect.objectContaining({ persistent: true, skipPersistentSubscribersInline: true }),
+    )
   })
 
   test('revokes the provisional session if recording the login timestamp fails', async () => {
@@ -338,10 +368,74 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
     expect(resetAuthRateLimit).not.toHaveBeenCalled()
     expect(emitAuthEvent).toHaveBeenCalledTimes(1)
-    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
-      email: 'user@example.com',
-      reason: 'account_deactivated',
-    })
+
+    // The audit stream is a different audience than the caller: it MUST be able to tell
+    // a disabled account apart from a mistyped password.
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({ reason: 'account_deactivated', attemptId: expect.any(String), tenantId }),
+      expect.objectContaining({ persistent: true, skipPersistentSubscribersInline: true, tenantId }),
+    )
+  })
+
+  test('emits the existing password failure with resolved scope', async () => {
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'wrong-password' }),
+    }))
+    expect(response.status).toBe(401)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({ reason: 'invalid_password', userId: '1', tenantId, organizationId: orgId }),
+      { persistent: true, skipPersistentSubscribersInline: true, tenantId, organizationId: orgId },
+    )
+  })
+
+  test('does not take trusted event scope from an unknown account request', async () => {
+    authServiceMock.findUserByEmailAndTenant.mockResolvedValueOnce(null as never)
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'unknown@example.com', password: 'wrong-password', tenantId }),
+    }))
+    expect(response.status).toBe(401)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({ reason: 'invalid_credentials', userId: null, tenantId: null }),
+      { persistent: true, skipPersistentSubscribersInline: true, tenantId: null, organizationId: null },
+    )
+  })
+
+  test('records a required-role denial without issuing a session', async () => {
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'secret', requireRole: 'other' }),
+    }))
+    expect(response.status).toBe(403)
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({ reason: 'role_denied', userId: '1', tenantId }),
+      expect.objectContaining({ tenantId, persistent: true }),
+    )
+  })
+
+  test('preserves the successful response when event enqueue fails and reports a safe error', async () => {
+    jest.mocked(emitAuthEvent).mockRejectedValueOnce(new Error('sensitive job payload'))
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(response.status).toBe(200)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ attemptId: 'session-1', occurredAt: expect.any(String) }),
+      { persistent: true, skipPersistentSubscribersInline: true, tenantId, organizationId: orgId },
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      new Error('Failed to enqueue login event'),
+      { module: 'auth', code: 'auth.login_event_enqueue_failed' },
+    )
   })
 
   test('returns 400 for malformed multipart login bodies instead of throwing', async () => {
@@ -442,8 +536,8 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
     expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.success',
-      { id: '1', email: 'user@example.com', tenantId, organizationId: orgId },
-      { tenantId, organizationId: orgId },
+      expect.objectContaining({ id: '1', email: 'user@example.com', tenantId, organizationId: orgId }),
+      { tenantId, organizationId: orgId, persistent: true, skipPersistentSubscribersInline: true },
     )
   })
 
@@ -732,6 +826,7 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.failed',
       expect.objectContaining({ email: 'user@example.com', reason: 'after_interceptor_failed' }),
+      expect.objectContaining({ persistent: true, skipPersistentSubscribersInline: true }),
     )
     expect(mockReportError).toHaveBeenCalledWith(
       expect.any(Error),

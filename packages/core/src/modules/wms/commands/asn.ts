@@ -149,13 +149,16 @@ function iso(value: Date | string): string {
   return new Date(value).toISOString()
 }
 
+function asnWarehouseId(asn: Asn): string {
+  return typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
+}
+
 function snapshotAsn(record: Asn): AsnSnapshot {
-  const warehouseId = typeof record.warehouse === 'string' ? record.warehouse : record.warehouse.id
   return {
     id: record.id,
     organizationId: record.organizationId,
     tenantId: record.tenantId,
-    warehouseId,
+    warehouseId: asnWarehouseId(record),
     vendorId: record.vendorId ?? null,
     status: record.status,
     expectedAt: iso(record.expectedAt),
@@ -310,28 +313,81 @@ async function requireStagingLocation(
   locationId: string,
   warehouseId: string,
   scope: Scope,
+  options: { planned?: boolean; fields?: string[] } = {},
 ) {
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null },
+    { id: locationId, deletedAt: null, ...(options.planned ? scope : {}) },
     undefined,
     scope,
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
+  assertStagingLocation(ctx, location, warehouseId, options)
+  return location
+}
+
+function assertStagingLocation(
+  ctx: CommandRuntimeContext,
+  location: WarehouseLocation | null | undefined,
+  warehouseId: string,
+  options: { planned?: boolean; fields?: string[] },
+): asserts location is WarehouseLocation {
+  const reject = (status: number, error: string): never => {
+    const fieldErrors = options.fields?.length
+      ? Object.fromEntries(options.fields.map((field) => [field, error]))
+      : undefined
+    throw new CrudHttpError(status, { error, ...(fieldErrors ? { fieldErrors } : {}) })
+  }
+  if (!location) return reject(404, 'Warehouse location not found.')
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
-    throw new CrudHttpError(422, { error: 'invalid_location' })
+    reject(422, 'invalid_location')
   }
   if (location.type !== 'staging' && location.type !== 'dock') {
-    throw new CrudHttpError(422, { error: 'invalid_staging_location' })
+    reject(422, 'invalid_staging_location')
   }
-  if (!location.isActive) {
+  if (!options.planned && !location.isActive) {
     throw new CrudHttpError(422, { error: 'inactive_location' })
   }
-  return location
+}
+
+async function validatePlannedStagingLocations(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+  fieldsByLocation: Map<string, string[]>,
+) {
+  if (fieldsByLocation.size === 0) return
+  const locations = await findWithDecryption(
+    em,
+    WarehouseLocation,
+    { ...scope, id: { $in: [...fieldsByLocation.keys()] }, deletedAt: null },
+    undefined,
+    scope,
+  )
+  const locationsById = new Map(locations.map((location) => [location.id, location]))
+  for (const [locationId, fields] of fieldsByLocation) {
+    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, fields })
+  }
+}
+
+async function validateAsnWarehouseChange(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  asn: Asn,
+  warehouseId: string,
+  lines: ReceivingLine[],
+  scope: Scope,
+) {
+  if (warehouseId.toLowerCase() === asnWarehouseId(asn)) return
+  const fieldsByLocation = new Map<string, string[]>()
+  for (const line of lines) {
+    if (line.targetStagingLocationId) fieldsByLocation.set(line.targetStagingLocationId.toLowerCase(), [])
+  }
+  await validatePlannedStagingLocations(em, ctx, warehouseId, scope, fieldsByLocation)
 }
 
 async function requireVendorIfPresent(
@@ -703,8 +759,18 @@ const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds:
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
-    await requireWarehouse(em, ctx, input.warehouseId, scope)
+    const warehouse = await requireWarehouse(em, ctx, input.warehouseId, scope)
     await requireVendorIfPresent(ctx, input.vendorId, scope)
+    const fieldsByLocation = new Map<string, string[]>()
+    for (const [index, line] of (input.lines ?? []).entries()) {
+      const locationId = line.targetStagingLocationId?.toLowerCase()
+      if (!locationId) continue
+      const field = `lines.${index}.targetStagingLocationId`
+      const fields = fieldsByLocation.get(locationId)
+      if (fields) fields.push(field)
+      else fieldsByLocation.set(locationId, [field])
+    }
+    await validatePlannedStagingLocations(em, ctx, warehouse.id, scope, fieldsByLocation)
     // Terminal received/closed are rejected by asnWritableStatusSchema at parse time.
     const status = input.status ?? 'draft'
 
@@ -880,8 +946,9 @@ const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
       if (input.warehouseId) {
-        await requireWarehouse(trx, ctx, input.warehouseId, scope)
-        asn.warehouse = trx.getReference(Warehouse, input.warehouseId)
+        const warehouse = await requireWarehouse(trx, ctx, input.warehouseId, scope)
+        await validateAsnWarehouseChange(trx, ctx, asn, warehouse.id, lines, scope)
+        asn.warehouse = warehouse
       }
       if (input.vendorId !== undefined) {
         await requireVendorIfPresent(ctx, input.vendorId, scope)
@@ -936,6 +1003,7 @@ const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
       if (hasAsnDeleteBlockingLineActivity(lines)) {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
+      await validateAsnWarehouseChange(trx, ctx, asn, before.warehouseId, lines, scope)
       asn.warehouse = trx.getReference(Warehouse, before.warehouseId)
       asn.vendorId = before.vendorId
       asn.status = before.status
@@ -1126,6 +1194,12 @@ const createReceivingLineCommand: CommandHandler<ReceivingLineCreateInput, { lin
     // cannot soft-delete the header after an unlocked snapshot and leave an orphan line.
     const line = await withLockedAsn(em, ctx, input.asnId, resolveScope(ctx, input), async (asn, trx) => {
       assertAsnMutable(asn)
+      if (input.targetStagingLocationId) {
+        const scope = { tenantId: asn.tenantId, organizationId: asn.organizationId }
+        await requireStagingLocation(trx, ctx, input.targetStagingLocationId, asnWarehouseId(asn), scope, {
+          planned: true,
+        })
+      }
       const created = trx.create(ReceivingLine, {
         organizationId: asn.organizationId,
         tenantId: asn.tenantId,
@@ -1255,6 +1329,14 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
       if (hasAsnDeleteBlockingLineActivity([locked])) {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
+      if (
+        input.targetStagingLocationId &&
+        input.targetStagingLocationId.toLowerCase() !== locked.targetStagingLocationId?.toLowerCase()
+      ) {
+        await requireStagingLocation(trx, ctx, input.targetStagingLocationId, asnWarehouseId(asn), scope, {
+          planned: true,
+        })
+      }
       if (input.catalogVariantId !== undefined) locked.catalogVariantId = input.catalogVariantId
       if (input.expectedQty !== undefined) locked.expectedQty = toNumericString(input.expectedQty)
       if (input.lotNumber !== undefined) {
@@ -1301,6 +1383,14 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         }
         if (hasAsnDeleteBlockingLineActivity([before])) {
           throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
+        }
+        if (
+          before.targetStagingLocationId &&
+          (line.deletedAt || before.targetStagingLocationId.toLowerCase() !== line.targetStagingLocationId?.toLowerCase())
+        ) {
+          await requireStagingLocation(trx, ctx, before.targetStagingLocationId, asnWarehouseId(asn), scope, {
+            planned: true,
+          })
         }
         line.catalogVariantId = before.catalogVariantId
         line.expectedQty = before.expectedQty
@@ -1428,6 +1518,11 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         }
         if (hasAsnDeleteBlockingLineActivity([before])) {
           throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
+        }
+        if (line.targetStagingLocationId) {
+          await requireStagingLocation(trx, ctx, line.targetStagingLocationId, asnWarehouseId(asn), scope, {
+            planned: true,
+          })
         }
         line.deletedAt = null
         await trx.flush()
