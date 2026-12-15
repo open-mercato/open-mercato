@@ -53,6 +53,7 @@
   "communication_channels.errors.sendRecipientRequired": "Podaj co najmniej jednego odbiorcę.",
   "communication_channels.errors.sendRequiresReauth": "Aby wysyłać wiadomości, połącz kanał ponownie w sekcji Profil → Kanały komunikacji.",
   "communication_channels.errors.setPrimaryDisconnected": "Ten kanał jest rozłączony. Połącz go ponownie, zanim ustawisz go jako główny.",
+  "communication_channels.errors.setPrimaryUnsupportedType": "Jako główny można ustawić wyłącznie kanał e-mail.",
   "communication_channels.errors.threadNotFound": "Nie znaleziono wątku",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Inny kanał jest teraz głównym dla tego użytkownika. Ustaw go jako niegłówny, zanim przywrócisz rozłączony kanał jako główny.",
   "communication_channels.errors.undoRestoreDuplicate": "Ten kanał został ponownie połączony po usunięciu. Usuń nowsze połączenie, zanim cofniesz to usunięcie.",

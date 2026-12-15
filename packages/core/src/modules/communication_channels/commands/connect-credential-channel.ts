@@ -308,11 +308,18 @@ const connectCredentialChannelCommand: CommandHandler<
     // covers the channel until the operator clicks "Re-register push".
     // Imported lazily to avoid a circular module load (push-register reads
     // the channel adapter registry, which is initialised after this module).
-    if ((userCredentialsRef ?? credentialsRefId) && input.providerKey === 'gmail' && input.userId) {
+    if ((userCredentialsRef ?? credentialsRefId) && input.userId) {
       const adapterSupportsPush =
         typeof adapter.registerPush === 'function' && typeof adapter.unregisterPush === 'function'
       const organizationId = input.scope.organizationId
-      if (adapterSupportsPush && organizationId) {
+      const pushUrlAllowed =
+        typeof adapter.resolvePushNotificationUrl !== 'function' ||
+        (organizationId
+          ? adapter.resolvePushNotificationUrl({
+              scope: { tenantId: input.scope.tenantId, organizationId },
+            }) !== null
+          : false)
+      if (adapterSupportsPush && organizationId && pushUrlAllowed) {
         try {
           const { pushRegister } = await import('./push-register')
           await pushRegister({

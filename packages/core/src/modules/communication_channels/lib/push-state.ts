@@ -11,28 +11,32 @@ export const PUSH_STATE_KEYS = [
   'pushReconcilePending',
 ] as const
 
+export function isPushStateKey(
+  key: string,
+  extraPushStateKeys?: readonly string[],
+): boolean {
+  if (PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) return true
+  if (extraPushStateKeys && extraPushStateKeys.includes(key)) return true
+  return false
+}
+
 /**
  * Replace the channel sync-cursor state with the adapter's freshly decoded cursor
- * while carrying forward the hub-owned push keys the cursor does not manage.
- *
- * This MUST be a full replace, never a `{ ...previous, ...next }` spread: adapters
- * signal "drain finished" by OMITTING the mid-drain resumption tokens
- * (`pendingHistoryPageToken`, `pendingMessagesPageToken`) from
- * `next` (they are set to `undefined`, which `JSON.stringify` drops from the encoded
- * cursor). A spread would retain a stale token from `previous` and mis-route the
- * next push/poll cycle, so the poll worker and both push-sync workers share this
- * helper to stay consistent.
+ * while carrying forward the hub-owned push keys (plus any adapter-declared
+ * `pushStateKeys`) the cursor does not manage.
  */
 export function preservePushState(
   previous: unknown,
   next: Record<string, unknown>,
+  extraPushStateKeys?: readonly string[],
 ): Record<string, unknown> {
   const prev =
     previous && typeof previous === 'object' && !Array.isArray(previous)
       ? (previous as Record<string, unknown>)
       : {}
   const merged: Record<string, unknown> = { ...next }
-  for (const key of PUSH_STATE_KEYS) {
+  const keys = extraPushStateKeys ? [...PUSH_STATE_KEYS, ...extraPushStateKeys] : PUSH_STATE_KEYS
+  for (const key of keys) {
     if (!(key in merged) && key in prev) merged[key] = prev[key]
   }
   return merged

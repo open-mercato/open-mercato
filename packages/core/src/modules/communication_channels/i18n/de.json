@@ -53,6 +53,7 @@
   "communication_channels.errors.sendRecipientRequired": "Geben Sie mindestens einen Empfänger an.",
   "communication_channels.errors.sendRequiresReauth": "Verbinden Sie den Kanal unter Profil → Kommunikationskanäle erneut, um Nachrichten zu senden.",
   "communication_channels.errors.setPrimaryDisconnected": "Dieser Kanal ist getrennt. Verbinde ihn erneut, bevor du ihn als primär festlegst.",
+  "communication_channels.errors.setPrimaryUnsupportedType": "Nur E-Mail-Kanäle können als primär festgelegt werden.",
   "communication_channels.errors.threadNotFound": "Thread nicht gefunden",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Ein anderer Kanal ist jetzt für diesen Benutzer als primär festgelegt. Setze ihn auf nicht-primär, bevor du den getrennten Kanal wieder als primär festlegst.",
   "communication_channels.errors.undoRestoreDuplicate": "Dieser Kanal wurde nach dem Löschen erneut verbunden. Lösche die neuere Verbindung, bevor du dieses Löschen rückgängig machst.",

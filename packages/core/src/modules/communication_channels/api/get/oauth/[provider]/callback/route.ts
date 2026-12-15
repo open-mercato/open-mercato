@@ -318,18 +318,22 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // "Re-register push" on the channels page.
   const adapterSupportsPush =
     typeof adapter.registerPush === 'function' && typeof adapter.unregisterPush === 'function'
-  if (
-    adapterSupportsPush &&
-    statePayload.organizationId &&
-    provider === 'gmail'
-  ) {
+  const pushScopeOrgId = statePayload.organizationId
+  const pushUrlAllowed =
+    typeof adapter.resolvePushNotificationUrl !== 'function' ||
+    (pushScopeOrgId
+      ? adapter.resolvePushNotificationUrl({
+          scope: { tenantId: statePayload.tenantId, organizationId: pushScopeOrgId },
+        }) !== null
+      : false)
+  if (adapterSupportsPush && pushScopeOrgId && pushUrlAllowed) {
     try {
       const { pushRegister } = await import('../../../../../commands/push-register')
       await pushRegister({
         container,
         scope: {
           tenantId: statePayload.tenantId,
-          organizationId: statePayload.organizationId,
+          organizationId: pushScopeOrgId,
           userId: auth.sub as string,
         },
         input: { channelId: channel.id },

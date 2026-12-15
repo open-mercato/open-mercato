@@ -62,6 +62,11 @@ export const COMMUNICATION_CHANNELS_QUEUES = {
    */
   gmailRenewWatch: 'communication-channels-gmail-renew-watch',
   /**
+   * Provider-agnostic push watch renewal queue for non-Gmail push-capable
+   * channels (for example Google Calendar watch subscriptions).
+   */
+  pushRenewWatch: 'communication-channels-push-renew-watch',
+  /**
    * Queued system email delivery (`OM_SYSTEM_EMAIL_DELIVERY=queued`). One job per
    * `system_email_deliveries` row; the payload carries the row id only.
    */

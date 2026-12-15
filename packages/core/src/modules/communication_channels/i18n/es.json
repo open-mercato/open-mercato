@@ -53,6 +53,7 @@
   "communication_channels.errors.sendRecipientRequired": "Indica al menos un destinatario.",
   "communication_channels.errors.sendRequiresReauth": "Vuelve a conectar el canal en Perfil → Canales de comunicación para enviar mensajes.",
   "communication_channels.errors.setPrimaryDisconnected": "Este canal está desconectado. Vuelve a conectarlo antes de establecerlo como principal.",
+  "communication_channels.errors.setPrimaryUnsupportedType": "Solo los canales de correo electrónico pueden establecerse como principales.",
   "communication_channels.errors.threadNotFound": "Hilo no encontrado",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Otro canal es ahora el principal para este usuario. Configúralo como no principal antes de restaurar el canal desconectado como principal.",
   "communication_channels.errors.undoRestoreDuplicate": "Este canal se volvió a conectar después de eliminarlo. Elimina la conexión más reciente antes de deshacer esta eliminación.",
