@@ -27,6 +27,7 @@ Supersede PR #12587 on top of current `main` with zero merge conflicts and green
 - If `TC-WC-037` or portal UI QA uncovers an environment issue, record it honestly and fix any in-scope test-probe issue before finalizing.
 
 ## Progress
+PR: #12652
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -42,6 +43,6 @@ Supersede PR #12587 on top of current `main` with zero merge conflicts and green
 
 ### Phase 3: Review, QA evidence, and PR finalization
 
-- [ ] 3.1 Refresh PR body, apply normalized labels, and run om-auto-review-pr
-- [ ] 3.2 Run om-auto-qa-pr and publish QA verification evidence on the PR
-- [ ] 3.3 Post run summary, mark PR ready, and clean up ephemeral environment
+- [x] 3.1 Refresh PR body, apply normalized labels, and run om-auto-review-pr — 9b7b368c3e
+- [x] 3.2 Run om-auto-qa-pr and publish QA verification evidence on the PR — 9b7b368c3e
+- [x] 3.3 Post run summary, mark PR ready, and clean up ephemeral environment — 9b7b368c3e
