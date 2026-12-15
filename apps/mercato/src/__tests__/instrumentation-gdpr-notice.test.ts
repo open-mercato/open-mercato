@@ -102,10 +102,9 @@ describe('instrumentation startup Enterprise GDPR notice', () => {
       await register()
 
       const matchingWrites = stderrSpy.mock.calls.filter(([chunk]) =>
-        String(chunk).includes('https://www.openmercato.com/pricing'),
+        String(chunk).trim() === ENTERPRISE_GDPR_STARTUP_NOTICE_MESSAGE,
       )
       expect(matchingWrites).toHaveLength(1)
-      expect(String(matchingWrites[0]?.[0])).toContain(ENTERPRISE_GDPR_STARTUP_NOTICE_MESSAGE)
     } finally {
       stderrSpy.mockRestore()
     }

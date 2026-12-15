@@ -106,7 +106,8 @@ test('public-only OSS scaffold mirrors Enterprise GDPR startup & UI notice witho
   }
 
   assert.equal(ENTERPRISE_PRICING_URL, 'https://www.openmercato.com/pricing')
-  assert.ok(ENTERPRISE_GDPR_STARTUP_NOTICE_MESSAGE.includes('https://www.openmercato.com/pricing'))
+  const pricingLink = ENTERPRISE_GDPR_STARTUP_NOTICE_MESSAGE.match(/https?:\/\/[^\s]+/u)?.[0]
+  assert.equal(pricingLink, ENTERPRISE_PRICING_URL)
 
   // Even if OM_ENABLE_ENTERPRISE_MODULES=true is set on a public-only scaffold without
   // @open-mercato/enterprise installed, Enterprise is unavailable and the warning stays active.
