@@ -97,6 +97,8 @@ surfaces abused `module_configs`:
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
+PR: #12657
+
 ### Phase 1: Schema
 
 - [x] 1.1 Entities, stacked migration, snapshot, privacy + RLS inventory — 5a6b98985bf
@@ -117,3 +119,7 @@ surfaces abused `module_configs`:
 ### Phase 5: Docs
 
 - [x] 5.1 Module docs for the new tables and command — 84fa94005da
+
+### Review follow-ups
+
+- [x] Review fixes: first-save lock (28e46301471), migration skips uncastable cursors and roadmap marked delivered (a8119b0f793), workspace lock guard recognises the upsert header (b9153b3f50d). Atomic lock write and version-checked undo for the three settings commands filed as #12667.
