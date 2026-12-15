@@ -29,6 +29,13 @@ type AttachmentLike = {
 }
 
 function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'persist' | 'flush', jest.Mock>> = {}) {
+  const lockQuery = {
+    select: jest.fn(() => lockQuery),
+    where: jest.fn(() => lockQuery),
+    orderBy: jest.fn(() => lockQuery),
+    forUpdate: jest.fn(() => lockQuery),
+    execute: jest.fn(async () => ['att-1', 'att-2', 'att-global', 'att-bad'].map((id) => ({ id }))),
+  }
   return {
     find: overrides.find ?? jest.fn(),
     findOne: overrides.findOne ?? jest.fn(),
@@ -36,6 +43,9 @@ function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'per
     persist: overrides.persist ?? jest.fn(),
     flush: overrides.flush ?? jest.fn(async () => {}),
     isInTransaction: jest.fn(() => true),
+    transactional: jest.fn(),
+    getKysely: () => ({ selectFrom: () => lockQuery }),
+    lockQuery,
   }
 }
 
@@ -193,7 +203,7 @@ describe('messages attachments helpers', () => {
 
     const em = createEm({
       find: jest.fn(async (_entity, where) => {
-        const ids = where.recordId?.$in as string[] | undefined
+        const ids = (where.$and?.[0] ?? where).recordId?.$in as string[] | undefined
         if (ids?.includes('source-msg')) {
           return [sourceAttachment]
         }
@@ -221,6 +231,32 @@ describe('messages attachments helpers', () => {
     )
     expect(em.persist).toHaveBeenCalledTimes(1)
     expect(em.flush).toHaveBeenCalledTimes(1)
+    const sourceFilter = { entityId: 'messages:message', recordId: { $in: ['source-msg'] }, tenantId: 'tenant-1' }
+    expect(em.find).toHaveBeenNthCalledWith(2, Attachment, {
+      $and: [sourceFilter, { id: { $in: ['att-1'] } }],
+    }, { refresh: true })
+    expect(em.lockQuery.where).toHaveBeenCalledWith('storage_path', '=', sourceAttachment.storagePath)
+    expect(em.lockQuery.execute.mock.invocationCallOrder[0]).toBeLessThan(em.find.mock.invocationCallOrder[1])
+    expect(em.find.mock.invocationCallOrder[1]).toBeLessThan(em.persist.mock.invocationCallOrder[0])
+    expect(em.transactional).not.toHaveBeenCalled()
+  })
+
+  it('skips a deleted source within the transaction it starts for a standalone forward', async () => {
+    const source = { id: 'att-1', partitionCode: 'messages', storagePath: 'fixture/notes.txt' }
+    const tx = createEm({ find: jest.fn().mockResolvedValue([source]) })
+    tx.lockQuery.execute.mockResolvedValue([])
+    const em = createEm()
+    em.isInTransaction.mockReturnValue(false)
+    em.transactional.mockImplementation(async (run) => run(tx))
+
+    await expect(copyAttachmentsForForward(em as never, 'source-msg', 'target-msg', 'tenant-1')).resolves.toBe(0)
+
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(tx.lockQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(tx.find).toHaveBeenCalledTimes(1)
+    expect(tx.persist).not.toHaveBeenCalled()
+    expect(tx.flush).not.toHaveBeenCalled()
   })
 
   it('inherits the source attachment scope pair rather than a caller-supplied org', async () => {
@@ -318,7 +354,7 @@ describe('messages attachments helpers', () => {
 
     const em = createEm({
       find: jest.fn(async (_entity, where) => {
-        const ids = where.recordId?.$in as string[] | undefined
+        const ids = (where.$and?.[0] ?? where).recordId?.$in as string[] | undefined
         if (!ids?.includes('source-1') || !ids?.includes('source-2')) return []
         return [firstAttachment, duplicateOfFirst, secondAttachment]
       }),
@@ -332,14 +368,17 @@ describe('messages attachments helpers', () => {
     )
 
     expect(copiedCount).toBe(2)
-    expect(em.find).toHaveBeenCalledWith(
+    expect(em.find).toHaveBeenNthCalledWith(
+      1,
       Attachment,
       expect.objectContaining({
         entityId: 'messages:message',
         recordId: { $in: ['source-1', 'source-2'] },
         tenantId: 'tenant-1',
       }),
+      { fields: ['id', 'partitionCode', 'storagePath'] },
     )
+    expect(em.lockQuery.forUpdate).toHaveBeenCalledTimes(2)
     expect(em.persist).toHaveBeenCalledTimes(2)
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
