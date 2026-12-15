@@ -32,7 +32,7 @@ runs:
         if [[ "$INSTALL_DEPS" == 'true' ]]; then
           args+=(--with-deps)
         fi
-        bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install "${args[@]}" chromium
+        bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install "${args[@]}" chromium
 
     - name: Check shared libraries for cached Chromium
       if: steps.browser.outputs.cache-hit == 'true' && inputs.install-deps == 'true'
@@ -43,7 +43,7 @@ runs:
         shells=("$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell)
         if [[ ! -x "$chromium" || ${#shells[@]} -eq 0 ]]; then
           echo "Chromium cache is incomplete; reinstalling the browser and dependencies."
-          bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+          bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
           exit
         fi
 
@@ -52,7 +52,7 @@ runs:
           libraries+=$'\n'$(ldd "$headless_shell")
         done
         if grep -Fq '=> not found' <<< "$libraries"; then
-          bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install-deps chromium
+          bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install-deps chromium
         else
           echo "Chromium shared libraries are present; skipping install-deps."
         fi

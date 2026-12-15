@@ -463,8 +463,20 @@ jobs:
           tail -n 200 /tmp/standalone-app.log || true
           exit 1
 
+      - name: Checkout the workflow's Playwright setup
+        # A preview can target a PR head that predates the composite action.
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .github/preview-ci
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/actions/setup-playwright/
+            /scripts/ci/playwright-install-with-retry.sh
+          sparse-checkout-cone-mode: false
+
       - name: Setup Playwright Chromium
-        uses: ./.github/actions/setup-playwright
+        uses: ./.github/preview-ci/.github/actions/setup-playwright
 
       - name: Run integration tests
         env:

@@ -131,7 +131,7 @@ test('every workflow Playwright browser install routes through the retry wrapper
       const workflow = parse(fs.readFileSync(path.join(WORKFLOWS_DIR, file), 'utf8'))
       return Object.entries(workflow?.jobs ?? {}).flatMap(([jobName, job]) =>
         (job?.steps ?? [])
-          .flatMap((step) => step.uses === './.github/actions/setup-playwright'
+          .flatMap((step) => step.uses?.endsWith('/.github/actions/setup-playwright')
             ? parse(fs.readFileSync('.github/actions/setup-playwright/action.yml', 'utf8')).runs.steps
             : [step])
           .filter((step) => typeof step?.run === 'string' && /playwright install(?:\s|$|-deps\b)/.test(step.run))
@@ -148,4 +148,16 @@ test('every workflow Playwright browser install routes through the retry wrapper
       `${location} installs Playwright browsers without the retry wrapper, so an apt mirror timeout would fail it outright`
     )
   }
+})
+
+test('npm snapshot previews load the Playwright action from the workflow commit', () => {
+  const workflow = parse(fs.readFileSync(path.join(WORKFLOWS_DIR, 'npm-snapshot-preview.yml'), 'utf8'))
+  const steps = workflow.jobs['standalone-integration'].steps
+  const setup = steps.find((step) => step.name === 'Setup Playwright Chromium')
+  const checkout = steps.find((step) => step.with?.ref === '${{ github.workflow_sha }}')
+  assert.ok(steps.indexOf(checkout) >= 0 && steps.indexOf(checkout) < steps.indexOf(setup))
+  assert.equal(checkout.with['persist-credentials'], false)
+  assert.equal(setup.uses, `./${checkout.with.path}/.github/actions/setup-playwright`)
+  assert.match(checkout.with['sparse-checkout'], /\/\.github\/actions\/setup-playwright\//)
+  assert.match(checkout.with['sparse-checkout'], /\/scripts\/ci\/playwright-install-with-retry\.sh/)
 })
