@@ -759,7 +759,7 @@ export class CommandBus {
             if (inferred) mergedMeta.changes = inferred
           }
         }
-        const logEntry = await this.persistLog(commandId, executionOptions, mergedMeta)
+        const logEntry = await this.persistLog(commandId, executionOptions, mergedMeta, undoable)
         return { result, mergedMeta, logEntry }
       }
 
@@ -1361,7 +1361,8 @@ export class CommandBus {
   private async persistLog<TInput>(
     commandId: string,
     options: CommandExecutionOptions<TInput>,
-    metadata: CommandLogMetadata | null
+    metadata: CommandLogMetadata | null,
+    undoable: boolean,
   ): Promise<ActionLog | null> {
     if (!metadata) return null
     if (metadata.skipLog) return null
@@ -1437,7 +1438,7 @@ export class CommandBus {
 
     if (metadata.replayable === false) {
       delete payload.commandPayload
-    } else {
+    } else if (undoable) {
       const redoInput = metadata.redoInput !== undefined ? metadata.redoInput : options.input
       const redoEnvelope = wrapRedoPayload('commandPayload' in payload ? (payload.commandPayload as unknown) : undefined, redoInput)
       payload.commandPayload = redoEnvelope

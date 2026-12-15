@@ -666,7 +666,11 @@ export class ActionLogService {
       if (parsed.resourceId) query = query.where('action_logs.resource_id', '=', parsed.resourceId)
     }
 
-    if (parsed.undoableOnly) query = query.where('action_logs.undo_token', 'is not', null)
+    if (parsed.undoableOnly) {
+      query = query
+        .where('action_logs.undo_token', 'is not', null)
+        .where('action_logs.stripped_at', 'is', null)
+    }
     if (parsed.before) query = query.where('action_logs.created_at', '<', parsed.before)
     if (parsed.after) query = query.where('action_logs.created_at', '>', parsed.after)
 

@@ -1077,6 +1077,39 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(await res.text()).toContain('SECRET-NEW-PRICE')
     })
   })
+
+  it('serializes strippedAt as ISO string when present and null when absent', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const strippedAt = new Date('2026-12-10T15:30:00.000Z')
+    mockActionLogs.list.mockResolvedValue({
+      items: [
+        makeActionLogEntry({ id: 'action-stripped', undoToken: null, strippedAt }),
+        makeActionLogEntry({ id: 'action-active', strippedAt: null }),
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0]).toMatchObject({
+      id: 'action-stripped',
+      undoToken: null,
+      strippedAt: strippedAt.toISOString(),
+    })
+    expect(data.items[1]).toMatchObject({
+      id: 'action-active',
+      strippedAt: null,
+    })
+  })
 })
 
 describeReadScopeCharacterization({

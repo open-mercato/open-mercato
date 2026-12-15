@@ -15,6 +15,7 @@ import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trig
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
+import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
@@ -2957,6 +2958,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -3231,6 +3233,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           })
 
           console.log('[server] Starting Open Mercato in production mode...')
+          applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
 
           const nextBin = resolveInstalledBinary(nodeModulesBases, 'next/dist/bin/next')
           const mercatoBin = resolveInstalledBinary(nodeModulesBases, '@open-mercato/cli/bin/mercato')

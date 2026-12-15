@@ -100,6 +100,9 @@ export async function register(): Promise<void> {
     // starts after a delay so the server bundle load does not push its requests past their deadline.
     const { startVaultCapabilityCheck, VAULT_CAPABILITY_CHECK_START_DELAY_MS } = await import('@open-mercato/shared/lib/encryption/kms')
     void startVaultCapabilityCheck({ startDelayMs: VAULT_CAPABILITY_CHECK_START_DELAY_MS })
+
+    const { emitEnterpriseGdprStartupNoticeOnce } = await import('@open-mercato/shared/lib/enterprise/gdpr-warning-server')
+    emitEnterpriseGdprStartupNoticeOnce({ env: process.env })
   }
 
 }

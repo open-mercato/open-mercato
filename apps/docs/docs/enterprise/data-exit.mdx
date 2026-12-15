@@ -54,6 +54,14 @@ The run detail page shows overall progress with an ETA, the per-module status, a
 - **Resume** continues a failed, cancelled or abandoned run from its last checkpoint instead of starting over.
 - Only one export runs per tenant at a time; starting a second one returns `run_limit`.
 
+## GDPR tenant and organization return
+
+Choose **GDPR tenant return** on the new export screen to export the tenant or selected organization using module-owned field policies. This profile requires readable output and the `data_exit.export_plain` permission. A whole-tenant export also requires `data_exit.export_tenant`. Leave the module selection on **All modules** to cover the full scope and run a dry run before starting the export.
+
+From the CLI, pass `--profile gdpr_return` to estimate and export, and use `--mode plain` for the export. See [Tenant offboarding](../deployment/gdpr/tenant-offboarding) for the full CLI workflow and storage and custody guidance.
+
+Check `manifest.json` before using the archive. It lists policy exemptions, omitted fields, tenant-shared rows excluded from an organization return, and unresolved sources. Missing projections or unavailable required files can leave a run incomplete. Resolve them with the relevant module owners before treating the archive as complete.
+
 ## GDPR subject export, anonymization, and permanent deletion
 
 To export (GDPR Art. 15 / Art. 20), irreversibly anonymize, or permanently hard-delete (GDPR Art. 17) all personal data held for a person — with masked candidate confirmation, three-stage dry-run impact preview (`dependent` -> `root` -> `post_erase`), typed confirmation, optional two-person approval, and a PII-minimized SHA-256 Erasure Certificate — open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`). See [GDPR subject export & erasure](./gdpr-subject-export) for the full workflow, CLI parity, and module `privacy.ts` contract. To manage customer portal removal requests, staff intake, two-step confirmation, and response closure, see [Privacy request inbox](./privacy-request-inbox).
@@ -62,8 +70,8 @@ To export (GDPR Art. 15 / Art. 20), irreversibly anonymize, or permanently hard-
 
 ```sh
 # Tenant / organization scope exports (standard or GDPR tenant return profile)
-mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard] [--modules a,b] [--no-files] [--part-size 1GB]
-mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
+mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]
+mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
 mercato data_exit status <runId>
 mercato data_exit resume <runId>
 

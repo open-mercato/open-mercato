@@ -67,3 +67,16 @@ disagree, then fix the table.
 Follow `.ai/qa/AGENTS.md` → integration metadata: gate on the app's real state (an HTTP probe like
 `hasConfiguredLlmProvider`), skip with a reason that names the missing setting, and add a row here
 in the same PR.
+
+## GDPR deployment and edition lanes
+
+Run these lanes on disposable environments. Use the spec's fixture keys and loopback storage, and capture screenshots only with synthetic data.
+
+| Coverage | Run when you change | Required lane |
+| --- | --- | --- |
+| `TC-PRIVACY-013` tandem export and erasure | Subject coverage, exports, erasure, Forms, or optional owners | Enable Enterprise, SSO, security, agents, backups, marketing automation, and S3. Set `OM_PRIVACY_CLOSURE_REQUIRE_ALL_MODULES=true` and `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true` for the opt-in loopback fixture. |
+| `TC-PRIVACY-011` purge and storage acknowledgement | Tenant purge, restore interlock, S3, or search | Enable Enterprise and S3, set `OM_PRIVACY_PURGE_REQUIRE_S3=true` and `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true`, and use disposable Meilisearch for full-text controls. |
+| `TC-PRIVACY-AGENT-RETURN-001` scoped artifact streaming | Tenant return, agent artifact storage, or S3 | Enable Enterprise, Enterprise agents and S3 with `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true`. |
+| `TC-PRIVACY-016` schema residue | Erasure, encryption, or retained data | Run once with `TENANT_DATA_ENCRYPTION=yes` and once with `TENANT_DATA_ENCRYPTION=no`. Seed a disposable `OM_SEARCH_TOKEN_INSTANCE_KEY` for the encryption-off lane when search is enabled. |
+| `TC-BACKUPS-ERASURE-REPLAY-001` isolated restore and replay | Backups, restore, or erasure evidence | Enable Enterprise and Enterprise backups and set `OM_BACKUPS_ERASURE_REPLAY_FIXTURE=1`. The spec provisions a disposable Docker database. |
+| Public-only scaffold and Enterprise-disabled application | Scaffolding, app startup, or Enterprise GDPR activation | Verify a public scaffold without Enterprise packages and separately boot the application with `OM_ENABLE_ENTERPRISE_MODULES=false`. |
