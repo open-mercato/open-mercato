@@ -84,7 +84,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - On URL-backed lists, change page-specific filters after typing a search and verify that both filters and the search survive reload.
 - Check late injected columns, saved views and default-hidden columns.
 - Check narrow widths: columns and row actions must stay reachable.
-- On URL-backed lists, open an out-of-range `?page=999` URL and verify it clamps to the last valid page rather than rendering an empty table with an inverted counter; when testing boolean `No`/`false` filters (such as Currencies "Show only base currency"), confirm the list query actually narrows instead of only displaying an active chip.
+- On URL-backed lists, open an out-of-range `?page=999` URL and verify it clamps to the last valid page rather than rendering an empty table with an inverted counter; when testing boolean `No`/`false` filters (such as Currencies "Show base currency only"), confirm the list query actually narrows instead of only displaying an active chip.
 
 ## Background work
 
