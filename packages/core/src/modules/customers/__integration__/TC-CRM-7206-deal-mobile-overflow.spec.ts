@@ -163,10 +163,10 @@ async function measureActivityTypeButtons(page: Page, labels: string[]): Promise
       }))
 
     const overlaps: ActivityTypeLayoutReport['overlaps'] = []
-    for (let i = 0; i < found.length; i += 1) {
-      for (let j = i + 1; j < found.length; j += 1) {
-        const first = found[i]
-        const second = found[j]
+    for (let firstIndex = 0; firstIndex < found.length; firstIndex += 1) {
+      for (let secondIndex = firstIndex + 1; secondIndex < found.length; secondIndex += 1) {
+        const first = found[firstIndex]
+        const second = found[secondIndex]
         const overlapX = Math.min(first.right, second.right) - Math.max(first.left, second.left)
         const overlapY = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top)
         if (overlapX > 1 && overlapY > 1) {
