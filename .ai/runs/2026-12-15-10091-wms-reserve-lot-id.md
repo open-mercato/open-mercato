@@ -53,6 +53,8 @@ Picking a lot in WMS → Inventory → Reserve submits that lot's UUID, so the r
 
 ### Phase 3: Verify
 
+Gate results by commit are in the PR description: most commands ran on `4d0068d0c0`, `typecheck` and `build:app` on `b7f94fe164`, `i18n:check-values` on `11089ee576`.
+
 - [x] Post-review fix: drop the unused lot-tracking setup from the lot selection test — b7f94fe164
-- [x] 3.1 Run the full validation gate — b7f94fe164
+- [x] 3.1 Run the full validation gate — 11089ee576
 - [x] 3.2 Run `TC-WMS-10091` and `TC-WMS-10090` in an ephemeral environment — b7f94fe164
