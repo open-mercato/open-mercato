@@ -17,14 +17,14 @@ const rbac = { loadAcl: jest.fn() }
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const getAuthFromRequestMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -35,9 +35,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ t: (key: string) => key })),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: [unknown, unknown, unknown]) => em.findOne(args[1], args[2]),
 }))
 
 jest.mock('@open-mercato/core/modules/dashboards/lib/widgets', () => ({
@@ -57,8 +60,9 @@ function buildRequest(body: unknown): Request {
   })
 }
 
-function buildGetRequest(): Request {
-  return new Request(`http://localhost/api/dashboards/roles/widgets?roleId=${roleId}`)
+function buildGetRequest(scope: Record<string, string> = {}): Request {
+  const params = new URLSearchParams({ roleId, ...scope })
+  return new Request(`http://localhost/api/dashboards/roles/widgets?${params}`)
 }
 
 describe('dashboards role widgets route mutation guard', () => {
@@ -67,26 +71,25 @@ describe('dashboards role widgets route mutation guard', () => {
     em.flush.mockResolvedValue(undefined)
     em.remove.mockReturnValue({ flush: jest.fn().mockResolvedValue(undefined) })
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
-    rbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: [] })
+    rbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [assignFeature] })
     em.findOne.mockResolvedValue({ id: roleId, tenantId })
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
   })
 
   it('short-circuits the write when the mutation guard blocks the request', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 409, body: { error: 'conflict' } })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: false, status: 409, body: { error: 'conflict' } })
 
     const response = await PUT(buildRequest({ roleId, widgetIds: ['sales-summary'] }))
 
     expect(response.status).toBe(409)
     expect(await response.json()).toEqual({ error: 'conflict' })
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dashboards.roleWidgets', resourceId: roleId, operation: 'update' }),
     )
     expect(em.flush).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('runs the after-success hook after a successful write', async () => {
@@ -97,8 +100,7 @@ describe('dashboards role widgets route mutation guard', () => {
 
     expect(response.status).toBe(200)
     expect(em.flush).toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dashboards.roleWidgets', resourceId: roleId, operation: 'update' }),
     )
   })
@@ -111,8 +113,8 @@ describe('dashboards role widgets route tenant ownership', () => {
     em.remove.mockReturnValue({ flush: jest.fn().mockResolvedValue(undefined) })
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     em.find.mockResolvedValue([])
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
   })
 
   it('rejects a null-tenant non-superadmin write instead of writing across tenants', async () => {
@@ -123,7 +125,7 @@ describe('dashboards role widgets route tenant ownership', () => {
     const response = await PUT(buildRequest({ roleId, widgetIds: ['sales-summary'] }))
 
     expect(response.status).toBe(403)
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
@@ -150,8 +152,11 @@ describe('dashboards role widgets route tenant ownership', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('still lets a superadmin with no tenant scope assign widgets across tenants', async () => {
-    getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId: null, orgId: null })
+  it.each([
+    { tenantId: null, orgId: null },
+    { tenantId, orgId: organizationId },
+  ])('uses the role tenant for superadmin reads and writes outside the role tenant', async (authScope) => {
+    getAuthFromRequestMock.mockResolvedValue({ sub: userId, ...authScope })
     rbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: [] })
     em.findOne.mockResolvedValueOnce({ id: roleId, tenantId: foreignTenantId })
     em.findOne.mockResolvedValueOnce(null)
@@ -159,6 +164,71 @@ describe('dashboards role widgets route tenant ownership', () => {
     const response = await PUT(buildRequest({ roleId, widgetIds: ['sales-summary'] }))
 
     expect(response.status).toBe(200)
-    expect(em.flush).toHaveBeenCalled()
+    expect(em.persist).toHaveBeenCalledWith(
+      expect.objectContaining({ roleId, tenantId: foreignTenantId, organizationId: null }),
+    )
+
+    em.findOne.mockResolvedValueOnce({ id: roleId, tenantId: foreignTenantId })
+    em.find.mockResolvedValueOnce([{
+      tenantId: foreignTenantId,
+      organizationId: null,
+      widgetIdsJson: ['sales-summary'],
+    }])
+    const read = await GET(buildGetRequest())
+
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({
+      widgetIds: ['sales-summary'],
+      scope: { tenantId: foreignTenantId, organizationId: null },
+    })
+  })
+
+  it('uses the same verified session organization for a superadmin read and write', async () => {
+    getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    rbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: [] })
+    em.findOne.mockResolvedValueOnce({ id: roleId, tenantId })
+    em.findOne.mockResolvedValueOnce({ id: organizationId })
+    em.findOne.mockResolvedValueOnce(null)
+
+    const response = await PUT(buildRequest({ roleId, tenantId, organizationId, widgetIds: ['sales-summary'] }))
+
+    expect(response.status).toBe(200)
+    expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { id: organizationId, tenant: tenantId, deletedAt: null })
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId }))
+
+    em.findOne.mockResolvedValueOnce({ id: roleId, tenantId })
+    em.findOne.mockResolvedValueOnce({ id: organizationId })
+    const read = await GET(buildGetRequest({ tenantId, organizationId }))
+
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ scope: { tenantId, organizationId } })
+  })
+
+  it('rejects an organization outside the role tenant before writing', async () => {
+    getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    rbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: [] })
+    em.findOne.mockResolvedValueOnce({ id: roleId, tenantId })
+    em.findOne.mockResolvedValueOnce(null)
+
+    const response = await PUT(buildRequest({ roleId, tenantId, organizationId, widgetIds: ['sales-summary'] }))
+
+    expect(response.status).toBe(404)
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('ignores a scope override from an organization-scoped admin', async () => {
+    getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    rbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [assignFeature] })
+    em.findOne.mockResolvedValueOnce({ id: roleId, tenantId })
+    em.findOne.mockResolvedValueOnce(null)
+    const otherOrganizationId = '77777777-7777-4777-8777-777777777777'
+
+    const response = await PUT(buildRequest({
+      roleId, tenantId: foreignTenantId, organizationId: otherOrganizationId, widgetIds: ['sales-summary'],
+    }))
+
+    expect(response.status).toBe(200)
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId }))
   })
 })

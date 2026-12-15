@@ -1,6 +1,12 @@
 import { registerLoggerExtension } from '@open-mercato/shared/lib/logger'
 import { flushPendingCrudAccessLogs, logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/db/runtime'),
+  isDatabaseRuntimeEnabled: jest.fn(() => false),
+}))
 
 function makeContainer(service: { log: jest.Mock; logMany?: jest.Mock }) {
   const registrations = { accessLogService: service }
@@ -29,11 +35,37 @@ describe('logCrudAccess', () => {
   const originalMaxPending = process.env.AUDIT_LOGS_MAX_PENDING
 
   afterEach(async () => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(false)
     await flushPendingCrudAccessLogs()
     if (originalBlocking === undefined) delete process.env.OM_CRUD_ACCESS_LOG_BLOCKING
     else process.env.OM_CRUD_ACCESS_LOG_BLOCKING = originalBlocking
     if (originalMaxPending === undefined) delete process.env.AUDIT_LOGS_MAX_PENDING
     else process.env.AUDIT_LOGS_MAX_PENDING = originalMaxPending
+  })
+
+  it('keeps admitted scoped access writes inside the API invocation', async () => {
+    delete process.env.OM_CRUD_ACCESS_LOG_BLOCKING
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(true)
+    let finishWrite!: () => void
+    const write = new Promise<void>((resolve) => { finishWrite = resolve })
+    const service = { log: jest.fn(), logMany: jest.fn(() => write) }
+    const onComplete = jest.fn()
+    const logging = logCrudAccess({
+      container: makeContainer(service),
+      auth,
+      items: makeItems(1),
+      resourceKind: 'example.todo',
+    }).then(onComplete)
+
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    try {
+      expect(service.logMany).toHaveBeenCalledTimes(1)
+      expect(onComplete).not.toHaveBeenCalled()
+    } finally {
+      finishWrite()
+      await logging
+    }
+    expect(onComplete).toHaveBeenCalledWith({ mode: 'blocking', count: 1, pending: 0 })
   })
 
   it('prefers logMany() when the service exposes it', async () => {

@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -26,7 +27,7 @@ export function getWebhookQueue(queueName: string = WEBHOOK_DELIVERIES_QUEUE): Q
 }
 
 async function ensureLocalWebhookQueueWorkerStarted(): Promise<void> {
-  if (process.env.QUEUE_STRATEGY === 'async') return
+  if (resolveQueueStrategySetting() === 'async') return
 
   const globalStore = globalThis as typeof globalThis & {
     [LOCAL_WORKER_PROMISE_KEY]?: Promise<void>
@@ -84,7 +85,7 @@ export function getInboundDispatchQueue(
 }
 
 export async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
-  if (process.env.QUEUE_STRATEGY === 'async') return
+  if (resolveQueueStrategySetting() === 'async') return
 
   const globalStore = globalThis as typeof globalThis & {
     [LOCAL_INBOUND_WORKER_PROMISE_KEY]?: Promise<void>

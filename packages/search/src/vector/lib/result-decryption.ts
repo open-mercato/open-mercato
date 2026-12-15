@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import {
   parseDecryptedFieldValue,
   type TenantDataEncryptionService,
@@ -21,7 +22,7 @@ export async function decryptVectorResultFields(
   service: TenantDataEncryptionService | null | undefined,
 ): Promise<VectorResultFields> {
   const { tenantId, organizationId, ...fields } = args
-  if (!service?.isEnabled?.() || typeof service.decryptEntityPayload !== 'function') return fields
+  if (!isEncryptedReadEnabled(service) || typeof service.decryptEntityPayload !== 'function') return fields
   try {
     const decrypted = await service.decryptEntityPayload('vector:vector_search', fields, tenantId, organizationId)
     const links = decrypted.links ?? fields.links

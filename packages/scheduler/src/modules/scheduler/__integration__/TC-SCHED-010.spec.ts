@@ -18,6 +18,8 @@ import {
   uniqueScheduleName,
 } from './helpers/scheduler'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SCHED-010: undo/redo cannot push a tenant past its active-schedule cap.
  *

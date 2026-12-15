@@ -1,6 +1,7 @@
 import type { CacheStrategy } from '@open-mercato/cache'
 import { describeCacheSelection } from '@open-mercato/cache'
 import { isCacheProviderError } from '@open-mercato/shared/lib/cache/providers'
+import { describeKmsDriverSelection, isKmsDriverError, probeKmsDriverReadiness } from '@open-mercato/shared/lib/encryption/kms-driver'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { bootstrap } from '@/bootstrap-api'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -21,10 +22,12 @@ type HealthcheckDependencies = {
   logger: Pick<Console, 'error'>
   cacheStrategy: () => string | undefined
   cacheProviderSelected: () => boolean
+  kmsDriverSelected: () => boolean
+  probeKmsDriver: () => Promise<void>
 }
 
 type HealthcheckProbe = {
-  name: 'database' | 'redis' | 'cache'
+  name: 'database' | 'redis' | 'cache' | 'kms'
   run: () => Promise<unknown>
 }
 
@@ -38,6 +41,31 @@ function isCacheProviderSelected(dependencies: HealthcheckDependencies): boolean
     return dependencies.cacheProviderSelected()
   } catch (error) {
     throw sanitizeCacheProviderFailure(error)
+  }
+}
+
+function sanitizeKmsDriverFailure(error: unknown): Error {
+  const code = isKmsDriverError(error) ? ` (${error.code})` : ''
+  return new Error(`KMS driver healthcheck failed${code}`)
+}
+
+function kmsDriverProbe(dependencies: HealthcheckDependencies): HealthcheckProbe | null {
+  let selected: boolean
+  try {
+    selected = dependencies.kmsDriverSelected()
+  } catch (error) {
+    return { name: 'kms', run: () => Promise.reject(sanitizeKmsDriverFailure(error)) }
+  }
+  if (!selected) return null
+  return {
+    name: 'kms',
+    run: async () => {
+      try {
+        await dependencies.probeKmsDriver()
+      } catch (error) {
+        throw sanitizeKmsDriverFailure(error)
+      }
+    },
   }
 }
 
@@ -105,6 +133,8 @@ export function createHealthcheckHandler(
     logger: console,
     cacheStrategy: () => process.env.CACHE_STRATEGY,
     cacheProviderSelected: () => describeCacheSelection().kind === 'provider',
+    kmsDriverSelected: () => describeKmsDriverSelection().kind === 'driver',
+    probeKmsDriver: () => probeKmsDriverReadiness(),
     ...overrides,
   }
 
@@ -142,6 +172,8 @@ export function createHealthcheckHandler(
           },
         },
       ]
+      const kmsProbe = kmsDriverProbe(dependencies)
+      if (kmsProbe) probes.push(kmsProbe)
 
       const results = await Promise.allSettled(
         probes.map((probe) => {

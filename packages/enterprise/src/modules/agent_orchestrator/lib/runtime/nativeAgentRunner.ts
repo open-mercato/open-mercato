@@ -45,14 +45,20 @@ import {
   buildToolConsultedPrepareStep,
   collectEnforcedToolSets,
 } from '../guardrails/integrity/rules/toolConsulted'
-import { emitRunReviewRequested, resolveInteractiveInvokerUserId } from '../guardrails/integrity/reviewRequestedEvent'
+import {
+  emitRunFailureDetected,
+  emitRunReviewRequested,
+  resolveInteractiveInvokerUserId,
+} from '../guardrails/integrity/reviewRequestedEvent'
 import { readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
 import { getCurrentRunToolCallSink, withRunContext, type RunToolCallSink } from './runContext'
 import { resolveInvoker } from '../access/agentInvokeAccess'
 import { runWithProviderBudget } from './providerBudget'
-import { computeCostMinor } from './modelPricing'
+import { computeRunCost } from '../pricing/runCost'
+import { normalizeAiSdkUsage, normalizeTotalsUsage } from '../pricing/usageNormalizer'
+import type { NormalizedUsage, PriceSchedule } from '../pricing/types'
 import {
   buildNativeStepRecord,
   extractIgnoredCallSettings,
@@ -78,7 +84,9 @@ import {
   failRun,
   createProposal,
   shapeResult,
+  type RunUsageStamp,
 } from './persistence'
+import { deriveRunConfidence } from './runConfidence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   describeStructuredOutputFailure,
@@ -194,6 +202,22 @@ export class NativeAgentRunner {
       }
     }
 
+    // Load the effective tool ACL BEFORE context assembly so both TDCR
+    // retrieval (`searchService.search(..., { viewer })`) and the agent's
+    // read-only tools execute under the exact same least-privilege boundary —
+    // never escalated. In `intersect` mode the agent principal's grants narrow
+    // it further. Defensive: if the RBAC service is unavailable, fall back to
+    // no features (tool calls and visibility-filtered retrieval fail closed).
+    let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
+    try {
+      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+    } catch (aclError) {
+      if (aclError instanceof AgentPrincipalMissingError) {
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+      }
+      throw aclError
+    }
+
     // Context overlay (Phase 1): assemble + persist one append-only
     // AgentContextBundle for this run BEFORE the model call (TDCR is on the
     // synchronous INVOKE_AGENT path). Called directly from the run path — there
@@ -207,6 +231,7 @@ export class NativeAgentRunner {
       : null
     let untrustedSpans: UntrustedSpan[] = []
     let citableSources: CitableSource[] = []
+    let retrievalFailed = false
     if (resolveContextModule(agentId)) {
       try {
         const contextEm = (this.container.resolve('em') as EntityManager).fork()
@@ -220,11 +245,19 @@ export class NativeAgentRunner {
           capability: agentId,
           budget: DEFAULT_CONTEXT_TOKEN_BUDGET,
           ...(runCapture ? { contentCapture: { level: runCapture.level, redactPii: runCapture.redactPii } } : {}),
+          viewerContext: {
+            userId: ctx.userId,
+            invoker: ctx.invoker ?? null,
+            runAs: ctx.runAs ?? null,
+            effectiveAcl: acl,
+            agentEntry: entry,
+          },
         })
         untrustedSpans = assembled.untrustedSpans
         citableSources = assembled.citableSources
       } catch (contextErr) {
         if (!(contextErr instanceof ContextModuleNotFoundError)) {
+          retrievalFailed = true
           logger.warn('context assembly failed', {
             error: contextErr instanceof Error ? contextErr.message : String(contextErr),
           })
@@ -273,21 +306,6 @@ export class NativeAgentRunner {
       }
     }
 
-    // Load the effective tool ACL so the agent's read-only tools (e.g.
-    // customers.get_deal, gated by customers.deals.view) pass their feature
-    // check under the caller's own scope — never escalated. In `intersect` mode
-    // the agent principal's grants narrow it further. Defensive: if the RBAC
-    // service is unavailable, fall back to no features (tool calls then fail
-    // closed rather than running unauthorized).
-    let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
-    try {
-      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
-    } catch (aclError) {
-      if (aclError instanceof AgentPrincipalMissingError) {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
-      }
-      throw aclError
-    }
     const toolAclRecord = resolvePrincipalToolAclRecord(entry, acl)
     const authContext: AiChatRequestContext = {
       tenantId: ctx.tenantId,
@@ -437,12 +455,13 @@ export class NativeAgentRunner {
     // fallback usage), cost from the static pricing table for the model that
     // actually answered (last step's resolved id beats the declared default).
     // Null tokens or an unknown model keep cost null — the UI renders `—`.
-    const buildUsageStamp = (): {
-      inputTokens?: number | null
-      outputTokens?: number | null
-      costMinor?: number | null
-      currency?: string | null
-    } => {
+    // Usage + estimated-cost stamp for the terminal transition (cost accounting
+    // spec): every model request is normalized (cache / reasoning split) and
+    // priced on its own with the schedule in force — tenant override, synced
+    // catalog or built-in snapshot — for the model that actually answered.
+    // An unpriced model keeps cost null; the UI renders `—`.
+    let runPriceSchedule: PriceSchedule | null = null
+    const buildUsageStamp = async (): Promise<RunUsageStamp> => {
       const summed = stepRecords.reduce(
         (acc, step) => ({
           inputTokens: acc.inputTokens + step.usage.inputTokens,
@@ -458,11 +477,43 @@ export class NativeAgentRunner {
       const resolvedModelId = [...stepRecords]
         .reverse()
         .find((step) => step.modelId && step.modelId !== 'unknown')?.modelId
-      const cost = computeCostMinor(resolvedModelId ?? entry.defaultModel ?? null, inputTokens, outputTokens)
+      const requests: NormalizedUsage[] =
+        stepRecords.length > 0
+          ? stepRecords
+              .map((step) => step.usageDetail ?? normalizeTotalsUsage(step.usage.inputTokens, step.usage.outputTokens))
+              .filter((usage): usage is NormalizedUsage => usage != null)
+          : [normalizeAiSdkUsage(fallbackUsage) ?? normalizeTotalsUsage(inputTokens, outputTokens)].filter(
+              (usage): usage is NormalizedUsage => usage != null,
+            )
+      let em: EntityManager | null = null
+      try {
+        em = (this.container.resolve('em') as EntityManager).fork()
+      } catch {
+        em = null
+      }
+      const cost = await computeRunCost(em, {
+        model: resolvedModelId ?? entry.defaultModel ?? null,
+        provider: this.resolveProviderId(entry),
+        tenantId: ctx.tenantId,
+        requests,
+      }).catch((err: unknown) => {
+        logger.warn('run cost computation failed', { runId, error: err instanceof Error ? err.message : String(err) })
+        return null
+      })
+      runPriceSchedule = cost?.schedule ?? null
       return {
         inputTokens,
         outputTokens,
-        ...(cost ? { costMinor: cost.costMinor, currency: cost.currency } : {}),
+        ...(cost?.usageDetail ? { usageDetail: cost.usageDetail as unknown as Record<string, unknown> } : {}),
+        ...(cost && cost.costMicros != null
+          ? {
+              costMinor: cost.costMinor,
+              costMicros: cost.costMicros,
+              currency: cost.currency,
+              pricingVersionId: cost.pricingVersionId,
+              costBreakdown: cost.costBreakdown as unknown as Record<string, unknown>,
+            }
+          : {}),
       }
     }
     const buildManifest = (): RunManifestInput | null => {
@@ -519,6 +570,7 @@ export class NativeAgentRunner {
           fallbackCall: attached.fallbackCall,
           ...(fallbackIgnoredSettings.length > 0 ? { fallbackIgnoredSettings } : {}),
           manifest: buildManifest(),
+          priceSchedule: runPriceSchedule,
           ...(runCapture ? { captureLevel: runCapture.level, redactPii: runCapture.redactPii } : {}),
         },
       ).catch((err: unknown) => {
@@ -594,7 +646,7 @@ export class NativeAgentRunner {
         await failRun(this.commandBus, commandCtx, {
           runId,
           errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
-          ...buildUsageStamp(),
+          ...(await buildUsageStamp()),
         })
         throw new AgentRunTimeoutError(agentId, runTimeoutMs)
       }
@@ -622,7 +674,7 @@ export class NativeAgentRunner {
             : structuredFailure.recovered
       } else {
         const message = err instanceof Error ? err.message : String(err)
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...buildUsageStamp() })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
         await captureTrace()
         throw err
       }
@@ -667,7 +719,7 @@ export class NativeAgentRunner {
     const failRunAfterUnexpectedError = async (err: unknown): Promise<void> => {
       const message = err instanceof Error ? err.message : String(err)
       try {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...buildUsageStamp() })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
       } catch (failRunError) {
         reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
       }
@@ -689,13 +741,18 @@ export class NativeAgentRunner {
             toolCalls: integrityToolCalls,
             ...(collectSubRunToolCalls ? { subRunToolCalls } : {}),
             citableSources,
+            ...(retrievalFailed ? { retrievalFailed: true } : {}),
             grounding,
             guardrailService,
             capability: agentId,
             allowedTools: effectiveTools,
             attemptedTools: buildAttemptedTools(integrityToolCalls),
             guardrailSetVersion: integritySet?.version ?? GUARDRAIL_SET_VERSION,
-            scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+            scope: {
+              tenantId: ctx.tenantId,
+              organizationId: ctx.organizationId,
+              principal: { userId: ctx.userId || null },
+            },
             container: this.container,
             shadow: !isAgentIntegrityEnforced(),
           })
@@ -740,7 +797,7 @@ export class NativeAgentRunner {
         : structuredFailure
           ? `${describeStructuredOutputFailure(structuredFailure)}: ${parsed.error.message}`
           : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...buildUsageStamp() })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...(await buildUsageStamp()) })
       await captureTrace()
       const blocked = verdict.blockedReason
       if (blocked) {
@@ -757,10 +814,10 @@ export class NativeAgentRunner {
 
     // Pass/warn: persist the audit rows (one per check). A pass verdict records
     // pass rows but otherwise does NOT change behavior; warn proceeds + flags.
-    let guardResults: GuardResults
+    let outputGuardResults: GuardResults
     let result: AgentResult
     try {
-      guardResults = await persistVerdict({ em: guardEm }, guardScope, {
+      outputGuardResults = await persistVerdict({ em: guardEm }, guardScope, {
         verdict,
         capability: agentId,
         phase: 'output',
@@ -773,10 +830,8 @@ export class NativeAgentRunner {
         runId,
         output: result,
         resultKind: entry.resultKind,
-        // Proposal runs surface the proposal's confidence on the run row;
-        // researcher runs have no confidence semantics → null (renders `—`).
-        confidence: result.kind === 'proposal' ? deriveEnvelopeConfidence(result.proposal) : null,
-        ...buildUsageStamp(),
+        confidence: deriveRunConfidence(result),
+        ...(await buildUsageStamp()),
       })
     } catch (err) {
       await failRunAfterUnexpectedError(err)
@@ -794,19 +849,25 @@ export class NativeAgentRunner {
         confidence: deriveEnvelopeConfidence(result.proposal),
         workflowInstanceId: ctx.workflowInstanceId ?? null,
         stepId: ctx.stepId ?? null,
-        guardResults,
+        guardResults: [
+          ...outputGuardResults,
+          ...inputVerdict.checks
+            .filter((check) => check.result === 'warn')
+            .map(({ kind, result, guardrailSetVersion }) => ({ kind, result, guardrailSetVersion })),
+        ],
       })
     }
 
-    await emitRunReviewRequested({
+    const runEventBase = {
       agentRunId: runId,
       agentId,
       workflowInstanceId: ctx.workflowInstanceId ?? null,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
       invokedByUserId: resolveInteractiveInvokerUserId(ctx),
-      reviewRequest: integrityOutcome?.reviewRequest,
-    })
+    }
+    await emitRunReviewRequested({ ...runEventBase, reviewRequest: integrityOutcome?.reviewRequest })
+    await emitRunFailureDetected({ ...runEventBase, failureReport: integrityOutcome?.failureReport })
 
     // Span persistence, after the audited persistence tail so a capture failure
     // changes nothing about the run. Awaited: the caller disposes the proposal

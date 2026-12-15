@@ -597,6 +597,7 @@ function renderFactRegistry(modules: readonly ModuleSections[], compiled: Compil
     '',
     ...(hasGenericSinks ? [
       "export { entities as crudFormSectionOrmEntities } from './entities.generated'",
+      "export { entityOwnershipEntries as crudFormSectionOrmEntityOwnership } from './entities.generated'",
       'const lookupCompiledOrmExports = (moduleId: string) => ormEntityExportNamespaces.find((entry) => entry.moduleId === moduleId)?.entities',
     ] : []),
     ...compiledDeclarations,

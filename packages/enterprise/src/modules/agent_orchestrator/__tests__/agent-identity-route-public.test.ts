@@ -39,8 +39,8 @@ describe('the OAuth identity routes are public token endpoints', () => {
     issueAgentToken.mockReset()
   })
 
-  it('declares requireAuth false so the dispatcher does not demand a staff session', () => {
-    expect(tokenMetadata.POST).toEqual({ requireAuth: false })
+  it('keeps both identity routes public and delegates token authentication to its handler', () => {
+    expect(tokenMetadata.POST).toEqual({ requireAuth: false, skipPlatformAuth: true })
     expect(agentAuthMetadata.POST).toEqual({ requireAuth: false })
   })
 

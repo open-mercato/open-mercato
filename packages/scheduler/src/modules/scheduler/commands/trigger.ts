@@ -22,11 +22,13 @@
 // and `persistLog` run, so an attempt a `before` interceptor blocks is refused
 // without a row, exactly as it is for `scheduler.jobs.create`/`.update`/`.delete`.
 // =============================================================================
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/core'
@@ -38,6 +40,8 @@ import {
   type SchedulerCommandRbacService,
 } from '../lib/scheduler-safe-commands.js'
 import { resolveScheduledCommandActorUserId } from '../lib/commandContext.js'
+import { reserveManualOccurrenceInEm } from '../lib/postgresTriggerStore.js'
+import { resolveSchedulerTriggerProviderForOperations } from '../../../trigger-provider/runtime.js'
 import { resolveCommandActorUserId } from './jobs.js'
 import type { ScheduleTriggerInput } from '../data/validators.js'
 import type { ExecuteSchedulePayload } from '../workers/execute-schedule.worker.js'
@@ -113,8 +117,35 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
         (schedule.targetType === 'command' ? schedule.targetCommand : schedule.targetQueue) ?? null,
     }
 
-    const queueStrategy = (process.env.QUEUE_STRATEGY || 'local') as 'local' | 'async'
-    if (queueStrategy !== 'async') {
+    let externalExecution = false
+    let queueStrategy: 'local' | 'async'
+    try {
+      externalExecution = isExternalQueueSelected('scheduler-execution')
+      queueStrategy = (resolveQueueStrategySetting()) as 'local' | 'async'
+    } catch (error) {
+      const message = 'Failed to resolve scheduler execution queue routing'
+      const code = 'scheduler.execution_routing_failed'
+      logger.error(message, { code, scheduleId: schedule.id })
+      reportTelemetryError(new Error(message), { module: 'scheduler', code })
+      return {
+        ...details,
+        outcome: 'failed',
+        queueJobId: null,
+        error: error instanceof Error ? error.message : null,
+      }
+    }
+    if (externalExecution) {
+      let supportsRoutedExecution = false
+      try {
+        const provider = await resolveSchedulerTriggerProviderForOperations()
+        supportsRoutedExecution = provider?.capabilities.executionTransport === 'routed-queue'
+      } catch {
+        supportsRoutedExecution = false
+      }
+      if (!supportsRoutedExecution) {
+        return { ...details, outcome: 'strategy_unsupported', queueJobId: null, error: null }
+      }
+    } else if (queueStrategy !== 'async') {
       return { ...details, outcome: 'strategy_unsupported', queueJobId: null, error: null }
     }
 
@@ -181,6 +212,34 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
       }
     }
 
+    if (externalExecution) {
+      try {
+        const reservation = await reserveManualOccurrenceInEm(em, {
+          schedule,
+          triggeredByUserId,
+        })
+        logger.info('Reserved manual scheduler occurrence for routed publication', {
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+          occurrenceId: reservation.occurrenceId,
+          jobId: reservation.queueJobId,
+          triggeredBy: ctx.auth?.sub ?? null,
+        })
+        return { ...details, outcome: 'enqueued', queueJobId: reservation.queueJobId, error: null }
+      } catch (error) {
+        const message = 'Manual trigger occurrence reservation failed'
+        const code = 'scheduler.manual_occurrence_reservation_failed'
+        logger.error(message, { code, scheduleId: schedule.id })
+        reportTelemetryError(new Error(message), { module: 'scheduler', code })
+        return {
+          ...details,
+          outcome: 'failed',
+          queueJobId: null,
+          error: error instanceof Error ? error.message : null,
+        }
+      }
+    }
+
     const payload: ExecuteSchedulePayload = {
       scheduleId: schedule.id,
       tenantId: schedule.tenantId,
@@ -193,7 +252,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     let executionQueue: Queue<ExecuteSchedulePayload> | null = null
     try {
       executionQueue = createQueue<ExecuteSchedulePayload>('scheduler-execution', queueStrategy, {
-        connection: { url: getRedisUrlOrThrow('QUEUE') },
+        connection: getQueueRedisConnectionOptions(),
       })
       const queueJobId = await executionQueue.enqueue(payload)
 

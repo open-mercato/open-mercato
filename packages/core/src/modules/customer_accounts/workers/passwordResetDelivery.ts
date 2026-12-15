@@ -45,12 +45,11 @@ export default async function handle(
   } catch (error) {
     logger.error('Password reset email failed', { err: error })
     getTelemetryRuntime()?.reportError(error, { module: 'customer_accounts', code: 'customer_accounts.password_reset_email_failed' })
-    // Rethrow so the queue retries delivery — the token already minted stays valid
-    // for a fresh send attempt or for a manually re-requested reset.
+    // Rethrow so the queue retries delivery; the retry mints a fresh link and retires this one.
     throw error
   }
 
-  void import('@open-mercato/core/modules/customer_accounts/events').then(({ emitCustomerAccountsEvent }) =>
+  await import('@open-mercato/core/modules/customer_accounts/events').then(({ emitCustomerAccountsEvent }) =>
     emitCustomerAccountsEvent('customer_accounts.password_reset.requested', {
       userId: user.id,
       tenantId,

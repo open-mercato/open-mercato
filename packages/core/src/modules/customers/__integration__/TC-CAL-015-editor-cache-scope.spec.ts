@@ -288,7 +288,11 @@ test.describe('TC-CAL-015: calendar editor cache scope', () => {
         await expect(title, 'the retry keeps the draft').toHaveValue(draft)
         await expect(typeOption(editor, fixture)).toBeEnabled()
         await expect(save).toBeEnabled({ timeout: 30_000 })
-        await closeEditor(editor)
+        await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        const discard = page.getByRole('button', { name: 'Discard changes', exact: true })
+        await expect(discard).toBeVisible()
+        await discard.click()
+        await expect(editor).toHaveCount(0)
       }
       expect(createdInteractions).toHaveLength(0)
     } finally {

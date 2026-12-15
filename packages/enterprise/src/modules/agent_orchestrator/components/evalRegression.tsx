@@ -5,10 +5,12 @@ import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badg
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { CaseChange, SuiteRunComparison } from '../lib/eval/regression/compareSuiteRuns'
-import type { EvalTrend } from '../lib/eval/regression/buildEvalTrend'
+import type { EvalTrend, EvalTrendPoint, EvalTrendVersion } from '../lib/eval/regression/trendSummary'
 import type { CaseRunStatusSummary } from '../lib/eval/report/suiteAggregation'
+import { formatDateTime } from './types'
+import { formatPassScore } from './evalRunTypes'
 
-export type { CaseChange, SuiteRunComparison, EvalTrend, CaseRunStatusSummary }
+export type { CaseChange, SuiteRunComparison, EvalTrend, EvalTrendPoint, EvalTrendVersion, CaseRunStatusSummary }
 
 const HASH_PREFIX = 'sha256:'
 const SHORT_HASH_LENGTH = 12
@@ -38,6 +40,39 @@ export function shortDatasetKey(value: string | null): string | null {
 
 export function compareRunsHref(baseId: string, headId: string): string {
   return `/backend/eval-runs/compare?base=${encodeURIComponent(baseId)}&head=${encodeURIComponent(headId)}`
+}
+
+export type EvalRunOptionSummary = {
+  id: string
+  agentVersions: Array<string | null>
+  createdAt: string
+  datasetKey: string | null
+  passScore: number | null
+}
+
+/** Readable select-option label combining agent version(s), date, dataset, and pass score. */
+export function formatEvalRunOptionLabel(
+  run: EvalRunOptionSummary,
+  options: {
+    locale: string
+    unknownVersionLabel: string
+    noVersionLabel: string
+    unpinnedDatasetLabel: string
+  },
+): string {
+  const versionText = run.agentVersions.length
+    ? run.agentVersions
+        .map((version) => (version ? shortDatasetKey(version) ?? version : options.unknownVersionLabel))
+        .join(', ')
+    : options.noVersionLabel
+  const dateText = formatDateTime(run.createdAt, options.locale) ?? run.createdAt
+  const datasetText = run.datasetKey
+    ? shortDatasetKey(run.datasetKey) ?? run.datasetKey
+    : options.unpinnedDatasetLabel
+  const scoreText = formatPassScore(run.passScore)
+  return scoreText
+    ? `${versionText} · ${dateText} · ${datasetText} (${scoreText})`
+    : `${versionText} · ${dateText} · ${datasetText}`
 }
 
 /** Pass-rate delta (0..1) as signed whole points, e.g. "-20 pts". */

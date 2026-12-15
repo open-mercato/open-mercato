@@ -18,6 +18,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { UserTask } from '../../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -59,7 +63,7 @@ export async function POST(
 ) {
   try {
     const container = await createRequestContainer()
-    const em = container.resolve('em')
+    const em = container.resolve<EntityManager>('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -96,43 +100,54 @@ export async function POST(
       return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
     }
 
-    // Visibility only — see the file header. A `workflows.tasks.reassign` holder
-    // depends on `workflows.tasks.view_all`, so an administrator reaches every
-    // row in scope, including the ownerless one this endpoint exists to rescue.
-    const gate = await gateTaskAction({
-      container,
-      em,
-      auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
-      taskId: params.id,
-      organizationId,
-    })
+    return await em.transactional(async (transactionEm) => {
+      const lockedTask = await findOneWithDecryption(
+        transactionEm,
+        UserTask,
+        { id: params.id, tenantId, organizationId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        { tenantId, organizationId },
+      )
+      if (!lockedTask) return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
 
-    if (!gate.allowed) {
-      return NextResponse.json(gate.refusal.body, { status: gate.refusal.status })
-    }
+      // Visibility only — see the file header. A `workflows.tasks.reassign` holder
+      // depends on `workflows.tasks.view_all`, so an administrator reaches every
+      // row in scope, including the ownerless one this endpoint exists to rescue.
+      const gate = await gateTaskAction({
+        container,
+        em: transactionEm,
+        auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
+        taskId: params.id,
+        organizationId,
+      })
 
-    enforceCommandOptimisticLock({
-      resourceKind: REASSIGN_RESOURCE_KIND,
-      resourceId: gate.task.id,
-      current: gate.task.updatedAt,
-      request,
-    })
+      if (!gate.allowed) {
+        return NextResponse.json(gate.refusal.body, { status: gate.refusal.status })
+      }
 
-    const taskHandler = container.resolve<TaskHandlerService>('taskHandler')
-    const task = await taskHandler.reassignUserTask(em, {
-      taskId: params.id,
-      userId: auth.sub,
-      target: {
-        assignedTo: parsed.data.assignedTo,
-        assignedToRoles: parsed.data.assignedToRoles,
-      },
-      reason: parsed.data.reason,
-      scope: { tenantId, organizationId },
-    })
+      enforceCommandOptimisticLock({
+        resourceKind: REASSIGN_RESOURCE_KIND,
+        resourceId: gate.task.id,
+        current: gate.task.updatedAt,
+        request,
+      })
 
-    return NextResponse.json({
-      data: serializeUserTask(task),
-      message: 'Task reassigned successfully',
+      const taskHandler = container.resolve<TaskHandlerService>('taskHandler')
+      const task = await taskHandler.reassignUserTask(transactionEm, {
+        taskId: params.id,
+        userId: auth.sub,
+        target: {
+          assignedTo: parsed.data.assignedTo,
+          assignedToRoles: parsed.data.assignedToRoles,
+        },
+        reason: parsed.data.reason,
+        scope: { tenantId, organizationId },
+      })
+
+      return NextResponse.json({
+        data: serializeUserTask(task),
+        message: 'Task reassigned successfully',
+      })
     })
   } catch (error) {
     if (isCrudHttpError(error)) {

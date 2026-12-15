@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -16,6 +17,27 @@ import {
 import { isValidReturnSignature, readReturnQuery } from '../../lib/return-bridge'
 
 const INTEGRATION_ID = 'gateway_autopay'
+const KEY_OUTAGE_RETRY_AFTER_SECONDS = '30'
+const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+
+function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { reason?: string } {
+  return error instanceof Error
+    && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
+}
+
+const MAX_REPORTED_CREDENTIALS_ERRORS = 1000
+const reportedCredentialsErrors = new Set<string>()
+
+function reportUnreadableCredentialsOnce(error: Error & { reason?: string }, tenantId: string): void {
+  const reportKey = `${tenantId}:${error.reason ?? ''}`
+  if (reportedCredentialsErrors.has(reportKey)) return
+  if (reportedCredentialsErrors.size >= MAX_REPORTED_CREDENTIALS_ERRORS) reportedCredentialsErrors.clear()
+  reportedCredentialsErrors.add(reportKey)
+  reportAutopayError(error, 'gateway_autopay.return_credentials_unavailable', {
+    tenantId,
+    ...(error.reason ? { reason: error.reason } : {}),
+  })
+}
 
 export const metadata = {
   path: '/gateway_autopay/return',
@@ -35,6 +57,21 @@ export async function GET(req: Request) {
     status,
   )
 
+  const temporarilyUnavailable = () => {
+    const response = messageResponse(
+      {
+        title: t('gateway_autopay.return.temporarilyUnavailableTitle', 'Payment status temporarily unavailable'),
+        message: t(
+          'gateway_autopay.return.temporarilyUnavailable',
+          'We cannot check this payment right now. Try again shortly, or check the payment status in the shop.',
+        ),
+      },
+      503,
+    )
+    response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
+    return response
+  }
+
   const container = await createRequestContainer()
   const limited = await limitPublicRequest(container, req, 'return')
   if (limited) return limited
@@ -48,13 +85,23 @@ export async function GET(req: Request) {
     const candidates = await findAutopayCandidates(em, query.orderId)
 
     const verified = []
+    let skippedForMissingKey = false
     for (const candidate of candidates) {
-      const credentials = await credentialsService.resolve(INTEGRATION_ID, {
-        organizationId: candidate.organizationId,
-        tenantId: candidate.tenantId,
-      })
+      let credentials: Record<string, unknown> | null
+      try {
+        credentials = await credentialsService.resolve(INTEGRATION_ID, {
+          organizationId: candidate.organizationId,
+          tenantId: candidate.tenantId,
+        })
+      } catch (error: unknown) {
+        if (!isCredentialsEncryptionUnavailable(error)) throw error
+        reportUnreadableCredentialsOnce(error, candidate.tenantId)
+        if (error.reason === 'no-dek') skippedForMissingKey = true
+        continue
+      }
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
     }
+    if (verified.length === 0 && skippedForMissingKey) return temporarilyUnavailable()
     if (verified.length !== 1) return unavailable(400)
 
     const [transaction] = verified
@@ -81,6 +128,7 @@ export async function GET(req: Request) {
     )
   } catch (error) {
     reportAutopayError(error, 'gateway_autopay.return_failed')
+    if (isEncryptionUnavailableError(error)) return temporarilyUnavailable()
     return unavailable(500)
   }
 }
@@ -98,6 +146,7 @@ export const openApi = {
         { status: 400, description: 'The return could not be matched to exactly one payment' },
         { status: 429, description: 'Too many requests' },
         { status: 500, description: 'The return could not be processed' },
+        { status: 503, description: 'Gateway credentials temporarily unavailable; retry after the Retry-After delay' },
       ],
     },
   },

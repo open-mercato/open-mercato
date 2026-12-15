@@ -1,17 +1,7 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { getPasswordPolicy, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { randomBytes } from 'node:crypto'
-import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
-import { createRequire } from 'node:module'
-
-const requireLocale = createRequire(import.meta.url)
-
-function initTranslator(env: NodeJS.ProcessEnv) {
-  const locale = (env.LC_ALL || env.LC_MESSAGES || env.LANG || 'en').split(/[_.-]/)[0].toLowerCase()
-  const supportedLocale = ['en', 'pl', 'es', 'de', 'ko'].includes(locale) ? locale : 'en'
-  const dictionary: Record<string, string> = requireLocale(`../i18n/${supportedLocale}.json`)
-  return createTranslator(dictionary)
-}
+import { createInitTranslator } from './init-i18n'
 
 type EnvReader = (key: string) => string | undefined
 
@@ -39,6 +29,8 @@ export type InitDerivedSecrets = {
 // Only used when NODE_ENV !== 'production' and the OM_INIT_*_PASSWORD env vars
 // are unset — production paths always use a random 96-bit secret.
 const DEMO_DERIVED_PASSWORD = 'secret'
+const DEFAULT_SUPERADMIN_EMAIL = 'superadmin@acme.com'
+const DEFAULT_SUPERADMIN_PASSWORD = 'secret'
 
 let warnedAboutDeprecatedRandomToggle = false
 
@@ -64,7 +56,7 @@ export function resolveInitDerivedSecrets(options: {
   }
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
   const randomize = options.randomSource ?? randomBytes
-  const randomSecret = () => randomize(12).toString('base64url')
+  const randomSecret = () => `Aa1!${randomize(Math.max(12, getPasswordPolicy(env).minLength)).toString('base64url')}`
   const resolvePassword = (key: string, emailValue: string | null) => {
     if (!emailValue) return null
     const envValue = envRead(key)
@@ -86,7 +78,7 @@ export function resolveInitDerivedSecrets(options: {
 
 export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.ProcessEnv = process.env) {
   const argValue = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) || undefined
-  const email = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? 'superadmin@acme.com'
+  const email = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
   const suppliedPassword = argValue('--password') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD')
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
   const skipPolicyArg = args.find((arg) =>
@@ -97,7 +89,7 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
     ? parseBooleanToken(skipPolicyArg.split('=')[1] ?? 'true') ?? true
     : true)
   if (isProduction) {
-    const t = initTranslator(env)
+    const t = createInitTranslator(env)
     const placeholder = suppliedPassword?.trim().toLowerCase()
     if (!suppliedPassword || !placeholder || ['secret', 'password', 'changeme', 'change-me', 'change_me', 'replace-me', 'replace_me'].includes(placeholder)) {
       throw new Error(t('cli.init.errors.superadminPasswordRequired'))
@@ -106,5 +98,21 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
       throw new Error(t('cli.init.errors.superadminPasswordPolicy'))
     }
   }
-  return { email, password: suppliedPassword ?? 'secret', skipPasswordPolicy }
+  return { email, password: suppliedPassword ?? DEFAULT_SUPERADMIN_PASSWORD, skipPasswordPolicy }
+}
+
+export function resolveStandaloneDevSuperadminWarning(
+  { email, password }: { email: string; password: string },
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') return null
+
+  const variables: string[] = []
+  const devEmail = readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
+  if (email !== devEmail) variables.push('OM_INIT_SUPERADMIN_EMAIL')
+  const devPassword = readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
+  if (password !== devPassword) variables.push('OM_INIT_SUPERADMIN_PASSWORD')
+
+  if (variables.length === 0) return null
+  return createInitTranslator(env)('cli.init.messages.standaloneDevSuperadminConfig', { variables: variables.join(', ') })
 }

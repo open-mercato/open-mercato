@@ -4,6 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
 
 export const metadata = {
@@ -93,7 +94,12 @@ export async function GET(req: Request) {
     )
   }
 
-  const driver = await resolveDriver(auth.tenantId, auth.orgId)
+  let driver: S3StorageDriver | null
+  try {
+    driver = await resolveDriver(auth.tenantId, auth.orgId)
+  } catch (error) {
+    return credentialsErrorResponse(error, t, auth.tenantId)
+  }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
@@ -127,6 +133,8 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [{ status: 200, description: 'File listing', schema: responseSchema }],
       errors: [
+        { status: 409, description: 'Stored S3 credentials cannot be opened', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid params or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Prefix not scoped to this tenant', schema: z.object({ error: z.string() }) },

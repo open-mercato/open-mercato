@@ -1,0 +1,4 @@
+{
+  "events.optionalRequires.workflows": "Event catalogue for workflow triggers",
+  "events.stream.transportUnavailable": "Event transport unavailable"
+}
