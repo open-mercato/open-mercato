@@ -1529,6 +1529,80 @@ describe('tool_consulted wiring', () => {
       .find((check) => check.kind === 'tool_consulted')
     expect(withoutSubRuns?.result).toBe('warn')
   })
+
+  it('collects sub-run tool calls for evidence_quote fromToolResult when includeSubRuns is enabled', async () => {
+    const service = makeService()
+    const quoteSchema = z.object({
+      kind: z.literal('research'),
+      data: z.object({
+        evidence: z.array(z.object({ quote: z.string(), sectionId: z.string() })),
+      }),
+    })
+    const parentId = 'native.quote_subrun_parent_agent'
+    const childId = 'native.quote_subrun_child_agent'
+    if (!getAgentEntry(parentId)) {
+      registerFileAgent({
+        id: parentId,
+        moduleId: 'agent_orchestrator',
+        resultKind: 'research',
+        schema: quoteSchema,
+        tools: [],
+        skills: [],
+        subAgents: [childId],
+        label: 'Quote sub-run parent',
+        description: 'Verifies quotes from sub-run tool results.',
+        instructions: 'Quote sub-run tool results.',
+        runtime: 'native',
+        integrity: [
+          integrityRuleSchema.parse({
+            id: 'doc-quotes',
+            kind: 'evidence_quote',
+            items: 'data.evidence[*]',
+            quote: 'quote',
+            source: {
+              fromToolResult: {
+                tools: ['attachments.get_document_sections'],
+                items: 'items[*]',
+                text: 'content',
+                match: { itemPath: 'sectionId', resultPath: 'id' },
+                includeSubRuns: true,
+              },
+            },
+            onViolation: 'flag',
+          }),
+        ],
+      })
+    }
+    registerNativeAgent(childId)
+    const parentOutput = {
+      kind: 'research' as const,
+      data: { evidence: [{ quote: 'deliver within 30 days', sectionId: 'sec-1' }] },
+    }
+    runAiAgentObjectMock.mockImplementation(async (args) => {
+      if (args.agentId === childId) {
+        await (args.loop as LoopArg).onStepFinish?.({
+          toolCalls: [{ toolCallId: 'tc-sec', toolName: 'attachments__get_document_sections', input: { attachmentId: 'att-1' } }],
+          toolResults: [
+            {
+              toolCallId: 'tc-sec',
+              toolName: 'attachments__get_document_sections',
+              output: { items: [{ id: 'sec-1', content: 'The supplier shall deliver within 30 days.' }] },
+            },
+          ],
+        })
+        return VALID_MODEL_OUTPUT
+      }
+      await service.run(childId, {}, runCtx)
+      return { mode: 'generate', object: parentOutput, usage: { inputTokens: 1, outputTokens: 1 } }
+    })
+
+    await service.run(parentId, {}, runCtx)
+    const quoteCheck = persistVerdictMock.mock.calls
+      .map((call) => call[2] as { verdict: { checks: Array<{ kind: string; result: string }> } })
+      .flatMap((persisted) => persisted.verdict.checks)
+      .find((check) => check.kind === 'evidence_quote')
+    expect(quoteCheck?.result).toBe('pass')
+  })
 })
 
 describe('native proposal guard results', () => {
