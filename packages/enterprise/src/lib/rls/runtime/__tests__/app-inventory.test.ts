@@ -25,6 +25,9 @@ const appCatalog: TenantCatalogTable = {
   row_security: false, force_row_security: false, tenant_type: 'uuid', tenant_not_null: true,
 }
 const fixtureModule = 'rls_inventory_fixture'
+const storageTable = {
+  ...appTable, table: 'inventory_fixture_storage', classification: 'deferred', reason: 'Standalone SQL storage',
+} as const
 
 function registerFixture(source: 'app' | 'package' = 'app', moduleId = fixtureModule) {
   registerOrmEntities([AppRecord])
@@ -56,6 +59,24 @@ it('rejects a built-in ORM table that is missing from the checked-in inventory',
   registerFixture('package', 'sales')
   const manifest = await loadTenantTableManifest({ schema: 'public' })
   expect(() => assertTenantOrmInventory(manifest, [customerTable, appTable])).toThrow('unclassified')
+})
+
+it.each([false, true])('includes SQL-only standalone declarations with ORM app entities present: %s', async (withOrm) => {
+  if (withOrm) registerFixture()
+  registerDatabaseModuleDeclarations([{ moduleId: 'sql_fixture', declarations: { storageTables: [storageTable] } }])
+
+  const manifest = await loadTenantTableManifest({ schema: 'public' })
+
+  expect(manifest.tables).toContainEqual({ ...storageTable, owner: 'sql_fixture', policyVersion: null })
+  expect(manifest.tables.some((table) => table.table === appTable.table)).toBe(withOrm)
+})
+
+it('does not use registered built-in storage declarations to mask snapshot drift', async () => {
+  registerDatabaseModuleDeclarations([{ moduleId: 'sales', declarations: { storageTables: [storageTable] } }])
+
+  const manifest = await loadTenantTableManifest({ schema: 'public' })
+
+  expect(manifest.tables.some((table) => table.table === storageTable.table)).toBe(false)
 })
 
 it('keeps explicit manifest overrides authoritative', async () => {

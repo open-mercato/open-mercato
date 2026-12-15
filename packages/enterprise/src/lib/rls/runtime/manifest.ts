@@ -63,10 +63,12 @@ export async function loadTenantTableManifest(options: { schema: string; manifes
     .map((entry) => [entry.entity, entry.moduleId]))
   const builtInByIdentity = new Map(builtIn.map((table) => [`${table.schema}.${table.table}`, table]))
   const localModules = new Set(localOwners.values())
-  const localTables = localOwners.size === 0 ? [] : discoverDatabaseTableInventory({
-    entities: getOrmEntities(),
+  const localDeclarations = new Map([...getDatabaseModuleDeclarations()].filter(([moduleId, declaration]) =>
+    localModules.has(moduleId) || (!builtInOwners.has(moduleId) && (declaration.storageTables?.length ?? 0) > 0)))
+  const localTables = discoverDatabaseTableInventory({
+    entities: localOwners.size > 0 ? getOrmEntities() : [],
     ownerOf: (entity) => localOwners.get(entity),
-    declarations: new Map([...getDatabaseModuleDeclarations()].filter(([moduleId]) => localModules.has(moduleId))),
+    declarations: localDeclarations,
     schema: options.schema,
   })
   const additions = localTables.filter((table) => {

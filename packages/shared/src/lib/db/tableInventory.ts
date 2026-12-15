@@ -13,22 +13,26 @@ export type DatabaseInventoryTable = Readonly<DatabaseTableMetadata & {
   reason: string
 }>
 
+function discoverOrmMetadata(entities: EntityName[]) {
+  const config = new Configuration({
+    driver: PostgreSqlDriver,
+    dbName: 'inventory',
+    entities,
+    metadataProvider: ReflectMetadataProvider,
+    metadataCache: { enabled: false },
+  })
+  return new MetadataDiscovery(new MetadataStorage(), config.getPlatform(), config).discoverSync().getAll().values()
+}
+
 export function discoverDatabaseTableInventory(options: {
   entities: EntityName[]
   ownerOf(entity: unknown): string | undefined
   declarations: ReadonlyMap<string, DatabaseModuleDeclarations>
   schema?: string
 }): DatabaseInventoryTable[] {
-  const config = new Configuration({
-    driver: PostgreSqlDriver,
-    dbName: 'inventory',
-    entities: options.entities,
-    metadataProvider: ReflectMetadataProvider,
-    metadataCache: { enabled: false },
-  })
-  const discovered = new MetadataDiscovery(new MetadataStorage(), config.getPlatform(), config).discoverSync()
+  const discovered = options.entities.length > 0 ? discoverOrmMetadata(options.entities) : []
   const tables: DatabaseInventoryTable[] = []
-  for (const metadata of discovered.getAll().values()) {
+  for (const metadata of discovered) {
     if (!metadata.tableName || metadata.abstract || metadata.embeddable) continue
     const owner = options.ownerOf(metadata.class)
     if (owner === undefined) continue
