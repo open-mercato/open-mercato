@@ -1,3 +1,4 @@
+import { createMemoryStrategy } from '@open-mercato/cache/strategies/memory'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { BulkImportSuppression, CommandLogMetadata, CommandRuntimeContext } from './types'
 import type { QueuedCrudSideEffect } from '../data/engine'
@@ -87,7 +88,7 @@ export interface CommandOperationStore {
 
 const OPERATION_CACHE_PREFIX = 'om:cmd-op:'
 const OPERATION_CACHE_TTL_MS = 24 * 60 * 60 * 1000
-const memoryFallbackStore = new Map<string, CommandOperationRecord>()
+const memoryFallbackStore = createMemoryStrategy({ defaultTtl: OPERATION_CACHE_TTL_MS })
 
 function cloneSerializable<T>(value: T): T {
   if (value === undefined || value === null) return value
@@ -129,7 +130,6 @@ function createOperationStore(cache: CacheStrategy | null | undefined, prefix: s
   return {
     async get(operationId: string): Promise<CommandOperationRecord | null> {
       const key = prefix + operationId
-      const mem = memoryFallbackStore.get(key)
       if (cache && typeof cache.get === 'function') {
         try {
           const cached = await cache.get(`${OPERATION_CACHE_PREFIX}${key}`)
@@ -140,11 +140,11 @@ function createOperationStore(cache: CacheStrategy | null | undefined, prefix: s
           // fall back to in-memory copy
         }
       }
-      return mem ?? null
+      return await memoryFallbackStore.get(key) as CommandOperationRecord | null
     },
     async set(record: CommandOperationRecord): Promise<void> {
       const key = prefix + record.operationId
-      memoryFallbackStore.set(key, record)
+      await memoryFallbackStore.set(key, record)
       if (cache && typeof cache.set === 'function') {
         try {
           await cache.set(`${OPERATION_CACHE_PREFIX}${key}`, serializeRecordForCache(record), {
@@ -185,5 +185,5 @@ export function resolveCommandOperationStore(ctx: CommandRuntimeContext): Comman
 }
 
 export function clearMemoryCommandOperationStore(): void {
-  memoryFallbackStore.clear()
+  void memoryFallbackStore.clear()
 }

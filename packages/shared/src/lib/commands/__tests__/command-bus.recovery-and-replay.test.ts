@@ -3,6 +3,7 @@ import {
   CommandBus,
   CommandWriteRecoveryError,
   clearMemoryCommandOperationStore,
+  createCacheBackedCommandOperationStore,
   commandRegistry,
   isCommandWriteRecoveryError,
   makeCreateRedo,
@@ -14,6 +15,22 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
   afterEach(() => {
     commandRegistry.clear()
     clearMemoryCommandOperationStore()
+  })
+
+  it('expires the process fallback with the durable recovery window', async () => {
+    jest.useFakeTimers()
+    try {
+      const store = createCacheBackedCommandOperationStore()
+      await store.set({
+        operationId: 'expired', commandId: 'test.expiry', mode: 'execute', status: 'completed',
+        tenantId: 'tenant-1', organizationId: 'org-1', updatedAt: new Date().toISOString(),
+      })
+      expect(await store.get('expired')).toBeTruthy()
+      jest.advanceTimersByTime(24 * 60 * 60 * 1000 + 1)
+      expect(await store.get('expired')).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   function createCacheMock() {
@@ -29,12 +46,13 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
   }
 
   describe('CRUD-08: operation identity, post-commit recovery, and reconciliation', () => {
-    it.each(['capture', 'persist_log'] as const)(
+    it.each(['capture', 'build_log', 'persist_log'] as const)(
       'captures durable recovery state, drains pending effects, invalidates cache, and reconciles once after %s failure',
       async (fault) => {
         const commandId = `test.recovery.${fault}`
         let domainWrites = 0
         let captureAttempts = 0
+        let buildAttempts = 0
         let logAttempts = 0
         const emittedEffects: string[] = []
         const loggedPayloads: any[] = []
@@ -86,7 +104,10 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
             return { id: result.serviceId }
           },
           async buildLog({ snapshots }) {
+            buildAttempts += 1
+            if (fault === 'build_log' && buildAttempts === 1) throw new Error('history unavailable')
             return {
+              redoInput: { title: 'Service A' },
               resourceKind: 'catalog.service',
               resourceId: (snapshots.after as { id: string }).id,
               tenantId: 'tenant-1',
@@ -110,7 +131,7 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         let caught: unknown
         try {
           await bus.execute(commandId, {
-            input: { title: 'Service A' },
+            input: { title: 'Service A', password: 'private-test-value' },
             ctx,
             operationId,
             metadata: { resourceKind: 'catalog.service', tenantId: 'tenant-1', organizationId: 'org-1' },
@@ -123,6 +144,12 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         const recoveryErr = caught as CommandWriteRecoveryError
         expect(recoveryErr.operationId).toBe(operationId)
         expect(recoveryErr.stage).toBe(fault)
+        if (fault === 'persist_log') {
+          expect((await bus.lookupOperation(operationId, ctx))?.input).toEqual({ title: 'Service A' })
+        } else {
+          expect((await bus.lookupOperation(operationId, ctx))?.logMetadata?.replayable).toBe(false)
+        }
+        expect(JSON.stringify([...cache.map.values()])).not.toContain('private-test-value')
         expect(recoveryErr.reconciliationRequired).toBe(true)
         // Pending effects were drained into durable recovery state — zero marks stranded in engine
         expect(dataEngine.drainPendingOrmEntityChanges()).toHaveLength(0)

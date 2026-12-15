@@ -564,6 +564,16 @@ function extractAliasList(source: unknown): string[] {
   return Array.from(aliases)
 }
 
+function recoveryIdentifiers(input: unknown) {
+  const record = asRecord(input)
+  const entity = asRecord(record?.entity)
+  return {
+    id: pickFirstIdentifier(record?.id, record?.entityId, record?.recordId, entity?.id),
+    organizationId: pickFirstIdentifier(record?.organizationId, entity?.organizationId),
+    tenantId: pickFirstIdentifier(record?.tenantId, entity?.tenantId),
+  }
+}
+
 export class CommandBus {
   async lookupOperation(
     operationId: string,
@@ -932,6 +942,10 @@ export class CommandBus {
         ): Promise<never> => {
           const drainedEffects = this.drainPendingSideEffects(executionOptions.ctx.container)
           const fallbackMeta = this.buildRecoveryLogMetadata(executionOptions, partialMeta, result, drainedEffects)
+          const missingLogPolicy = stage !== 'persist_log' && fallbackMeta?.redoInput === undefined
+          const recoveryInput = missingLogPolicy || fallbackMeta?.replayable === false
+            ? recoveryIdentifiers(executionOptions.input)
+            : fallbackMeta?.redoInput !== undefined ? fallbackMeta.redoInput : executionOptions.input
           let cacheInvalidated = false
           if (!executionOptions.skipCacheInvalidation) {
             try {
@@ -952,8 +966,8 @@ export class CommandBus {
             result,
             logEntryId: null,
             logEntry: null,
-            logMetadata: fallbackMeta,
-            input: executionOptions.input,
+            logMetadata: missingLogPolicy ? { ...fallbackMeta, replayable: false, undoToken: null } : fallbackMeta,
+            input: recoveryInput,
             pendingEffects: drainedEffects,
             cacheInvalidated,
             effectsDispatched: false,
@@ -1269,7 +1283,7 @@ export class CommandBus {
           logEntryId: logEntry?.id ?? null,
           logEntry,
           logMetadata: mergedMeta,
-          input: effectiveOptions.input,
+          input: recoveryIdentifiers(effectiveOptions.input),
           pendingEffects: drainedEffects,
           cacheInvalidated: false,
           effectsDispatched: false,
