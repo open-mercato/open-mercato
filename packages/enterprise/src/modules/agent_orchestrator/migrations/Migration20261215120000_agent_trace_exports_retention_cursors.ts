@@ -26,26 +26,37 @@ export class Migration20261215120000_agent_trace_exports_retention_cursors exten
 
     this.addSql(`
       do $$
+      declare
+        cursor_row record;
       begin
         if to_regclass('public.module_configs') is not null then
-          insert into "agent_trace_content_retention_cursors"
-            ("tenant_id", "organization_id", "source", "cursor_created_at", "cursor_row_id", "created_at", "updated_at")
-          select
-            mc."tenant_id",
-            split_part(mc."name", ':', 2)::uuid,
-            split_part(mc."name", ':', 3),
-            (mc."value_json"::jsonb ->> 'createdAt')::timestamptz,
-            (mc."value_json"::jsonb ->> 'rowId')::uuid,
-            now(),
-            now()
-          from "module_configs" mc
-          where mc."module_id" = 'agent_orchestrator'
-            and mc."tenant_id" is not null
-            and mc."name" ~ '^trace_content_retention_cursor:${UUID_PATTERN}:(llm_span|context_bundle)$'
-            and jsonb_typeof(mc."value_json"::jsonb) = 'object'
-            and (mc."value_json"::jsonb ->> 'rowId') ~ '^${UUID_PATTERN}$'
-            and (mc."value_json"::jsonb ->> 'createdAt') ~ '${ISO_INSTANT_PATTERN}'
-          on conflict ("tenant_id", "organization_id", "source") do nothing;
+          for cursor_row in
+            select mc."tenant_id", mc."name", mc."value_json"::jsonb as "value"
+            from "module_configs" mc
+            where mc."module_id" = 'agent_orchestrator'
+              and mc."tenant_id" is not null
+              and mc."name" ~ '^trace_content_retention_cursor:${UUID_PATTERN}:(llm_span|context_bundle)$'
+              and jsonb_typeof(mc."value_json"::jsonb) = 'object'
+              and (mc."value_json"::jsonb ->> 'rowId') ~ '^${UUID_PATTERN}$'
+              and (mc."value_json"::jsonb ->> 'createdAt') ~ '${ISO_INSTANT_PATTERN}'
+          loop
+            begin
+              insert into "agent_trace_content_retention_cursors"
+                ("tenant_id", "organization_id", "source", "cursor_created_at", "cursor_row_id", "created_at", "updated_at")
+              values (
+                cursor_row."tenant_id",
+                split_part(cursor_row."name", ':', 2)::uuid,
+                split_part(cursor_row."name", ':', 3),
+                (cursor_row."value" ->> 'createdAt')::timestamptz,
+                (cursor_row."value" ->> 'rowId')::uuid,
+                now(),
+                now()
+              )
+              on conflict ("tenant_id", "organization_id", "source") do nothing;
+            exception when invalid_datetime_format or datetime_field_overflow or invalid_text_representation then
+              null;
+            end;
+          end loop;
 
           delete from "module_configs"
           where "module_id" = 'agent_orchestrator'
