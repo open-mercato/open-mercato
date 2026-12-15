@@ -319,6 +319,50 @@ export const publicSubmitSchema = publicSubmitEnvelopeSchema.extend({
   }).catchall(z.unknown()),
 })
 
+function blankToUndefined(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+const optionalAddressText = z.preprocess(blankToUndefined, z.string().optional())
+
+export const checkoutSessionAddressSchema = z.object({
+  name: optionalAddressText,
+  companyName: optionalAddressText,
+  addressLine1: requiredTrimmedString('checkout.validation.common.required'),
+  addressLine2: optionalAddressText,
+  buildingNumber: optionalAddressText,
+  flatNumber: optionalAddressText,
+  city: requiredTrimmedString('checkout.validation.common.required'),
+  region: optionalAddressText,
+  postalCode: requiredTrimmedString('checkout.validation.common.required'),
+  country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, {
+    message: 'checkout.validation.common.invalidCountryCode',
+  }),
+}).strict()
+
+export const checkoutSessionCreateSchema = z.object({
+  source: z.literal('cart'),
+}).strict()
+
+export const checkoutSessionUpdateSchema = z.object({
+  email: optionalTrimmedString,
+  phone: optionalTrimmedString,
+  shippingAddress: checkoutSessionAddressSchema.nullable().optional(),
+  billingAddress: checkoutSessionAddressSchema.nullable().optional(),
+  billingSameAsShipping: z.boolean().optional(),
+  locale: requiredTrimmedString('checkout.validation.common.required').optional(),
+  consentFlags: z.record(z.string(), z.boolean()).optional(),
+  termsAccepted: z.boolean().optional(),
+}).strict()
+
+export const checkoutSessionCancelSchema = z.object({}).strict()
+
+export type CheckoutSessionAddress = z.infer<typeof checkoutSessionAddressSchema>
+export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSchema>
+export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
+export type CheckoutSessionCancelInput = z.infer<typeof checkoutSessionCancelSchema>
 export type CustomerFieldDefinitionInput = z.infer<typeof customerFieldDefinitionSchema>
 export type PriceListItemInput = z.infer<typeof priceListItemSchema>
 export type CreateTemplateInput = z.infer<typeof createTemplateSchema>

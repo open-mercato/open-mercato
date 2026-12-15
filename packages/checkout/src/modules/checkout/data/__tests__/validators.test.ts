@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import {
   assertExactCustomAmountRange,
+  checkoutSessionCancelSchema,
+  checkoutSessionCreateSchema,
+  checkoutSessionUpdateSchema,
   createLinkSchema,
   createTemplateSchema,
   priceListItemSchema,
@@ -232,5 +235,60 @@ describe('checkout validators', () => {
       expect(publicSubmitSchema.parse({ customerData: {}, amount: null }).amount).toBe(0)
       expect(publicSubmitSchema.parse({ customerData: {} }).amount).toBeUndefined()
     })
+  })
+})
+
+describe('checkout session schemas', () => {
+  const address = {
+    addressLine1: ' Main St 1 ',
+    city: 'Warsaw',
+    postalCode: '00-001',
+    country: 'pl',
+  }
+
+  it('accepts only the cart source on create and rejects unknown keys', () => {
+    expect(checkoutSessionCreateSchema.parse({ source: 'cart' })).toEqual({ source: 'cart' })
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: 'promo' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'cart', cartId: 'cart-1' }).success).toBe(false)
+  })
+
+  it('accepts an empty cancel body only', () => {
+    expect(checkoutSessionCancelSchema.parse({})).toEqual({})
+    expect(checkoutSessionCancelSchema.safeParse({ reason: 'merchant' }).success).toBe(false)
+  })
+
+  it('parses a contact, address, consent and terms patch', () => {
+    const parsed = checkoutSessionUpdateSchema.parse({
+      email: ' buyer@example.com ',
+      phone: '',
+      shippingAddress: { ...address, name: ' Jan ', region: ' ' },
+      billingAddress: null,
+      billingSameAsShipping: true,
+      locale: 'pl-PL',
+      consentFlags: { marketing: true },
+      termsAccepted: true,
+    })
+
+    expect(parsed).toEqual({
+      email: 'buyer@example.com',
+      phone: null,
+      shippingAddress: { addressLine1: 'Main St 1', city: 'Warsaw', postalCode: '00-001', country: 'PL', name: 'Jan' },
+      billingAddress: null,
+      billingSameAsShipping: true,
+      locale: 'pl-PL',
+      consentFlags: { marketing: true },
+      termsAccepted: true,
+    })
+    expect(checkoutSessionUpdateSchema.parse({})).toEqual({})
+  })
+
+  it('rejects unknown keys, lines, prices and malformed addresses', () => {
+    expect(checkoutSessionUpdateSchema.safeParse({ status: 'completed' }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ lines: [] }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, street: 'x' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, country: 'POL' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, city: ' ' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ consentFlags: { marketing: 'yes' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ locale: null }).success).toBe(false)
   })
 })
