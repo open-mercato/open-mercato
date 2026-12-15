@@ -49,6 +49,10 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/__tests__/api-server-error-responses.test.ts',
+        scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
+      },
+      {
         path: 'src/modules/catalog/__tests__/crud-review-fixes.test.ts',
         scans: 'all package routes and commands for missing entity change marks on indexed CRUD mutations (#12554)',
       },

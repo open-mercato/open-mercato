@@ -14,7 +14,7 @@ import { computeCostMicros } from '../runtime/modelPricing'
 import {
   GEN_AI_ATTRIBUTES,
   GEN_AI_OPERATIONS,
-  LEGACY_LLM_ATTRIBUTES,
+  LLM_USAGE_ATTRIBUTE_KEYS,
   OM_LLM_ATTRIBUTES,
   STOP_SEQUENCES_MAX_COUNT,
   STOP_SEQUENCE_MAX_CHARS,
@@ -54,8 +54,6 @@ const CONTENT_REFERENCE_KEYS: readonly string[] = [
   OM_LLM_ATTRIBUTES.contentResponseBytes,
   OM_LLM_ATTRIBUTES.contentStatus,
 ]
-
-const LEGACY_KEYS: readonly string[] = Object.values(LEGACY_LLM_ATTRIBUTES)
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -235,7 +233,7 @@ export function mergeIngestLlmAttributes(
 
 /**
  * Fits ingested llm span attributes into the inline cap: stop sequences go
- * first, then the redaction counts; past that only the legacy keys and the
+ * first, then the redaction counts; past that only the usage keys and the
  * content references survive, so the span never loses its pointer to stored
  * content.
  */
@@ -246,7 +244,7 @@ export function fitIngestLlmAttributes(attributes: SpanAttributes, limit: number
   if (fits(withoutStopSequences)) return withoutStopSequences
   const withoutRedactions = withoutKeys(withoutStopSequences, [OM_LLM_ATTRIBUTES.contentRedactions])
   if (fits(withoutRedactions)) return withoutRedactions
-  return pickKeys(withoutRedactions, [...LEGACY_KEYS, ...CONTENT_REFERENCE_KEYS])
+  return pickKeys(withoutRedactions, [...LLM_USAGE_ATTRIBUTE_KEYS, ...CONTENT_REFERENCE_KEYS])
 }
 
 export type IngestManifestSpanInput = {

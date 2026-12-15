@@ -426,23 +426,30 @@ export type ProposalListQuery = z.infer<typeof proposalListQuerySchema>
 // The real demo agent ships in area 05; this proposal result schema is the
 // single source for the example `deals.health_check` agent referenced by the
 // area-01 SDK doc and the throwaway smoke-test `ai-agents.ts`.
-// Tightened so object-mode generation always yields a usable proposal: a
-// REQUIRED confidence (drives the disposition threshold — a missing one would
-// fail-closed and always park) and a typed `set_stage` action with a non-empty
-// stage (the effector reads the chosen option's `actions[0].payload.stage`). With these
-// required, `generateObject` constrains the model to fill them.
+// Tightened so object-mode generation always yields a usable proposal: exactly
+// one option with a REQUIRED confidence (drives the disposition threshold — a
+// missing one would fail-closed and always park) and a typed `set_stage` action
+// with a non-empty stage (the effector reads the chosen option's
+// `actions[0].payload.stage`). With these required, `generateObject` constrains
+// the model to fill them.
 export const dealHealthCheckResult = z.object({
   kind: z.literal('proposal'),
   proposal: z.object({
-    actions: z
+    options: z
       .array(
         z.object({
-          type: z.literal('set_stage'),
-          payload: z.object({ stage: z.string().min(1) }),
+          actions: z
+            .array(
+              z.object({
+                type: z.literal('set_stage'),
+                payload: z.object({ stage: z.string().min(1) }),
+              }),
+            )
+            .min(1),
+          confidence: z.number().min(0).max(1),
         }),
       )
-      .min(1),
-    confidence: z.number().min(0).max(1),
+      .length(1),
     rationale: z.string().min(1),
   }),
 })
@@ -831,10 +838,7 @@ export type EvalAssertionSeverity = z.infer<typeof evalAssertionSeverity>
 export const evalAssertionCreateSchema = z.object({
   key: z.string().min(1).max(100),
   /**
-   * Registry scorer to run. OPTIONAL for backward compatibility: an existing
-   * client that only sends `key` keeps working, because the route falls back to
-   * `key` — the pre-column resolution rule. New clients should send it explicitly,
-   * since it is what allows several assertions to share one scorer.
+   * Registry scorer to run. Separate from `key` so several assertions can share one scorer.
    *
    * Config is NOT validated here: `evalAssertionUpdateSchema` derives from this
    * object via `.partial()`, and Zod v4 rejects composition over refined schemas
@@ -842,7 +846,7 @@ export const evalAssertionCreateSchema = z.object({
    * runs in the route through `parseScorerConfig`, which also yields a far better
    * 422 body than a refinement could.
    */
-  scorerKey: z.string().min(1).max(100).optional(),
+  scorerKey: z.string().min(1).max(100),
   title: z.string().min(1).max(200),
   description: z.string().max(4000).optional(),
   appliesTo: z.string().min(1).max(100).default('*'),
@@ -1010,7 +1014,8 @@ export type GuardrailCheckListQuery = z.infer<typeof guardrailCheckListQuerySche
 /**
  * The `metrics` jsonb shape stored on an AgentMetricRollup row — the same KPIs
  * the /agents/:id/metrics endpoint computes live, precomputed per window. Null
- * rates mean "no denominator" (e.g. no evaluated runs) rather than zero.
+ * rates mean "no denominator" (e.g. no evaluated runs) rather than zero. A stored
+ * row that does not parse is treated as no fresh rollup and live-computed.
  */
 export const agentMetricRollupMetricsSchema = z.object({
   totalRuns: z.number().int().nonnegative(),
@@ -1022,18 +1027,15 @@ export const agentMetricRollupMetricsSchema = z.object({
   /** Null when runs in the window span multiple currencies; see `costMinorByCurrency`. */
   costMinorTotal: z.number().nonnegative().nullable(),
   /** Per-ISO-currency minor-unit spend totals (never sums across distinct currencies). */
-  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()).optional(),
+  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()),
   /** Unambiguous ISO currency code when all priced runs share one currency; else null. */
-  currency: z.string().length(3).nullable().optional(),
+  currency: z.string().length(3).nullable(),
   disposedProposals: z.number().int().nonnegative(),
   approveUnchangedRate: z.number().min(0).max(1).nullable(),
-  // Additive observability keys (UX data-honesty pass). Optional so rollup rows
-  // written before the upgrade still parse for the original KPIs — readers MUST
-  // treat a missing key as "no fresh rollup for that metric" and live-compute.
-  errorRuns: z.number().int().nonnegative().optional(),
-  errorRate: z.number().min(0).max(1).nullable().optional(),
-  p95LatencyMs: z.number().nonnegative().nullable().optional(),
-  evalPassedRuns: z.number().int().nonnegative().optional(),
+  errorRuns: z.number().int().nonnegative(),
+  errorRate: z.number().min(0).max(1).nullable(),
+  p95LatencyMs: z.number().nonnegative().nullable(),
+  evalPassedRuns: z.number().int().nonnegative(),
 })
 export type AgentMetricRollupMetrics = z.infer<typeof agentMetricRollupMetricsSchema>
 
@@ -1211,6 +1213,8 @@ export const citableSourceSchema = z.object({
   sourceRef: z.string().min(1),
   locator: z.string().min(1),
   score: z.number(),
+  /** Redacted candidate text held in memory for `evidence_quote` (`fromCitableSources`); never persisted to `agent_context_bundles`. */
+  text: z.string().optional(),
 })
 export type CitableSource = z.infer<typeof citableSourceSchema>
 
@@ -1288,6 +1292,53 @@ const integrityRuleDisplayShape = {
   description: z.string().trim().min(1).max(600).optional(),
 }
 
+export const evidenceQuoteToolResultSourceSchema = z
+  .object({
+    /** Tool names whose successful results supply candidate source text (`a__b` ≡ `a.b`). */
+    tools: z.array(z.string().min(1).max(200)).min(1),
+    /** Optional path into each tool result to candidate records (e.g. `items[*]`). Omit when reading from the tool result root. */
+    items: integrityPathSchema.optional(),
+    /** Optional path to the text field (relative to each `items` record, or from the tool result root when `items` is omitted). Omit when the addressed node is already a string. */
+    text: integrityPathSchema.optional(),
+    /** Optional binding from an output item field to a key field on each candidate record. */
+    match: z
+      .object({
+        itemPath: integrityPathSchema,
+        resultPath: integrityPathSchema,
+      })
+      .strict()
+      .optional(),
+    /** Include in-process `delegate_agent` sub-run tool calls (native runner). */
+    includeSubRuns: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((source, ctx) => {
+    if (source.match && !source.text) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: 'Declare text path when match is set on fromToolResult',
+      })
+    }
+  })
+export type EvidenceQuoteToolResultSource = z.infer<typeof evidenceQuoteToolResultSourceSchema>
+
+export const evidenceQuoteCitableSourcesSchema = z
+  .object({
+    /** Optional filter by context source kind (`entity` | `document` | `retrieval`). Omit to search all kinds. */
+    sourceKinds: z.array(contextSourceKind).min(1).optional(),
+    /** Optional binding from an output item field to `sourceRef` or `locator` on each `CitableSource`. */
+    match: z
+      .object({
+        itemPath: integrityPathSchema,
+        field: z.enum(['sourceRef', 'locator']).default('sourceRef'),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+export type EvidenceQuoteCitableSources = z.infer<typeof evidenceQuoteCitableSourcesSchema>
+
 export const evidenceQuoteRuleSchema = z.object({
   id: integrityRuleIdSchema,
   ...integrityRuleDisplayShape,
@@ -1298,10 +1349,12 @@ export const evidenceQuoteRuleSchema = z.object({
   quote: integrityPathSchema,
   /** Where recomputed offsets are written back, relative to each item. */
   offsets: z.object({ start: integrityPathSchema, end: integrityPathSchema }).strict().optional(),
-  /** The quoted source: a run-input path, or an item path naming the input field. */
+  /** The quoted source: a run-input path, an item path naming the input field, successful tool results, or context citable sources. */
   source: z.union([
     z.object({ input: integrityPathSchema }).strict(),
     z.object({ fromItem: integrityPathSchema }).strict(),
+    z.object({ fromToolResult: evidenceQuoteToolResultSourceSchema }).strict(),
+    z.object({ fromCitableSources: evidenceQuoteCitableSourcesSchema }).strict(),
   ]),
   normalize: integrityNormalizeMode.default('nfkc_ws'),
   caseInsensitive: z.boolean().default(false),

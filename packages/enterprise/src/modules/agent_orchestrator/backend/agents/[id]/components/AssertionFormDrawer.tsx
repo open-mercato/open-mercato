@@ -210,9 +210,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
     () =>
       descriptors.map((descriptor) => ({
         value: descriptor.scorerKey,
-        label: descriptor.deprecated
-          ? `${t(descriptor.labelKey, descriptor.scorerKey)} (${t('agent_orchestrator.evalAssertions.form.deprecated')})`
-          : t(descriptor.labelKey, descriptor.scorerKey),
+        label: t(descriptor.labelKey, descriptor.scorerKey),
       })),
     [descriptors, t],
   )
