@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   checkRateLimit,
@@ -48,7 +49,8 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const scope = { tenantId: auth.tenantId, organizationId }
   if (!(await hasOtelExportFeatures(container, auth, scope, OTEL_EXPORT_WRITE_FEATURES))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }

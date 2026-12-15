@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiCitationCandidateCollector } from './citations'
 export type McpMutationMode = 'direct' | 'deny' | 'approval'
 
 /**
@@ -50,7 +51,13 @@ export interface McpToolContext {
    * Surface the call arrived on, populated by `executeTool` from its options.
    * Absent means the in-process agent channel.
    */
-  channel?: 'agent' | 'mcp' | 'tools-api'
+  channel?: 'agent' | 'mcp' | 'tools-api' | 'external-runtime'
+  /**
+   * Server-built scope of an `external-runtime` call: the orchestrator run and
+   * the record the conversation is about. Set by `executeTool` from its options;
+   * callers MUST fill it from server state only, never from tool arguments.
+   */
+  externalScope?: AiToolExternalScope
   /** Server mutation mode for the `mcp` / `tools-api` channels. */
   mutationMode?: McpMutationMode
   /** API key that authenticated the call, when the caller used one. */
@@ -69,6 +76,14 @@ export interface McpToolContext {
    * `/tools/execute`, so handlers MUST use optional chaining.
    */
   uiParts?: AiToolUiPartCollector
+  /**
+   * Per-call citation candidate collector. Set by the in-process chat
+   * dispatcher only for tools that opted into grounded sources; candidates a
+   * handler registers (through `emitCitations`) are staged per call and
+   * committed to the turn ledger when the call succeeds. Undefined on MCP,
+   * `/tools/execute` and object mode.
+   */
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 /**
@@ -238,6 +253,47 @@ export interface AiToolDefinition<TInput = unknown, TOutput = unknown>
   mcp?: AiToolMcpOptions
   /** Identifies the agent the tool runs (set by agent-tool synthesis). */
   agentRef?: AiToolAgentRef
+  /**
+   * External agent runtime channel controls. Omitted = not callable by an
+   * external runtime (closed by default).
+   */
+  external?: AiToolExternalOptions
+}
+
+/**
+ * External agent runtime channel controls for an AI tool. A tool is callable on
+ * the `external-runtime` channel only when `expose` is `true` and it declares
+ * exactly one of `subjectArg` / `subjectFree`.
+ */
+export interface AiToolExternalOptions {
+  /** Must be `true` for the tool to be callable on the external-runtime channel. Default `false`. */
+  expose: boolean
+  /** Required in addition to `isMutation` for a write tool to run on the channel. Default `false`. */
+  allowMutation?: boolean
+  /** Caller-facing description used when the tool is provisioned in the remote runtime. */
+  description?: string
+  /** Latency budget hint for the caller, in milliseconds. Default 3000, max 30000. */
+  timeoutMs?: number
+  /**
+   * Name of the top-level argument that addresses the conversation's subject
+   * record. The executor fills it from `externalScope.subject.id` when absent
+   * and refuses a call whose value differs.
+   */
+  subjectArg?: string
+  /** Explicit declaration that the tool addresses no subject record. */
+  subjectFree?: boolean
+}
+
+/**
+ * Server-built scope of an external agent runtime call.
+ */
+export interface AiToolExternalScope {
+  /** The orchestrator run the call belongs to. */
+  runId: string
+  /** Runtime key, e.g. `'elevenlabs'`. */
+  runtimeKey: string
+  /** The record the conversation is about, set by the server from the stored run. */
+  subject?: { entityType: string; id: string }
 }
 
 /**

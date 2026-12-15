@@ -183,47 +183,9 @@ export async function selectLocationComboboxOption(
   await expect(input).toBeEnabled({ timeout: 10_000 })
   await input.click()
 
-  const locationsResponse = page
-    .waitForResponse(
-      (response) =>
-        response.request().method() === 'GET' &&
-        response.url().includes('/api/wms/locations') &&
-        response.url().includes('search=') &&
-        response.ok(),
-      { timeout: 15_000 },
-    )
-    .catch(() => null)
-
   await input.fill(locationCode)
-  await locationsResponse
-  // Status + options render in the portaled Popover on <body>, not under the dialog.
-  await expect(page.getByRole('status', { name: /Loading suggestions/i })).toHaveCount(0, {
-    timeout: 15_000,
-  })
-
   const suggestionPattern = new RegExp(escapeForRegex(locationCode), 'i')
-  const option = page.getByRole('option', { name: suggestionPattern }).first()
-  const hasOption = await option.isVisible({ timeout: 2_000 }).catch(() => false)
-  if (hasOption) {
-    await option.click()
-  } else {
-    // Match fillCombobox: keyboard commit, then reopen if Enter closed an empty list.
-    await input.press('ArrowDown')
-    const selectedWithKeyboard = await input
-      .inputValue()
-      .then((current) => current.trim().toLowerCase() === locationCode.trim().toLowerCase())
-      .catch(() => false)
-    if (!selectedWithKeyboard) {
-      await input.press('Enter')
-    }
-    const resolvedValue = await input.inputValue()
-    if (resolvedValue.trim().toLowerCase() !== locationCode.trim().toLowerCase()) {
-      await input.press('ArrowDown')
-      const fallback = page.getByRole('option', { name: suggestionPattern }).first()
-      await expect(fallback).toBeVisible({ timeout: 10_000 })
-      await fallback.click()
-    }
-  }
+  await page.getByRole('option', { name: suggestionPattern }).first().click({ timeout: 15_000 })
 
   await expect(input).toHaveValue(locationCode, { timeout: 5_000 })
   if ((await input.getAttribute('aria-expanded')) === 'true') {
@@ -307,16 +269,20 @@ export function inventoryOperationsSection(page: Page) {
   })
 }
 
-export async function ensureEnglishLocale(page: Page) {
+export async function setWmsLocale(page: Page, locale: string) {
   const baseUrl = process.env.BASE_URL || 'http://localhost:3000'
   await page.context().addCookies([
     {
       name: 'locale',
-      value: 'en',
+      value: locale,
       url: baseUrl,
       sameSite: 'Lax',
     },
   ])
+}
+
+export async function ensureEnglishLocale(page: Page) {
+  await setWmsLocale(page, 'en')
 }
 
 export async function filterInventoryConsoleTable(

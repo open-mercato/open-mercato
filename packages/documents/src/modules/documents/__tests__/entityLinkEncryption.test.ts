@@ -149,15 +149,7 @@ describe('DocumentEntityLink label encryption', () => {
   })
 
   it('writes the encrypted label into the ORM change-set payload', async () => {
-    const ciphertext = 'iv:ciphertext:tag:v1'
-    const encryptEntityPayload = jest.fn(async (
-      _entityId: string,
-      payload: Record<string, unknown>,
-    ) => ({ ...payload, labelSnapshot: ciphertext }))
-    const service = {
-      isEnabled: () => true,
-      encryptEntityPayload,
-    } as unknown as TenantDataEncryptionService
+    const service = createEncryptionService()
     const subscriber = new TenantEncryptionSubscriber(service)
     const entity = Object.assign(new DocumentEntityLink(), {
       tenantId: TENANT_ID,
@@ -179,23 +171,22 @@ describe('DocumentEntityLink label encryption', () => {
         hrefSnapshot: { name: 'hrefSnapshot', fieldName: 'href_snapshot' },
       },
     }
-    const em = {}
 
     await subscriber.beforeCreate({
       entity,
       meta: metadata,
-      em,
+      em: { execute: executeDocumentLinkPolicy },
       changeSet,
     } as never)
 
-    expect(encryptEntityPayload).toHaveBeenCalledWith(
+    expect(changeSet.payload.label_snapshot).not.toBe(LABEL)
+    expect(String(changeSet.payload.label_snapshot)).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
+    expect(changeSet.payload.href_snapshot).toBe(entity.hrefSnapshot)
+    await expect(service.decryptEntityPayload(
       'documents:document_entity_link',
-      entity,
+      { label_snapshot: changeSet.payload.label_snapshot },
       TENANT_ID,
       ORGANIZATION_ID,
-      { em },
-    )
-    expect(changeSet.payload.label_snapshot).toBe(ciphertext)
-    expect(changeSet.payload.href_snapshot).toBe(entity.hrefSnapshot)
+    )).resolves.toMatchObject({ label_snapshot: LABEL })
   })
 })

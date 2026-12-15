@@ -13,6 +13,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
@@ -81,7 +82,12 @@ export function timelineSavedViewsQueryKey(scopeVersion: number) {
   return ['perspectives', TIMELINE_PERSPECTIVE_TABLE_ID, `scope:${scopeVersion}`] as const
 }
 
-export function TimelineSavedViews({ currentView, onApply }: TimelineSavedViewsProps): React.ReactElement {
+export function TimelineSavedViews(props: TimelineSavedViewsProps): React.ReactElement | null {
+  const perspectivesEnabled = useModuleEnabled('perspectives')
+  return perspectivesEnabled === true ? <TimelineSavedViewsContent {...props} /> : null
+}
+
+function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsProps): React.ReactElement {
   const t = useT()
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()

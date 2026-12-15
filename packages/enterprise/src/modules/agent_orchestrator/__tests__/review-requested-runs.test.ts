@@ -1,5 +1,6 @@
 import {
   REVIEW_REQUESTED_RUN_ID_LIMIT,
+  findNotApplicableRunIds,
   findReviewRequestedRunIds,
 } from '../lib/guardrails/integrity/reviewRequestedRuns'
 
@@ -9,6 +10,7 @@ type CheckRow = {
   organization_id: string
   kind: string
   result: string
+  evidence?: Record<string, unknown> | null
 }
 
 type RunRow = {
@@ -16,6 +18,7 @@ type RunRow = {
   tenant_id: string
   organization_id: string
   agent_id: string
+  source: string
   status: string
   result_kind: string | null
   agent_type: string | null
@@ -25,10 +28,16 @@ type RunRow = {
 }
 
 type JoinedRow = Record<string, unknown>
-type Condition = { column: string; op: string; value: unknown }
+type Condition = { column: unknown; op: string; value: unknown }
+
+function columnValue(row: JoinedRow, column: unknown): unknown {
+  if (typeof column === 'string') return row[column]
+  const evidence = row['agent_guardrail_checks.evidence'] as Record<string, unknown> | null | undefined
+  return evidence?.outcome ?? null
+}
 
 function matches(row: JoinedRow, condition: Condition): boolean {
-  const actual = row[condition.column]
+  const actual = columnValue(row, condition.column)
   const toComparable = (value: unknown) => (value instanceof Date ? value.getTime() : value)
   switch (condition.op) {
     case '=':
@@ -41,6 +50,8 @@ function matches(row: JoinedRow, condition: Condition): boolean {
       return actual !== condition.value
     case '>=':
       return (toComparable(actual) as number) >= (toComparable(condition.value) as number)
+    case '<=':
+      return (toComparable(actual) as number) <= (toComparable(condition.value) as number)
     case '<':
       return (toComparable(actual) as number) < (toComparable(condition.value) as number)
     default:
@@ -66,7 +77,7 @@ function createFakeEm(checks: CheckRow[], runs: RunRow[]) {
     selectFrom: jest.fn(() => builder),
     innerJoin: jest.fn(() => builder),
     select: jest.fn(() => builder),
-    where: jest.fn((column: string, op: string, value: unknown) => {
+    where: jest.fn((column: unknown, op: string, value: unknown) => {
       conditions.push({ column, op, value })
       return builder
     }),
@@ -113,6 +124,7 @@ function run(id: string, overrides: Partial<RunRow> = {}): RunRow {
     tenant_id: TENANT,
     organization_id: ORG,
     agent_id: 'agent.other',
+    source: 'runtime',
     status: 'ok',
     result_kind: 'research',
     agent_type: null,
@@ -231,10 +243,26 @@ describe('findReviewRequestedRunIds', () => {
     expect(await findReviewRequestedRunIds(em, { tenantId: TENANT, organizationIds: [] })).toEqual([])
     expect(builder.execute).not.toHaveBeenCalled()
   })
+
+  it('filters review-requested runs by source before applying the cap', async () => {
+    const runs = [
+      run('run-runtime', { source: 'runtime', created_at: new Date('2026-11-01T00:00:00Z') }),
+      run('run-eval', { source: 'eval', created_at: new Date('2026-11-05T00:00:00Z') }),
+    ]
+    const checks = [warnCheck('run-runtime'), warnCheck('run-eval')]
+
+    expect(
+      await findReviewRequestedRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }, 1),
+    ).toEqual(['run-runtime'])
+    expect(
+      await findReviewRequestedRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'eval' }, 1),
+    ).toEqual(['run-eval'])
+  })
 })
 
 describe('runs route needs-review facet', () => {
   const findReviewRequestedRunIdsMock = jest.fn(async () => ['run-target'])
+  const findNotApplicableRunIdsMock = jest.fn(async (): Promise<string[]> => ['run-na'])
   let capturedBuildFilters:
     | ((query: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>)
     | null = null
@@ -249,6 +277,7 @@ describe('runs route needs-review facet', () => {
     }))
     jest.doMock('../lib/guardrails/integrity/reviewRequestedRuns', () => ({
       findReviewRequestedRunIds: (...args: unknown[]) => findReviewRequestedRunIdsMock(...(args as [])),
+      findNotApplicableRunIds: (...args: unknown[]) => findNotApplicableRunIdsMock(...(args as [])),
     }))
     await import('../api/runs/route')
   })
@@ -285,4 +314,120 @@ describe('runs route needs-review facet', () => {
     expect(filters.agent_id).toEqual({ $eq: 'agent.x' })
     expect(filters.$or).toEqual(expect.arrayContaining([{ id: { $in: ['run-target'] } }]))
   })
+
+  it('narrows the not-applicable facet to the matching run ids, keeping the caller scope', async () => {
+    const fork = jest.fn(() => ({ forked: true }))
+    const ctx = { container: { resolve: jest.fn(() => ({ fork })) }, auth: { tenantId: TENANT }, organizationIds: null }
+
+    const filters = await capturedBuildFilters!({ filter: 'not-applicable', agentId: 'agent.x', idPrefix: 'abcdef12' }, ctx)
+
+    expect(findNotApplicableRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ tenantId: TENANT, organizationIds: null, agentId: 'agent.x' }),
+    )
+    expect(filters.$and).toEqual([{ id: { $in: ['run-na'] } }])
+    expect(filters.id).toBeDefined()
+    expect(filters.$or).toBeUndefined()
+  })
+
+  it('matches no run when nothing was not applicable', async () => {
+    findNotApplicableRunIdsMock.mockResolvedValueOnce([])
+    const ctx = { container: { resolve: jest.fn(() => ({ fork: () => ({}) })) }, auth: { tenantId: TENANT }, organizationIds: [ORG] }
+
+    const filters = await capturedBuildFilters!({ filter: 'not-applicable' }, ctx)
+
+    expect(filters.$and).toEqual([{ id: { $eq: '00000000-0000-0000-0000-000000000000' } }])
+  })
+
+  it('applies source filter to the list query and forwards it to facet lookups', async () => {
+    const fork = jest.fn(() => ({ forked: true }))
+    const ctx = {
+      container: { resolve: jest.fn(() => ({ fork })) },
+      auth: { tenantId: TENANT },
+      organizationIds: [ORG],
+    }
+
+    const noSourceFilters = await capturedBuildFilters!({}, ctx)
+    expect(noSourceFilters.source).toBeUndefined()
+
+    const reviewFilters = await capturedBuildFilters!({ filter: 'needs-review', source: 'eval' }, ctx)
+    expect(reviewFilters.source).toEqual({ $eq: 'eval' })
+    expect(findReviewRequestedRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ tenantId: TENANT, organizationIds: [ORG], source: 'eval' }),
+    )
+
+    const notApplicableFilters = await capturedBuildFilters!({ filter: 'not-applicable', source: 'runtime' }, ctx)
+    expect(notApplicableFilters.source).toEqual({ $eq: 'runtime' })
+    expect(findNotApplicableRunIdsMock).toHaveBeenCalledWith(
+      { forked: true },
+      expect.objectContaining({ tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }),
+    )
+  })
+})
+
+describe('findNotApplicableRunIds', () => {
+  it('lists runs whose abstain_or_review check recorded not_applicable, not warn or other outcomes', async () => {
+    const runs = [
+      run('na'),
+      run('review'),
+      run('none'),
+      run('other-kind'),
+      run('other-tenant', { tenant_id: 'tenant-2' }),
+      run('blocked'),
+      run('would-block'),
+    ]
+    const checks: CheckRow[] = [
+      warnCheck('na', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('blocked', { result: 'block', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('would-block', { result: 'warn', evidence: { outcome: 'not_applicable', shadow: true, wouldBlock: true } }),
+      warnCheck('review', { evidence: { outcome: 'needs_review' } }),
+      warnCheck('none', { result: 'pass', evidence: { outcome: 'none' } }),
+      warnCheck('other-kind', { kind: 'evidence_quote', result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('other-tenant', { tenant_id: 'tenant-2', result: 'pass', evidence: { outcome: 'not_applicable' } }),
+    ]
+    const { em, conditions } = createFakeEm(checks, runs)
+    const ids = await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [ORG] })
+    expect(ids).toEqual(['na'])
+    expect(conditions.some((condition) => typeof condition.column !== 'string' && condition.value === 'not_applicable')).toBe(true)
+    expect(conditions).toEqual(expect.arrayContaining([{ column: 'agent_guardrail_checks.result', op: '=', value: 'pass' }]))
+  })
+
+  it('yields nothing without a tenant or with an empty organization scope', async () => {
+    const { em } = createFakeEm([warnCheck('na', { result: 'pass', evidence: { outcome: 'not_applicable' } })], [run('na')])
+    expect(await findNotApplicableRunIds(em, { tenantId: null, organizationIds: null })).toEqual([])
+    expect(await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [] })).toEqual([])
+  })
+
+  it('filters not-applicable runs by source', async () => {
+    const runs = [
+      run('na-runtime', { source: 'runtime' }),
+      run('na-eval', { source: 'eval' }),
+    ]
+    const checks = [
+      warnCheck('na-runtime', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+      warnCheck('na-eval', { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+    ]
+    expect(
+      await findNotApplicableRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'eval' }),
+    ).toEqual(['na-eval'])
+    expect(
+      await findNotApplicableRunIds(createFakeEm(checks, runs).em, { tenantId: TENANT, organizationIds: [ORG], source: 'runtime' }),
+    ).toEqual(['na-runtime'])
+  })
+})
+
+it.each([
+  { runId: 'target-1' },
+  { runIdRange: { from: 'target-0', to: 'target-9' } },
+])('applies the not-applicable ID constraint before the triage cap (%j)', async (idScope) => {
+  const olderRun = run('target-1', { created_at: new Date('2026-11-01T00:00:00Z') })
+  const newerRun = run('other-1')
+  const checks = [olderRun, newerRun].map(({ id }) =>
+    warnCheck(id, { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+  )
+  const { em } = createFakeEm(checks, [olderRun, newerRun])
+
+  await expect(findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [ORG], ...idScope }, 1))
+    .resolves.toEqual(['target-1'])
 })

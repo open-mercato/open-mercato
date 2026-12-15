@@ -39,6 +39,9 @@ export async function POST(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const parsed = await parseUploadBody(req)
   if (parsed instanceof NextResponse) return parsed
@@ -103,6 +106,7 @@ const postMethodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'No active actor row for user', schema: errorSchema },
+    { status: 404, description: 'Submission not found', schema: errorSchema },
     { status: 413, description: 'File empty or oversize', schema: errorSchema },
     { status: 422, description: 'Disallowed type / invalid field / scan rejected', schema: errorSchema },
   ],

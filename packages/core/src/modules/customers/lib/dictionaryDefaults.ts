@@ -1,3 +1,6 @@
+import { COMPANY_RELATIONSHIP_TYPE_DEFAULTS, COMPANY_RELATIONSHIP_TYPE_KIND } from './companyRelationshipTypeConstants'
+import { DEAL_TYPE_DEFAULTS, DEAL_TYPE_KIND } from './dealTypeConstants'
+
 type DictionaryDefault = {
   value: string
   label: string
@@ -23,6 +26,13 @@ export const PIPELINE_STAGE_DEFAULTS: DictionaryDefault[] = [
   { value: 'lost', label: 'Lost', color: '#ef4444', icon: 'lucide:flag' },
   { value: 'stalled', label: 'Stalled', color: '#6b7280', icon: 'lucide:alert-circle' },
 ]
+
+export function findDefaultPipelineStage(stage: string): DictionaryDefault | undefined {
+  const normalized = stage.trim().toLowerCase()
+  return PIPELINE_STAGE_DEFAULTS.find(({ value, label }) =>
+    value === normalized || label.toLowerCase() === normalized,
+  )
+}
 
 export const ENTITY_STATUS_DEFAULTS: DictionaryDefault[] = [
   { value: 'active', label: 'Active', color: '#22c55e', icon: 'lucide:user-check' },
@@ -130,8 +140,10 @@ export const CUSTOMER_DICTIONARY_DEFAULTS: Record<string, readonly DictionaryDef
   interaction_status: INTERACTION_STATUS_DEFAULTS,
   job_title: JOB_TITLE_DEFAULTS,
   deal_status: DEAL_STATUS_DEFAULTS,
+  [DEAL_TYPE_KIND]: DEAL_TYPE_DEFAULTS.map(({ value, label }) => ({ value, label })),
   pipeline_stage: PIPELINE_STAGE_DEFAULTS,
   industry: INDUSTRY_DEFAULTS,
   temperature: TEMPERATURE_DEFAULTS,
   person_company_role: PERSON_COMPANY_ROLE_DEFAULTS,
+  [COMPANY_RELATIONSHIP_TYPE_KIND]: COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
 }

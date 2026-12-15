@@ -1,6 +1,8 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { emitCitations, toRecordCitation } from '@open-mercato/shared/lib/ai/citations'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
@@ -29,6 +31,17 @@ import {
   type GateSubmissionView,
 } from '../lib/statement-lifecycle'
 import { assertTenantScope, type EudrAiToolDefinition, type EudrToolContext } from './types'
+import {
+  CATALOG_PRODUCT_ENTITY_ID,
+  EUDR_EVIDENCE_SUBMISSION_ENTITY_ID,
+  EUDR_STATEMENT_ENTITY_ID,
+  buildCatalogProductCitationLabel,
+  buildCatalogProductHref,
+  buildEudrEvidenceSubmissionCitationLabel,
+  buildEudrEvidenceSubmissionHref,
+  buildEudrStatementCitationLabel,
+  buildEudrStatementHref,
+} from '../lib/recordLinks'
 
 type Scope = {
   tenantId: string
@@ -417,7 +430,7 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
     'Checks due diligence statement export/submission readiness for one statement or the most recent non-archived statements. Use this when the operator asks whether statements are ready to submit/export, why a draft cannot move forward, what evidence is blocking a statement, or what the latest risk result says. Fields returned per item: id, title, status, commodity, readiness { ready, submissionCount, verifiedCount, completeCount, gaps [{ submissionId, status, completenessScore, missingFields }] }, latestRisk { conclusion, overallTier, reviewDueAt } or null, gateReasons as eudr.gate.* keys, and gateReasonsPlainText.',
   inputSchema: listStatementReadinessInput,
   requiredFeatures: ['eudr.statements.view', 'eudr.submissions.view', 'eudr.risk.view'],
-  tags: ['read', 'eudr', 'statements', 'readiness'],
+  tags: ['read', 'eudr', 'statements', 'readiness', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const input = listStatementReadinessInput.parse(rawInput)
@@ -482,6 +495,20 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
       }),
     )
 
+    if (ctx.citationCandidates) {
+      emitCitations(
+        ctx,
+        statements.map((statement) =>
+          toRecordCitation({
+            entityId: EUDR_STATEMENT_ENTITY_ID,
+            recordId: statement.id,
+            label: buildEudrStatementCitationLabel({ title: statement.title }),
+            href: buildEudrStatementHref(statement.id),
+          }),
+        ),
+      )
+    }
+
     return {
       items,
       count: items.length,
@@ -496,7 +523,7 @@ const listEvidenceGapsTool: EudrAiToolDefinition = {
     'Lists incomplete EUDR evidence submissions for the current tenant and organization. Use this when the operator asks what supplier evidence is missing, which submissions are incomplete, which origin countries increase risk, or where to focus cleanup. Fields returned per item: id, supplier, commodity, status, completenessScore, missingFields, originCountry, and countryRiskTier.',
   inputSchema: listEvidenceGapsInput,
   requiredFeatures: ['eudr.submissions.view'],
-  tags: ['read', 'eudr', 'submissions', 'gaps'],
+  tags: ['read', 'eudr', 'submissions', 'gaps', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const input = listEvidenceGapsInput.parse(rawInput)
@@ -518,6 +545,25 @@ const listEvidenceGapsTool: EudrAiToolDefinition = {
       { orderBy: { completenessScore: 'ASC', updatedAt: 'DESC' }, limit: input.limit },
       scope,
     )
+
+    if (ctx.citationCandidates && submissions.length > 0) {
+      const { t: translate } = await resolveTranslations()
+      const submissionLabel = translate('eudr.search.badge.submission', 'Evidence submission')
+      emitCitations(
+        ctx,
+        submissions.map((submission) =>
+          toRecordCitation({
+            entityId: EUDR_EVIDENCE_SUBMISSION_ENTITY_ID,
+            recordId: submission.id,
+            label: buildEudrEvidenceSubmissionCitationLabel(
+              { batchNumber: submission.batchNumber ?? null, supplierSnapshot: submission.supplierSnapshot ?? null },
+              submissionLabel,
+            ),
+            href: buildEudrEvidenceSubmissionHref(submission.id),
+          }),
+        ),
+      )
+    }
 
     return {
       items: submissions.map((submission) => ({
@@ -543,7 +589,7 @@ const checkProductScopeTool: EudrAiToolDefinition = {
     'Checks whether a product or HS code appears in EUDR Annex I scope. Use this when the operator asks if a product needs EUDR mapping, wants a commodity suggestion from an HS code, or needs to compare existing mappings against catalog HS data. Fields returned: existingMappings [{ id, commodity, isInScope, hsCode }], catalogProduct { id, name, sku, hsCode } or null, suggestedCommodity, and inAnnexScope.',
   inputSchema: checkProductScopeInput,
   requiredFeatures: ['eudr.mappings.view'],
-  tags: ['read', 'eudr', 'mappings', 'scope'],
+  tags: ['read', 'eudr', 'mappings', 'scope', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const input = checkProductScopeInput.parse(rawInput)
@@ -563,6 +609,17 @@ const checkProductScopeTool: EudrAiToolDefinition = {
       : []
     const effectiveHsCode = input.hsCode ?? catalogProduct?.hsCode ?? null
     const suggestedCommodity = suggestCommodityForHsCode(effectiveHsCode)
+
+    if (catalogProduct && ctx.citationCandidates) {
+      emitCitations(ctx, [
+        toRecordCitation({
+          entityId: CATALOG_PRODUCT_ENTITY_ID,
+          recordId: catalogProduct.id,
+          label: buildCatalogProductCitationLabel({ title: catalogProduct.name, sku: catalogProduct.sku }),
+          href: buildCatalogProductHref(catalogProduct.id),
+        }),
+      ])
+    }
 
     return {
       existingMappings: existingMappings.map((mapping) => ({

@@ -264,6 +264,68 @@ describe('module extension facts', () => {
     )
   })
 
+  it('publishes the bound record-access renderer component hosts', () => {
+    const hosts = getFrameworkExtensionHosts()
+    expect(hosts.find((host) => host.id === 'section:record-access.masked-value')).toEqual(expect.objectContaining({
+      key: 'framework.record-access-masked-value',
+      resolution: 'framework',
+      family: 'component-handle',
+      capabilities: ['component-replacement'],
+      stability: 'frozen',
+      source: {
+        kind: 'framework',
+        path: 'packages/ui/src/backend/access/RecordAccessMaskedValue.tsx',
+        symbol: 'RECORD_ACCESS_MASKED_VALUE_HANDLE',
+      },
+    }))
+    expect(hosts.find((host) => host.id === 'section:record-access.field-lock')).toEqual(expect.objectContaining({
+      key: 'framework.record-access-field-lock',
+      resolution: 'framework',
+      family: 'component-handle',
+      capabilities: ['component-replacement'],
+      stability: 'frozen',
+      source: {
+        kind: 'framework',
+        path: 'packages/ui/src/backend/access/FieldAccessLockIcon.tsx',
+        symbol: 'FIELD_ACCESS_LOCK_HANDLE',
+      },
+    }))
+  })
+
+  it('resolves a ComponentReplacementHandles.section override of the masked-value renderer', () => {
+    write(moduleRoot, 'widgets/components.ts', `
+      import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
+      export const componentOverrides = [{
+        target: { componentId: ComponentReplacementHandles.section('record-access', 'masked-value') },
+        priority: 10,
+        wrapper: (Original) => Original,
+      }]
+    `)
+    const facts = extractModuleExtensionFacts({
+      moduleId: 'alpha',
+      moduleRoot,
+      sourceRoot: 'src/modules/alpha',
+      entities: [],
+      events: [],
+      apiRoutes: [],
+      searchEntities: [],
+    })
+    const correlated = correlateModuleExtensionFacts({
+      surfacesByModule: { alpha: facts },
+      entityIds: new Set(),
+      eventIds: new Set(),
+      apiRoutes: new Set(),
+    }).alpha
+
+    expect(correlated.contributions).toEqual([
+      expect.objectContaining({
+        kind: 'component-override',
+        targets: [{ id: 'section:record-access.masked-value', resolution: 'framework' }],
+      }),
+    ])
+    expect(correlated.unresolved).toEqual([])
+  })
+
   it('correlates MarkdownField props transforms with the framework host', () => {
     write(moduleRoot, 'widgets/components.ts', `
       export const componentOverrides = [{

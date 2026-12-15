@@ -77,9 +77,10 @@ function writeGeneratedModule(generatedDir: string, baseName: string, source: { 
   fs.writeFileSync(sourcePath, source.ts)
   fs.writeFileSync(compiledPath, source.compiled)
   fs.writeFileSync(`${compiledPath}.cache.json`, JSON.stringify({
-    version: 5,
+    version: 6,
+    buildId: 'seeded-build',
     inputHash: hash(JSON.stringify({
-      version: 5,
+      version: 6,
       sourceHash: hash(source.ts),
       tsconfigHashes: {
         'tsconfig.json': hash(APP_TSCONFIG),

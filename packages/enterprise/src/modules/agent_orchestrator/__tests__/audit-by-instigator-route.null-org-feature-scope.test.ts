@@ -48,7 +48,7 @@ const em: Record<string, jest.Mock> = {
       if (where.isSuperAdmin === true) return []
       return [
         { role: { id: ROLE_VISIBLE }, tenantId: TENANT, isSuperAdmin: false, featuresJson: ['dashboards.view'], organizationsJson: null },
-        { role: { id: ROLE_IDENTITY }, tenantId: TENANT, isSuperAdmin: false, featuresJson: [FEATURE], organizationsJson: world.identityRoleOrganizations },
+        { role: { id: ROLE_IDENTITY }, tenantId: TENANT, isSuperAdmin: false, featuresJson: [FEATURE, 'audit_logs.view_tenant'], organizationsJson: world.identityRoleOrganizations },
       ]
     }
     if (entity === UserRole) return []

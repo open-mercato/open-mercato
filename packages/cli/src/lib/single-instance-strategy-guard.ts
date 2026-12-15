@@ -1,5 +1,5 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
-import { resolveQueueStrategy } from '@open-mercato/queue'
+import { resolveQueueSelection } from '@open-mercato/queue/driver-runtime'
 
 /**
  * Boot-time guard that refuses to start (or warns) when an infrastructure
@@ -86,7 +86,7 @@ export class SingleInstanceStrategyError extends Error {
 
 /**
  * Read the configured infrastructure strategies. Queue resolution reuses the
- * canonical `resolveQueueStrategy()` so the default stays single-sourced; cache
+ * canonical queue provider selection so the default stays single-sourced; cache
  * and rate-limit values are read directly with their documented defaults
  * (`packages/cache/src/service.ts`, `packages/shared/src/lib/ratelimit/config.ts`)
  * because the guard's safe-set policy — not the resolver default — decides what
@@ -98,7 +98,7 @@ export function readInfraStrategySnapshot(
 ): InfraStrategySnapshot {
   return {
     cacheStrategy: env.CACHE_STRATEGY?.trim() || 'memory',
-    queueStrategy: resolveQueueStrategy(),
+    queueStrategy: resolveQueueSelection(env).baseline,
     rateLimitStrategy: env.RATE_LIMIT_STRATEGY?.trim() || 'memory',
     ...(options?.cacheProvider ? { cacheProvider: options.cacheProvider } : {}),
   }

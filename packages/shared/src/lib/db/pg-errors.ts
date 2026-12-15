@@ -1,4 +1,4 @@
-const UNIQUE_VIOLATION_MESSAGE = /duplicate key value violates unique constraint/i
+const UNIQUE_VIOLATION_MESSAGE = /duplicate key value violates unique constraint(?: "([^"]+)")?/i
 
 /**
  * Detect a Postgres unique-constraint violation (SQLSTATE 23505) regardless of
@@ -74,6 +74,25 @@ export function getForeignKeyViolationConstraint(err: unknown): string | null {
 }
 
 /**
+ * Name of the constraint behind a unique violation, read from the pg
+ * `constraint` field on any layer of the wrapper chain, or parsed out of the
+ * quoted constraint in the driver message when the field is missing. `null`
+ * when the error is not a unique violation or nothing names the constraint.
+ */
+export function getUniqueViolationConstraint(err: unknown): string | null {
+  if (!isUniqueViolation(err)) return null
+  for (const candidate of pgErrorCandidates(err)) {
+    if (typeof candidate.constraint === 'string' && candidate.constraint.length > 0) return candidate.constraint
+  }
+  for (const candidate of pgErrorCandidates(err)) {
+    if (typeof candidate.message !== 'string') continue
+    const match = UNIQUE_VIOLATION_MESSAGE.exec(candidate.message)
+    if (match?.[1]) return match[1]
+  }
+  return null
+}
+
+/**
  * A Postgres SQLSTATE is always exactly 5 characters from `[0-9A-Z]`, and every
  * class in the standard SQLSTATE table carries at least one digit. Node system
  * errors (`ECONNREFUSED`), Node internal errors (`ERR_INVALID_ARG_TYPE`), and the
@@ -127,6 +146,7 @@ const TRANSIENT_DB_MESSAGE_PATTERNS = [
   /too many clients already/i,
   /unable to acquire a connection/i,
   /timeout acquiring a connection/i,
+  /timeout exceeded when trying to connect/i,
   /connection terminated/i,
   /the database system is (starting up|shutting down|in recovery)/i,
 ]
@@ -163,22 +183,20 @@ export function isTransientDbError(err: unknown): boolean {
 const TRANSIENT_LOCK_SQLSTATES = new Set(['55P03', '57014', '25P03'])
 
 /**
- * Driver messages for a connection that never arrived or was lost mid-transaction:
- * the pg-pool acquire timeout (`connectionTimeoutMillis`) and node-postgres's
- * error for a client whose connection already failed.
+ * Driver message for a connection lost mid-transaction: node-postgres's error
+ * for a client whose connection already failed.
  */
 const TRANSIENT_LOCK_MESSAGE_PATTERNS = [
-  /timeout exceeded when trying to connect/i,
   /client has encountered a connection error and is not queryable/i,
 ]
 
 /**
  * @internal Detect a transient failure of a short lock transaction: everything
- * `isTransientDbError` matches, plus lock, statement and idle-in-transaction
- * timeouts, the pg-pool acquire timeout and node-postgres's "not queryable"
- * error. Checks every layer of the driver-error wrapper chain (`cause` /
- * `previous`, see `pgErrorCandidates`). `isTransientDbError` keeps its narrower
- * scope because its callers answer 503 "service unavailable".
+ * `isTransientDbError` matches (including the pg-pool acquire timeout), plus
+ * lock, statement and idle-in-transaction timeouts and node-postgres's
+ * "not queryable" error. Checks every layer of the driver-error wrapper chain (`cause` /
+ * `previous`, see `pgErrorCandidates`). `isTransientDbError` stays limited to
+ * connection availability because its callers answer 503 "service unavailable".
  */
 export function isTransientLockDbError(err: unknown): boolean {
   return pgErrorCandidates(err).some((candidate) => {
@@ -187,4 +205,47 @@ export function isTransientLockDbError(err: unknown): boolean {
     const message = candidate.message
     return typeof message === 'string' && TRANSIENT_LOCK_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
   })
+}
+
+export type ReplicaReadFailure = 'connection' | 'recovery-conflict' | 'read-only'
+
+const REPLICA_CONNECTION_ERRNO_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENOTFOUND', 'EPIPE'])
+const REPLICA_CONNECTION_SQLSTATES = new Set(['53300', '53400', '57P01', '57P02', '57P03'])
+const REPLICA_CONNECTION_MESSAGE_PATTERNS = [
+  /too many clients already/i,
+  /timeout exceeded when trying to connect/i,
+  /connection terminated/i,
+  /client has encountered a connection error and is not queryable/i,
+  /the database system is (starting up|shutting down|in recovery)/i,
+]
+const RECOVERY_CONFLICT_MESSAGE = /conflict with recovery/i
+
+/**
+ * @internal Classifies a statement failure on a read replica. `connection`: the
+ * replica is unreachable or going away (socket errors, pool acquire timeout,
+ * SQLSTATE 53300/53400/57P01/57P02/57P03/08*). `recovery-conflict`: a hot-standby
+ * query was canceled because of a conflict with recovery (40001, 40P01 or 57P04
+ * with that message).
+ * `read-only`: the statement tried to write (25006). Anything else (syntax,
+ * permission, constraint) returns `null`: it is not the replica's fault, so it is
+ * not retried and does not affect replica health.
+ */
+export function classifyReplicaReadFailure(err: unknown): ReplicaReadFailure | null {
+  const candidates = pgErrorCandidates(err)
+  for (const candidate of candidates) {
+    const code = typeof candidate.code === 'string' ? candidate.code : null
+    if (!code) continue
+    if (code === '25006') return 'read-only'
+    if (typeof candidate.message === 'string' && RECOVERY_CONFLICT_MESSAGE.test(candidate.message)) {
+      return 'recovery-conflict'
+    }
+    if (REPLICA_CONNECTION_SQLSTATES.has(code) || code.startsWith('08') || REPLICA_CONNECTION_ERRNO_CODES.has(code)) {
+      return 'connection'
+    }
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate.message !== 'string') continue
+    if (REPLICA_CONNECTION_MESSAGE_PATTERNS.some((pattern) => pattern.test(candidate.message as string))) return 'connection'
+  }
+  return null
 }

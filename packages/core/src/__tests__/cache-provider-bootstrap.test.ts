@@ -36,6 +36,7 @@ jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
   createKmsService: jest.fn(() => ({ isHealthy: () => true })),
+  writeKmsBootBanner: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: class {

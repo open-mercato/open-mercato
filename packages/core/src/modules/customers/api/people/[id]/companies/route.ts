@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   loadPersonCompanyLinks,
@@ -23,6 +25,7 @@ import {
 import { loadPersonContext } from './context'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const paramsSchema = z.object({
@@ -66,6 +69,9 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List linked companies for a person',
       responses: [{ status: 200, description: 'Linked company rows', schema: listResponseSchema }],
+      errors: [
+        { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+      ],
     },
     POST: {
       summary: 'Link a company to a person',
@@ -79,9 +85,27 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const { translate } = await resolveTranslations()
   try {
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
-    const { em, person, profile } = await loadPersonContext(req, id)
+    const { auth, container, em, person, profile } = await loadPersonContext(req, id)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
+      throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+    }
+    const rbac = container.resolve<RbacService>('rbacService')
+    const canViewCompanies = await rbac.userHasAllFeatures(
+      auth.sub,
+      ['customers.companies.view'],
+      { tenantId: person.tenantId, organizationId: person.organizationId },
+    )
+    if (!canViewCompanies) {
+      throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
+    }
     const links = await loadPersonCompanyLinks(em, person)
-    const items = summarizePersonCompanies(profile, links).map((entry) => ({
+    const readableCompanies = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      summarizePersonCompanies(profile, links),
+      (entry) => entry.companyId,
+    )
+    const items = readableCompanies.map((entry) => ({
       id: entry.linkId ?? entry.companyId,
       companyId: entry.companyId,
       displayName: entry.displayName,

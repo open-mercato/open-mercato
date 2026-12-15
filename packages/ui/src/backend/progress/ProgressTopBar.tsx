@@ -60,12 +60,12 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
   if (!hasActiveJobs && !hasRecentJobs) return null
 
   return (
-    <div className={cn('min-w-0 border-b bg-background', className)}>
+    <div className={cn('min-w-0 min-h-0 flex flex-col border-b bg-background', className)}>
       <Button
         type="button"
         variant="ghost"
         onClick={() => setExpanded(!expanded)}
-        className="h-auto min-w-0 w-full justify-between rounded-none bg-background px-4 py-2 hover:bg-muted"
+        className="h-auto shrink-0 min-w-0 w-full justify-between rounded-none bg-background px-4 py-2 hover:bg-muted"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
           {hasActiveJobs ? (
@@ -108,7 +108,10 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
       </Button>
 
       {expanded && (
-        <div className="space-y-2 bg-background px-4 pb-3">
+        <div
+          data-testid="progress-top-bar-panel"
+          className="min-h-0 flex-1 max-h-[50svh] overflow-y-auto space-y-2 bg-background px-4 pb-3"
+        >
           {activeJobs.map((job) => (
             <ProgressJobCard key={job.id} job={job} t={t} onCancel={refresh} />
           ))}

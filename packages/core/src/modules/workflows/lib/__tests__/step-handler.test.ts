@@ -1,13 +1,22 @@
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
+import type { AwilixContainer } from 'awilix'
+import type { executeActivities } from '../activity-executor'
 import * as stepHandler from '../step-handler'
 import { WorkflowEvent } from '../../data/entities'
 import type {
   WorkflowDefinition,
   WorkflowInstance,
+  WorkflowBranchInstance,
   StepInstance,
   UserTask,
 } from '../../data/entities'
+
+const mockExecuteActivities = jest.fn<typeof executeActivities>()
+jest.mock('../activity-executor', () => ({
+  ...jest.requireActual<typeof import('../activity-executor')>('../activity-executor'),
+  executeActivities: (...args: Parameters<typeof executeActivities>) => mockExecuteActivities(...args),
+}))
 
 describe('Step Handler (Unit Tests)', () => {
   let mockEm: jest.Mocked<EntityManager>
@@ -95,6 +104,35 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
   // enterStep() Tests
   // ============================================================================
+
+  test.each([
+    { target: 'test-workflow', ancestors: [] },
+    { target: 'parent-workflow', ancestors: ['parent-workflow'] },
+    { target: 'child-workflow', ancestors: Array.from({ length: 16 }, (_, index) => `workflow-${index}`) },
+  ])('refuses child creation when the sub-workflow ancestry is cyclic or past the depth limit ($target)', async ({
+    target, ancestors,
+  }) => {
+    const step = { stepId: 'child', stepName: 'Child', stepType: 'SUB_WORKFLOW', config: { subWorkflowId: target } }
+    mockEm.findOne.mockResolvedValue({
+      ...mockDefinition,
+      definition: { steps: [step], transitions: [] },
+    } as WorkflowDefinition)
+    mockEm.create.mockImplementation((_entity, data) => data)
+    const result = await stepHandler.executeStep(
+      mockEm,
+      { ...mockInstance, metadata: { subWorkflowAncestors: ancestors } } as WorkflowInstance,
+      'child',
+      { workflowContext: {} },
+      {} as AwilixContainer,
+    )
+    expect(result.status).toBe('FAILED')
+    expect(result.error).toContain('Sub-workflow nesting')
+    expect(mockEm.findOne).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: target }),
+      expect.anything(),
+    )
+  })
 
   describe('enterStep', () => {
     test('should create step instance when entering a step', async () => {
@@ -398,6 +436,47 @@ describe('Step Handler (Unit Tests)', () => {
       expect(result.status).toBe('COMPLETED')
       expect(result.outputData).toBeDefined()
       expect(result.outputData.stepType).toBe('AUTOMATED')
+    })
+
+    test('passes the fork branch id to an automated agent activity', async () => {
+      const definition = {
+        ...mockDefinition,
+        definition: {
+          steps: [{
+            stepId: 'inspect',
+            stepName: 'Inspect',
+            stepType: 'AUTOMATED',
+            activities: [{ activityId: 'agent', activityType: 'INVOKE_AGENT' }],
+          }],
+          transitions: [],
+        },
+      } as WorkflowDefinition
+      const step = {
+        id: 'step-instance-1',
+        workflowInstanceId: testInstanceId,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        status: 'ACTIVE',
+      } as StepInstance
+      const branch = { id: 'branch-1' } as WorkflowBranchInstance
+      mockEm.findOne.mockResolvedValue(definition)
+      mockEm.create.mockReturnValue(step)
+      mockExecuteActivities.mockResolvedValueOnce([])
+      const container = { resolve: jest.fn() } as unknown as AwilixContainer
+
+      const result = await stepHandler.executeStep(
+        mockEm,
+        mockInstance as WorkflowInstance,
+        'inspect',
+        { workflowContext: {} },
+        container,
+        branch,
+      )
+
+      expect(result.status).toBe('COMPLETED')
+      expect(mockExecuteActivities).toHaveBeenCalledWith(
+        mockEm, container, expect.any(Array), expect.objectContaining({ branchInstanceId: branch.id }),
+      )
     })
   })
 

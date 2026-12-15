@@ -34,6 +34,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { buildAiToolAccessSubject, resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { type QueryEngine, type QueryResult, SortDir } from '@open-mercato/shared/lib/query/types'
 import {
@@ -56,7 +57,9 @@ import {
   type ProductBundle,
   type ProductBundleResult,
 } from './_shared'
+import { emitCatalogCitations, toCategoryCitation, toProductCitation } from './_citations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('catalog')
 
@@ -66,6 +69,7 @@ type SearchServiceLike = {
     organizationIds?: string[]
     limit?: number
     entityTypes?: string[]
+    accessSubject?: AccessSubject
   }) => Promise<Array<{
     entityId: string
     recordId: string
@@ -77,6 +81,12 @@ type SearchServiceLike = {
 }
 
 const CATALOG_PRODUCT_ENTITY = 'catalog:catalog_product'
+
+const PRODUCT_READ_FEATURES = ['catalog.products.view'] as const
+
+function buildToolAccessSubject(ctx: CatalogToolContext): AccessSubject | undefined {
+  return buildAiToolAccessSubject(ctx, PRODUCT_READ_FEATURES) ?? undefined
+}
 
 function resolveSearchService(ctx: CatalogToolContext): SearchServiceLike | null {
   try {
@@ -232,6 +242,7 @@ async function queryProductsWithFilters(
     page: { page: Math.floor(offset / limit) + 1, pageSize: limit },
     tenantId: scope.tenantId,
     organizationIds: scope.organizationIds,
+    accessSubject: buildToolAccessSubject(ctx),
   })
 
   const productIds = result.items
@@ -251,7 +262,11 @@ async function queryProductsWithFilters(
     .map((id) => productById.get(id))
     .filter((p): p is CatalogProduct => !!p)
 
-  return { items: ordered.map(toProductSummary), total: result.total }
+  const items = await resolveAiToolRecordReadGuard(ctx, PRODUCT_READ_FEATURES).readRows(
+    CATALOG_PRODUCT_ENTITY,
+    ordered.map(toProductSummary),
+  )
+  return { items, total: result.total }
 }
 
 const searchProductsTool: CatalogAiToolDefinition = {
@@ -264,7 +279,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
     '`source` in the output indicates which path executed (`search_service` vs `query_engine`).',
   inputSchema: searchProductsInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
@@ -329,6 +344,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
           organizationIds: scope.organizationIds,
           limit,
           entityTypes: [CATALOG_PRODUCT_ENTITY],
+          accessSubject: buildToolAccessSubject(ctx),
         })
         const hitIds = hits
           .filter((hit) => hit.entityId === CATALOG_PRODUCT_ENTITY)
@@ -343,6 +359,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
         // currently accept structured filters, so we narrow in-process and
         // document that in the return report + description.
         const { items, total } = await queryProductsWithFilters(em, ctx, scope, { ...input, q: undefined }, hitIds)
+        emitCatalogCitations(ctx, items.map(toProductCitation))
         return { items, total, limit, offset, source: 'search_service' as const }
       }
       // Fall through to the query-engine path if the search service is not
@@ -351,6 +368,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
     }
 
     const { items, total } = await queryProductsWithFilters(em, ctx, scope, input, null)
+    emitCatalogCitations(ctx, items.map(toProductCitation))
     return { items, total, limit, offset, source: 'query_engine' as const }
   },
 }
@@ -370,13 +388,15 @@ const getProductBundleTool: CatalogAiToolDefinition = {
     'Aggregate product snapshot for D18 merchandising: core fields + categories + tags + variants + prices (base + best via pricing service) + media metadata + custom-field values + merged attribute schema. Media bytes flow through the attachment bridge (use `catalog.get_product_media` then the bridge). Returns `{ found: false }` on miss or cross-tenant access.',
   inputSchema: getProductBundleInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input = getProductBundleInput.parse(rawInput)
     const em = resolveEm(ctx)
-    return buildProductBundle(em, ctx, scope, input.productId)
+    const bundle = await buildProductBundle(em, ctx, scope, input.productId)
+    if (bundle.found) emitCatalogCitations(ctx, [toProductCitation(bundle.product)])
+    return bundle
   },
 }
 
@@ -395,7 +415,7 @@ const listSelectedProductsTool: CatalogAiToolDefinition = {
     'Bulk variant of `catalog.get_product_bundle`: resolves 1..50 product ids into tenant-scoped bundle aggregates. Missing / cross-tenant ids are returned in `missingIds` (not as an error) so selection-aware agents can render partial results.',
   inputSchema: listSelectedProductsInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
@@ -415,6 +435,7 @@ const listSelectedProductsTool: CatalogAiToolDefinition = {
         logger.warn('catalog.list_selected_products product not in scope', { productId: entry.productId })
       }
     }
+    emitCatalogCitations(ctx, items.map((item) => toProductCitation(item.product)))
     return { items, missingIds }
   },
 }
@@ -498,7 +519,7 @@ const getCategoryBriefTool: CatalogAiToolDefinition = {
     'Category name, full tree path, description, and merged attribute schema (same resolver as `catalog.get_attribute_schema` with `categoryId`). Returns `{ found: false }` on miss / cross-tenant.',
   inputSchema: getCategoryBriefInput,
   requiredFeatures: ['catalog.categories.view'],
-  tags: ['read', 'catalog', 'merchandising'],
+  tags: ['read', 'catalog', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
@@ -524,6 +545,7 @@ const getCategoryBriefTool: CatalogAiToolDefinition = {
       organizationIds: [category.organizationId],
       denyAll: false,
     }, undefined, category.id)
+    emitCatalogCitations(ctx, [toCategoryCitation({ id: category.id, name: category.name, slug: category.slug })])
     return {
       found: true as const,
       id: category.id,

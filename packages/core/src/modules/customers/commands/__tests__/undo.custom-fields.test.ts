@@ -1,3 +1,7 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -1230,6 +1234,7 @@ describe('customers commands undo custom fields', () => {
     const em = {
       fork: () => em,
       findOne: jest.fn(async (ctor, where: any) => {
+        if (ctor === Organization) return { id: where.id }
         if (ctor === CustomerEntity && where.id === entityId) {
           return {
             id: entityId,
@@ -1484,6 +1489,7 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
+      findOne: jest.fn(async (entity: unknown) => entity === Organization ? { id: TEST_ORG_ID } : null),
       create: jest.fn((ctor, data) => {
         if (ctor === CustomerEntity) {
           return {
@@ -1681,6 +1687,8 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerCompanyProfile && where.entity === entity) return profile
         return null
       }),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       remove: jest.fn(() => {}),
       flush: jest.fn(async () => {}),
@@ -1759,6 +1767,8 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerPersonProfile && where.entity === entity) return profile
         return null
       }),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       remove: jest.fn(() => em),
       flush: jest.fn(async () => {}),

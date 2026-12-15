@@ -125,7 +125,11 @@ test('Jest ships the environment required by jsdom-annotated template tests', ()
 test('Jest loads shared DOM matchers and transforms framework ESM dependencies', () => {
   const jestConfig = createRequire(import.meta.url)(
     fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
-  ) as { setupFilesAfterEnv?: string[]; transformIgnorePatterns?: string[] }
+  ) as {
+    setupFilesAfterEnv?: string[]
+    transformIgnorePatterns?: string[]
+    testPathIgnorePatterns?: string[]
+  }
   const setup = fs.readFileSync(new URL('jest.setup.ts', TEMPLATE_DIR), 'utf8')
   const ignoredPatterns = (jestConfig.transformIgnorePatterns ?? []).map(
     (pattern) => new RegExp(pattern),
@@ -139,6 +143,9 @@ test('Jest loads shared DOM matchers and transforms framework ESM dependencies',
   for (const modulePath of [
     '/node_modules/@open-mercato/ui/dist/index.js',
     '/node_modules/@mikro-orm/decorators/legacy/index.js',
+    // ESM-only; imported by @mikro-orm/sql and by framework modules such as
+    // @open-mercato/core notifications (`import { sql } from 'kysely'`).
+    '/node_modules/kysely/dist/index.js',
   ]) {
     assert.equal(
       ignoredPatterns.some((pattern) => pattern.test(modulePath)),
@@ -146,6 +153,24 @@ test('Jest loads shared DOM matchers and transforms framework ESM dependencies',
       `${modulePath} must be transformed by Jest`,
     )
   }
+})
+
+test('Jest skips Playwright specs under __integration__', () => {
+  const jestConfig = createRequire(import.meta.url)(
+    fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
+  ) as { testPathIgnorePatterns?: string[] }
+  const ignoredPaths = (jestConfig.testPathIgnorePatterns ?? []).map((pattern) => new RegExp(pattern))
+
+  assert.equal(
+    ignoredPaths.some((pattern) => pattern.test('/app/src/modules/example/__integration__/TC-EXAMPLE-001.spec.ts')),
+    true,
+    '__integration__ specs are Playwright tests and must not be collected by Jest',
+  )
+  assert.equal(
+    ignoredPaths.some((pattern) => pattern.test('/app/src/modules/example/lib/__tests__/service.test.ts')),
+    false,
+    'unit tests must still be collected',
+  )
 })
 
 // MikroORM v7 is ESM-only and calls `import.meta.resolve()` at module scope.

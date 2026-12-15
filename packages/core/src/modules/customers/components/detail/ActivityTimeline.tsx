@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { Check, ListTodo, Pencil, Phone, Mail, Trash2, Users, StickyNote, User } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -30,6 +30,7 @@ interface ActivityTimelineProps {
 
 export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete }: ActivityTimelineProps) {
   const t = useT()
+  const locale = useLocale()
 
   if (activities.length === 0) {
     return (
@@ -62,6 +63,7 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
             <TimelineEntry
               activity={activity}
               t={t}
+              locale={locale}
               withBorder={index < activities.length - 1}
               onEdit={onEdit}
               onMarkDone={onMarkDone}
@@ -77,6 +79,7 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
 function TimelineEntry({
   activity,
   t,
+  locale,
   withBorder,
   onEdit,
   onMarkDone,
@@ -84,6 +87,7 @@ function TimelineEntry({
 }: {
   activity: InteractionSummary
   t: TranslateFn
+  locale: string
   withBorder: boolean
   onEdit?: (activity: InteractionSummary) => void
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
@@ -131,10 +135,10 @@ function TimelineEntry({
         {/* Column 1: Date */}
         <div className="flex basis-full items-baseline gap-1.5 @md:block @md:w-19 @md:shrink-0 @md:basis-auto">
           <span className="block text-xs font-semibold leading-tight text-foreground">
-            {dateStr ? formatRelativeDate(dateStr, t) : t('customers.timeline.date.unknown', 'Unknown date')}
+            {dateStr ? formatRelativeDate(dateStr, locale, t) : t('customers.timeline.date.unknown', 'Unknown date')}
           </span>
           <span className="block text-xs leading-tight text-muted-foreground">
-            {dateStr ? formatTime(dateStr) : null}
+            {dateStr ? formatTime(dateStr, locale) : null}
           </span>
         </div>
 
@@ -219,7 +223,7 @@ function TimelineEntry({
   )
 }
 
-function formatRelativeDate(isoString: string, t: TranslateFn): string {
+function formatRelativeDate(isoString: string, locale: string, t: TranslateFn): string {
   try {
     const date = new Date(isoString)
     const now = new Date()
@@ -230,15 +234,15 @@ function formatRelativeDate(isoString: string, t: TranslateFn): string {
 
     if (diffDays === 0) return t('customers.timeline.date.today', 'today')
     if (diffDays === 1) return t('customers.timeline.date.yesterday', 'yesterday')
-    return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    return date.toLocaleDateString(locale, { day: 'numeric', month: 'short' })
   } catch {
     return ''
   }
 }
 
-function formatTime(isoString: string): string {
+function formatTime(isoString: string, locale: string): string {
   try {
-    return new Date(isoString).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    return new Date(isoString).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
   } catch {
     return ''
   }

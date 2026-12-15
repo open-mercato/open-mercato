@@ -72,10 +72,12 @@ async function readExposure(query = '?view=mcp') {
 
 describe('GET /api/ai_assistant/tools', () => {
   const savedEnv: Record<string, string | undefined> = {}
+  let savedNodeEnv: string | undefined
 
   beforeEach(() => {
     jest.clearAllMocks()
     registeredTools.clear()
+    savedNodeEnv = process.env.NODE_ENV
     for (const key of ENV_KEYS) {
       savedEnv[key] = process.env[key]
       delete process.env[key]
@@ -98,6 +100,8 @@ describe('GET /api/ai_assistant/tools', () => {
       if (savedEnv[key] === undefined) delete process.env[key]
       else process.env[key] = savedEnv[key]
     }
+    if (savedNodeEnv === undefined) delete (process.env as Record<string, string | undefined>).NODE_ENV
+    else (process.env as Record<string, string | undefined>).NODE_ENV = savedNodeEnv
   })
 
   it('keeps the default response shape when no view is requested', async () => {
@@ -128,7 +132,7 @@ describe('GET /api/ai_assistant/tools', () => {
 
   it('reports the default exposure config and filters tools by the caller ACL', async () => {
     const { body, byName } = await readExposure()
-    expect(body).toMatchObject({ mutationMode: 'direct', allowlist: null, denylist: [], agentToolsEnabled: true })
+    expect(body).toMatchObject({ mutationMode: 'approval', allowlist: null, denylist: [], agentToolsEnabled: true })
     expect(byName.has('catalog.list_products')).toBe(false)
     expect(byName.get('customers.list_people')).toEqual({
       name: 'customers.list_people',
@@ -143,6 +147,12 @@ describe('GET /api/ai_assistant/tools', () => {
       exposed: true,
       agentRef: { agentId: 'customers.account_assistant', engine: 'ai-assistant' },
     })
+  })
+
+  it('reports approval as the default mutation mode in production when OM_MCP_MUTATION_MODE is unset', async () => {
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    const { body } = await readExposure()
+    expect(body).toMatchObject({ mutationMode: 'approval', allowlist: null, denylist: [], agentToolsEnabled: true })
   })
 
   it('reports allowlist, denylist and mutation-mode reasons from env', async () => {

@@ -1,19 +1,42 @@
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    child: jest.fn(),
+  }
+  mocked.child.mockImplementation(() => mocked)
+  return { createLogger: () => mocked }
+})
+
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { z } from 'zod'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { createMcpHttpRequestHandler } from '../http-server'
 import { DEFAULT_MCP_EXPOSURE_CONFIG, type McpExposureConfig } from '../mcp-exposure'
-import { MCP_AUDIT_RESOURCE_KIND, type McpAuditAccessLogInput } from '../mcp-audit'
+import {
+  MCP_AUDIT_RESOURCE_KIND,
+  MCP_TRANSPORT_AUTH_AUDIT_ACCESS_TYPE,
+  MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND,
+  resetTransportAuthRejectionLogStateForTests,
+  type McpAuditAccessLogInput,
+} from '../mcp-audit'
 import { buildAgentToolOutputSchema } from '../agent-tool'
 import type { McpToolExecutionObserver, McpToolExecutionObserverContext } from '../mcp-tool-execution-observer'
 import type { AiToolDefinition, McpServerConfig, McpToolDefinition, ToolExecutionResult } from '../types'
 
+const loggerMock = jest
+  .requireMock('@open-mercato/shared/lib/logger')
+  .createLogger('test') as Record<'debug' | 'info' | 'warn' | 'error', jest.Mock>
+
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockFindApiKeyBySecret = jest.fn()
-const mockFindSessionApiKeyWithSecret = jest.fn()
+const mockLookupSessionApiKey = jest.fn()
 const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, unknown, unknown?]>()
 
 jest.mock('../tool-registry', () => ({
@@ -40,7 +63,7 @@ jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => 
 }))
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => mockFindApiKeyBySecret(...args),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => mockFindSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => mockLookupSessionApiKey(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
@@ -142,8 +165,10 @@ describe('MCP HTTP server — tools/call audit', () => {
     aclBySubject.clear()
     accessLogEntries.length = 0
     mockFindApiKeyBySecret.mockReset()
-    mockFindSessionApiKeyWithSecret.mockReset()
+    mockLookupSessionApiKey.mockReset()
     mockExecuteTool.mockReset()
+    loggerMock.warn.mockClear()
+    resetTransportAuthRejectionLogStateForTests()
     toolExecutionObserver = null
     sessionEntityManager = {}
 
@@ -162,13 +187,14 @@ describe('MCP HTTP server — tools/call audit', () => {
           }
         : null,
     )
-    mockFindSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
+    mockLookupSessionApiKey.mockImplementation(async (_em: unknown, token: string) =>
       token === SESSION_TOKEN
         ? {
+            status: 'ok',
             key: { id: SESSION_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', sessionUserId: 'user-2' },
             secret: 'omk_session_secret',
           }
-        : null,
+        : { status: 'rejected' },
     )
     aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
     aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['catalog.products.view'], isSuperAdmin: false })
@@ -432,7 +458,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     const actual = jest.requireActual<typeof import('@open-mercato/core/modules/api_keys/services/apiKeyService')>(
       '@open-mercato/core/modules/api_keys/services/apiKeyService',
     )
-    mockFindSessionApiKeyWithSecret.mockImplementation(actual.findSessionApiKeyWithSecret)
+    mockLookupSessionApiKey.mockImplementation(actual.lookupSessionApiKeyWithSecret)
     aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
     mockExecuteTool.mockResolvedValue({ success: true, result: { items: [] } })
     try {
@@ -463,6 +489,22 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(accessLogEntries[0].context).toMatchObject({
       outcome: 'denied',
       errorCode: 'SESSION_EXPIRED',
+      principal: 'api_key',
+    })
+  })
+
+  it('records an error, not a denial, when encryption is unavailable for the session', async () => {
+    mockLookupSessionApiKey.mockResolvedValue({ status: 'unavailable', reason: 'key-unavailable' })
+    const baseUrl = await startHandler()
+
+    const body = await callTool(baseUrl, 'customers.list_people', { _sessionToken: SESSION_TOKEN })
+
+    expect(JSON.parse(body.result?.content?.[0]?.text ?? '{}').code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect(mockExecuteTool).not.toHaveBeenCalled()
+    expect(accessLogEntries).toHaveLength(1)
+    expect(accessLogEntries[0].context).toMatchObject({
+      outcome: 'error',
+      errorCode: 'ENCRYPTION_UNAVAILABLE',
       principal: 'api_key',
     })
   })
@@ -660,7 +702,7 @@ describe('MCP HTTP server — tools/call audit', () => {
 
       await callTool(baseUrl, 'does.not_exist', { _sessionToken: SESSION_TOKEN })
 
-      expect(mockFindSessionApiKeyWithSecret).not.toHaveBeenCalled()
+      expect(mockLookupSessionApiKey).not.toHaveBeenCalled()
       expect(accessLogEntries).toHaveLength(1)
       expect(accessLogEntries[0]).toMatchObject({
         actorUserId: 'user-1',
@@ -670,13 +712,14 @@ describe('MCP HTTP server — tools/call audit', () => {
     })
 
     it('attributes a refused call to the verified session header principal and its scope', async () => {
-      mockFindSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
+      mockLookupSessionApiKey.mockImplementation(async (_em: unknown, token: string) =>
         token === SESSION_TOKEN
           ? {
+              status: 'ok',
               key: { id: SESSION_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-2', sessionUserId: 'user-2' },
               secret: 'omk_session_secret',
             }
-          : null,
+          : { status: 'rejected' },
       )
       const baseUrl = await startHandler()
 
@@ -716,6 +759,163 @@ describe('MCP HTTP server — tools/call audit', () => {
 
       expect(accessLogEntries).toHaveLength(1)
       expect(accessLogEntries[0].context).toMatchObject({ outcome: 'invalid_input', errorCode: 'VALIDATION_ERROR' })
+    })
+  })
+
+  describe('transport-level authentication failures', () => {
+    it('logs a warn line without writing an audit row when x-api-key is missing', async () => {
+      const baseUrl = await startHandler()
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-correlation-id': 'corr-missing-key',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'API key required (x-api-key header)' })
+      expect(accessLogEntries).toHaveLength(0)
+      expect(loggerMock.warn).toHaveBeenCalledTimes(1)
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        'MCP transport authentication rejected',
+        expect.objectContaining({
+          reason: 'api_key_missing',
+          mcpServer: 'http',
+          keyPrefix: null,
+          correlationId: 'corr-missing-key',
+          suppressedCount: 0,
+        }),
+      )
+    })
+
+    it('logs a warn line with a safe key prefix for a well-formed invalid API key and never logs the secret body', async () => {
+      const badSecret = `omk_deadbeef.${'ab'.repeat(24)}`
+      const baseUrl = await startHandler()
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': badSecret,
+          'x-correlation-id': 'corr-bad-key',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Invalid or expired API key' })
+      expect(accessLogEntries).toHaveLength(0)
+      expect(loggerMock.warn).toHaveBeenCalledTimes(1)
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        'MCP transport authentication rejected',
+        expect.objectContaining({
+          reason: 'invalid_or_expired',
+          mcpServer: 'http',
+          keyPrefix: 'omk_deadbeef',
+          correlationId: 'corr-bad-key',
+          suppressedCount: 0,
+        }),
+      )
+      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain(badSecret.slice(13))
+    })
+
+    it('omits keyPrefix when an invalid API key is malformed', async () => {
+      const malformedSecret = 'omk_deadbeef.malformed'
+      const baseUrl = await startHandler()
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': malformedSecret,
+          'x-correlation-id': 'corr-malformed-key',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+
+      expect(response.status).toBe(401)
+      expect(accessLogEntries).toHaveLength(0)
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        'MCP transport authentication rejected',
+        expect.objectContaining({
+          reason: 'invalid_or_expired',
+          keyPrefix: null,
+          correlationId: 'corr-malformed-key',
+        }),
+      )
+      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain(malformedSecret)
+    })
+
+    it('keeps the 429 response unchanged and emits a warn line when API key verification is throttled', async () => {
+      mockFindApiKeyBySecret.mockRejectedValueOnce(new ApiKeyVerificationRateLimitError(2500))
+      const baseUrl = await startHandler()
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': `omk_0123abcd.${'cd'.repeat(24)}`,
+          'x-correlation-id': 'corr-throttled',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+
+      expect(response.status).toBe(429)
+      expect(response.headers.get('retry-after')).toBe('3')
+      expect(response.headers.get('x-om-api-key-verification-throttled')).toBe('1')
+      expect(accessLogEntries).toHaveLength(0)
+      expect(loggerMock.warn).toHaveBeenCalledTimes(1)
+      expect(loggerMock.warn).toHaveBeenCalledWith(
+        'MCP transport authentication rejected',
+        expect.objectContaining({
+          reason: 'throttled',
+          mcpServer: 'http',
+          keyPrefix: 'omk_0123abcd',
+          correlationId: 'corr-throttled',
+        }),
+      )
+      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('cd'.repeat(24))
+    })
+
+    it('records one tenant-scoped access-log row without the token when x-om-session-token is invalid', async () => {
+      const invalidSessionToken = 'sess_invalid_header_token_secret'
+      const baseUrl = await startHandler()
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': SERVER_SECRET,
+          'x-om-session-token': invalidSessionToken,
+          'x-correlation-id': 'corr-bad-session-header',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Invalid or expired session token' })
+      expect(accessLogEntries).toHaveLength(1)
+      expect(accessLogEntries[0]).toEqual({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        actorUserId: 'user-1',
+        resourceKind: MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND,
+        resourceId: SERVER_KEY_ID,
+        accessType: MCP_TRANSPORT_AUTH_AUDIT_ACCESS_TYPE,
+        context: {
+          channel: 'mcp',
+          mcpServer: 'http',
+          apiKeyId: SERVER_KEY_ID,
+          principal: 'api_key',
+          outcome: 'denied',
+          reason: 'session_token_invalid',
+          correlationId: 'corr-bad-session-header',
+        },
+      })
+      expect(JSON.stringify(accessLogEntries[0])).not.toContain(invalidSessionToken)
     })
   })
 })

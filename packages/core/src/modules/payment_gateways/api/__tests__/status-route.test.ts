@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { GET, POST } from '../status/route'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { transactionNotFound } from '../../lib/transaction-not-found'
 import { createPaymentGatewayService } from '../../lib/gateway-service'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -113,6 +114,17 @@ describe('payment_gateways status route', () => {
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 
+  it('answers 503 with the code and Retry-After when the tenant key is unavailable during refresh', async () => {
+    service.getPaymentStatus.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(await response.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
   it('preserves the actual missing-adapter response during refresh', async () => {
     const error = 'No gateway adapter registered for provider: unavailable'
     const transaction = { ...makeTransaction(), providerKey: 'unavailable', organizationId: 'org-1', tenantId: 'tenant-1' }
@@ -121,7 +133,10 @@ describe('payment_gateways status route', () => {
       em: { nativeUpdate: jest.fn(async () => 1) } as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
@@ -137,7 +152,10 @@ describe('payment_gateways status route', () => {
       em: {} as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 

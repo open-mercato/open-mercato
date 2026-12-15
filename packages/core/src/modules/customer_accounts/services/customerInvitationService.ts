@@ -1,6 +1,6 @@
 import { LockMode, UniqueConstraintViolationException, type RequiredEntityData } from '@mikro-orm/core'
 import { EntityManager } from '@mikro-orm/postgresql'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import {
   CustomerUser,
   CustomerUserInvitation,
@@ -13,10 +13,29 @@ import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/en
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import { isOwnedCompanyEntity } from '../lib/customerEntityOwnership'
 import { pendingSignup } from '../lib/pendingSignup'
 
-const BCRYPT_COST = 10
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
+
+const CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER = Symbol.for('@open-mercato/CustomerInvitationOwnershipConflictError')
+
+export class CustomerInvitationOwnershipConflictError extends Error {
+  readonly [CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER] = true
+
+  constructor() {
+    super('[internal] Pending invitation cannot be replaced by this portal inviter')
+    this.name = 'CustomerInvitationOwnershipConflictError'
+  }
+}
+
+export function isCustomerInvitationOwnershipConflictError(
+  error: unknown,
+): error is CustomerInvitationOwnershipConflictError {
+  return !!error
+    && typeof error === 'object'
+    && (error as Record<symbol, unknown>)[CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER] === true
+}
 
 // Use Symbol.for so the marker survives module duplication across bundle
 // boundaries: the accept route and this service are bundled into separate
@@ -122,6 +141,14 @@ export class CustomerInvitationService {
       )
 
       if (existing && !existing.acceptedAt && !existing.cancelledAt && existing.expiresAt.getTime() > Date.now()) {
+        if (options.invitedByCustomerUserId && (
+          !options.customerEntityId
+          || existing.customerEntityId !== options.customerEntityId
+          || !existing.invitedByCustomerUserId
+          || existing.invitedByUserId
+        )) {
+          throw new CustomerInvitationOwnershipConflictError()
+        }
         if (
           existing.personEntityId && options.personEntityId
           && existing.personEntityId.toLowerCase() !== options.personEntityId.toLowerCase()
@@ -256,10 +283,14 @@ export class CustomerInvitationService {
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
-    const passwordHash = await hash(password, BCRYPT_COST)
+    const passwordHash = await getPasswordHasher().hash(password)
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
+        const customerEntityId = invitation.customerEntityId || null
+        if (customerEntityId && !await isOwnedCompanyEntity(transactionEm, customerEntityId, scope)) {
+          return null
+        }
         const roleIds = Array.isArray(invitation.roleIdsJson) ? invitation.roleIdsJson : []
         const roles = roleIds.length > 0
           ? await findWithDecryption(
@@ -328,7 +359,7 @@ export class CustomerInvitationService {
           displayName: displayName || invitation.displayName || invitation.email,
           tenantId: invitation.tenantId,
           organizationId: invitation.organizationId,
-          customerEntityId: invitation.customerEntityId || null,
+          customerEntityId,
           personEntityId: invitation.personEntityId || null,
           isActive: true,
           emailVerifiedAt: acceptedAt,
