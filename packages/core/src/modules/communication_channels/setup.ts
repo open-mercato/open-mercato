@@ -63,8 +63,8 @@ async function ensureCommunicationChannelSchedules(ctx: {
 }): Promise<void> {
   if (!isAutomaticSyncAvailable(ctx.container)) return
 
-  const schedulerService = ctx.container.resolve('schedulerService') as SchedulerServiceLike
   try {
+    const schedulerService = ctx.container.resolve('schedulerService') as SchedulerServiceLike
     await schedulerService.register({
       id: pollTickScheduleId(ctx.organizationId),
       name: 'Communication channels poll tick',
@@ -122,6 +122,7 @@ export const setup: ModuleSetupConfig = {
       'communication_channels.admin',
       'communication_channels.channel.import_history',
       'communication_channels.channel.push.manage',
+      'communication_channels.channel.inbound_sources.manage',
     ],
     admin: [
       'communication_channels.view',
@@ -134,6 +135,7 @@ export const setup: ModuleSetupConfig = {
       'communication_channels.admin',
       'communication_channels.channel.import_history',
       'communication_channels.channel.push.manage',
+      'communication_channels.channel.inbound_sources.manage',
     ],
     manager: [
       'communication_channels.view',

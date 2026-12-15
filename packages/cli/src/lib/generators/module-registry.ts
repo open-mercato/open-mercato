@@ -1,4 +1,5 @@
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -80,6 +81,9 @@ import {
   resolveStandaloneSourceMirrorBase,
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
+import { databaseDeclarationsPlugin } from './database-declarations'
+import { loadModuleGeneratorPlugins, validateGeneratorPlugin } from './generator-plugin-loader'
+import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
 import {
@@ -101,6 +105,7 @@ export interface ModuleRegistryOptions {
 interface ModuleRegistryDiscovery {
   enabled: ModuleEntry[]
   modules: ModuleRegistryDiscoveryEntry[]
+  hasUpgradeActionsModule: boolean
   identities: ReturnType<typeof getEnabledModuleIdentities>
   getStructureChecksum: () => string
   getCrudFormSections: () => ReturnType<typeof prepareCrudFormSectionRegistries>
@@ -163,6 +168,8 @@ type RuntimeApiMethodMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: {
     points: number
     duration: number
@@ -231,6 +238,7 @@ type SerializablePageMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  requireAnyFeatures?: string[]
   requireCustomerAuth?: boolean
   requireCustomerFeatures?: string[]
   title?: string
@@ -281,6 +289,14 @@ type SerializableWorkerMetadata = {
   lockDuration?: number
   maxStalledCount?: number
   /**
+   * Whether the worker's `metadata.concurrency` is computed dynamically (e.g. from `process.env`
+   * or a helper function) rather than being a statically known literal or omitted altogether.
+   *
+   * When true, the generator emits a lazy `resolveConcurrency` thunk beside the static fallback
+   * `concurrency` so `mercato queue worker` evaluates the live `metadata.concurrency` at startup.
+   */
+  hasDynamicConcurrency?: boolean
+  /**
    * Whether the worker's metadata declares an `onJobAbandoned` callback.
    *
    * A function cannot be serialized into the registry the way the scalar options are, so the flag is
@@ -321,7 +337,7 @@ function scanDashboardWidgetEntries(options: {
     const importPath = sanitizeGeneratedModuleSpecifier(
       `${fromApp ? appImportBase : pkgImportBase}/widgets/dashboard/${[...segs, base].join('/')}`
     )
-    const key = [modId, ...segs, base].filter(Boolean).join(':')
+    const key = resolveDashboardWidgetKey(modId, roots, { relPath, fromApp })
     const source = fromApp ? 'app' : 'package'
     return { moduleId: modId, key, source, importPath }
   })
@@ -601,12 +617,15 @@ function findExportedMetadataSource(parsed: ts.SourceFile): ExportedMetadataSour
 }
 
 /**
- * Reads `metadata.requires` from a module `index` source purely syntactically — the file is parsed,
+ * Reads a module dependency declaration from its `index` source; the file is parsed,
  * never executed, so packaged TypeScript sources and module side effects are both safe. Only the
  * exported `metadata` object is consulted, and only string-literal entries are accepted: anything
  * computed is reported as unresolvable instead of being guessed.
  */
-export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequiresExtraction {
+export function extractModuleRequiresFromSource(
+  sourceFile: string,
+  propertyName: 'requires' | 'optionalRequires' = 'requires',
+): ModuleRequiresExtraction {
   let source = ''
   try {
     source = fs.readFileSync(sourceFile, 'utf8')
@@ -647,9 +666,9 @@ export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequi
       return { status: 'unresolvable', reason: 'exported metadata uses a computed key' }
     }
     const key = ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null
-    if (key !== 'requires') continue
+    if (key !== propertyName) continue
     if (!ts.isPropertyAssignment(property)) {
-      return { status: 'unresolvable', reason: 'metadata.requires is not a property assignment' }
+      return { status: 'unresolvable', reason: `metadata.${propertyName} is not a property assignment` }
     }
     requiresInitializer = property.initializer
   }
@@ -657,14 +676,14 @@ export function extractModuleRequiresFromSource(sourceFile: string): ModuleRequi
 
   const requiresArray = unwrapExpression(requiresInitializer)
   if (!ts.isArrayLiteralExpression(requiresArray)) {
-    return { status: 'unresolvable', reason: 'metadata.requires is not an array literal' }
+    return { status: 'unresolvable', reason: `metadata.${propertyName} is not an array literal` }
   }
 
   const requires: string[] = []
   for (const element of requiresArray.elements) {
     const value = unwrapExpression(element)
     if (!ts.isStringLiteral(value) && !ts.isNoSubstitutionTemplateLiteral(value)) {
-      return { status: 'unresolvable', reason: 'metadata.requires contains a non-literal entry' }
+      return { status: 'unresolvable', reason: `metadata.${propertyName} contains a non-literal entry` }
     }
     requires.push(value.text)
   }
@@ -805,6 +824,96 @@ export function namedObjectLiteralDeclaresProperty(sourceFile: string, exportNam
       })
     }
   }
+  return false
+}
+
+/**
+ * Whether a worker module's `metadata.concurrency` cannot be statically resolved to a
+ * constant number (or omitted altogether) and must therefore be evaluated at worker startup.
+ *
+ * Uses pure AST resolution, never `Function()` evaluation or
+ * `import()`, so `process.env.*` reads or helper calls in either `.ts` sources or compiled
+ * standalone `.js` modules are always detected as dynamic rather than frozen at generate time.
+ */
+export function workerMetadataHasDynamicConcurrency(sourceFile: string): boolean {
+  const cache = new Map<string, ParsedModuleResolutionContext | null>()
+  const context = loadParsedModuleResolutionContext(sourceFile, cache)
+  if (!context) return false
+
+  const { parsed, locals } = context
+  const exportedAliases = new Map<string, string>()
+  for (const statement of parsed.statements) {
+    if (
+      ts.isExportDeclaration(statement)
+      && statement.exportClause
+      && ts.isNamedExports(statement.exportClause)
+      && !statement.moduleSpecifier
+    ) {
+      for (const element of statement.exportClause.elements) {
+        exportedAliases.set(element.name.text, element.propertyName?.text ?? element.name.text)
+      }
+    }
+  }
+
+  let metadataInit: ts.Expression | undefined
+  for (const statement of parsed.statements) {
+    if (ts.isVariableStatement(statement)) {
+      const exportsDirectly = (ts.canHaveModifiers(statement) ? ts.getModifiers(statement) : undefined)
+        ?.some((modifier: ts.Modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || declaration.name.text !== 'metadata') continue
+        if (!exportsDirectly && !exportedAliases.has('metadata')) continue
+        metadataInit = declaration.initializer
+        break
+      }
+      if (metadataInit) break
+    }
+    if (
+      ts.isExpressionStatement(statement)
+      && ts.isBinaryExpression(statement.expression)
+      && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isPropertyAccessExpression(statement.expression.left)
+      && ts.isIdentifier(statement.expression.left.expression)
+      && statement.expression.left.expression.text === 'exports'
+      && statement.expression.left.name.text === 'metadata'
+    ) {
+      metadataInit = statement.expression.right
+      break
+    }
+  }
+
+  if (!metadataInit && exportedAliases.has('metadata')) {
+    metadataInit = locals.get(exportedAliases.get('metadata')!)
+  }
+
+  const visited = new Set<string>()
+  while (metadataInit) {
+    const unwrapped = unwrapExpression(metadataInit)
+    if (ts.isIdentifier(unwrapped) && !visited.has(unwrapped.text) && locals.has(unwrapped.text)) {
+      visited.add(unwrapped.text)
+      metadataInit = locals.get(unwrapped.text)
+      continue
+    }
+    metadataInit = unwrapped
+    break
+  }
+
+  const objectLiteral = metadataInit ? unwrapObjectLiteralExpression(metadataInit) : undefined
+  if (!objectLiteral) {
+    return true
+  }
+
+  for (const property of [...objectLiteral.properties].reverse()) {
+    if (ts.isSpreadAssignment(property) || ts.isComputedPropertyName(property.name)) return true
+    if (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name)) continue
+    if (property.name.text !== 'concurrency') continue
+
+    const expression = ts.isPropertyAssignment(property)
+      ? property.initializer
+      : ts.isShorthandPropertyAssignment(property) ? property.name : null
+    return !expression || typeof resolveExpressionValue(expression, context, new Set(), cache) !== 'number'
+  }
+
   return false
 }
 
@@ -1847,6 +1956,9 @@ function normalizeApiMethodMetadata(raw: unknown): RuntimeApiMethodMetadata | nu
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
+  }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rateLimit = source.rateLimit as Record<string, unknown>
     if (typeof rateLimit.points === 'number' && typeof rateLimit.duration === 'number') {
@@ -1894,7 +2006,7 @@ function detectExportedHttpMethods(sourceFile: string): HttpMethod[] {
 }
 
 function buildPageRouteProps(metaExpr: string, routePath: string): string {
-  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
+  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireAnyFeatures: (${metaExpr})?.requireAnyFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
 }
 
 function buildPageRouteManifestSpread(metaExpr: string, routePath: string): WriterFunction {
@@ -1983,6 +2095,7 @@ function normalizePageMetadata(raw: unknown): SerializablePageMetadata | null {
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
   if (Array.isArray(source.requireRoles)) normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   if (Array.isArray(source.requireFeatures)) normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  if (Array.isArray(source.requireAnyFeatures)) normalized.requireAnyFeatures = source.requireAnyFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.requireCustomerAuth === 'boolean') normalized.requireCustomerAuth = source.requireCustomerAuth
   if (Array.isArray(source.requireCustomerFeatures)) normalized.requireCustomerFeatures = source.requireCustomerFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.title === 'string') normalized.title = source.title
@@ -2039,7 +2152,13 @@ function normalizeWorkerMetadata(raw: unknown): SerializableWorkerMetadata | nul
   const normalized: SerializableWorkerMetadata = {}
   if (typeof source.id === 'string' && source.id.length > 0) normalized.id = source.id
   if (typeof source.queue === 'string' && source.queue.length > 0) normalized.queue = source.queue
-  if (typeof source.concurrency === 'number') normalized.concurrency = source.concurrency
+  if (
+    typeof source.concurrency === 'number'
+    && Number.isFinite(source.concurrency)
+    && Math.floor(source.concurrency) > 0
+  ) {
+    normalized.concurrency = Math.floor(source.concurrency)
+  }
   if (typeof source.lockDuration === 'number') normalized.lockDuration = source.lockDuration
   if (typeof source.maxStalledCount === 'number') normalized.maxStalledCount = source.maxStalledCount
   if (typeof source.onJobAbandoned === 'function') normalized.hasJobAbandonedHook = true
@@ -2069,6 +2188,9 @@ async function loadWorkerMetadata(sourceFile: string): Promise<SerializableWorke
   // unresolvable identifier. Missing this is silent — the hook is simply never installed.
   if (!metadata.hasJobAbandonedHook && namedObjectLiteralDeclaresProperty(sourceFile, 'metadata', 'onJobAbandoned')) {
     metadata.hasJobAbandonedHook = true
+  }
+  if (workerMetadataHasDynamicConcurrency(sourceFile)) {
+    metadata.hasDynamicConcurrency = true
   }
   return metadata
 }
@@ -2226,6 +2348,7 @@ async function createModuleRegistryDiscovery(
   return {
     enabled,
     modules,
+    hasUpgradeActionsModule: enabled.some((entry) => entry.id === 'upgrade_actions'),
     identities,
     getStructureChecksum: () => structureChecksum ??= calculateStructureChecksum(Array.from(trackedRoots)),
     getCrudFormSections,
@@ -2670,9 +2793,14 @@ async function processApiRoutes(options: {
  * nowhere, and only fails at `build:app` — see `generated-registry-imports.test.ts`.
  */
 const ABANDON_HOOK_FACTORY = 'createLazyModuleWorkerAbandonHook'
+const CONCURRENCY_RESOLVER_FACTORY = 'createLazyModuleWorkerConcurrencyResolver'
 
 function workersDeclareAbandonHook(discovered: DiscoveredWorker[]): boolean {
   return discovered.some(({ metadata }) => metadata.hasJobAbandonedHook === true)
+}
+
+function workersDeclareDynamicConcurrency(discovered: DiscoveredWorker[]): boolean {
+  return discovered.some(({ metadata }) => metadata.hasDynamicConcurrency === true)
 }
 
 /**
@@ -2866,13 +2994,6 @@ function buildLegacyModuleSetupValue(importName: string): WriterFunction {
   ])
 }
 
-function buildLegacyModuleRuntimeValue(importName: string): WriterFunction {
-  return logicalOr([
-    legacyNamespaceMemberFallback(importName, ['default', 'runtime']),
-    identifier('undefined'),
-  ])
-}
-
 function buildLegacyIntegrationListValue(
   importName: string,
   pluralMember: string,
@@ -2946,6 +3067,7 @@ function renderAstModuleRegistryFile(options: {
   moduleEntries: WriterFunction[]
   includeCreateElementImport?: boolean
   includeAbandonHookImport?: boolean
+  includeConcurrencyResolverImport?: boolean
 }): string {
   const sourceFile = createGeneratedSourceFile(options.fileName)
   addAutoGeneratedComment(sourceFile, options.generator)
@@ -2962,6 +3084,7 @@ function renderAstModuleRegistryFile(options: {
       { name: 'createLazyModuleSubscriber' },
       { name: 'createLazyModuleWorker' },
       ...(options.includeAbandonHookImport ? [{ name: ABANDON_HOOK_FACTORY }] : []),
+      ...(options.includeConcurrencyResolverImport ? [{ name: CONCURRENCY_RESOLVER_FACTORY }] : []),
       { name: 'Module', isTypeOnly: true },
     ],
   })
@@ -3152,6 +3275,7 @@ function buildPageRouteEntries(metaExpr: WriterFunction, routePath: string): Gen
     { name: 'requireAuth', value: optionalPropertyAccess(meta, 'requireAuth') },
     { name: 'requireRoles', value: optionalPropertyAccess(meta, 'requireRoles') },
     { name: 'requireFeatures', value: optionalPropertyAccess(meta, 'requireFeatures') },
+    { name: 'requireAnyFeatures', value: optionalPropertyAccess(meta, 'requireAnyFeatures') },
     { name: 'requireCustomerAuth', value: optionalPropertyAccess(meta, 'requireCustomerAuth') },
     { name: 'requireCustomerFeatures', value: optionalPropertyAccess(meta, 'requireCustomerFeatures') },
     { name: 'nav', value: optionalPropertyAccess(meta, 'nav') },
@@ -3383,6 +3507,14 @@ function processWorkersAst(discovered: DiscoveredWorker[]): WriterFunction[] {
         { name: 'id', value: workerId },
         { name: 'queue', value: metadata.queue },
         { name: 'concurrency', value: metadata.concurrency ?? 1 },
+        ...(metadata.hasDynamicConcurrency
+          ? [{
+            name: 'resolveConcurrency',
+            value: callExpression(identifier(CONCURRENCY_RESOLVER_FACTORY), [
+              arrowFunction({ body: importExpression(importPath) }),
+            ]),
+          }]
+          : []),
         ...(metadata.schedulerSafe === true ? [{ name: 'schedulerSafe', value: true }] : []),
         ...(metadata.schedulerRequiredFeatures
           ? [{ name: 'schedulerRequiredFeatures', value: arrayLiteral(metadata.schedulerRequiredFeatures, writeValue) }]
@@ -3516,6 +3648,90 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
     }
   }
 
+  const unwrapExpression = (expression: ts.Expression): ts.Expression => {
+    let current = expression
+    while (
+      ts.isParenthesizedExpression(current)
+      || ts.isAsExpression(current)
+      || ts.isSatisfiesExpression(current)
+    ) {
+      current = current.expression
+    }
+    return current
+  }
+
+  const callbackPreservesCommand = (callbackArg: ts.Expression, seen: Set<string>): boolean => {
+    let callback = unwrapExpression(callbackArg)
+    if (ts.isIdentifier(callback)) {
+      if (seen.has(callback.text)) return false
+      const initializer = declarations.get(callback.text)
+      if (!initializer) return false
+      const nextSeen = new Set(seen)
+      nextSeen.add(callback.text)
+      return callbackPreservesCommand(initializer, nextSeen)
+    }
+    if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) return false
+    if (callback.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false
+    if (ts.isFunctionExpression(callback) && callback.asteriskToken) return false
+    const firstParam = callback.parameters[0]
+    if (!firstParam || !ts.isIdentifier(firstParam.name)) return false
+    const paramName = firstParam.name.text
+
+    let returnedExpression: ts.Expression | null = null
+    if (ts.isBlock(callback.body)) {
+      if (callback.body.statements.length !== 1) return false
+      const onlyStatement = callback.body.statements[0]
+      if (!ts.isReturnStatement(onlyStatement) || !onlyStatement.expression) return false
+      returnedExpression = onlyStatement.expression
+    } else {
+      returnedExpression = callback.body
+    }
+
+    const returned = unwrapExpression(returnedExpression)
+    if (ts.isIdentifier(returned)) return returned.text === paramName
+    if (!ts.isObjectLiteralExpression(returned)) return false
+
+    let preservesCommand = false
+    for (const property of returned.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        const spreadTarget = unwrapExpression(property.expression)
+        preservesCommand = ts.isIdentifier(spreadTarget) && spreadTarget.text === paramName
+        continue
+      }
+      if (!property.name || ts.isComputedPropertyName(property.name)) {
+        preservesCommand = false
+        continue
+      }
+      const propertyName = ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)
+        ? property.name.text
+        : null
+      if (propertyName !== 'command') continue
+      if (!ts.isPropertyAssignment(property)) {
+        preservesCommand = false
+        continue
+      }
+      const init = unwrapExpression(property.initializer)
+      const isParamCommandAccess = (
+        ts.isPropertyAccessExpression(init)
+        && ts.isIdentifier(unwrapExpression(init.expression))
+        && (unwrapExpression(init.expression) as ts.Identifier).text === paramName
+        && init.name.text === 'command'
+      ) || (
+        ts.isElementAccessExpression(init)
+        && ts.isIdentifier(unwrapExpression(init.expression))
+        && (unwrapExpression(init.expression) as ts.Identifier).text === paramName
+        && ts.isStringLiteralLike(init.argumentExpression)
+        && init.argumentExpression.text === 'command'
+      )
+      const isTargetLiteral = (
+        (ts.isStringLiteralLike(init) || ts.isNoSubstitutionTemplateLiteral(init))
+        && init.text === commandName
+      )
+      preservesCommand = isParamCommandAccess || isTargetLiteral
+    }
+    return preservesCommand
+  }
+
   const expressionDeclaresCommand = (expression: ts.Expression, seen = new Set<string>()): boolean => {
     if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression)) {
       return expressionDeclaresCommand(expression.expression, seen)
@@ -3527,6 +3743,17 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
       const nextSeen = new Set(seen)
       nextSeen.add(expression.text)
       return expressionDeclaresCommand(initializer, nextSeen)
+    }
+    if (ts.isCallExpression(expression)) {
+      if (
+        ts.isPropertyAccessExpression(expression.expression)
+        && expression.expression.name.text === 'map'
+        && expression.arguments.length >= 1
+        && callbackPreservesCommand(expression.arguments[0], seen)
+      ) {
+        return expressionDeclaresCommand(expression.expression.expression, seen)
+      }
+      return false
     }
     if (ts.isArrayLiteralExpression(expression)) {
       return expression.elements.some((element) => (
@@ -3713,6 +3940,59 @@ function resolveConventionFile(
   return { importName, importPath, fromApp: resolved.fromApp }
 }
 
+type RuntimeRegistryImports =
+  | [target: 'main', main: string[], runtime: string[]]
+  | [target: 'app', app: string[], bootstrap: string[]]
+  | [target: 'cli', cli: string[]]
+
+function resolveModuleRuntimeEntry(
+  discovered: ModuleRegistryDiscoveryEntry,
+  importIdRef: { value: number },
+  ...[target, imports, companionImports]: RuntimeRegistryImports
+): GeneratedObjectEntry | null {
+  const resolved = resolveConventionFile(
+    discovered.resolve('runtime.ts'), 'RUNTIME', discovered.modId, importIdRef, imports, companionImports,
+  )
+  if (!resolved) return null
+
+  const { importName } = resolved
+  const members = ['default', 'runtime']
+  const fallback = identifier('undefined')
+  const castType = "Module['runtime']"
+  if (target === 'main') {
+    const namespace = asExpression(identifier(importName), `typeof ${importName} & Record<string, undefined>`)
+    return {
+      name: 'runtime',
+      value: logicalOr([
+        parenthesized(nullishCoalesce(members.map((member) => elementAccess(namespace, member)))),
+        fallback,
+      ]),
+    }
+  }
+  return { name: 'runtime', value: namespaceFallback({ importName, members, fallback, castType }) }
+}
+
+function resolveUpgradeActionsFile(
+  resolved: ResolvedFile | null,
+  modId: string,
+  importTargets: string[][],
+): string | null {
+  if (!resolved) return null
+  const importName = `UPGRADES_${toVar(modId)}`
+  const statement = buildImportStatement(`* as ${importName}`, sanitizeGeneratedModuleSpecifier(resolved.importPath))
+  for (const target of importTargets) target.push(statement)
+  return importName
+}
+
+function buildUpgradeActionsValue(importName: string): WriterFunction {
+  return namespaceFallback({
+    importName,
+    members: ['default', 'upgradeActions'],
+    fallback: emptyArray(),
+    castType: "import('@open-mercato/shared/modules/upgrade-actions').UpgradeActionDefinition[]",
+  })
+}
+
 type ModuleRegistryRenderOptions = ModuleRegistryOptions & {
   discovery: ModuleRegistryDiscovery
   skipCommands?: boolean
@@ -3757,24 +4037,29 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const enabled = discovery.enabled
   const extensions = loadGeneratorExtensions(resolver)
 
-  // Pre-pass: collect generator plugins from each enabled module's generators.ts
-  const pluginRegistry = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPlugin>()
-  const pluginState = new Map<string, { imports: string[]; configs: string[] }>()
+  // Pre-pass: register the built-in plugin and collect plugins from enabled modules.
+  const pluginRegistry = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPlugin>([
+    [databaseDeclarationsPlugin.id, databaseDeclarationsPlugin],
+  ])
+  const pluginState = new Map<string, { imports: string[]; configs: string[] }>([
+    [databaseDeclarationsPlugin.id, { imports: [], configs: [] }],
+  ])
+  const pluginEntries = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPluginEntry[]>()
   for (const discovered of discovery.modules) {
     const resolved = discovered.resolve('generators.ts')
     if (!resolved) continue
     assertGeneratorPluginUsesTypeOnlyImports(resolved.absolutePath)
-    try {
-      const pluginMod = await import(buildCacheBustedSourceImportUrl(resolved.absolutePath))
-      const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-        pluginMod.generatorPlugins ?? pluginMod.default ?? []
-      for (const plugin of plugins) {
-        if (!pluginRegistry.has(plugin.id)) {
-          pluginRegistry.set(plugin.id, plugin)
-          pluginState.set(plugin.id, { imports: [], configs: [] })
-        }
+    const plugins = await loadModuleGeneratorPlugins({
+      moduleId: discovered.modId,
+      sourceFile: resolved.absolutePath,
+      importModule: (sourceFile) => import(buildCacheBustedSourceImportUrl(sourceFile)),
+    })
+    for (const plugin of plugins) {
+      if (!pluginRegistry.has(plugin.id)) {
+        pluginRegistry.set(plugin.id, plugin)
+        pluginState.set(plugin.id, { imports: [], configs: [] })
       }
-    } catch {}
+    }
   }
 
   const pluginOutputNames = resolveGeneratorPluginOutputNames(pluginRegistry)
@@ -3815,6 +4100,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const backendRouteRegistrations: BackendRouteRegistration[] = []
   let hasRouteComponents = false
   let hasAbandonHookWorkers = false
+  let hasDynamicConcurrencyWorkers = false
 
   // UMES conflict detection: collect file paths during module processing
   const umesConflictSources: Array<{
@@ -3848,8 +4134,9 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     let customFieldSetsExpr: string = '[]'
     const dashboardWidgets: string[] = []
     let setupImportName: string | null = null
-    let moduleRuntimeImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // === Processing order MUST match original import ID sequence ===
@@ -3948,7 +4235,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
 
     // Generator plugins: process each registered plugin's convention file
     for (const plugin of pluginRegistry.values()) {
-      processStandaloneConfig({
+      const pluginImportName = processStandaloneConfig({
         roots, imps, modId, importIdRef,
         relativePath: plugin.conventionFile,
         prefix: plugin.importPrefix,
@@ -3956,6 +4243,21 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         standaloneConfigs: pluginState.get(plugin.id)!.configs,
         configExpr: plugin.configExpr,
       })
+      const pluginFile = pluginImportName && typeof plugin.validate === 'function'
+        ? resolveModuleFile(roots, imps, plugin.conventionFile)
+        : null
+      if (pluginImportName && pluginFile) {
+        const sourceFile = pluginFile.absolutePath
+        const entries = pluginEntries.get(plugin.id) ?? []
+        entries.push({
+          moduleId: modId,
+          sourceFile,
+          importPath: sanitizeGeneratedModuleSpecifier(pluginFile.importPath),
+          importName: pluginImportName,
+          readSource: () => fs.readFileSync(sourceFile, 'utf8'),
+        })
+        pluginEntries.set(plugin.id, entries)
+      }
     }
 
     // 11. Setup: setup.ts
@@ -3970,6 +4272,20 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       if (encryption) encryptionImportName = encryption.importName
     }
 
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
+      if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
+      if (privacy) privacyImportName = privacy.importName
+    }
+
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, runtimeImports])
+      : null
+
     // 11b. Integration manifest: integration.ts
     {
       const resolved = discovered.resolve('integration.ts')
@@ -3981,11 +4297,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       }
     }
 
-    // 11c. Module runtime: runtime.ts (SPEC-072)
-    {
-      const moduleRuntime = resolveConventionFile(discovered.resolve('runtime.ts'), 'RUNTIME', modId, importIdRef, imports, runtimeImports)
-      if (moduleRuntime) moduleRuntimeImportName = moduleRuntime.importName
-    }
+    const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'main', imports, runtimeImports)
 
     // 12. Custom fields: data/fields.ts
     {
@@ -4098,6 +4410,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     // 18. Workers
     const discoveredWorkersForModule = await discovered.getWorkers()
     if (workersDeclareAbandonHook(discoveredWorkersForModule)) hasAbandonHookWorkers = true
+    if (workersDeclareDynamicConcurrency(discoveredWorkersForModule)) hasDynamicConcurrencyWorkers = true
     workers.push(...processWorkersAst(discoveredWorkersForModule))
 
     // Build combined customFieldSets expression
@@ -4174,9 +4487,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     if (setupImportName) {
       setupAndBeyondEntries.push({ name: 'setup', value: buildLegacyModuleSetupValue(setupImportName) })
     }
-    if (moduleRuntimeImportName) {
-      setupAndBeyondEntries.push({ name: 'runtime', value: buildLegacyModuleRuntimeValue(moduleRuntimeImportName) })
-    }
+    if (runtimeEntry) setupAndBeyondEntries.push(runtimeEntry)
     if (encryptionImportName) {
       setupAndBeyondEntries.push({
         name: 'defaultEncryptionMaps',
@@ -4186,6 +4497,27 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
           castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
         }),
       })
+    }
+    if (dataExitImportName) {
+      setupAndBeyondEntries.push({
+        name: 'dataExit',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
+          identifier('undefined'),
+        ]),
+      })
+    }
+    if (privacyImportName) {
+      setupAndBeyondEntries.push({
+        name: 'privacy',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(privacyImportName, ['default', 'privacy']),
+          identifier('undefined'),
+        ]),
+      })
+    }
+    if (upgradeActionsImportName) {
+      setupAndBeyondEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
     if (integrationExports) {
       setupAndBeyondEntries.push({
@@ -4367,6 +4699,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     moduleEntries: moduleDecls,
     includeCreateElementImport: hasRouteComponents,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('runtime', 'modules.runtime.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.runtime.generated.ts',
@@ -4375,6 +4708,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     moduleEntries: runtimeModuleDecls,
     includeCreateElementImport: true,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('frontend-routes', 'frontend-routes.generated.ts', () => renderAstManifestFile({
     fileName: 'frontend-routes.generated.ts',
@@ -4455,6 +4789,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     }
   }
 
+  for (const plugin of pluginRegistry.values()) {
+    await validateGeneratorPlugin({ plugin, entries: pluginEntries.get(plugin.id) ?? [] })
+  }
+
   // Generator plugin outputs (registered via modules' generators.ts)
   if (selectsRegistryOutput(options, 'plugins')) {
     for (const [pluginId, plugin] of pluginRegistry) {
@@ -4530,6 +4868,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
   const commandLoaderEntries: CommandLoaderGenerationEntry[] = []
   let hasRouteComponents = false
   let hasAbandonHookWorkers = false
+  let hasDynamicConcurrencyWorkers = false
   const seenBackendRoutePatterns = new Map<string, BackendRoutePatternOwner>()
 
   for (const discovered of discovery.modules) {
@@ -4549,8 +4888,9 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     let customEntitiesImportName: string | null = null
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
-    let moduleRuntimeImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     const indexResolved = discovered.resolve('index.ts')
@@ -4568,18 +4908,29 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       if (setup) setupImportName = setup.importName
     }
 
-    // Module runtime: runtime.ts (SPEC-072)
-    {
-      const moduleRuntime = resolveConventionFile(discovered.resolve('runtime.ts'), 'RUNTIME', modId, importIdRef, imports)
-      if (moduleRuntime) bootstrapImports.push(buildImportStatement(`* as ${moduleRuntime.importName}`, moduleRuntime.importPath))
-      if (moduleRuntime) moduleRuntimeImportName = moduleRuntime.importName
-    }
+    const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'app', imports, bootstrapImports)
 
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) bootstrapImports.push(buildImportStatement(`* as ${encryption.importName}`, encryption.importPath))
       if (encryption) encryptionImportName = encryption.importName
     }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
+      if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
+      if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
+      if (privacy) privacyImportName = privacy.importName
+    }
+
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, bootstrapImports])
+      : null
 
     {
       const resolved = discovered.resolve('integration.ts')
@@ -4695,6 +5046,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
 
     const discoveredWorkersForModule = await discovered.getWorkers()
     if (workersDeclareAbandonHook(discoveredWorkersForModule)) hasAbandonHookWorkers = true
+    if (workersDeclareDynamicConcurrency(discoveredWorkersForModule)) hasDynamicConcurrencyWorkers = true
     workers.push(...processWorkersAst(discoveredWorkersForModule))
 
     {
@@ -4766,17 +5118,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
-    if (moduleRuntimeImportName) {
-      moduleEntries.push({
-        name: 'runtime',
-        value: namespaceFallback({
-          importName: moduleRuntimeImportName,
-          members: ['default', 'runtime'],
-          fallback: identifier('undefined'),
-          castType: "Module['runtime']",
-        }),
-      })
-    }
+    if (runtimeEntry) moduleEntries.push(runtimeEntry)
     if (encryptionImportName) {
       moduleEntries.push({
         name: 'defaultEncryptionMaps',
@@ -4787,6 +5129,31 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
           castType: "Module['defaultEncryptionMaps']",
         }),
       })
+    }
+    if (dataExitImportName) {
+      moduleEntries.push({
+        name: 'dataExit',
+        value: namespaceFallback({
+          importName: dataExitImportName,
+          members: ['default', 'dataExit'],
+          fallback: identifier('undefined'),
+          castType: "Module['dataExit']",
+        }),
+      })
+    }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
+        }),
+      })
+    }
+    if (upgradeActionsImportName) {
+      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
     if (integrationImportName) {
       moduleEntries.push({
@@ -4846,6 +5213,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     moduleEntries: moduleDecls,
     includeCreateElementImport: hasRouteComponents,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('bootstrap', 'modules.bootstrap.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.bootstrap.generated.ts',
@@ -4853,6 +5221,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     imports: bootstrapImports,
     moduleEntries: bootstrapModuleDecls,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('i18n', 'modules.i18n.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.i18n.generated.ts',
@@ -4908,6 +5277,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
  */
 async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRenderOptions): Promise<GeneratorResult> {
   let hasAbandonHookWorkers = false
+  let hasDynamicConcurrencyWorkers = false
   const { resolver, quiet = false } = options
   const { discovery } = options
   const result = createGeneratorResult()
@@ -4947,8 +5317,9 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     let vectorImportName: string | null = null
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
-    let moduleRuntimeImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // Module metadata: index.ts (overrideable)
@@ -4966,17 +5337,27 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
       if (setup) setupImportName = setup.importName
     }
 
-    // Module runtime: runtime.ts (SPEC-072)
-    {
-      const moduleRuntime = resolveConventionFile(discovered.resolve('runtime.ts'), 'RUNTIME', modId, importIdRef, imports)
-      if (moduleRuntime) moduleRuntimeImportName = moduleRuntime.importName
-    }
+    const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'cli', imports)
 
     // Module encryption defaults: encryption.ts
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) encryptionImportName = encryption.importName
     }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
+      if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) privacyImportName = privacy.importName
+    }
+
+    const upgradeActionsImportName = discovery.hasUpgradeActionsModule
+      ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports])
+      : null
 
     // Integration manifest: integration.ts
     {
@@ -5058,6 +5439,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     const discoveredWorkers = await discovered.getWorkers()
     const workerGenerationEntries = collectWorkerGenerationEntries(discoveredWorkers, modId)
     if (workersDeclareAbandonHook(discoveredWorkers)) hasAbandonHookWorkers = true
+    if (workersDeclareDynamicConcurrency(discoveredWorkers)) hasDynamicConcurrencyWorkers = true
     workers.push(...processWorkersAst(discoveredWorkers))
     devSupervisorWorkers.push(...workerGenerationEntries.map(({ importPath: _importPath, ...worker }) => worker))
 
@@ -5141,17 +5523,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
-    if (moduleRuntimeImportName) {
-      moduleEntries.push({
-        name: 'runtime',
-        value: namespaceFallback({
-          importName: moduleRuntimeImportName,
-          members: ['default', 'runtime'],
-          fallback: identifier('undefined'),
-          castType: "Module['runtime']",
-        }),
-      })
-    }
+    if (runtimeEntry) moduleEntries.push(runtimeEntry)
     if (encryptionImportName) {
       moduleEntries.push({
         name: 'defaultEncryptionMaps',
@@ -5162,6 +5534,31 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
           castType: "Module['defaultEncryptionMaps']",
         }),
       })
+    }
+    if (dataExitImportName) {
+      moduleEntries.push({
+        name: 'dataExit',
+        value: namespaceFallback({
+          importName: dataExitImportName,
+          members: ['default', 'dataExit'],
+          fallback: identifier('undefined'),
+          castType: "Module['dataExit']",
+        }),
+      })
+    }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
+        }),
+      })
+    }
+    if (upgradeActionsImportName) {
+      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
     if (integrationImportName) {
       moduleEntries.push({
@@ -5195,6 +5592,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     imports,
     moduleEntries: moduleDecls,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('cli', 'cli-modules.generated.ts', () => renderAstLegacyAliasFile({
     fileName: 'cli-modules.generated.ts',

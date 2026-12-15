@@ -7,6 +7,7 @@ import {
   VectorSearchSection,
   type VectorSearchSectionProps,
 } from '../VectorSearchSection'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import polishTranslations from '../../../../i18n/pl.json'
 
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
@@ -17,6 +18,7 @@ jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
 const readApiResultOrThrowMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(() => new Promise(() => undefined)),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
 }))
 
@@ -97,6 +99,15 @@ describe('VectorSearchSection provider controls', () => {
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
       value: jest.fn(() => new Promise(() => undefined)),
+    })
+  })
+
+  it('opts out of access-denied warnings for optional activity logs', () => {
+    jest.mocked(apiCall).mockClear()
+    renderSection()
+
+    expect(apiCall).toHaveBeenCalledWith('/api/query_index/status', {
+      headers: { 'x-om-forbidden-redirect': '0' },
     })
   })
 
@@ -369,5 +380,125 @@ describe('VectorSearchSection Polish provider availability', () => {
     expect(screen.getByText(translatedReason)).toBeTruthy()
     expect(screen.queryByText(reason)).toBeNull()
     expect(screen.getByText(translatedReason).closest('button')).toHaveProperty('disabled', true)
+  })
+})
+
+describe('VectorSearchSection active vector store provider diagnostics', () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: jest.fn(() => new Promise(() => undefined)),
+    })
+  })
+
+  const qdrantStoreConfig: NonNullable<VectorSearchSectionProps['vectorStoreConfig']> = {
+    currentDriver: 'qdrant',
+    configured: true,
+    activeStore: {
+      id: 'open-mercato/qdrant',
+      label: 'Qdrant',
+      status: 'ready',
+      reasonCode: null,
+      capabilities: {
+        indexDocFilter: false,
+        accessTerms: false,
+        list: true,
+        count: true,
+        purge: true,
+        removeOrphans: true,
+        tableDimension: true,
+        deleteForPrivacy: true,
+      },
+    },
+    drivers: [
+      {
+        id: 'pgvector',
+        name: 'PostgreSQL (pgvector)',
+        configured: true,
+        implemented: true,
+        available: true,
+        unavailableReason: null,
+        envVars: [{ name: 'DATABASE_URL', set: true, hint: 'PostgreSQL connection string' }],
+      },
+      {
+        id: 'qdrant',
+        name: 'Qdrant',
+        configured: true,
+        implemented: true,
+        available: true,
+        unavailableReason: null,
+        envVars: [
+          { name: 'QDRANT_URL', set: true, hint: 'Qdrant server URL' },
+          { name: 'QDRANT_API_KEY', set: false, hint: 'Optional API key' },
+        ],
+      },
+    ],
+  }
+
+  it('renders the active Qdrant store summary, status badge, env presence, and destination in Index Management', () => {
+    renderSection(embeddingSettings, qdrantStoreConfig)
+
+    const card = screen.getByTestId('active-vector-store-card')
+    expect(card.textContent).toContain('Qdrant')
+    expect(card.textContent).toContain('open-mercato/qdrant')
+    expect(screen.getByText('Ready')).toBeTruthy()
+    expect(screen.getAllByText('Set').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Not set').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+    expect(screen.getByTestId('vector-reindex-destination').textContent).toContain('Destination: Qdrant')
+  })
+
+  it('renders checking and auth_failed unavailable states with provider-appropriate guidance', () => {
+    const { rerender } = render(
+      <I18nProvider locale="en" dict={{}}>
+        <VectorSearchSection
+          embeddingSettings={embeddingSettings}
+          embeddingLoading={false}
+          vectorStoreConfig={{
+            ...qdrantStoreConfig,
+            activeStore: { ...qdrantStoreConfig.activeStore!, status: 'checking', reasonCode: null },
+          }}
+          vectorStoreConfigLoading={false}
+          vectorReindexLock={null}
+          onEmbeddingSettingsUpdate={jest.fn()}
+          onRefreshEmbeddings={jest.fn().mockResolvedValue(undefined)}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('Checking')).toBeTruthy()
+
+    rerender(
+      <I18nProvider locale="en" dict={{}}>
+        <VectorSearchSection
+          embeddingSettings={embeddingSettings}
+          embeddingLoading={false}
+          vectorStoreConfig={{
+            ...qdrantStoreConfig,
+            activeStore: { ...qdrantStoreConfig.activeStore!, status: 'unavailable', reasonCode: 'auth_failed' },
+          }}
+          vectorStoreConfigLoading={false}
+          vectorReindexLock={null}
+          onEmbeddingSettingsUpdate={jest.fn()}
+          onRefreshEmbeddings={jest.fn().mockResolvedValue(undefined)}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('Unavailable')).toBeTruthy()
+    expect(screen.getByText(/Authentication with the configured vector store failed/)).toBeTruthy()
+  })
+
+  it('disables Full Reindex and shows an alert when the active store does not support purge', () => {
+    renderSection(embeddingSettings, {
+      ...qdrantStoreConfig,
+      activeStore: {
+        ...qdrantStoreConfig.activeStore!,
+        capabilities: { ...qdrantStoreConfig.activeStore!.capabilities, purge: false },
+      },
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+    expect(screen.getByText(/Full rebuild with purge is not supported/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Full Reindex' })).toHaveProperty('disabled', true)
   })
 })

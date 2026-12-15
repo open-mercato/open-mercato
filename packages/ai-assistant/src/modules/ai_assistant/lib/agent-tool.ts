@@ -204,6 +204,9 @@ async function runThroughAiAssistant<TInput>(
     throw new AgentToolError('AGENT_POLICY_DENIED', spec.agentId, 'agent_principal_missing')
   }
   const prompt = spec.toPrompt ? spec.toPrompt(input) : defaultToPrompt(input)
+  if (context.channel === 'external-runtime') {
+    throw new AgentToolError('AGENT_POLICY_DENIED', spec.agentId, 'execution_mode_not_supported')
+  }
   const channel = context.channel ?? 'agent'
   try {
     const outcome = await withTimeout(spec.name, timeoutMs, async (signal) => {
@@ -214,6 +217,8 @@ async function runThroughAiAssistant<TInput>(
           tenantId: context.tenantId,
           organizationId: context.organizationId,
           userId,
+          ...(context.principalApiKeyId ? { principalApiKeyId: context.principalApiKeyId } : {}),
+          ...(context.principalApiKeyId && context.apiKeyUserId ? { apiKeyUserId: context.apiKeyUserId } : {}),
           features: context.userFeatures,
           isSuperAdmin: context.isSuperAdmin,
         },

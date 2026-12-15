@@ -10,6 +10,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { invalidateCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { upsertCustomEntitySchema, upsertCustomFieldDefSchema } from '@open-mercato/core/modules/entities/data/validators'
 import { z } from 'zod'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import Link from 'next/link'
@@ -28,7 +29,7 @@ type EntitiesListResponse = { items?: Array<Record<string, unknown>> }
 type FieldsetGroup = { code: string; title?: string; hint?: string }
 type FieldsetDefinition = { code: string; label: string; icon?: string; description?: string; groups?: FieldsetGroup[] }
 type DefinitionsManageResponse = { items?: any[]; deletedKeys?: string[]; fieldsets?: FieldsetDefinition[]; settings?: { singleFieldsetPerRecord?: boolean }; version?: string | null }
-type DefinitionsBatchResponse = { ok?: boolean; version?: string | null }
+type DefinitionsBatchResponse = { ok?: boolean; version?: string | null; metadataVersion?: string }
 
 function readVersionToken(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
@@ -48,6 +49,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
   const [entitySource, setEntitySource] = useState<EntitySource>('custom')
   const [entityFormLoading, setEntityFormLoading] = useState(true)
   const [entityInitial, setEntityInitial] = useState<{ label?: string; description?: string; labelField?: string; defaultEditor?: string; showInSidebar?: boolean; accessRestricted?: boolean; updatedAt?: string }>({})
+  const [metadataVersion, setMetadataVersion] = useState<string | undefined>(undefined)
   const [defs, setDefs] = useState<Def[]>([])
   const [defsVersion, setDefsVersion] = useState<string | null>(null)
   const [orderDirty, setOrderDirty] = useState(false)
@@ -56,6 +58,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [deletedKeys, setDeletedKeys] = useState<string[]>([])
   const [defErrors, setDefErrors] = useState<Record<number, DefErrors>>({})
   const [fieldsets, setFieldsets] = useState<FieldsetDefinition[]>([])
@@ -131,6 +134,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
     let mounted = true
     async function load() {
       setLoading(true)
+      setLoadError(null)
       try {
         const entJson = await readApiResultOrThrow<EntitiesListResponse>(
           '/api/entities/entities',
@@ -138,6 +142,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           { errorMessage: t('entities.userEntities.edit.errors.loadMetadataFailed', 'Failed to load entity metadata'), fallback: { items: [] } },
         )
         const ent = (entJson.items || []).find((x: any) => x.entityId === entityId)
+        if (!ent) throw createCrudFormError(t('entities.userEntities.edit.errors.loadMetadataFailed', 'Failed to load entity metadata'))
         if (mounted) {
           const record = ent as Record<string, unknown> | undefined
           const labelValue =
@@ -151,6 +156,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           const accessRestrictedValue = record?.accessRestricted === true
           const updatedAtValue =
             typeof record?.updatedAt === 'string' && record.updatedAt.length > 0 ? record.updatedAt : undefined
+          setMetadataVersion(updatedAtValue)
           setLabel(labelValue)
           if (record?.source === 'code' || record?.source === 'custom') setEntitySource(record.source)
           setEntityInitial({
@@ -189,8 +195,8 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           })
           setSingleFieldsetPerRecord(json.settings?.singleFieldsetPerRecord !== false)
         }
-      } catch (e: any) {
-        if (mounted) setError(e.message || t('entities.userEntities.edit.errors.loadFailed', 'Failed to load'))
+      } catch (error: unknown) {
+        if (mounted) setLoadError(error instanceof Error && error.message ? error.message : t('entities.userEntities.edit.errors.loadFailed', 'Failed to load'))
       } finally {
         if (mounted) setLoading(false)
       }
@@ -450,6 +456,12 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
             context={{ entityId, definition }}
           />
         )}
+        renderFieldExtras={(definition, onChange) => (
+          <InjectionSpot
+            spotId={extensionPoints.hosts.fieldDefinitionFields.spotId}
+            context={{ entityId, definition, onChange }}
+          />
+        )}
         onRestoreField={(key) => { void restoreField(key) }}
         onReorder={(from, to) => {
           setDefs((arr) => {
@@ -502,22 +514,10 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
       flash(t('entities.customFields.errors.validation', 'Please fix validation errors in field definitions.'), 'error')
       throw createCrudFormError(t('entities.customFields.errors.validation', 'Please fix validation errors in field definitions.'))
     }
-    // Code-declared system entities are not registered as custom entities — their
-    // metadata is owned by code and `POST /api/entities/entities` is fail-closed for
-    // ORM-backed system ids (#3115). Only their field definitions are user-editable, so
-    // skip the registration call and persist definitions below.
+    let entityMetadata: Record<string, unknown> | null = null
     if (shouldRegisterEntityMetadata(entitySource)) {
-      const entityPayload = buildEntityMetadataPayload(entitySource, vals)
-      if (!entityPayload) throw createCrudFormError(t('entities.userEntities.edit.errors.validationFailed', 'Validation failed'))
-      const callEntity = await apiCall('/api/entities/entities', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ entityId, ...entityPayload }),
-      })
-      if (!callEntity.ok) {
-        await raiseCrudError(callEntity.response, t('entities.userEntities.edit.errors.saveEntityFailed', 'Failed to save entity'))
-      }
-      try { window.dispatchEvent(new Event('om:refresh-sidebar')) } catch {}
+      entityMetadata = buildEntityMetadataPayload(entitySource, vals)
+      if (!entityMetadata) throw createCrudFormError(t('entities.userEntities.edit.errors.validationFailed', 'Validation failed'))
     }
     const defsPayload = buildDefinitionsBatchPayload({
       entityId,
@@ -534,7 +534,10 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
       () => apiCall<DefinitionsBatchResponse>('/api/entities/definitions.batch', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(defsPayload),
+        body: JSON.stringify({
+          ...defsPayload,
+          entityMetadata: entityMetadata ? { ...entityMetadata, expectedUpdatedAt: metadataVersion } : undefined,
+        }),
       }),
     )
     if (!callDefs.ok) {
@@ -542,10 +545,13 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
     }
     setDefsVersion(readVersionToken(callDefs.result?.version))
     setOrderDirty(false)
+    if (callDefs.result?.metadataVersion) {
+      setMetadataVersion(callDefs.result.metadataVersion)
+    }
     try { window.dispatchEvent(new Event('om:refresh-sidebar')) } catch {}
     await invalidateCustomFieldDefs(queryClient, entityId)
     flash(t('entities.customFields.flash.saved', 'Definitions saved'), 'success')
-  }, [buildFieldsetPayload, defs, defsVersion, entityId, entitySource, orderDirty, queryClient, singleFieldsetPerRecord, t, validateAll])
+  }, [buildFieldsetPayload, defs, defsVersion, entityId, metadataVersion, entitySource, orderDirty, queryClient, singleFieldsetPerRecord, t, validateAll])
 
   if (!entityId) {
     return (
@@ -557,6 +563,23 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
               <AlertDescription>{t('entities.userEntities.edit.errors.invalidEntityDescription', 'The requested entity ID is missing or invalid.')}</AlertDescription>
             </Alert>
           </div>
+        </PageBody>
+      </Page>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <Page>
+        <PageBody>
+          <ErrorMessage
+            label={loadError}
+            action={(
+              <Button type="button" variant="outline" asChild>
+                <Link href="/backend/entities/user">{t('entities.settings.title')}</Link>
+              </Button>
+            )}
+          />
         </PageBody>
       </Page>
     )

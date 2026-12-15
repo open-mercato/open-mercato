@@ -1,3 +1,4 @@
+import { resolveConfiguredResultFilter } from './lib/result-visibility'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { asValue, type AwilixContainer } from 'awilix'
 import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
@@ -18,6 +19,7 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import type { VectorDriver } from './vector/types'
+import type { VectorStoreResolver } from './vector/provider'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
@@ -26,6 +28,7 @@ import type { FulltextIndexJobPayload } from './queue/fulltext-indexing'
 import type { VectorIndexJobPayload } from './queue/vector-indexing'
 import type { EncryptionMapEntry } from './lib/field-policy'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { createPresenterEnricher } from './lib/presenter-enricher'
 import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
 import {
@@ -34,6 +37,13 @@ import {
   type EncryptedCustomFieldKeysResolver,
 } from './lib/encrypted-custom-field-resolver'
 import { reportSearchError } from './lib/debug'
+import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import {
+  ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
+  ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
+  type AccessScopeFieldHook,
+  type AccessScopeQueryHook,
+} from '@open-mercato/shared/lib/access/types'
 
 export { createEncryptionMapResolver } from './lib/encryption-map-resolver'
 export {
@@ -78,6 +88,22 @@ function createUnavailableEncryptedCustomFieldKeysResolver(): EncryptedCustomFie
 function createUnavailableEncryptionMapResolver(): (entityId: EntityId) => Promise<EncryptionMapEntry[]> {
   return async () => {
     throw new Error('[internal] Encryption map lookup is unavailable; refusing to index potentially encrypted fields')
+  }
+}
+
+/**
+ * Optional registration: an Awilix container answers through `hasRegistration`, so a registered
+ * service that fails to construct still throws; minimal containers without it resolve or yield null.
+ */
+function resolveOptional<T>(container: SearchContainer, name: string): T | null {
+  const registry = container as SearchContainer & { hasRegistration?: (registrationName: string) => boolean }
+  if (typeof registry.hasRegistration === 'function') {
+    return registry.hasRegistration(name) ? container.resolve<T>(name) ?? null : null
+  }
+  try {
+    return container.resolve<T>(name) ?? null
+  } catch {
+    return null
   }
 }
 
@@ -178,6 +204,13 @@ function createSearchServices(
     // Encryption service not available, presenters won't be decrypted
   }
 
+  let kmsService: KmsService | null = null
+  try {
+    kmsService = container.resolve<KmsService>('kmsService')
+  } catch {
+    // KMS service not available in this container
+  }
+
   const strategies: SearchStrategy[] = []
 
   // Token strategy (always available unless explicitly skipped)
@@ -185,7 +218,7 @@ function createSearchServices(
     try {
       const em = container.resolve<any>('em')
       const db = em.getKysely() as Kysely<any>
-      strategies.push(new TokenSearchStrategy(db))
+      strategies.push(new TokenSearchStrategy(db, { encryptionService, kmsService }))
     } catch {
       // Kysely not available via em, skipping TokenSearchStrategy
     }
@@ -197,8 +230,10 @@ function createSearchServices(
   if (!options?.skipVector) {
     try {
       const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-      const drivers = container.resolve<VectorDriver[]>('vectorDrivers')
-      const primaryDriver = drivers?.[0]
+      const resolver = resolveOptional<VectorStoreResolver>(container, 'vectorStoreResolver')
+      const primaryDriver = resolver
+        ? resolver.getDefaultBinding().driver
+        : container.resolve<VectorDriver[]>('vectorDrivers')?.[0]
 
       if (embeddingService && primaryDriver) {
         strategies.push(new VectorSearchStrategy(embeddingService, primaryDriver, { encryptionService }))
@@ -290,7 +325,7 @@ function createSearchServices(
   const searchService = new SearchService({
     strategies,
     resolveEntityStrategies: (entityId) => resolveEntityIndexStrategies(entityId, moduleConfigs),
-    resolveResultFilter: (entityId) => entityConfigMap.get(entityId as EntityId)?.filterResults,
+    resolveResultFilter: (entityId) => resolveConfiguredResultFilter(entityConfigMap.get(entityId as EntityId)),
     defaultStrategies,
     fallbackStrategy: 'tokens',
     mergeConfig: options?.mergeConfig ?? {
@@ -302,6 +337,15 @@ function createSearchServices(
       },
     },
     presenterEnricher,
+    resolveAccessHooks: () => ({
+      queryHook: resolveOptional<AccessScopeQueryHook>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY),
+      fieldHook: resolveOptional<AccessScopeFieldHook>(container, ACCESS_SCOPE_FIELD_HOOK_DI_KEY),
+    }),
+    resolveEntityTable: (entityId) => {
+      const em = resolveOptional<Parameters<typeof resolveRegisteredEntityTableName>[0]>(container, 'em')
+      return em ? resolveRegisteredEntityTableName(em, entityId) : null
+    },
+    resolveSearchableEntityTypes: () => Array.from(entityConfigMap.keys()),
   })
 
   // Try to resolve fulltextIndexQueue for queue-based reindexing
@@ -336,6 +380,11 @@ function createSearchServices(
     fulltextQueue,
     vectorQueue,
     encryptedCustomFieldKeysResolver,
+    resolveExcludedIndexFields: async (entityId, tenantId) => {
+      const queryHook = resolveOptional<AccessScopeQueryHook>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      if (!queryHook?.excludedIndexFields) return []
+      return queryHook.excludedIndexFields(entityId, tenantId)
+    },
   })
 
   return { searchService, searchStrategies: strategies, searchIndexer }

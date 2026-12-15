@@ -28,9 +28,12 @@ import {
 } from './mcp-agent-tool-results'
 import { getApiKeyFromMcpJson } from './mcp-dev-key-resolution'
 import {
+  CORRELATION_ID_HEADER,
   EMPTY_MCP_AUDIT_IDENTITY,
   attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
   isMutationTool,
+  logTransportAuthRejection,
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
   resolveAuditActorUserId,
@@ -68,6 +71,28 @@ export function isMatchingApiKey(expected: string, provided: string): boolean {
  * Maximum request body size (1MB).
  */
 const MAX_BODY_SIZE = 1 * 1024 * 1024
+
+type DevMcpAuthentication = Extract<Awaited<ReturnType<typeof authenticateMcpRequest>>, { success: true }>
+
+export function buildDevToolContext(
+  authResult: DevMcpAuthentication,
+  container: McpToolContext['container'],
+  apiKey: string,
+  sessionId: string,
+): McpToolContext {
+  return {
+    tenantId: authResult.tenantId,
+    organizationId: authResult.organizationId,
+    userId: authResult.userId,
+    container,
+    userFeatures: authResult.features,
+    isSuperAdmin: authResult.isSuperAdmin,
+    apiKeySecret: apiKey,
+    principalApiKeyId: authResult.keyId,
+    ...(authResult.apiKeyUserId ? { apiKeyUserId: authResult.apiKeyUserId } : {}),
+    sessionId,
+  }
+}
 
 /**
  * Parse JSON body from request with size limit.
@@ -422,16 +447,7 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   log(`Session ID: ${devSessionId} (stable for this server instance)`)
 
   // Create tool context from auth result
-  const toolContext: McpToolContext = {
-    tenantId: authResult.tenantId,
-    organizationId: authResult.organizationId,
-    userId: authResult.userId,
-    container,
-    userFeatures: authResult.features,
-    isSuperAdmin: authResult.isSuperAdmin,
-    apiKeySecret: apiKey,
-    sessionId: devSessionId,
-  }
+  const toolContext = buildDevToolContext(authResult, container, apiKey, devSessionId)
 
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url || '/', `http://localhost:${port}`)
@@ -461,8 +477,18 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
@@ -470,6 +496,13 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
 
     // Validate against the configured API key (constant-time; see isMatchingApiKey)
     if (!isMatchingApiKey(apiKey, providedApiKey)) {
+      logTransportAuthRejection({
+        reason: 'invalid_or_expired',
+        keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Invalid API key' }))
       return

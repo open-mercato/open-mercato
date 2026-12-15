@@ -73,6 +73,9 @@ export type CustomFieldDefinition = {
   // never downgraded by an install that omits it (turn it off explicitly with
   // `encrypted: false`).
   encrypted?: boolean
+  // Optional GDPR subject-export identifier kind (e.g. 'national_id', 'tax_id').
+  // Inert unless an enterprise privacy/data_exit runner is enabled.
+  privacyIdentifierKind?: string
   // Display order within a form/card; lower renders first. When omitted, the
   // installer derives it from the declaration order of the field set.
   priority?: number

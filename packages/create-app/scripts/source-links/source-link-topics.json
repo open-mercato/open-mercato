@@ -2,6 +2,13 @@
   "$comment": "Checked topic registry for the CANON-C source-link contract. source-required topics are one per (emitted owner, rendered exact-file link) pair; their topicId is derived as <ownerSlug>:<targetKey> and re-derived by the validator. retained-normative-snippet topics name a rule that survives in prose; evidence is a literal substring the owner must still contain. The derived source-link inventory must assert that its topic set equals this registry exactly; this file is a contract, not a second authority.",
   "topics": [
     {
+      "topicId": "guides/contracts:.ai/guides/privacy.md",
+      "owner": ".ai/guides/contracts.md",
+      "requirement": "source-required",
+      "href": "privacy.md",
+      "resolvedPath": ".ai/guides/privacy.md"
+    },
+    {
       "topicId": "root:.ai/guides/infrastructure-providers.md",
       "owner": "AGENTS.md",
       "requirement": "source-required",
@@ -23,11 +30,39 @@
       "resolvedPath": "src/providers/queue.example.ts"
     },
     {
-      "topicId": "guides/infrastructure-providers:src/providers/kms.example.ts",
+      "topicId": "guides/infrastructure-providers:src/providers/kms.ts",
       "owner": ".ai/guides/infrastructure-providers.md",
       "requirement": "source-required",
-      "href": "../../src/providers/kms.example.ts",
-      "resolvedPath": "src/providers/kms.example.ts"
+      "href": "../../src/providers/kms.ts",
+      "resolvedPath": "src/providers/kms.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/search-token.ts",
+      "resolvedPath": "src/providers/search-token.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/vector.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/vector.ts",
+      "resolvedPath": "src/providers/vector.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/scheduler.ts",
+      "resolvedPath": "src/providers/scheduler.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/event-transport.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/event-transport.ts",
+      "resolvedPath": "src/providers/event-transport.ts"
     },
     {
       "topicId": "guides/framework-contracts:node_modules/@open-mercato/shared/src/lib/commands/types.ts",

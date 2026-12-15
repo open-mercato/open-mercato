@@ -3,7 +3,9 @@ import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { hasRequiredFeatures } from './auth'
 import type { AiToolAgentRef, AiToolMcpOptions } from './types'
 
-export type McpMutationMode = 'direct' | 'deny' | 'approval'
+import type { McpMutationMode } from '@open-mercato/shared/lib/ai/tool-types'
+
+export type { McpMutationMode } from '@open-mercato/shared/lib/ai/tool-types'
 
 export type McpExposureConfig = {
   allow: string[] | null
@@ -37,7 +39,7 @@ export function isMcpMutationMode(value: unknown): value is McpMutationMode {
 export const DEFAULT_MCP_EXPOSURE_CONFIG: Readonly<McpExposureConfig> = Object.freeze({
   allow: null,
   deny: [],
-  mutationMode: 'direct',
+  mutationMode: 'approval',
   includeAgentTools: true,
 })
 
@@ -65,6 +67,18 @@ function parseMutationMode(raw: unknown): McpMutationMode | undefined {
   const normalized = raw.trim().toLowerCase()
   if (!normalized) return undefined
   return isMcpMutationMode(normalized) ? normalized : 'deny'
+}
+
+export type BroadMcpListCallerCheck = {
+  isBroad: boolean
+  isSuperAdmin: boolean
+  hasWildcard: boolean
+}
+
+export function inspectMcpListCallerBreadth(caller: McpExposureCaller): BroadMcpListCallerCheck {
+  const isSuperAdmin = caller.isSuperAdmin === true
+  const hasWildcard = caller.features.some((feature) => feature.trim() === '*')
+  return { isBroad: isSuperAdmin || hasWildcard, isSuperAdmin, hasWildcard }
 }
 
 export function findMcpExposureConfigError(

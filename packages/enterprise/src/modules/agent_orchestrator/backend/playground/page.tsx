@@ -623,7 +623,7 @@ export default function AgentPlaygroundPage() {
               ) : null}
 
               {result?.kind === 'proposal' ? (
-                <ProposalCard adHoc={mapAdHocProposal(agentId, result.proposal)} />
+                <ProposalCard adHoc={mapAdHocProposal(agentId, result.proposal)} agentLabel={selectedAgent?.label} />
               ) : null}
 
               {result?.kind === 'research' ? (

@@ -61,7 +61,12 @@ export async function generateModuleEntities(options: ModuleEntitiesOptions): Pr
   const mods = resolver.loadEnabledModules()
   getEnabledModuleIdentities(resolver, mods)
   const imports: Array<{ name: string; moduleSpecifier: string }> = []
-  const entitySources: Array<{ importName: string; moduleId: string; classNames: string[] }> = []
+  const entitySources: Array<{
+    importName: string
+    moduleId: string
+    classNames: string[]
+    source: 'app' | 'package'
+  }> = []
   const classNameEntries: EntityClassNameEntry[] = []
   let n = 0
 
@@ -108,7 +113,7 @@ export async function generateModuleEntities(options: ModuleEntitiesOptions): Pr
     imports.push({ name: importName, moduleSpecifier: relImport })
     const entityFilePath = resolveEntitySourceFile(resolver, entry, found, fromApp)
     const classNames = parseEntityClassNames(entityFilePath)
-    entitySources.push({ importName, moduleId: modId, classNames })
+    entitySources.push({ importName, moduleId: modId, classNames, source: fromApp ? 'app' : 'package' })
     for (const className of classNames) {
       classNameEntries.push({ className, moduleId: modId, sourcePath: entityFilePath })
     }
@@ -204,6 +209,49 @@ export async function generateModuleEntities(options: ModuleEntitiesOptions): Pr
       ),
     ],
   })
+  sourceFile.addFunction({
+    name: 'collectEntityOwnershipEntries',
+    parameters: [
+      { name: 'namespace', type: 'Record<string, unknown>' },
+      { name: 'moduleId', type: 'string' },
+      { name: 'source', type: "'app' | 'package'" },
+    ],
+    returnType: "readonly { moduleId: string; exportName: string; entity: unknown; source: 'app' | 'package' }[]",
+    statements: [
+      returnStatement(
+        methodCall(
+          methodCall(objectEntries(identifier('namespace')), 'filter', [
+            arrowFunction({
+              parameters: ['[, value]'],
+              body: binaryExpression(
+                prefixExpression('typeof ', identifier('value')),
+                '===',
+                'function',
+              ),
+            }),
+          ]),
+          'map',
+          [
+            arrowFunction({
+              parameters: ['[exportName, value]'],
+              body: (writer) => {
+                writer.block(() => {
+                  returnStatement(
+                    objectLiteral([
+                      { name: 'moduleId', value: identifier('moduleId') },
+                      { name: 'exportName', value: identifier('exportName') },
+                      { name: 'entity', value: identifier('value') },
+                      { name: 'source', value: identifier('source') },
+                    ]),
+                  )(writer)
+                })
+              },
+            }),
+          ],
+        ),
+      ),
+    ],
+  })
   sourceFile.addVariableStatement({
     declarationKind: VariableDeclarationKind.Const,
     isExported: true,
@@ -212,6 +260,22 @@ export async function generateModuleEntities(options: ModuleEntitiesOptions): Pr
         name: 'entities',
         initializer: arrayLiteral(entitySources, (writer, entry) =>
           spreadExpression(callExpression(identifier('enhanceEntities'), [identifier(entry.importName), entry.moduleId]))(writer)),
+      },
+    ],
+  })
+  sourceFile.addVariableStatement({
+    declarationKind: VariableDeclarationKind.Const,
+    isExported: true,
+    declarations: [
+      {
+        name: 'entityOwnershipEntries',
+        type: "readonly { moduleId: string; exportName: string; entity: unknown; source: 'app' | 'package' }[]",
+        initializer: arrayLiteral(entitySources, (writer, entry) =>
+          spreadExpression(callExpression(identifier('collectEntityOwnershipEntries'), [
+            identifier(entry.importName),
+            entry.moduleId,
+            entry.source,
+          ]))(writer)),
       },
     ],
   })

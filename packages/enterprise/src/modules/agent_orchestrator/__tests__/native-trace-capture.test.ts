@@ -18,7 +18,21 @@ import {
 } from '../lib/trace/genAiAttributes'
 import { computeManifestSha256 } from '../lib/trace/runManifest'
 import { captureLogs } from './support/captureLogs'
-import { AgentRun, AgentSpan, AgentToolCall } from '../data/entities'
+import { AgentEvalAssertion, AgentRun, AgentSpan, AgentToolCall } from '../data/entities'
+
+const mockJudgeEnqueue = jest.fn(async () => undefined)
+
+jest.mock('../lib/queue', () => ({
+  AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE: 'agent-orchestrator-llm-judge',
+  getAgentOrchestratorQueue: () => ({ enqueue: (...args: unknown[]) => mockJudgeEnqueue(...args) }),
+}))
+
+function matchValue(actual: unknown, expected: unknown): boolean {
+  if (expected && typeof expected === 'object' && '$in' in (expected as object)) {
+    return ((expected as { $in: unknown[] }).$in ?? []).includes(actual)
+  }
+  return actual === expected
+}
 
 /** Same in-memory EM fake as trace-ingestion-service.test.ts — deterministic, no DB. */
 function createFakeEm() {
@@ -31,10 +45,13 @@ function createFakeEm() {
     return stores.get(entity)!
   }
   function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-    return Object.entries(where).every(([key, value]) => row[key] === value)
+    return Object.entries(where).every(([key, value]) => matchValue(row[key], value))
   }
 
   const em = {
+    fork() {
+      return em
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
@@ -57,6 +74,9 @@ function createFakeEm() {
     },
     async find(entity: unknown, where: Record<string, unknown>, _opts?: unknown) {
       return storeFor(entity).filter((row) => matches(row, where))
+    },
+    async count(entity: unknown, where: Record<string, unknown>) {
+      return storeFor(entity).filter((row) => matches(row, where)).length
     },
   }
   return { em: em as unknown as EntityManager, storeFor }
@@ -97,6 +117,8 @@ function baseInput() {
 afterEach(() => {
   delete process.env.OM_AGENT_TRACE_CAPTURE
   delete process.env.OM_AGENT_MODEL_PRICING
+  delete process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE
+  mockJudgeEnqueue.mockReset()
 })
 
 function buildCall(overrides: Partial<NativeModelCallRecord> = {}): NativeModelCallRecord {
@@ -149,9 +171,9 @@ describe('buildNativeTracePayload llm span metadata', () => {
       [GEN_AI_ATTRIBUTES.requestMaxTokens]: 512,
       [GEN_AI_ATTRIBUTES.requestStopSequences]: ['END'],
       [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['tool-calls'],
-      [OM_LLM_ATTRIBUTES.costMicros]: 65,
+      [OM_LLM_ATTRIBUTES.costMicros]: 56,
       [OM_LLM_ATTRIBUTES.costCurrency]: 'USD',
-      [OM_LLM_ATTRIBUTES.costPricingSource]: 'default',
+      [OM_LLM_ATTRIBUTES.costPricingSource]: 'builtin',
       [OM_LLM_ATTRIBUTES.contentStatus]: 'disabled',
       [OM_LLM_ATTRIBUTES.captureFidelity]: 'exact',
     })
@@ -171,9 +193,9 @@ describe('buildNativeTracePayload llm span metadata', () => {
       usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 40, reasoningTokens: 5 },
       finishReasons: ['tool-calls'],
       latencyMs: 480,
-      costMicros: 65,
+      costMicros: 56,
       costCurrency: 'USD',
-      pricingSource: 'default',
+      pricingSource: 'builtin',
       promptSystemSha256: call.systemSha256,
       toolsSha256: call.toolsSha256,
       toolsCount: 3,
@@ -583,15 +605,35 @@ describe('buildNativeStepRecord', () => {
       endedAtMs: T0 + 100,
     })
     expect(record.toolCalls).toEqual([
-      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0 },
+      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0, toolCallId: 'call-1' },
       {
         toolName: 'customers.list_people',
         args: { query: 'acme' },
         result: undefined,
         error: { code: 'ToolExecutionError', message: 'search backend down' },
         durationMs: 0,
+        toolCallId: 'call-2',
       },
     ])
+  })
+
+  it('records the AI SDK tool call id on each tool span as gen_ai.tool.call.id', () => {
+    const payload = buildNativeTracePayload({
+      ...baseInput(),
+      steps: [buildNativeStepRecord(SDK7_STEP, T0 + 100)],
+    })
+    const toolSpans = (payload.spans ?? []).filter((span) => span.kind === 'tool')
+    expect(toolSpans.map((span) => span.attributes)).toEqual([
+      { 'gen_ai.tool.call.id': 'call-1' },
+      { 'gen_ai.tool.call.id': 'call-2' },
+    ])
+  })
+
+  it('writes no tool span attributes when the step reported no call id', () => {
+    const payload = buildNativeTracePayload(baseInput())
+    const toolSpan = (payload.spans ?? []).find((span) => span.kind === 'tool')
+    expect(toolSpan).toBeDefined()
+    expect(toolSpan).not.toHaveProperty('attributes')
   })
 
   it('persists non-empty request/response summaries and the tool error in the trace payload', () => {
@@ -698,6 +740,24 @@ describe('ingest integration (idempotent upsert onto the stamped run)', () => {
       expect(storedByExternal.get(span.externalSpanId)).toEqual(span.attributes)
     }
   })
+
+  it('stores the native tool call id on the tool span through the ingest normalizer', async () => {
+    const { em, storeFor } = createFakeEm()
+    const payload = buildNativeTracePayload({
+      ...baseInput(),
+      steps: [
+        {
+          ...TWO_STEPS[0],
+          toolCalls: [{ toolName: 'customers.get_deal', args: { id: 'd1' }, result: { ok: true }, durationMs: 5, toolCallId: 'call-7' }],
+        },
+      ],
+    })
+
+    await ingestTrace(em, { tenantId: 't1', organizationId: 'o1' }, payload)
+
+    const toolSpan = storeFor(AgentSpan).find((span) => span.kind === 'tool')
+    expect(toolSpan?.attributes).toEqual({ 'gen_ai.tool.call.id': 'call-7' })
+  })
 })
 
 describe('captureNativeRunTrace', () => {
@@ -720,8 +780,9 @@ describe('captureNativeRunTrace', () => {
     }
   })
 
-  it('OM_AGENT_TRACE_CAPTURE=off disables capture', async () => {
+  it('OM_AGENT_TRACE_CAPTURE=off disables capture and does not enqueue live judge', async () => {
     process.env.OM_AGENT_TRACE_CAPTURE = 'off'
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
     expect(isNativeTraceCaptureEnabled()).toBe(false)
     const resolve = jest.fn()
     await captureNativeRunTrace(
@@ -730,5 +791,167 @@ describe('captureNativeRunTrace', () => {
       baseInput(),
     )
     expect(resolve).not.toHaveBeenCalled()
+    expect(mockJudgeEnqueue).not.toHaveBeenCalled()
+  })
+
+  it('enqueues live llm_judge once for a sampled runtime native run with an enabled assertion', async () => {
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
+    const scope = { tenantId: 't1', organizationId: 'o1' }
+    const { em, storeFor } = createFakeEm()
+    storeFor(AgentRun).push({
+      id: RUN_ID,
+      ...scope,
+      agentId: 'deals.health_check',
+      source: 'runtime',
+      status: 'ok',
+      input: {},
+      runtime: 'native',
+      externalRunId: RUN_ID,
+      __entity: AgentRun,
+    })
+    storeFor(AgentEvalAssertion).push({
+      id: 'judge-1',
+      ...scope,
+      type: 'llm_judge',
+      enabled: true,
+      deletedAt: null,
+      appliesTo: 'deals.health_check',
+      __entity: AgentEvalAssertion,
+    })
+
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        throw new Error(`[internal] no ${name}`)
+      },
+    }
+
+    await captureNativeRunTrace(container, scope, baseInput())
+
+    expect(mockJudgeEnqueue).toHaveBeenCalledTimes(1)
+    expect(mockJudgeEnqueue).toHaveBeenCalledWith({ runId: RUN_ID, scope })
+  })
+
+  it('does not enqueue live llm_judge when no assertion is enabled or the run is outside the sample', async () => {
+    const scope = { tenantId: 't1', organizationId: 'o1' }
+    const makeContainerFor = (withAssertion: boolean) => {
+      const { em, storeFor } = createFakeEm()
+      storeFor(AgentRun).push({
+        id: RUN_ID,
+        ...scope,
+        agentId: 'deals.health_check',
+        source: 'runtime',
+        status: 'ok',
+        input: {},
+        runtime: 'native',
+        externalRunId: RUN_ID,
+        __entity: AgentRun,
+      })
+      if (withAssertion) {
+        storeFor(AgentEvalAssertion).push({
+          id: 'judge-1',
+          ...scope,
+          type: 'llm_judge',
+          enabled: true,
+          deletedAt: null,
+          appliesTo: '*',
+          __entity: AgentEvalAssertion,
+        })
+      }
+      return {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          throw new Error(`[internal] no ${name}`)
+        },
+      }
+    }
+
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
+    await captureNativeRunTrace(makeContainerFor(false), scope, baseInput())
+    expect(mockJudgeEnqueue).not.toHaveBeenCalled()
+
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '0'
+    await captureNativeRunTrace(makeContainerFor(true), scope, baseInput())
+    expect(mockJudgeEnqueue).not.toHaveBeenCalled()
+  })
+
+  it('does not enqueue live llm_judge for native runs with source="eval"', async () => {
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
+    const scope = { tenantId: 't1', organizationId: 'o1' }
+    const { em, storeFor } = createFakeEm()
+    storeFor(AgentRun).push({
+      id: RUN_ID,
+      ...scope,
+      agentId: 'deals.health_check',
+      source: 'eval',
+      status: 'ok',
+      input: {},
+      runtime: 'native',
+      externalRunId: RUN_ID,
+      __entity: AgentRun,
+    })
+    storeFor(AgentEvalAssertion).push({
+      id: 'judge-1',
+      ...scope,
+      type: 'llm_judge',
+      enabled: true,
+      deletedAt: null,
+      appliesTo: '*',
+      __entity: AgentEvalAssertion,
+    })
+
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        throw new Error(`[internal] no ${name}`)
+      },
+    }
+
+    await captureNativeRunTrace(container, scope, baseInput())
+
+    expect(storeFor(AgentSpan)).toHaveLength(3)
+    expect(mockJudgeEnqueue).not.toHaveBeenCalled()
+  })
+
+  it('does not fail native trace capture when the llm_judge queue throws', async () => {
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
+    mockJudgeEnqueue.mockRejectedValueOnce(new Error('queue offline'))
+    const scope = { tenantId: 't1', organizationId: 'o1' }
+    const { em, storeFor } = createFakeEm()
+    storeFor(AgentRun).push({
+      id: RUN_ID,
+      ...scope,
+      agentId: 'deals.health_check',
+      source: 'runtime',
+      status: 'ok',
+      input: {},
+      runtime: 'native',
+      externalRunId: RUN_ID,
+      __entity: AgentRun,
+    })
+    storeFor(AgentEvalAssertion).push({
+      id: 'judge-1',
+      ...scope,
+      type: 'llm_judge',
+      enabled: true,
+      deletedAt: null,
+      appliesTo: '*',
+      __entity: AgentEvalAssertion,
+    })
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        throw new Error(`[internal] no ${name}`)
+      },
+    }
+    const logs = captureLogs()
+
+    try {
+      await expect(captureNativeRunTrace(container, scope, baseInput())).resolves.toBeUndefined()
+      expect(storeFor(AgentSpan)).toHaveLength(3)
+      expect(logs.at('warn').map((record) => record.message)).toContain('failed to enqueue llm_judge job')
+    } finally {
+      logs.restore()
+    }
   })
 })

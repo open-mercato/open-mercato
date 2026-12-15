@@ -37,7 +37,9 @@ jest.mock('next/link', () => {
   ))
 })
 
-jest.mock('next/image', () => (props: any) => <img alt={props.alt} {...props} />)
+jest.mock('next/image', () => ({ priority: _priority, unoptimized, ...props }: any) => (
+  <img alt={props.alt} data-unoptimized={unoptimized ? 'true' : 'false'} {...props} />
+))
 
 jest.mock('next/navigation', () => ({
   usePathname: () => '/acme/portal/orders',
@@ -316,5 +318,35 @@ describe('PortalShell', () => {
 
     expect(screen.getByRole('button', { name: 'Log Out' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Log In' })).not.toBeInTheDocument()
+  })
+
+  it('renders light and dark tenant logos and custom productName when branding is supplied', () => {
+    render(
+      <PortalLayoutShell
+        orgSlug="acme"
+        organizationName="Acme Org"
+        tenantId="tenant-1"
+        organizationId="org-1"
+        authenticated={false}
+        userName={null}
+        userEmail={null}
+        customerAuth={null}
+        branding={{
+          productName: 'Acme Cloud Portal',
+          logo: { src: '/api/branding_profiles/logo/tenant-1/light?v=1', alt: 'Acme Light' },
+          darkLogo: { src: '/api/branding_profiles/logo/tenant-1/dark?v=2', alt: 'Acme Dark' },
+        }}
+      >
+        <div>Public landing</div>
+      </PortalLayoutShell>,
+    )
+
+    expect(screen.getAllByText('Acme Cloud Portal').length).toBeGreaterThanOrEqual(1)
+    const lightImgs = screen.getAllByAltText('Acme Light')
+    const darkImgs = screen.getAllByAltText('Acme Dark')
+    expect(lightImgs[0]).toHaveAttribute('src', '/api/branding_profiles/logo/tenant-1/light?v=1')
+    expect(lightImgs[0]).toHaveClass('dark:hidden')
+    expect(darkImgs[0]).toHaveAttribute('src', '/api/branding_profiles/logo/tenant-1/dark?v=2')
+    expect(darkImgs[0]).toHaveClass('hidden', 'dark:block')
   })
 })

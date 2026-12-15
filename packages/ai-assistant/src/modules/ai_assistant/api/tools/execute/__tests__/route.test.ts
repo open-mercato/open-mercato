@@ -35,6 +35,12 @@ jest.mock('../../../../lib/tool-executor', () => ({
   executeTool: (...args: unknown[]) => executeToolMock(...args),
 }))
 
+const resolveToolPrincipalIdsMock = jest.fn()
+
+jest.mock('../../../../lib/api-key-principal', () => ({
+  resolveToolPrincipalIds: (...args: unknown[]) => resolveToolPrincipalIdsMock(...args),
+}))
+
 jest.mock('../../../../lib/tool-loader', () => ({
   loadAllModuleTools: jest.fn(async () => undefined),
 }))
@@ -61,6 +67,7 @@ describe('POST /api/ai_assistant/tools/execute — audit', () => {
     accessLogEntries.length = 0
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
+    resolveToolPrincipalIdsMock.mockResolvedValue({})
   })
 
   it('writes one tools-api row with the header correlation id and keeps the response body', async () => {
@@ -94,6 +101,23 @@ describe('POST /api/ai_assistant/tools/execute — audit', () => {
       },
     })
     expect(JSON.stringify(accessLogEntries[0])).not.toContain(SECRET_ARG_VALUE)
+  })
+
+  it('passes the key principal of a key-authenticated request to read tools', async () => {
+    const keyAuth = { sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', tenantId: 'tenant-1', orgId: 'org-1' }
+    authMock.mockResolvedValue(keyAuth)
+    resolveToolPrincipalIdsMock.mockResolvedValue({ principalApiKeyId: 'key-1', apiKeyUserId: 'user-1' })
+    executeToolMock.mockResolvedValue({ success: true, result: {} })
+
+    const response = await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+
+    expect(response.status).toBe(200)
+    expect(resolveToolPrincipalIdsMock).toHaveBeenCalledWith(expect.anything(), keyAuth)
+    expect(executeToolMock.mock.calls[0][2]).toMatchObject({
+      userId: 'api_key:key-1',
+      principalApiKeyId: 'key-1',
+      apiKeyUserId: 'user-1',
+    })
   })
 
   it('uses the API key id and the key owner as actor for API-key auth', async () => {
@@ -226,17 +250,21 @@ describe('POST /api/ai_assistant/tools/execute — audit', () => {
 
 describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
   const originalMutationMode = process.env.OM_MCP_MUTATION_MODE
+  const originalNodeEnv = process.env.NODE_ENV
 
   beforeEach(() => {
     jest.clearAllMocks()
     accessLogEntries.length = 0
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     getToolMock.mockReturnValue({ name: 'customers.update_person', isMutation: true })
+    resolveToolPrincipalIdsMock.mockResolvedValue({})
   })
 
   afterEach(() => {
     if (originalMutationMode === undefined) delete process.env.OM_MCP_MUTATION_MODE
     else process.env.OM_MCP_MUTATION_MODE = originalMutationMode
+    if (originalNodeEnv === undefined) delete (process.env as Record<string, string | undefined>).NODE_ENV
+    else (process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv
   })
 
   it.each([undefined, 'direct', 'deny', 'approval'])(
@@ -287,6 +315,39 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
     )
   })
 
+  it('defaults to approval across environments when OM_MCP_MUTATION_MODE is unset and honors explicit direct override', async () => {
+    delete process.env.OM_MCP_MUTATION_MODE
+    getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
+    executeToolMock.mockResolvedValue({ success: true, result: {} })
+
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'test'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'approval' }),
+    )
+
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'approval' }),
+    )
+
+    process.env.OM_MCP_MUTATION_MODE = 'direct'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'direct' }),
+    )
+  })
+
   it('passes the API key owner as requester instead of the api_key subject', async () => {
     authMock.mockResolvedValue({
       sub: 'api_key:key-1',
@@ -304,5 +365,39 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
     expect(executeToolMock.mock.calls[0][3]).toMatchObject({
       requester: { userId: 'owner-1', apiKeyId: 'key-1' },
     })
+  })
+})
+
+describe('POST /api/ai_assistant/tools/execute — external-runtime channel cannot be selected', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    accessLogEntries.length = 0
+    authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
+    resolveToolPrincipalIdsMock.mockResolvedValue({})
+    executeToolMock.mockResolvedValue({ success: true, result: {} })
+  })
+
+  it('ignores channel, externalScope and explicitDirectMode supplied in the request body', async () => {
+    const response = await POST(
+      buildRequest({
+        toolName: 'customers.get_person',
+        args: { personId: 'p-1' },
+        channel: 'external-runtime',
+        externalScope: { runId: 'run-1', runtimeKey: 'elevenlabs', subject: { entityType: 'customers:person', id: 'p-1' } },
+        explicitDirectMode: true,
+        mutationMode: 'direct',
+      }),
+    )
+
+    expect(response.status).toBe(200)
+    expect(executeToolMock).toHaveBeenCalledTimes(1)
+    const [, , context, options] = executeToolMock.mock.calls[0]
+    expect(options.channel).toBe('tools-api')
+    expect(options).not.toHaveProperty('externalScope')
+    expect(options).not.toHaveProperty('explicitDirectMode')
+    expect(context).not.toHaveProperty('externalScope')
+    expect(context).not.toHaveProperty('channel')
+    expect(accessLogEntries[0].context).toMatchObject({ channel: 'tools-api', principal: 'session' })
   })
 })

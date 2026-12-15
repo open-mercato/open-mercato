@@ -6,6 +6,7 @@ import { getTokenContext } from '@open-mercato/core/helpers/integration/generalF
 
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
 const AUTH_COOKIE_NAME = 'auth_token'
+const TOTP_STEP_MS = 30_000
 const BUILT_IN_PROVIDER_TYPES = ['totp', 'passkey', 'otp_email'] as const
 
 type JwtPayload = {
@@ -355,7 +356,7 @@ export async function verifyTotpChallenge(
       challengeId,
       methodType: 'totp',
       payload: {
-        code: generateTotpCode(secret),
+        code: generateNextTotpCode(secret),
       },
     },
   })
@@ -418,10 +419,14 @@ export function getCustomProviderTypes(providerTypes: string[]): string[] {
   return providerTypes.filter((providerType) => !BUILT_IN_PROVIDER_TYPES.includes(providerType as (typeof BUILT_IN_PROVIDER_TYPES)[number]))
 }
 
+export function generateNextTotpCode(secret: string): string {
+  return generateTotpCode(secret, Date.now() + TOTP_STEP_MS)
+}
+
 export function generateTotpCode(secret: string, timestamp = Date.now()): string {
   const normalized = secret.trim().replaceAll(' ', '').replaceAll('-', '').toUpperCase()
   const key = decodeBase32(normalized)
-  const counter = Math.floor(timestamp / 1000 / 30)
+  const counter = Math.floor(timestamp / TOTP_STEP_MS)
   const counterBuffer = Buffer.alloc(8)
   counterBuffer.writeBigUInt64BE(BigInt(counter))
   const digest = createHmac('sha1', key).update(counterBuffer).digest()
