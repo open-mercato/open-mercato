@@ -96,33 +96,16 @@ export const requiredKeys: ScorerDefinition<RequiredKeysConfig> = {
   },
 }
 
-/**
- * Evaluation schema is deliberately as loose as the code it replaces
- * (`typeof config.threshold === 'number' ? config.threshold : 0.5`). An
- * out-of-range threshold such as `85` — the percent-vs-fraction mistake — used to
- * make a gate assertion fail EVERY run; rejecting it here would skip the
- * assertion, drop it from the gate, and flip `evalPassed` from false to true. The
- * gate would fail open.
- */
 const confidenceThresholdConfig = baseConfigSchema.extend({
-  threshold: z.number().catch(0.5),
-  direction: directionSchema.catch('gte'),
-})
-export type ConfidenceThresholdConfig = z.infer<typeof confidenceThresholdConfig>
-
-/** Range is enforced only on write, where rejecting cannot move a stored verdict. */
-const confidenceThresholdWriteConfig = baseConfigSchema.extend({
   threshold: z.number().min(0).max(1).default(0.5),
   direction: directionSchema.default('gte'),
 })
+export type ConfidenceThresholdConfig = z.infer<typeof confidenceThresholdConfig>
 
 /**
- * Supersedes `min_confidence` (kept as a deprecated alias in the registry index).
- *
  * NOTE — deliberate exception to the skip doctrine: a run with no confidence
- * returns `passed: false`, NOT a skip. This reproduces the shipped
- * `min_confidence` behaviour exactly; skipping instead would silently convert an
- * existing online failure into a non-result and move `evalPassed`.
+ * returns `passed: false`, NOT a skip, so a confidence gate never passes on a run
+ * that reported none.
  */
 export const confidenceThreshold: ScorerDefinition<ConfidenceThresholdConfig> = {
   scorerKey: 'confidence_threshold',
@@ -130,7 +113,6 @@ export const confidenceThreshold: ScorerDefinition<ConfidenceThresholdConfig> = 
   group: 'agent',
   kind: 'deterministic',
   configSchema: confidenceThresholdConfig,
-  writeConfigSchema: confidenceThresholdWriteConfig,
   fields: [
     {
       name: 'threshold',
@@ -333,16 +315,7 @@ const guardrailExpectSchema = z.union([
   z.string().regex(/^outcome:[a-z0-9_]+$/),
 ])
 
-const optionalTargetString = z.string().trim().min(1).optional().catch(undefined)
-
-const guardrailCheckConfig = baseConfigSchema.extend({
-  kind: optionalTargetString,
-  ruleId: optionalTargetString,
-  expect: guardrailExpectSchema,
-})
-export type GuardrailCheckConfig = z.infer<typeof guardrailCheckConfig>
-
-const guardrailCheckWriteConfig = baseConfigSchema
+const guardrailCheckConfig = baseConfigSchema
   .extend({
     kind: guardrailKind.optional(),
     ruleId: z.string().trim().min(1).max(200).optional(),
@@ -352,6 +325,7 @@ const guardrailCheckWriteConfig = baseConfigSchema
     message: '[internal] guardrail_check needs a kind or a ruleId',
     path: ['ruleId'],
   })
+export type GuardrailCheckConfig = z.infer<typeof guardrailCheckConfig>
 
 function meetsGuardrailExpectation(check: ScorerGuardrailCheckView, expectation: string): boolean {
   if (expectation.startsWith(GUARDRAIL_OUTCOME_PREFIX)) {
@@ -376,7 +350,6 @@ export const guardrailCheck: ScorerDefinition<GuardrailCheckConfig> = {
   group: 'agent',
   kind: 'deterministic',
   configSchema: guardrailCheckConfig,
-  writeConfigSchema: guardrailCheckWriteConfig,
   fields: [
     {
       name: 'kind',

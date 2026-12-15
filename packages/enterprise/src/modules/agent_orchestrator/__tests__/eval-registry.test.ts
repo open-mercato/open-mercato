@@ -130,25 +130,13 @@ describe('registry regression — Phase 1 must not move an online verdict', () =
     expect(runScorer(scorerKey, runView(overrides), null, {}).passed).toBe(expected)
   })
 
-  // The gate-fails-open case. A stored `threshold: 85` (percent-vs-fraction) made
-  // the OLD scorer fail every run. If the registry rejected it as out of range,
-  // the assertion would skip, drop out of the gate AND, and `evalPassed` would
-  // flip from false to true — a deployment gate that was blocking would start
-  // passing. Range is therefore a WRITE-time constraint only.
-  it('evaluates an out-of-range stored threshold instead of skipping it', () => {
-    const verdict = runScorer('confidence_threshold', runView({ confidence: 0.9 }), null, { threshold: 85 })
-    expect(verdict.passed).toBe(false)
-    expect(verdict.score).toBe(0.9)
-  })
-
-  it('falls back to 0.5 for a non-numeric stored threshold, as the old scorer did', () => {
-    expect(runScorer('confidence_threshold', runView({ confidence: 0.9 }), null, { threshold: '0.7' }).passed).toBe(true)
-    expect(runScorer('confidence_threshold', runView({ confidence: 0.4 }), null, { threshold: '0.7' }).passed).toBe(false)
-  })
-
-  it('still rejects an out-of-range threshold at the write boundary', () => {
-    expect(parseScorerConfig('confidence_threshold', { threshold: 85 }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('confidence_threshold', { threshold: 85 }, 'read').ok).toBe(true)
+  it('validates the threshold with one strict schema at write and evaluation time', () => {
+    expect(parseScorerConfig('confidence_threshold', { threshold: 85 }).ok).toBe(false)
+    expect(parseScorerConfig('confidence_threshold', { threshold: '0.7' }).ok).toBe(false)
+    expect(parseScorerConfig('confidence_threshold', {})).toEqual({ ok: true, config: { threshold: 0.5, direction: 'gte' } })
+    expect(runScorer('confidence_threshold', runView({ confidence: 0.9 }), null, { threshold: 85 }).evidence).toMatchObject({
+      reason: 'invalid_config',
+    })
   })
 
   it('tolerates a malformed requiredKeys instead of skipping', () => {
@@ -306,12 +294,10 @@ describe('review regressions — fail-open and scoring accuracy', () => {
     expect(verdict.score).toBe(0)
   })
 
-  // The read union ends in an all-optional object that accepts anything, so using
-  // it for writes made the promised 422 unreachable.
-  it('rejects a structurally broken judge rubric at the WRITE boundary', () => {
+  it('rejects a structurally broken judge rubric', () => {
     const broken = { promptTemplate: '', scoring: { kind: 'choice', choices: [] } }
-    expect(parseScorerConfig('llm_judge', broken, 'write').ok).toBe(false)
-    // The legacy free-text form still saves.
-    expect(parseScorerConfig('llm_judge', { rubric: 'Rate helpfulness.' }, 'write').ok).toBe(true)
+    expect(parseScorerConfig('llm_judge', broken).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', {}).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubric: 'Rate helpfulness.' }).ok).toBe(true)
   })
 })

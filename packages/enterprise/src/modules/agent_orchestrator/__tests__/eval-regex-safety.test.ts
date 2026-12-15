@@ -66,11 +66,11 @@ describe('regex scorer safety', () => {
   }, 80_000)
 
   it('accepts the pattern length boundary and rejects oversized patterns on save', () => {
-    expect(parseScorerConfig('regex', { pattern: 'a'.repeat(500) }, 'write').ok).toBe(true)
-    expect(parseScorerConfig('regex', { pattern: 'a'.repeat(501) }, 'write').ok).toBe(false)
+    expect(parseScorerConfig('regex', { pattern: 'a'.repeat(500) }).ok).toBe(true)
+    expect(parseScorerConfig('regex', { pattern: 'a'.repeat(501) }).ok).toBe(false)
     const unicodePattern = '🙂'.repeat(250)
-    expect(parseScorerConfig('regex', { pattern: unicodePattern }, 'write').ok).toBe(true)
-    expect(parseScorerConfig('regex', { pattern: unicodePattern + 'a' }, 'write').ok).toBe(false)
+    expect(parseScorerConfig('regex', { pattern: unicodePattern }).ok).toBe(true)
+    expect(parseScorerConfig('regex', { pattern: unicodePattern + 'a' }).ok).toBe(false)
   })
 
   it('skips an oversized stored pattern', () => {

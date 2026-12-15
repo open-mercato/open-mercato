@@ -54,25 +54,13 @@ export type ScorerConfigParseResult =
   | { ok: true; config: unknown }
   | { ok: false; issues: string[] }
 
-/**
- * Validates a raw config against its scorer's schema.
- *
- * `mode: 'write'` uses the stricter `writeConfigSchema` where one exists — range
- * and shape checks belong at the API boundary (422), never at evaluation time,
- * because rejecting a STORED config there turns an existing verdict into a skip
- * and can flip a gate open.
- */
-export function parseScorerConfig(
-  scorerKey: string,
-  rawConfig: unknown,
-  mode: 'read' | 'write' = 'read',
-): ScorerConfigParseResult {
+/** Validates a raw config against its scorer's schema. */
+export function parseScorerConfig(scorerKey: string, rawConfig: unknown): ScorerConfigParseResult {
   const definition = getScorerDefinition(scorerKey)
   if (!definition) return { ok: false, issues: [`unknown scorer "${scorerKey}"`] }
 
   const source = (rawConfig as Record<string, unknown> | null) ?? {}
-  const schema = mode === 'write' ? definition.writeConfigSchema ?? definition.configSchema : definition.configSchema
-  const parsed = schema.safeParse(source)
+  const parsed = definition.configSchema.safeParse(source)
   if (!parsed.success) {
     return { ok: false, issues: parsed.error.issues.map((issue) => `${issue.path.join('.') || '.'}: ${issue.message}`) }
   }

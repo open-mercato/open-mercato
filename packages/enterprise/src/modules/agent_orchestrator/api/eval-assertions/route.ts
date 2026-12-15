@@ -46,7 +46,7 @@ export const metadata = routeMetadata
  * without ever flipping `AgentRun.evalPassed`.
  */
 function resolveScorerForWrite(scorerKey: string, config: unknown): string {
-  const parsed = parseScorerConfig(scorerKey, config, 'write')
+  const parsed = parseScorerConfig(scorerKey, config)
   if (!parsed.ok) {
     throw new CrudHttpError(422, {
       error: '[internal] invalid assertion configuration',

@@ -56,7 +56,7 @@ export async function POST(req: Request) {
 
   // Validate with the WRITE schema: the preview should reject exactly what saving
   // would reject, otherwise it would green-light a config the form then refuses.
-  const configCheck = parseScorerConfig(input.scorerKey, input.config, 'write')
+  const configCheck = parseScorerConfig(input.scorerKey, input.config)
   if (!configCheck.ok) {
     return NextResponse.json(
       { error: '[internal] invalid assertion configuration', issues: configCheck.issues },

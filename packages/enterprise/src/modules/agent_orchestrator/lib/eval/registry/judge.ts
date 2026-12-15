@@ -8,37 +8,16 @@ import { baseConfigSchema } from './shared'
 const I18N = 'agent_orchestrator.evalAssertions.scorer'
 
 /**
- * Accepts BOTH shapes on purpose:
+ * Three mutually exclusive shapes:
  *
- * - the structured `JudgeRubric` (choice scoring, evaluation steps, sampling), and
- * - the pre-Phase-3 `{ rubric: string }` that the seeded `llm_judge_helpfulness`
- *   assertion and every user-authored judge row still hold.
- *
- * A union rather than a migration: rewriting stored rubrics would change what
- * existing judges measure. `normalizeJudgeRubric` lifts the legacy form into an
- * equivalent binary rubric at evaluation time.
- */
-const judgeConfig = z.union([
-  baseConfigSchema.extend({ rubricRef: z.string().min(1), ...rubricTuningShape }),
-  judgeRubricSchema.and(baseConfigSchema),
-  baseConfigSchema.extend({ rubric: z.string().optional() }),
-])
-
-/**
- * Write-boundary schema. The read union above ends in an all-optional object that
- * accepts ANYTHING, so using it for writes made `resolveScorerForWrite`'s promised
- * 422 unreachable: a structurally broken rubric (empty `promptTemplate`, one
- * choice) fell through to the permissive branch, saved with 200, and only failed
- * silently at evaluation time forever after.
- *
- * Discriminating on which key is PRESENT — mirroring `normalizeJudgeRubric` —
- * routes a full rubric to the strict schema while still accepting the legacy form.
- * The third shape, `{ rubricRef }`, names a library rubric (`lib/eval/rubrics`)
- * plus optional tuning; it cannot be mixed with an inline rubric. Whether the ref
- * exists depends on the agent, so callers that know it check that separately.
+ * - `{ rubricRef }` names a library rubric (`lib/eval/rubrics`) plus optional tuning.
+ *   Whether the ref exists depends on the agent, so callers that know it check that separately;
+ * - `{ rubric: string }`, the plain-text rubric eval set files use, lifted into a binary
+ *   rubric by `normalizeJudgeRubric`;
+ * - the structured `JudgeRubric` (choice scoring, evaluation steps, sampling).
  */
 const noRubricRef = z.object({ rubricRef: z.never().optional() })
-const judgeWriteConfig = z.union([
+const judgeConfig = z.union([
   baseConfigSchema.extend({ rubricRef: rubricKeySchema, ...rubricTuningShape }).strict(),
   baseConfigSchema.extend({ rubric: z.string().min(1) }).and(noRubricRef),
   judgeRubricSchema.and(baseConfigSchema).and(noRubricRef),
@@ -64,7 +43,6 @@ export const llmJudge: ScorerDefinition<JudgeConfig> = {
   group: 'judge',
   kind: 'llm_judge',
   configSchema: judgeConfig,
-  writeConfigSchema: judgeWriteConfig,
   fields: [
     {
       name: 'rubricRef',
