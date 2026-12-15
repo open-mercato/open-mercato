@@ -5,6 +5,14 @@ const mockDelete = jest.fn(async () => {})
 const mockGetSignedUrl = jest.fn(async () => 'https://s3.test/signed')
 const mockListObjects = jest.fn(async () => ({ files: [], truncated: false }))
 const mockScheduleRecovery = jest.fn(async () => {})
+const mockResolveCredentials = jest.fn(
+  async (): Promise<Record<string, unknown> | null> => ({ bucket: 'bucket', region: 'us-east-1' }),
+)
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('../lib/s3-driver', () => ({
   S3StorageDriver: jest.fn().mockImplementation(() => ({
@@ -32,7 +40,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => {
       if (key === 'integrationCredentialsService') {
-        return { resolve: jest.fn(async () => ({ bucket: 'bucket', region: 'us-east-1' })) }
+        return { resolve: mockResolveCredentials }
       }
       if (key === 'attachmentQuotaService') return mockQuotaService
       if (key === 'storageS3QuotaRecoveryScheduler') return mockScheduleRecovery
@@ -44,6 +52,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ tenantId: 'tenant-1', orgId: 'org-1' })),
 }))
+
+import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 
 function multipartRequest() {
   const form = new FormData()
@@ -174,6 +184,74 @@ describe('storage_s3 quota lifecycle', () => {
     expect(response.status).toBe(413)
     expect(mockPutObject).not.toHaveBeenCalled()
     expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
+  })
+
+  function claimSignedReservation() {
+    mockQuotaService.claimPendingByUploadTokenHash.mockResolvedValueOnce({
+      id: 'reservation-1',
+      leaseToken: 'lease-claimed',
+      source: 'storage_s3_signed',
+      reservedBytes: 3,
+      storagePath: 'uploads/org_org-1/tenant_tenant-1/safe.pdf',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+  }
+
+  function signedUploadRequest() {
+    return new Request('http://localhost/api/storage-providers/s3/signed-upload/token', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/pdf' },
+      body: new Uint8Array([1, 2, 3]),
+    })
+  }
+
+  it('releases the reservation and answers 503 when the tenant key is temporarily unavailable', async () => {
+    claimSignedReservation()
+    const outage = new CredentialsEncryptionUnavailableError('tenant-1', 'no-dek')
+    mockResolveCredentials.mockRejectedValueOnce(outage)
+    const { PUT } = await import('../api/put/storage-providers/s3/signed-upload/[token]')
+
+    const response = await PUT(signedUploadRequest(), { params: { token: 'token' } })
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBeNull()
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
+    expect(mockPutObject).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(outage, expect.objectContaining({
+      module: 'storage_s3',
+      code: 'storage_s3.signed_upload_credentials_unavailable',
+    }))
+  })
+
+  it.each([
+    ['undecryptable', 'CREDENTIALS_UNDECRYPTABLE'],
+    ['sealed-while-disabled', 'CREDENTIALS_SEALED_WHILE_DISABLED'],
+  ] as const)(
+    'releases the reservation and answers 409 when the stored credentials are %s',
+    async (reason, code) => {
+      claimSignedReservation()
+      mockResolveCredentials.mockRejectedValueOnce(new CredentialsEncryptionUnavailableError('tenant-1', reason))
+      const { PUT } = await import('../api/put/storage-providers/s3/signed-upload/[token]')
+
+      const response = await PUT(signedUploadRequest(), { params: { token: 'token' } })
+
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toMatchObject({ code })
+      expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
+      expect(mockPutObject).not.toHaveBeenCalled()
+    },
+  )
+
+  it('releases the reservation before rethrowing an unrelated credentials read failure', async () => {
+    claimSignedReservation()
+    mockResolveCredentials.mockRejectedValueOnce(new Error('database down'))
+    const { PUT } = await import('../api/put/storage-providers/s3/signed-upload/[token]')
+
+    await expect(PUT(signedUploadRequest(), { params: { token: 'token' } })).rejects.toThrow('database down')
+    expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
+    expect(mockPutObject).not.toHaveBeenCalled()
   })
 
   it('removes committed quota only after standalone object deletion succeeds', async () => {

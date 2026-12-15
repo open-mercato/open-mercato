@@ -20,7 +20,7 @@ let mockEncryptedFields: string[] = []
 let mockCache: CacheStrategy
 const queryEngine = { query: jest.fn(async () => ({ items: [{ ...lot(), organization_id: mockActor.orgId, tenant_id: mockActor.tenantId }], total: 1 })) }
 const accessLogService = { log: jest.fn(async () => {}) }
-const container = { resolve: (name: string): unknown => ({ em: {}, queryEngine, cache: mockCache, accessLogService, tenantEncryptionService: { getEncryptedFieldNames: async () => mockEncryptedFields } } as Record<string, unknown>)[name] }
+const container = { resolve: (name: string): unknown => ({ em: {}, queryEngine, cache: mockCache, accessLogService, tenantEncryptionService: { getEncryptedFieldNames: async () => mockEncryptedFields, requireWriteDek: async () => null } } as Record<string, unknown>)[name] }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => container }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

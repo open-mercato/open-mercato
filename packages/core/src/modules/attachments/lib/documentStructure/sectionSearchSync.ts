@@ -3,6 +3,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AttachmentDocumentExtraction, AttachmentDocumentSection, AttachmentPartition } from '../../data/entities'
+import { attachmentPartitionVisibility } from '../partitionScope'
 import type { ExtractionStatus } from './types'
 import {
   documentSectionSearchJobSchema,
@@ -22,7 +23,11 @@ const DELETE_EVENT = 'query_index.delete_one'
 const logger = createLogger('attachments').child({ component: 'document-section-search-sync' })
 
 export type DocumentSectionSearchEventBus = {
-  emitEvent(event: string, payload: Record<string, unknown>): Promise<unknown>
+  emitEvent(
+    event: string,
+    payload: Record<string, unknown>,
+    options?: { rethrowHandlerErrors?: boolean },
+  ): Promise<unknown>
 }
 
 export type DocumentSectionSearchSyncDeps = {
@@ -52,6 +57,7 @@ export type PartitionSectionSearchFanOutInput = {
   pageSize?: number
   maxPages?: number | null
   dryRun?: boolean
+  allowUnambiguousPartition?: boolean
 }
 
 export type PartitionSectionSearchFanOutResult =
@@ -76,17 +82,31 @@ function resolvePartitionExtractionScope(
 ): ExtractionScopeFilter | null {
   const partitionTenantId = partition.tenantId ?? null
   if (partitionTenantId !== null && tenantId !== null && partitionTenantId !== tenantId) return null
+  const partitionOrganizationId = partition.organizationId ?? null
+  if (partitionOrganizationId !== null && organizationId !== null && partitionOrganizationId !== organizationId) return null
   const effectiveTenantId = tenantId ?? partitionTenantId
+  const effectiveOrganizationId = organizationId ?? partitionOrganizationId
   if (effectiveTenantId === null) return { tenantId: { $ne: null }, organizationId: { $ne: null } }
-  return organizationId !== null
-    ? { tenantId: effectiveTenantId, organizationId }
+  return effectiveOrganizationId !== null
+    ? { tenantId: effectiveTenantId, organizationId: effectiveOrganizationId }
     : { tenantId: effectiveTenantId, organizationId: { $ne: null } }
 }
 
 export async function fanOutPartitionSectionSearch(
   input: PartitionSectionSearchFanOutInput,
 ): Promise<PartitionSectionSearchFanOutResult> {
-  const partition = await findOneWithDecryption(input.em, AttachmentPartition, { code: input.partitionCode })
+  let partition = await findOneWithDecryption(input.em, AttachmentPartition, {
+    code: input.partitionCode, tenantId: input.tenantId, organizationId: input.organizationId,
+  })
+  if (!partition && input.allowUnambiguousPartition) {
+    const candidates = await findWithDecryption(input.em, AttachmentPartition, {
+      code: input.partitionCode,
+      ...(input.tenantId
+        ? attachmentPartitionVisibility(input, !input.organizationId)
+        : input.organizationId ? { organizationId: input.organizationId } : {}),
+    }, { limit: 2 })
+    if (candidates.length === 1) partition = candidates[0]
+  }
   if (!partition) return { kind: 'partition_not_found' }
   const indexDocumentSections = partition.indexDocumentSections === true
   const mode = input.mode ?? (indexDocumentSections ? 'index' : 'delete')
@@ -159,6 +179,7 @@ async function syncPartition(
     afterExtractionId: job.afterExtractionId ?? null,
     pageSize: deps.partitionPageSize,
     maxPages: 1,
+    allowUnambiguousPartition: job.organizationId === null,
   })
   if (fanOut.kind !== 'fanned_out') {
     logger.info('Partition section search sync skipped', { partitionCode: job.partitionCode, reason: fanOut.kind })
@@ -185,18 +206,36 @@ async function emitForIds(
   eventBus: DocumentSectionSearchEventBus,
   mode: DocumentSectionSearchJob['mode'],
   scope: Scope,
-  recordIds: string[],
+  recordIds: readonly string[],
+  propagateDeleteFailure = false,
 ): Promise<number> {
   const event = mode === 'index' ? UPSERT_EVENT : DELETE_EVENT
   for (const recordId of recordIds) {
-    await eventBus.emitEvent(event, {
+    const payload = {
       entityType: DOCUMENT_SECTION_SEARCH_ENTITY_TYPE,
       recordId,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    })
+    }
+    if (propagateDeleteFailure) {
+      await eventBus.emitEvent(event, {
+        ...payload,
+        propagateSearchDeleteFailure: true,
+        coverageBaseDelta: 0,
+      }, { rethrowHandlerErrors: true })
+    } else {
+      await eventBus.emitEvent(event, payload)
+    }
   }
   return recordIds.length
+}
+
+export async function deletePurgedDocumentSectionSearch(
+  eventBus: DocumentSectionSearchEventBus,
+  scope: Scope,
+  sectionIds: readonly string[],
+): Promise<void> {
+  await emitForIds(eventBus, 'delete', scope, sectionIds, true)
 }
 
 async function syncExtractionPage(
@@ -248,7 +287,7 @@ async function syncExplicitIds(
   for (let offset = 0; offset < uniqueIds.length; offset += pageSize) {
     const chunk = uniqueIds.slice(offset, offset + pageSize)
     if (job.mode === 'delete') {
-      emitted += await emitForIds(deps.eventBus, 'delete', scope, chunk)
+      emitted += await emitForIds(deps.eventBus, 'delete', scope, chunk, job.propagateDeleteFailure)
       continue
     }
     const sections = await findWithDecryption(

@@ -58,7 +58,7 @@ import { isAllOrganizationsSelection } from '@open-mercato/core/modules/director
 import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { resolveSearchMinTokenLength } from '@open-mercato/shared/lib/search/config'
-import { fetchGlobalSearchResults } from '../utils'
+import { fetchGlobalSearchResults, hasOnlyPartialMatches } from '../utils'
 
 const MIN_QUERY_LENGTH = resolveSearchMinTokenLength()
 
@@ -384,6 +384,11 @@ export function GlobalSearchDialog({
                   ? t('search.dialog.empty.hint', { count: MIN_QUERY_LENGTH })
                   : t('search.dialog.empty.none')}
               </div>
+            ) : null}
+            {!loading && hasOnlyPartialMatches(results) ? (
+              <p role="status" className="px-4 pb-2 pt-1 text-xs text-muted-foreground">
+                {t('search.results.partialMatchHint', 'No results contain all the words. Showing results that match some of them.')}
+              </p>
             ) : null}
             <ul className="flex flex-col">
               {results.map((result, index) => {

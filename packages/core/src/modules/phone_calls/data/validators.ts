@@ -11,6 +11,7 @@ export const phoneCallDirectionSchema = z.enum([
   'inbound',
   'outbound',
   'internal',
+  'web',
   'unknown',
 ])
 
@@ -67,3 +68,35 @@ export const ingestPhoneCallSchema = scopedSchema.extend({
 
 export type IngestPhoneCallInput = z.infer<typeof ingestPhoneCallSchema>
 export type IngestParticipantInput = z.infer<typeof ingestParticipantSchema>
+
+export const TRANSCRIPT_MAX_SEGMENTS = 5000
+export const TRANSCRIPT_MAX_SEGMENT_TEXT = 10000
+
+export const transcriptSegmentSchema = z.object({
+  role: phoneCallParticipantRoleSchema,
+  speaker: z.string().max(200).nullish(),
+  startSec: z.number().finite().min(0),
+  endSec: z.number().finite().min(0).nullish(),
+  text: z.string().max(TRANSCRIPT_MAX_SEGMENT_TEXT),
+})
+
+export const recordTranscriptSchema = scopedSchema.extend({
+  phoneCallId: uuid(),
+  providerKey: z.string().min(1).max(100),
+  segments: z.array(transcriptSegmentSchema).min(1).max(TRANSCRIPT_MAX_SEGMENTS),
+  text: z.string().nullish(),
+  language: z.string().min(2).max(35).nullish(),
+  metadata: z.record(z.string(), z.unknown()).nullish(),
+})
+
+export const eraseTranscriptsSchema = scopedSchema.extend({
+  phoneCallId: uuid(),
+})
+
+export const transcriptQuerySchema = z.object({
+  version: z.coerce.number().int().min(1).optional(),
+})
+
+export type TranscriptSegmentInput = z.infer<typeof transcriptSegmentSchema>
+export type RecordTranscriptInput = z.infer<typeof recordTranscriptSchema>
+export type EraseTranscriptsInput = z.infer<typeof eraseTranscriptsSchema>

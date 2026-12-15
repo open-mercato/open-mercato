@@ -1,4 +1,14 @@
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { SalesDocumentNumberGenerator, documentSequenceName } from '../salesDocumentNumberGenerator'
+
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  isDatabaseRuntimeEnabled: jest.fn(() => false),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
 
 const REGISTRY_ID = '3f2504e0-4f89-11d3-9a0c-0305e82c3301'
 const EXPECTED_SEQUENCE = 'sales_docseq_3f2504e04f8911d39a0c0305e82c3301'
@@ -26,12 +36,13 @@ class MissingRelationError extends Error {
  * the reason `pg_sequence_last_value` answers NULL: a double that always reported a value hid
  * a rewind of the whole numbering series past this suite (#5613).
  */
-function createEm(options: { sequenceExists?: boolean; startAt?: number } = {}) {
+function createEm(options: { sequenceExists?: boolean; startAt?: number; usesCounter?: boolean; organizationExists?: boolean } = {}) {
   const startAt = options.startAt ?? 1
   const state = {
     sequenceExists: options.sequenceExists ?? true,
     lastValue: startAt > 1 ? startAt - 1 : 1,
     isCalled: startAt > 1,
+    usesCounter: options.usesCounter ?? false,
     created: [] as string[],
   }
   const statements: Statement[] = []
@@ -46,10 +57,20 @@ function createEm(options: { sequenceExists?: boolean; startAt?: number } = {}) 
       return []
     }
     if (normalized.startsWith('insert into sales_document_sequences')) {
-      return [{ id: REGISTRY_ID }]
+      if (normalized.includes('from organizations as organization') && options.organizationExists === false) return []
+      if (!state.sequenceExists) {
+        state.usesCounter = params[1] === true
+        if (state.usesCounter) state.sequenceExists = true
+      }
+      return [{ id: REGISTRY_ID, uses_counter: state.usesCounter }]
     }
     if (normalized.includes('nextval(')) {
       if (!state.sequenceExists) throw new MissingRelationError()
+      if (state.usesCounter) {
+        state.lastValue = Math.min(state.isCalled ? state.lastValue : 0, Number(params[0])) + 1
+        state.isCalled = true
+        return [{ claimed: state.lastValue }]
+      }
       if (state.isCalled) state.lastValue += 1
       else state.isCalled = true
       return [{ claimed: String(state.lastValue) }]
@@ -64,6 +85,10 @@ function createEm(options: { sequenceExists?: boolean; startAt?: number } = {}) 
       return []
     }
     if (normalized.startsWith('update sales_document_sequences')) {
+      if (state.usesCounter) {
+        state.lastValue = Number(params[0])
+        state.isCalled = true
+      }
       return []
     }
     return []
@@ -72,12 +97,16 @@ function createEm(options: { sequenceExists?: boolean; startAt?: number } = {}) 
   const em = {
     findOne: jest.fn().mockResolvedValue(null),
     getConnection: () => ({ execute }),
-  } as any
+  } as unknown as EntityManager
 
   return { em, execute, statements, state }
 }
 
 describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
+  beforeEach(() => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(false)
+  })
+
   it('claims through nextval rather than an UPDATE on the counter row', async () => {
     const { em, statements } = createEm()
     const generator = new SalesDocumentNumberGenerator(em)
@@ -87,7 +116,9 @@ describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
     expect(result.sequence).toBe(1)
     const claim = statements.find((statement) => statement.sql.includes('nextval('))
     expect(claim).toBeDefined()
-    expect(claim!.params).toEqual([scope.organizationId, scope.tenantId, 'order'])
+    expect(claim!.params.slice(1)).toEqual([
+      scope.organizationId, scope.tenantId, 'order', scope.organizationId, scope.tenantId, 'order',
+    ])
     // The row-locking UPDATE this replaced must not come back.
     expect(statements.some((statement) => /current_value\s*=\s*sales_document_sequences\.current_value/i.test(statement.sql))).toBe(false)
   })
@@ -118,6 +149,20 @@ describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
     expect(state.created[0]).toContain(`"${EXPECTED_SEQUENCE}"`)
   })
 
+  it.each([false, true])('refuses to initialize numbering without a matching organization (usesCounter=%s)', async (usesCounter) => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(usesCounter)
+    const { em, statements, state } = createEm({ sequenceExists: false, organizationExists: false })
+    const generator = new SalesDocumentNumberGenerator(em)
+
+    await expect(generator.generate({ kind: 'order', ...scope })).rejects.toMatchObject({ status: 403 })
+
+    const initialization = statements.find((statement) => statement.sql.includes('insert into sales_document_sequences'))
+    expect(initialization?.sql).toContain('organization.id = ? and organization.tenant_id = ? and organization.deleted_at is null')
+    expect(initialization?.params).toEqual(['order', usesCounter, scope.organizationId, scope.tenantId])
+    expect(state.sequenceExists).toBe(false)
+    expect(state.created).toHaveLength(0)
+  })
+
   it('keeps separate document kinds on independent sequences', async () => {
     const { em, statements } = createEm()
     const generator = new SalesDocumentNumberGenerator(em)
@@ -127,7 +172,7 @@ describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
 
     const claimKinds = statements
       .filter((statement) => statement.sql.includes('nextval('))
-      .map((statement) => statement.params[2])
+      .map((statement) => statement.params[3])
     expect(claimKinds).toEqual(['order', 'quote'])
   })
 
@@ -220,6 +265,36 @@ describe('SalesDocumentNumberGenerator sequence claiming (#5604)', () => {
 
     await expect(generator.peekSequences(scope)).resolves.toMatchObject({ order: 1 })
     await expect(generator.generate({ kind: 'order', ...scope })).resolves.toMatchObject({ sequence: 1 })
+  })
+
+  it('opens a new series with only scoped row writes when the database runtime is enabled', async () => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(true)
+    const { em, statements, state } = createEm({ sequenceExists: false })
+    const generator = new SalesDocumentNumberGenerator(em)
+
+    await expect(generator.generate({ kind: 'order', ...scope })).resolves.toMatchObject({ sequence: 1 })
+    await generator.setNextSequence('order', scope, 40)
+    await expect(generator.peekSequences(scope)).resolves.toMatchObject({ order: 40 })
+    expect(statements.find(({ sql }) => sql.includes('returning id, uses_counter'))?.params).toEqual([
+      'order', true, scope.organizationId, scope.tenantId,
+    ])
+
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(false)
+    await expect(generator.generate({ kind: 'order', ...scope })).resolves.toMatchObject({ sequence: 40 })
+    expect(state.created).toHaveLength(0)
+    expect(statements.some(({ sql }) => sql.includes('setval('))).toBe(false)
+  })
+
+  it('keeps an existing PostgreSQL sequence authoritative under the restricted runtime', async () => {
+    jest.mocked(isDatabaseRuntimeEnabled).mockReturnValue(true)
+    const { em, state } = createEm({ startAt: 40 })
+    const generator = new SalesDocumentNumberGenerator(em)
+
+    await expect(generator.generate({ kind: 'order', ...scope })).resolves.toMatchObject({ sequence: 40 })
+    await generator.setNextSequence('order', scope, 50)
+    await expect(generator.generate({ kind: 'order', ...scope })).resolves.toMatchObject({ sequence: 50 })
+    expect(state.usesCounter).toBe(false)
+    expect(state.created).toHaveLength(0)
   })
 })
 

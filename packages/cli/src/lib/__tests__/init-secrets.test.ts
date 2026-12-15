@@ -1,6 +1,45 @@
+import { getPasswordPolicy, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from '../init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from '../init-secrets'
+
+describe('resolveStandaloneDevSuperadminWarning', () => {
+  it('names the email setting when --email overrides the development default', () => {
+    const env = { LANG: 'en' }
+    const credentials = resolveInitSuperadminCredentials(['--email=owner@example.test'], env)
+
+    const warning = resolveStandaloneDevSuperadminWarning(credentials, env)
+
+    expect(warning).toContain("OM_INIT_SUPERADMIN_EMAIL in the app's .env")
+    expect(warning).not.toContain('OM_INIT_SUPERADMIN_PASSWORD')
+    expect(warning).not.toContain(credentials.email)
+  })
+
+  it('names both mismatched settings without echoing their values', () => {
+    const env = { LANG: 'en', OM_INIT_SUPERADMIN_EMAIL: 'different@example.test' }
+    const credentials = resolveInitSuperadminCredentials(['--email=owner@example.test', '--password=test-only-value'], env)
+
+    const warning = resolveStandaloneDevSuperadminWarning(credentials, env)
+
+    expect(warning).toContain('OM_INIT_SUPERADMIN_EMAIL, OM_INIT_SUPERADMIN_PASSWORD')
+    expect(warning).not.toContain(credentials.email)
+    expect(warning).not.toContain(credentials.password)
+  })
+
+  it('stays quiet when the default or configured account already matches', () => {
+    const env = { OM_INIT_SUPERADMIN_EMAIL: 'owner@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'test-only-value' }
+
+    expect(resolveStandaloneDevSuperadminWarning(resolveInitSuperadminCredentials([], {}), {})).toBeNull()
+    expect(resolveStandaloneDevSuperadminWarning(resolveInitSuperadminCredentials([], env), env)).toBeNull()
+  })
+
+  it('stays quiet in production', () => {
+    expect(resolveStandaloneDevSuperadminWarning(
+      { email: 'owner@example.test', password: 'test-only-value' },
+      { NODE_ENV: ' Production ' },
+    )).toBeNull()
+  })
+})
 
 describe('resolveInitDerivedSecrets', () => {
   it("seeds the well-known 'secret' password in non-production when no env overrides are set", () => {
@@ -30,6 +69,14 @@ describe('resolveInitDerivedSecrets', () => {
     expect(result.adminPassword).not.toBe(result.employeePassword)
   })
 
+  it.each(['production', 'PRODUCTION', ' production '])('generates policy-compliant derived credentials for NODE_ENV=%s', (nodeEnvironment) => {
+    const env = { NODE_ENV: nodeEnvironment, OM_PASSWORD_MIN_LENGTH: '32' }
+    const result = resolveInitDerivedSecrets({ email: 'owner@acme.com', env, randomSource: (size) => Buffer.alloc(size, 255) })
+    for (const password of [result.adminPassword, result.employeePassword]) {
+      expect(validatePassword(password!, getPasswordPolicy(env)).ok).toBe(true)
+    }
+  })
+
   it('respects explicit derived overrides', () => {
     const env: NodeJS.ProcessEnv = {
       OM_INIT_ADMIN_EMAIL: 'admin@acme.com',
@@ -44,11 +91,11 @@ describe('resolveInitDerivedSecrets', () => {
     expect(result.employeePassword).toBe('EmployeeSecret')
   })
 
-  it('uses the provided randomSource (base64url-encoded 12 bytes) in production', () => {
+  it('uses the provided randomSource with a policy-compliant prefix in production', () => {
     const env: NodeJS.ProcessEnv = { NODE_ENV: 'production' }
     const randomBuffer = Buffer.from('abcdefghijkl')
     const randomSource = () => randomBuffer
-    const expected = randomBuffer.toString('base64url')
+    const expected = `Aa1!${randomBuffer.toString('base64url')}`
     const result = resolveInitDerivedSecrets({ email: 'boss@acme.com', env, randomSource })
     expect(result.adminPassword).toBe(expected)
     expect(result.employeePassword).toBe(expected)

@@ -30,6 +30,13 @@ interface RouteContext {
   }>
 }
 
+function invalidCancellationStatus(status: string) {
+  return NextResponse.json(
+    { error: `Cannot cancel workflow in ${status} status. Only RUNNING or PAUSED workflows can be cancelled.` },
+    { status: 400 }
+  )
+}
+
 /**
  * POST /api/workflows/instances/[id]/cancel
  *
@@ -93,12 +100,7 @@ export async function POST(
 
     // Check if instance can be cancelled
     if (instance.status !== 'RUNNING' && instance.status !== 'PAUSED') {
-      return NextResponse.json(
-        {
-          error: `Cannot cancel workflow in ${instance.status} status. Only RUNNING or PAUSED workflows can be cancelled.`,
-        },
-        { status: 400 }
-      )
+      return invalidCancellationStatus(instance.status)
     }
 
     // Cancel the workflow
@@ -113,6 +115,11 @@ export async function POST(
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (error instanceof workflowExecutor.WorkflowExecutionError && error.code === 'INVALID_INSTANCE_STATUS') {
+      const status: unknown = error.details?.status
+      if (typeof status === 'string') return invalidCancellationStatus(status)
+      return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
+    }
     logger.error('Error cancelling workflow instance', { err: error })
     return NextResponse.json(
       { error: 'Failed to cancel workflow instance' },

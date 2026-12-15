@@ -4,6 +4,8 @@ import { createLogger } from '../logger'
 
 const logger = createLogger('shared').child({ component: 'commands' })
 
+const DUPLICATE_LOADER_WARNING = 'Command loader registered more than once; keeping the first registration'
+
 export type CommandLoader = {
   id?: string | null
   moduleId: string
@@ -19,7 +21,16 @@ class CommandRegistry {
   private loadingLoaderKeys = new Map<string, Promise<void>>()
   private didWarnAboutDevelopmentReregistration = false
   private didWarnAboutDevelopmentLoaderReregistration = false
+  private warnedDuplicateIds = new Set<string>()
 
+  /**
+   * Outside development a repeated id keeps the first registration. The generator rejects
+   * two command files declaring the same id, so a repeat here is the same file evaluated
+   * again: CLI and worker processes bundle each generated registry separately, and a
+   * command file imported from `di.ts`, `cli.ts` or `setup.ts` lands in more than one
+   * bundle (#8634). Throwing would stop the process at bootstrap or fail the first
+   * command resolution of the module.
+   */
   register(handler: CommandHandler) {
     if (!handler?.id) throw new Error('Command handler must define an id')
     if (this.handlers.has(handler.id)) {
@@ -31,7 +42,12 @@ class CommandRegistry {
         this.handlers.set(handler.id, handler)
         return
       }
-      throw new Error(`Duplicate command registration for id ${handler.id}`)
+      this.warnDuplicateOnce(
+        `command:${handler.id}`,
+        'Command registered more than once; keeping the first registration. Move code shared with di.ts, cli.ts or setup.ts out of commands/ into lib/ (#8634)',
+        { commandId: handler.id },
+      )
+      return
     }
     this.handlers.set(handler.id, handler)
   }
@@ -43,7 +59,8 @@ class CommandRegistry {
 
       if (loader.id) {
         if (this.loadersById.has(loader.id) && process.env.NODE_ENV !== 'development') {
-          throw new Error(`Duplicate command loader registration for id ${loader.id}`)
+          this.warnDuplicateOnce(`loader:${loader.id}`, DUPLICATE_LOADER_WARNING, { commandId: loader.id })
+          continue
         }
         if (this.loadersById.has(loader.id) && process.env.NODE_ENV === 'development' && !this.didWarnAboutDevelopmentLoaderReregistration) {
           logger.debug('Command loaders re-registered (this may occur during HMR)')
@@ -56,7 +73,8 @@ class CommandRegistry {
       const key = loader.key ?? `${loader.moduleId}:fallback:${this.fallbackLoadersByModule.get(loader.moduleId)?.size ?? 0}`
       const existing = this.fallbackLoadersByModule.get(loader.moduleId) ?? new Map<string, CommandLoader>()
       if (existing.has(key) && process.env.NODE_ENV !== 'development') {
-        throw new Error(`Duplicate command loader registration for key ${key}`)
+        this.warnDuplicateOnce(`fallback:${key}`, DUPLICATE_LOADER_WARNING, { loaderKey: key })
+        continue
       }
       if (existing.has(key) && process.env.NODE_ENV === 'development' && !this.didWarnAboutDevelopmentLoaderReregistration) {
         logger.debug('Command loaders re-registered (this may occur during HMR)')
@@ -132,6 +150,13 @@ class CommandRegistry {
     this.loadingLoaderKeys.clear()
     this.didWarnAboutDevelopmentReregistration = false
     this.didWarnAboutDevelopmentLoaderReregistration = false
+    this.warnedDuplicateIds.clear()
+  }
+
+  private warnDuplicateOnce(warningKey: string, message: string, fields: Record<string, string>) {
+    if (this.warnedDuplicateIds.has(warningKey)) return
+    this.warnedDuplicateIds.add(warningKey)
+    logger.warn(message, fields)
   }
 
   private async loadOnce(key: string, loader: CommandLoader): Promise<void> {

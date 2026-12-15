@@ -15,10 +15,7 @@ import { SalesDocumentNumberGenerator } from '../../../services/salesDocumentNum
 import { DOCUMENT_NUMBER_TOKENS, DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT } from '../../../lib/documentNumberTokens'
 import { withScopedPayload } from '../../utils'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
@@ -106,21 +103,28 @@ export async function PUT(req: Request) {
     const { ctx, translate, generator, organizationId, tenantId } = await resolveSettingsContext(req)
     const payload = await readJsonSafe(req, {})
     const scoped = withScopedPayload(payload, ctx, translate)
-    const input = salesSettingsUpsertSchema.parse(scoped)
+    let input = salesSettingsUpsertSchema.parse(scoped)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: ctx.auth!.sub,
-      resourceKind: 'sales.settings',
-      resourceId: organizationId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      input: {
+        resourceKind: 'sales.settings',
+        resourceId: organizationId,
+        operation: 'update',
+        mutationPayload: input,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = salesSettingsUpsertSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -135,19 +139,7 @@ export async function PUT(req: Request) {
       }
     >('sales.settings.save', { input, ctx })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: ctx.auth!.sub,
-        resourceKind: 'sales.settings',
-        resourceId: organizationId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const sequences = await generator.peekSequences({ organizationId, tenantId })
 

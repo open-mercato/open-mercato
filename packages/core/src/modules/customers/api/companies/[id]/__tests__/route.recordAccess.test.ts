@@ -1,0 +1,143 @@
+/** @jest-environment node */
+
+import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+
+const mockGetAuthFromRequest = jest.fn()
+const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockResolveCustomerInteractionFeatureFlags = jest.fn()
+const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
+const mockIsOrganizationReadAccessAllowed = jest.fn()
+
+let mockFixture: RecordAccessFixture | null = null
+
+const mockEm = {
+  findOne: jest.fn(),
+  find: jest.fn(),
+  count: jest.fn(),
+}
+
+const mockContainer = {
+  resolve: jest.fn((token: string) => {
+    if (token === 'em') return mockEm
+    if (token === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
+    if (token === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
+    if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
+    return null
+  }),
+}
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => mockContainer),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScopeForRequest(args)),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeGuard', () => ({
+  isOrganizationReadAccessAllowed: jest.fn((...args: unknown[]) => mockIsOrganizationReadAccessAllowed(...args)),
+}))
+
+jest.mock('../../../../lib/interactionFeatureFlags', () => ({
+  resolveCustomerInteractionFeatureFlags: jest.fn((...args: unknown[]) => mockResolveCustomerInteractionFeatureFlags(...args)),
+}))
+
+jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
+  loadCustomFieldValues: jest.fn(async () => ({})),
+}))
+
+jest.mock('../../../../lib/customFieldRouting', () => ({
+  resolveCompanyCustomFieldRouting: jest.fn(async () => new Map()),
+  mergeCompanyCustomFieldValues: jest.fn(() => ({})),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+}))
+
+jest.mock('../../../../lib/interactionReadModel', () => ({
+  hydrateCanonicalInteractions: jest.fn(async () => []),
+}))
+
+const EXISTING_ID = '2408107d-0000-4000-8000-0000000000bb'
+const NON_EXISTENT_ID = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
+
+function buildCompany(id: string) {
+  const createdAt = new Date('2026-04-10T08:00:00.000Z')
+  return {
+    id,
+    kind: 'company',
+    deletedAt: null,
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    companyProfile: null,
+    displayName: 'Acme Corp',
+    description: null,
+    ownerUserId: null,
+    primaryEmail: null,
+    primaryPhone: null,
+    status: null,
+    lifecycleStage: null,
+    source: null,
+    nextInteractionAt: null,
+    nextInteractionName: null,
+    nextInteractionRefId: null,
+    nextInteractionIcon: null,
+    nextInteractionColor: null,
+    isActive: true,
+    temperature: null,
+    renewalQuarter: null,
+    createdAt,
+    updatedAt: createdAt,
+  }
+}
+
+async function callDetail(id: string) {
+  const { GET } = await import('../route')
+  const response = await GET(
+    new Request(`http://localhost/api/customers/companies/${id}`),
+    { params: { id } },
+  )
+  const body = await response.json()
+  return { status: response.status, body }
+}
+
+describe('GET /api/customers/companies/[id] — record access', () => {
+  beforeEach(() => {
+    jest.resetModules()
+    mockFixture = null
+    mockFindOneWithDecryption.mockReset()
+    mockFindWithDecryption.mockReset()
+    mockFindWithDecryption.mockResolvedValue([])
+    mockEm.count.mockResolvedValue(0)
+    mockEm.find.mockResolvedValue([])
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({ filterIds: ['org-1'], selectedId: 'org-1', tenantId: 'tenant-1' })
+    mockResolveCustomerInteractionFeatureFlags.mockResolvedValue({ unified: false })
+    mockIsOrganizationReadAccessAllowed.mockReturnValue(true)
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
+      where?.id === EXISTING_ID ? buildCompany(EXISTING_ID) : null,
+    )
+  })
+
+  it('answers the not-found response when the provider denies the record', async () => {
+    mockFixture = createRecordAccessFixture({
+      decisions: { 'customers:customer_entity': { kind: 'deny', reason: 'not-shared' } },
+    })
+
+    const denied = await callDetail(EXISTING_ID)
+    const missing = await callDetail(NON_EXISTENT_ID)
+
+    expect(denied.status).toBe(404)
+    expect(denied.body).toEqual({ error: 'Company not found' })
+    expect(denied.body).toEqual(missing.body)
+    expect(mockFixture.decideCalls[0]?.subject).toMatchObject({ kind: 'principal', userId: 'user-1', tenantId: 'tenant-1' })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+})

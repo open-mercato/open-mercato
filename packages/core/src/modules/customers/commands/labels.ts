@@ -21,6 +21,7 @@ import {
   type LabelUnassignCommandInput,
 } from '../data/validators'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -145,6 +146,7 @@ const createLabelCommand: CommandHandler<LabelCreateCommandInput, { labelId: str
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const duplicate = await findOneWithDecryption(
       em,
       CustomerLabel,

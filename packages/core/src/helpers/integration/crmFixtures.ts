@@ -1,10 +1,20 @@
 import { expect, type APIRequestContext } from '@playwright/test';
 import { apiRequest } from './api';
+import { importFromAppRuntime } from './appRuntime';
 import { readJsonSafe } from './generalFixtures';
 
 type JsonRecord = Record<string, unknown>;
 
+const ERROR_BODY_MAX_LENGTH = 1000;
+
 export { readJsonSafe } from './generalFixtures';
+
+export async function loadCustomerMessageObjectTypes() {
+  const { messageObjectTypes } = await importFromAppRuntime<
+    typeof import('../../modules/customers/message-objects')
+  >('@open-mercato/core/modules/customers/message-objects');
+  return messageObjectTypes;
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null;
@@ -38,7 +48,8 @@ async function createEntity(
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', path, { token, data });
   const payload = await readJsonSafe(response);
-  expect(response.ok(), `Failed POST ${path}: ${response.status()}`).toBeTruthy();
+  const body = JSON.stringify(payload).slice(0, ERROR_BODY_MAX_LENGTH);
+  expect(response.ok(), `Failed POST ${path}: ${response.status()} ${body}`).toBeTruthy();
   const id = findStringByKeys(payload, idKeys);
   expect(id, `No id in ${path} response`).toBeTruthy();
   return id as string;
@@ -55,7 +66,14 @@ export async function createCompanyFixture(
 export async function createPersonFixture(
   request: APIRequestContext,
   token: string,
-  input: { firstName: string; lastName: string; displayName: string; companyEntityId?: string; primaryEmail?: string },
+  input: {
+    firstName: string;
+    lastName: string;
+    displayName: string;
+    companyEntityId?: string;
+    primaryEmail?: string;
+    nextInteractionName?: string;
+  },
 ): Promise<string> {
   const data: Record<string, unknown> = {
     firstName: input.firstName,
@@ -68,6 +86,9 @@ export async function createPersonFixture(
   if (input.primaryEmail) {
     data.primaryEmail = input.primaryEmail;
   }
+  if (input.nextInteractionName !== undefined) {
+    data.nextInteraction = { name: input.nextInteractionName, at: new Date().toISOString() };
+  }
   return createEntity(request, token, '/api/customers/people', data, ['id', 'entityId', 'personId']);
 }
 
@@ -76,6 +97,8 @@ export async function createDealFixture(
   token: string,
   input: {
     title: string;
+    description?: string;
+    dealType?: string | null;
     companyIds?: string[];
     personIds?: string[];
     pipelineId?: string;
@@ -93,6 +116,8 @@ export async function createDealFixture(
   },
 ): Promise<string> {
   const data: Record<string, unknown> = { title: input.title };
+  if (input.dealType !== undefined) data.dealType = input.dealType;
+  if (input.description !== undefined) data.description = input.description;
   if (input.companyIds?.length) data.companyIds = input.companyIds;
   if (input.personIds?.length) data.personIds = input.personIds;
   if (input.pipelineId) data.pipelineId = input.pipelineId;
@@ -152,4 +177,12 @@ export async function deleteEntityIfExists(
   } catch {
     return;
   }
+}
+
+export async function deletePersonIfExists(
+  request: APIRequestContext,
+  token: string | null,
+  personId: string | null,
+): Promise<void> {
+  await deleteEntityIfExists(request, token, '/api/customers/people', personId);
 }

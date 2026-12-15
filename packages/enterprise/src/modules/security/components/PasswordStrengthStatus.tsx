@@ -3,6 +3,7 @@
 import { Check, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { PASSWORD_MAX_BYTES } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import type {
   PasswordPolicy,
   PasswordRequirement,
@@ -25,7 +26,7 @@ type RequirementItemProps = {
   label: string
 }
 
-const requirementTextById: Record<Exclude<PasswordRequirementId, 'minLength'>, { key: string; fallback: string }> = {
+const requirementTextById: Record<Exclude<PasswordRequirementId, 'minLength' | 'maxBytes'>, { key: string; fallback: string }> = {
   digit: { key: 'auth.password.requirements.digit', fallback: 'One number' },
   uppercase: { key: 'auth.password.requirements.uppercase', fallback: 'One uppercase letter' },
   special: { key: 'auth.password.requirements.special', fallback: 'One special character' },
@@ -44,9 +45,9 @@ function RequirementItem({ fulfilled, hasInput, label }: RequirementItemProps) {
       )}
     >
       {hasInput ? (
-        fulfilled ? <Check className="size-4" /> : <X className="size-4" />
+        fulfilled ? <Check className="size-4 shrink-0" /> : <X className="size-4 shrink-0" />
       ) : (
-        <span className="inline-block size-4 rounded-full border border-muted-foreground/50" />
+        <span className="inline-block size-4 shrink-0 rounded-full border border-muted-foreground/50" />
       )}
       <span>{label}</span>
     </li>
@@ -63,6 +64,13 @@ function resolveRequirementLabel(
       'auth.password.requirements.minLength',
       'At least {min} characters',
       { min: requirement.value ?? policy.minLength },
+    )
+  }
+  if (requirement.id === 'maxBytes') {
+    return t(
+      'auth.password.requirements.maxBytes',
+      'Up to {max} characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)',
+      { max: requirement.value ?? PASSWORD_MAX_BYTES },
     )
   }
 

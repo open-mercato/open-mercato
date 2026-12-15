@@ -9,6 +9,7 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
 import { FormSubmission, FormVersion } from '../data/entities'
 import type { FormVersionCompiler } from '../services/form-version-compiler'
 import type { RolePolicyResolution, RolePolicyService } from '../services/role-policy-service'
@@ -21,6 +22,27 @@ export const SANDBOXED_DOWNLOAD_HEADERS = {
   'content-security-policy': "default-src 'none'; sandbox",
   'x-content-type-options': 'nosniff',
 } as const
+
+export function resolveSafeAttachmentContentType(contentType: string | null | undefined): string {
+  const normalized = String(contentType ?? '').trim().toLowerCase()
+  return canRenderInlineAttachment(normalized) ? normalized : 'application/octet-stream'
+}
+
+export function buildAttachmentDownloadResponse(result: {
+  filename: string
+  contentType: string
+  bytes: Buffer
+}): NextResponse {
+  const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
+  return new NextResponse(result.bytes as unknown as BodyInit, {
+    status: 200,
+    headers: {
+      'content-type': resolveSafeAttachmentContentType(result.contentType),
+      'content-disposition': `attachment; filename="${safeName}"`,
+      ...SANDBOXED_DOWNLOAD_HEADERS,
+    },
+  })
+}
 
 export type FieldUploadConfig = {
   fieldKey: string

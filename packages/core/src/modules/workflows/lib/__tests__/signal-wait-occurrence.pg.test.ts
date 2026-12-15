@@ -30,6 +30,7 @@
  */
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
+import { asValue, createContainer } from 'awilix'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -42,6 +43,8 @@ import {
 } from '../../data/entities'
 import * as eventLogger from '../event-logger'
 import * as stepHandler from '../step-handler'
+import * as transitionHandler from '../transition-handler'
+import * as workflowExecutor from '../workflow-executor'
 import { sendSignal, SignalError } from '../signal-handler'
 import { acquireWorkflowsPgDatabase, runsAgainstPostgres, type WorkflowsPgDatabase } from './workflowsPgDatabase'
 
@@ -229,6 +232,72 @@ maybe('WAIT_FOR_SIGNAL occurrence identity against PostgreSQL (#7185)', () => {
   async function countSignalReceived(instanceId: string): Promise<number> {
     return orm.em.fork().count(WorkflowEvent, { workflowInstanceId: instanceId, eventType: 'SIGNAL_RECEIVED' })
   }
+
+  it('runs both branches after an agent completion signal opens a fork', async () => {
+    const instanceId = await seedRunningInstance()
+    const em = orm.em.fork()
+    const instance = await em.findOneOrFail(WorkflowInstance, { id: instanceId })
+    const definition = await em.findOneOrFail(WorkflowDefinition, { id: instance.definitionId })
+    definition.definition = {
+      steps: [
+        { stepId: 'start', stepName: 'Start', stepType: 'START' },
+        {
+          stepId: 'agent', stepName: 'Agent', stepType: 'AUTOMATED',
+          activities: [{
+            activityId: 'ask', activityName: 'Ask agent', activityType: 'INVOKE_AGENT',
+            config: { agentId: 'test.agent', input: {}, onResult: { alwaysAsk: true } },
+          }],
+        },
+        { stepId: 'fork', stepName: 'Fork', stepType: 'PARALLEL_FORK', config: { joinStepId: 'join' } },
+        { stepId: 'review', stepName: 'Review', stepType: 'AUTOMATED' },
+        { stepId: 'record', stepName: 'Record', stepType: 'AUTOMATED' },
+        { stepId: 'join', stepName: 'Join', stepType: 'PARALLEL_JOIN', config: { forkStepId: 'fork' } },
+        { stepId: 'end', stepName: 'End', stepType: 'END' },
+      ],
+      transitions: [
+        { transitionId: 'start-agent', fromStepId: 'start', toStepId: 'agent', trigger: 'auto' },
+        { transitionId: 'agent-fork', fromStepId: 'agent', toStepId: 'fork', trigger: 'auto' },
+        { transitionId: 'fork-review', fromStepId: 'fork', toStepId: 'review', trigger: 'auto' },
+        { transitionId: 'fork-record', fromStepId: 'fork', toStepId: 'record', trigger: 'auto' },
+        { transitionId: 'review-join', fromStepId: 'review', toStepId: 'join', trigger: 'auto' },
+        { transitionId: 'record-join', fromStepId: 'record', toStepId: 'join', trigger: 'auto' },
+        { transitionId: 'join-end', fromStepId: 'join', toStepId: 'end', trigger: 'auto' },
+      ],
+    }
+    instance.currentStepId = 'agent'
+    instance.status = 'PAUSED'
+    instance.waitVersion = 1
+    await em.flush()
+    await stepHandler.enterStep(em, instance, 'agent', { workflowContext: {} })
+
+    const isolatedContainer = createContainer().register({
+      em: asValue(em),
+      eventLogger: asValue(eventLogger),
+      stepHandler: asValue(stepHandler),
+      transitionHandler: asValue(transitionHandler),
+      workflowExecutor: asValue(workflowExecutor),
+    })
+    await sendSignal(em, isolatedContainer, {
+      instanceId,
+      signalName: 'agent_orchestrator.proposal.ready',
+      agentOutcome: 'approved',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+
+    const verify = orm.em.fork()
+    const completed = await verify.findOneOrFail(WorkflowInstance, { id: instanceId })
+    expect(completed).toMatchObject({ status: 'COMPLETED', currentStepId: 'end' })
+    expect(Object.keys(completed.context.branches as object).sort()).toEqual(['fork-record', 'fork-review'])
+    const branchSteps = await verify.find(StepInstance, {
+      workflowInstanceId: instanceId,
+      stepId: { $in: ['review', 'record'] },
+    })
+    expect(branchSteps.map(({ stepId, status }) => [stepId, status]).sort()).toEqual([
+      ['record', 'COMPLETED'],
+      ['review', 'COMPLETED'],
+    ])
+  })
 
   it('refuses a delayed duplicate once the winner re-parked on the same step with a frozen clock', async () => {
     const instanceId = await seedParkedInstance()

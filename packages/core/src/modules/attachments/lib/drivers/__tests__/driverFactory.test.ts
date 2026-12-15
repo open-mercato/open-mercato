@@ -88,6 +88,18 @@ describe('StorageDriverFactory', () => {
     })
   })
 
+  it('refuses an organization-owned partition outside the storage caller scope', async () => {
+    const external = jest.fn((config: Record<string, unknown>) => new FakeExternalDriver(config))
+    factory.registerDriver('fake', external)
+    mockFindOne.mockResolvedValue({
+      storageDriver: 'fake', configJson: {}, tenantId: 'tenant', organizationId: 'org-a',
+    })
+
+    await expect(factory.resolveForPartition('documents', { tenantId: 'tenant', organizationId: 'org-b' }))
+      .rejects.toMatchObject({ status: 503, reason: 'partition_missing' })
+    expect(external).not.toHaveBeenCalled()
+  })
+
   describe('resolveForPartition()', () => {
     it('returns LocalStorageDriver when partition is not found', async () => {
       mockFindOne.mockResolvedValueOnce(null)
@@ -106,6 +118,133 @@ describe('StorageDriverFactory', () => {
       mockFindOne.mockResolvedValueOnce({ storageDriver: 'fake', configJson: { bucket: 'p-bucket' } })
       const driver = await factory.resolveForPartition('s3-partition')
       expect(driver).toBeInstanceOf(FakeExternalDriver)
+    })
+  })
+
+  describe('storage-host integration, retired keys, Enterprise gate, and resolveForAttachmentRecord()', () => {
+    const previousPolicy = process.env.OM_ATTACHMENT_STORAGE_POLICY
+    const previousEnterprise = process.env.OM_ENABLE_ENTERPRISE_MODULES
+
+    afterEach(async () => {
+      const { resetStorageProviderManifestForTests } = await import('@open-mercato/shared/lib/storage/storage-driver')
+      const { resetStorageHostForTests } = await import('@open-mercato/shared/lib/storage/storage-host')
+      resetStorageProviderManifestForTests()
+      resetStorageHostForTests()
+      if (previousPolicy === undefined) delete process.env.OM_ATTACHMENT_STORAGE_POLICY
+      else process.env.OM_ATTACHMENT_STORAGE_POLICY = previousPolicy
+      if (previousEnterprise === undefined) delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+      else process.env.OM_ENABLE_ENTERPRISE_MODULES = previousEnterprise
+    })
+
+    it.each(['legacy', 'strict'] as const)(
+      'fails closed with unknown_driver across all 3 resolvers for retired manifest keys under %s policy',
+      async (policy) => {
+        process.env.OM_ATTACHMENT_STORAGE_POLICY = policy
+        const { registerStorageProviderManifest } = await import('@open-mercato/shared/lib/storage/storage-driver')
+        registerStorageProviderManifest([], ['retired-acme-cloud'])
+
+        expect(() => factory.resolveForAttachment('retired-acme-cloud')).toThrow(
+          expect.objectContaining({ status: 503, reason: 'unknown_driver' }),
+        )
+
+        mockFindOne.mockResolvedValueOnce({ storageDriver: 'retired-acme-cloud', configJson: {} })
+        await expect(factory.resolveForPartition('docs')).rejects.toMatchObject({
+          status: 503,
+          reason: 'unknown_driver',
+        })
+
+        await expect(
+          factory.resolveForAttachmentRecord({ partitionCode: 'docs', storageDriver: 'retired-acme-cloud' }),
+        ).rejects.toMatchObject({
+          status: 503,
+          reason: 'unknown_driver',
+        })
+      },
+    )
+
+    it.each(['legacy', 'strict'] as const)(
+      'fails closed with edition_unavailable for Enterprise providers when Enterprise is off under %s policy',
+      async (policy) => {
+        process.env.OM_ATTACHMENT_STORAGE_POLICY = policy
+        process.env.OM_ENABLE_ENTERPRISE_MODULES = 'false'
+        const {
+          defineStorageProviderRegistration,
+          registerStorageProviderManifest,
+        } = await import('@open-mercato/shared/lib/storage/storage-driver')
+        const loadSpy = jest.fn()
+        registerStorageProviderManifest([
+          defineStorageProviderRegistration({
+            packageMetadata: {
+              name: '@open-mercato/enterprise-storage-cloudflare-r2',
+              openMercato: {
+                storageDriver: {
+                  contractVersion: 1,
+                  id: 'open-mercato/cloudflare-r2',
+                  driverKey: 'cloudflare-r2',
+                  mode: 'remote',
+                  edition: 'enterprise',
+                },
+              },
+            },
+            load: loadSpy,
+          }),
+        ])
+
+        expect(() => factory.resolveForAttachment('cloudflare-r2')).toThrow(
+          expect.objectContaining({ status: 503, reason: 'edition_unavailable' }),
+        )
+        mockFindOne.mockResolvedValueOnce({ storageDriver: 'cloudflare-r2', configJson: { bucket: 'b' } })
+        await expect(factory.resolveForPartition('docs')).rejects.toMatchObject({
+          status: 503,
+          reason: 'edition_unavailable',
+        })
+        await expect(
+          factory.resolveForAttachmentRecord({ partitionCode: 'docs', storageDriver: 'cloudflare-r2' }),
+        ).rejects.toMatchObject({
+          status: 503,
+          reason: 'edition_unavailable',
+        })
+        expect(loadSpy).not.toHaveBeenCalled()
+      },
+    )
+
+    it('keeps historical local attachments readable after partition switches to another driver and rejects remote driver mismatch', async () => {
+      factory.registerDriver('fake', (config) => new FakeExternalDriver(config))
+      mockFindOne.mockResolvedValue({ storageDriver: 'fake', configJson: { bucket: 'new-cloud' } })
+
+      // Historical local attachment resolves to local even when partition is now on fake cloud
+      const localDriver = await factory.resolveForAttachmentRecord({
+        partitionCode: 'docs',
+        storageDriver: 'local',
+      })
+      expect(localDriver.key).toBe('local')
+
+      // Historical legacyPublic attachment resolves to legacyPublic
+      const legacyDriver = await factory.resolveForAttachmentRecord({
+        partitionCode: 'docs',
+        storageDriver: 'legacyPublic',
+      })
+      expect(legacyDriver).toBeInstanceOf(LegacyPublicStorageDriver)
+
+      // Historical remote record whose driver differs from partition's current remote driver fails closed with driver_mismatch
+      factory.registerDriver('other-cloud', (config) => new FakeExternalDriver(config))
+      await expect(
+        factory.resolveForAttachmentRecord({
+          partitionCode: 'docs',
+          storageDriver: 'other-cloud',
+        }),
+      ).rejects.toMatchObject({ status: 503, reason: 'driver_mismatch' })
+    })
+
+    it('preserves deprecated legacy unknown-key fallback under legacy and rejects under strict until migrated to local', async () => {
+      process.env.OM_ATTACHMENT_STORAGE_POLICY = 'legacy'
+      expect(factory.resolveForAttachment('pre-upgrade-custom')).toBeInstanceOf(LocalStorageDriver)
+
+      process.env.OM_ATTACHMENT_STORAGE_POLICY = 'strict'
+      expect(() => factory.resolveForAttachment('pre-upgrade-custom')).toThrow(
+        expect.objectContaining({ status: 503, reason: 'unknown_driver' }),
+      )
+      expect(factory.resolveForAttachment('local')).toBeInstanceOf(LocalStorageDriver)
     })
   })
 })

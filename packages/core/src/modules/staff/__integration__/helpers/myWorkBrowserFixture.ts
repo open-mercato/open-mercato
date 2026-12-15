@@ -28,6 +28,7 @@ const mockModules: Record<string, string> = {
   [chromeModule]: `
     const payload = { grantedFeatures: ['staff.*'] };
     export const useBackendChrome = () => ({ payload, isReady: true });
+    export const useBackendChromePolicy = () => ({ state: 'ready', features: payload.grantedFeatures });
     export const useCurrentOrganization = () => null;
   `,
   '@open-mercato/shared/lib/frontend/useOrganizationScope': `export const useOrganizationScopeVersion = () => 0;`,
@@ -152,5 +153,6 @@ export async function mountMyWorkBrowserFixture(
   const card = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Today’s entries', exact: true }) })
   const table = card.getByRole('table')
   const tableContainer = card.locator(':scope > div').filter({ has: page.getByRole('table') })
-  return { card, table, tableContainer }
+  const tableScroller = table.locator('xpath=..')
+  return { card, table, tableContainer, tableScroller }
 }

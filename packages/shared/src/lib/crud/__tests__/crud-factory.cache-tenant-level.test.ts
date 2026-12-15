@@ -46,7 +46,7 @@ const container = {
     em: {},
     queryEngine,
     cache,
-    tenantEncryptionService: { getEncryptedFieldNames: async () => [] },
+    tenantEncryptionService: { getEncryptedFieldNames: async () => [], requireWriteDek: async () => null },
     accessLogService: { log: jest.fn(async () => {}) },
   } as Record<string, unknown>)[name],
 }

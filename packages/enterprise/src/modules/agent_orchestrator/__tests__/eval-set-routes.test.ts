@@ -195,7 +195,7 @@ afterEach(() => {
 describe('POST /api/agent_orchestrator/eval-sets/import', () => {
   it('requires eval.manage and documents the route', () => {
     expect(importMetadata.POST).toEqual({ requireAuth: true, requireFeatures: ['agent_orchestrator.eval.manage'] })
-    expect(importOpenApi.methods.POST?.errors?.map((entry) => entry.status)).toEqual([400, 401, 403, 413, 422])
+    expect(importOpenApi.methods.POST?.errors?.map((entry) => entry.status)).toEqual([400, 401, 403, 409, 413, 422])
     expect(importOpenApi.methods.POST?.requestBody).toBeDefined()
   })
 
@@ -262,7 +262,31 @@ describe('POST /api/agent_orchestrator/eval-sets/import', () => {
     ].join('\n')
     const response = await POST(importRequest({ text: yamlText }))
     expect(response.status).toBe(200)
-    expect((await response.json()).created).toEqual({ cases: 1, assertions: 0 })
+    const body = await response.json()
+    expect(body.created).toEqual({ cases: 1, assertions: 0 })
+    expect(body.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(body.warnings).toEqual([])
+  })
+
+  it('returns additive omitted and warnings fields when cases declare file-only fixtures or mocks', async () => {
+    const file = sampleFile({
+      cases: [
+        {
+          key: 'with-both',
+          input: { content: 'test' },
+          fixtures: { tools: 'fixtures/with-both.tools.json' },
+          mocks: { match: 'any', tools: [{ tool: 'catalog.get_stock', output: { qty: 1 } }] },
+        },
+      ],
+    })
+    const response = await POST(importRequest({ file }))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.omitted).toEqual({ fixtures: ['with-both'], mocks: ['with-both'] })
+    expect(body.warnings).toEqual([
+      expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['with-both'] }),
+      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['with-both'] }),
+    ])
   })
 
   it('returns 422 with field-level issues for an invalid file', async () => {
@@ -340,10 +364,15 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
 
   it('exports `current` as JSON scoped to the caller, downgrading judge gates with a warning header', async () => {
     const manifest = judgeGateManifest()
-    resolveSnapshotPinMock.mockResolvedValue({ manifest, version: hashManifest(manifest) })
-    const response = await exportRequest('current')
+    const updatedAt = '2026-12-01T10:00:00.000Z'
+    resolveSnapshotPinMock.mockResolvedValue({
+      manifest,
+      version: hashManifest(manifest),
+      caseVersions: new Map([[manifest.cases[0].key, updatedAt]]),
+    })
+    const response = await exportRequest('current', `?agentDefinitionId=${AGENT}&includeCaseVersions=true`)
     expect(response.status).toBe(200)
-    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, 'latest')
+    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, 'latest', { includeCaseVersions: true })
     expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8')
     expect(response.headers.get('content-disposition')).toBe(`attachment; filename="eval-set-${AGENT}-current.json"`)
     expect(response.headers.get(EVAL_SET_DOWNGRADED_HEADER)).toBe('rationale')
@@ -352,8 +381,51 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     const text = await response.text()
     const file = parseEvalSetText(text)
     expect(file.assertions[0]).toMatchObject({ key: 'rationale', severity: 'warn' })
-    expect(file.cases[0]).toMatchObject({ key: manifest.cases[0].key, name: 'Case one' })
+    expect(file.cases[0]).toMatchObject({ key: manifest.cases[0].key, name: 'Case one', updatedAt })
+    const { updatedAt: _updatedAt, ...caseWithoutVersion } = file.cases[0]
+    expect(manifestFromFile(file).version).toBe(manifestFromFile({ ...file, cases: [caseWithoutVersion] }).version)
     expect(response.headers.get(EVAL_SET_VERSION_HEADER)).toBe(manifestFromFile(file).version)
+  })
+
+  it('leaves default current exports compatible with unversioned clients', async () => {
+    const manifest = { ...judgeGateManifest(), assertions: [] }
+    resolveSnapshotPinMock.mockResolvedValue({ manifest, version: hashManifest(manifest) })
+    const response = await exportRequest('current')
+
+    expect(response.status).toBe(200)
+    expect(parseEvalSetText(await response.text()).cases[0].updatedAt).toBeUndefined()
+    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(
+      fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, 'latest', undefined,
+    )
+  })
+
+  it('returns the stale case keys and leaves the newer row unchanged', async () => {
+    const manifest = { ...judgeGateManifest(), assertions: [] }
+    const key = manifest.cases[0].key
+    const updatedAt = '2026-11-29T09:00:00.000Z'
+    resolveSnapshotPinMock.mockResolvedValue({
+      manifest,
+      version: hashManifest(manifest),
+      caseVersions: new Map([[key, updatedAt]]),
+    })
+    const response = await exportRequest('current', `?agentDefinitionId=${AGENT}&includeCaseVersions=true`)
+    const row = {
+      id: key,
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentDefinitionId: AGENT,
+      deletedAt: null,
+      name: 'Updated by an operator',
+      input: manifest.cases[0].input,
+      updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+    }
+    fake.storeFor(AgentEvalCase).push(row)
+
+    const result = await POST(importRequest({ text: await response.text(), format: 'json' }))
+    expect(result.status).toBe(409)
+    await expect(result.json()).resolves.toMatchObject({ code: 'eval_set_cases_conflict', caseKeys: [key] })
+    expect(row.name).toBe('Updated by an operator')
+    expect(runAfterSuccess).not.toHaveBeenCalled()
   })
 
   it('exports a pinned hash as YAML that re-imports cleanly', async () => {
@@ -362,7 +434,7 @@ describe('GET /api/agent_orchestrator/eval-sets/:version/export', () => {
     resolveSnapshotPinMock.mockResolvedValue({ manifest, version })
     const response = await exportRequest(version, `?agentDefinitionId=${AGENT}&format=yaml`)
     expect(response.status).toBe(200)
-    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, version)
+    expect(resolveSnapshotPinMock).toHaveBeenCalledWith(fake.em, { tenantId: TENANT, organizationId: ORG }, AGENT, version, undefined)
     expect(response.headers.get('content-type')).toBe('application/yaml; charset=utf-8')
     expect(response.headers.get('content-disposition')).toBe(
       `attachment; filename="eval-set-${AGENT}-${version.slice('sha256:'.length, 'sha256:'.length + 12)}.yaml"`,
