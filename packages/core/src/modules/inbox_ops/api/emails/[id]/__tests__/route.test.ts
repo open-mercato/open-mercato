@@ -18,6 +18,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   })),
 }))
 
+const mockTranslate = jest.fn((key: string, fallback?: string) => `${key}|${fallback}`)
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: mockTranslate })),
+}))
+
 const mockEm = {
   fork: jest.fn(),
   find: jest.fn(async () => [{ id: 'org-1', descendantIds: [] }]),
@@ -39,8 +44,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
+const EMAIL_ID = '44444444-4444-4444-8444-444444444444'
+
 const logEmail = {
-  id: 'email-1',
+  id: EMAIL_ID,
   subject: 'Operational subject',
   forwardedByAddress: 'sender@example.test',
   forwardedByName: 'Sender',
@@ -74,7 +81,7 @@ describe('GET /api/inbox_ops/emails/[id]', () => {
     }
     mockFindOneWithDecryption.mockResolvedValue(logEmail)
 
-    const response = await GET(new Request('http://localhost/api/inbox_ops/emails/email-1'))
+    const response = await GET(new Request(`http://localhost/api/inbox_ops/emails/${EMAIL_ID}`))
     const payload = await response.json()
 
     expect(response.status).toBe(200)
@@ -93,6 +100,7 @@ describe('GET /api/inbox_ops/emails/[id]', () => {
       threadMessages: null,
       detectedLanguage: null,
       attachmentIds: null,
+      attachmentsStatus: null,
       isActive: null,
       metadata: null,
       organizationId: null,
@@ -108,7 +116,7 @@ describe('GET /api/inbox_ops/emails/[id]', () => {
       mockEm,
       InboxEmail,
       {
-        id: 'email-1',
+        id: EMAIL_ID,
         tenantId: 'tenant-1',
         organizationId: 'org-1',
         deletedAt: null,
@@ -118,11 +126,33 @@ describe('GET /api/inbox_ops/emails/[id]', () => {
     )
   })
 
+  it.each([true, false])('never returns the internal attachment-ingest columns (content viewer: %s)', async (canView) => {
+    mockUserHasAllFeatures.mockResolvedValue(canView)
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      ...email,
+      attachmentsStatus: 'pending',
+      attachmentsClaimToken: '99999999-9999-4999-8999-999999999999',
+      attachmentsClaimedAt: new Date('2026-11-08T10:01:00.000Z'),
+      attachmentsFirstFailureAt: null,
+      attachmentsReleaseRequestedAt: null,
+      attachmentsReleasedAt: null,
+      attachmentsIngestGeneration: 1,
+      attachmentsCurrentGeneration: 1,
+      attachmentsNextRunAt: new Date('2026-11-08T10:00:00.000Z'),
+    })
+
+    const response = await GET(new Request(`http://localhost/api/inbox_ops/emails/${EMAIL_ID}`))
+    const payload = await response.json()
+
+    expect(Object.keys(payload.email).filter((key) => key.startsWith('attachments'))).toEqual(['attachmentsStatus'])
+    expect(payload.email.attachmentsStatus).toBe(canView ? 'pending' : null)
+  })
+
   it('preserves the full response for viewers allowed to read email threads', async () => {
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockFindOneWithDecryption.mockResolvedValue(email)
 
-    const response = await GET(new Request('http://localhost/api/inbox_ops/emails/email-1'))
+    const response = await GET(new Request(`http://localhost/api/inbox_ops/emails/${EMAIL_ID}`))
     const payload = await response.json()
 
     expect(payload.email).toEqual({
@@ -131,5 +161,25 @@ describe('GET /api/inbox_ops/emails/[id]', () => {
     })
     const [, , , options] = mockFindOneWithDecryption.mock.calls[0]
     expect(options).toBeUndefined()
+  })
+
+  it('answers 404 for a non-uuid id without querying', async () => {
+    const response = await GET(new Request('http://localhost/api/inbox_ops/emails/not-a-uuid'))
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'inbox_ops.errors.emailNotFound|Email not found' })
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('answers translated errors for a missing email and a failed load', async () => {
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    const missing = await GET(new Request(`http://localhost/api/inbox_ops/emails/${EMAIL_ID}`))
+    expect(missing.status).toBe(404)
+    expect(await missing.json()).toEqual({ error: 'inbox_ops.errors.emailNotFound|Email not found' })
+
+    mockFindOneWithDecryption.mockRejectedValueOnce(new Error('db down'))
+    const failed = await GET(new Request(`http://localhost/api/inbox_ops/emails/${EMAIL_ID}`))
+    expect(failed.status).toBe(500)
+    expect(await failed.json()).toEqual({ error: 'inbox_ops.errors.emailLoadFailed|Failed to load email' })
   })
 })

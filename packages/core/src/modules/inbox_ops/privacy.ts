@@ -8,6 +8,7 @@ export const privacy: PrivacyModuleDeclaration = {
       identifierKinds: ['person_id', 'email'],
       tables: [
         'inbox_emails',
+        'inbox_email_attachments',
         'inbox_proposals',
         'inbox_proposal_actions',
         'inbox_discrepancies',

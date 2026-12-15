@@ -531,6 +531,14 @@ describe('attachmentDocumentStructureService.requestExtraction', () => {
     })
   })
 
+  it('refuses an on-demand extraction of a file whose owner manages its text', async () => {
+    const { fake, service, enqueue } = setup()
+    const row = fake.table(Attachment).find((entry) => entry.id === ATTACHMENT_ID)!
+    row.storageMetadata = { textExtraction: 'return' }
+    expect(await service.requestExtraction({ attachmentId: ATTACHMENT_ID, scope: scopeA, force: true })).toBeNull()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('returns the current extraction without enqueueing when not forced', async () => {
     const { service, enqueue } = setup()
     const result = await service.requestExtraction({ attachmentId: ATTACHMENT_ID, scope: scopeA })

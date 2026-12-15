@@ -1,3 +1,4 @@
+import { raw } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -20,6 +21,7 @@ import {
 import {
   InboxDiscrepancy,
   InboxEmail,
+  InboxEmailAttachment,
   InboxProposal,
   InboxProposalAction,
 } from '../data/entities'
@@ -108,6 +110,22 @@ function proposalMatchesSubject(
   return false
 }
 
+// Files inbox_ops still owns: stored ledger parts and the mirror of a live email. A released
+// part's file is gone or was re-pointed to another owner by the release, so it is never ours.
+function collectAttachmentIds(records: ResolvedInboxOpsRecords): string[] {
+  const ids = new Set<string>()
+  for (const email of records.emails) {
+    if (email.deletedAt) continue
+    for (const attId of email.attachmentIds ?? []) {
+      if (attId) ids.add(attId)
+    }
+  }
+  for (const part of records.attachmentParts) {
+    if (part.status === 'stored' && part.attachmentId) ids.add(part.attachmentId)
+  }
+  return Array.from(ids)
+}
+
 export type MessagesPrivacyServiceLike = {
   clearBySource?: (
     scope: PrivacyScope,
@@ -118,6 +136,7 @@ export type MessagesPrivacyServiceLike = {
 
 type ResolvedInboxOpsRecords = {
   emails: InboxEmail[]
+  attachmentParts: InboxEmailAttachment[]
   proposals: InboxProposal[]
   actions: InboxProposalAction[]
   discrepancies: InboxDiscrepancy[]
@@ -134,6 +153,7 @@ export function createInboxOpsPrivacyHandler(
   ): Promise<ResolvedInboxOpsRecords> => {
     const empty: ResolvedInboxOpsRecords = {
       emails: [],
+      attachmentParts: [],
       proposals: [],
       actions: [],
       discrepancies: [],
@@ -258,15 +278,26 @@ export function createInboxOpsPrivacyHandler(
 
     // Load all proposals, actions, and discrepancies for matched emails
     const emailIds = Array.from(emailMap.keys())
+    let attachmentParts: InboxEmailAttachment[] = []
     if (emailIds.length > 0) {
-      const emailProposals = await findWithDecryption(
-        targetEm,
-        InboxProposal,
-        { ...base, inboxEmailId: { $in: emailIds } },
-        undefined,
-        decryptScope,
-      )
+      const [emailProposals, emailAttachmentParts] = await Promise.all([
+        findWithDecryption(
+          targetEm,
+          InboxProposal,
+          { ...base, inboxEmailId: { $in: emailIds } },
+          undefined,
+          decryptScope,
+        ),
+        findWithDecryption(
+          targetEm,
+          InboxEmailAttachment,
+          { ...base, inboxEmailId: { $in: emailIds } },
+          { orderBy: { inboxEmailId: 'asc', partKey: 'asc' } },
+          decryptScope,
+        ),
+      ])
       for (const proposal of emailProposals) proposalMap.set(proposal.id, proposal)
+      attachmentParts = emailAttachmentParts
     }
 
     const proposalIds = Array.from(proposalMap.keys())
@@ -281,6 +312,7 @@ export function createInboxOpsPrivacyHandler(
 
     return {
       emails: Array.from(emailMap.values()),
+      attachmentParts,
       proposals: Array.from(proposalMap.values()),
       actions: Array.from(actionMap.values()),
       discrepancies: Array.from(discrepancyMap.values()),
@@ -321,37 +353,26 @@ export function createInboxOpsPrivacyHandler(
 
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
       const records = await resolveRecords(em, request)
-      const fileIds = new Set<string>()
-      for (const email of records.emails) {
-        for (const attId of email.attachmentIds ?? []) {
-          if (attId) fileIds.add(attId)
-        }
-      }
       const sections = [
         ...(records.emails.length > 0 ? [{ key: 'inbox_emails', records: records.emails.length }] : []),
+        ...(records.attachmentParts.length > 0 ? [{ key: 'inbox_email_attachments', records: records.attachmentParts.length }] : []),
         ...(records.proposals.length > 0 ? [{ key: 'inbox_proposals', records: records.proposals.length }] : []),
         ...(records.actions.length > 0 ? [{ key: 'inbox_proposal_actions', records: records.actions.length }] : []),
         ...(records.discrepancies.length > 0 ? [{ key: 'inbox_discrepancies', records: records.discrepancies.length }] : []),
       ]
-      return { sections, files: fileIds.size }
+      return { sections, files: collectAttachmentIds(records).length }
     },
 
     async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
       const records = await resolveRecords(em, request)
       const sections: PrivacyExportResult['sections'] = []
-      const files: PrivacyExportFileRef[] = []
-      const seenFiles = new Set<string>()
+      const files: PrivacyExportFileRef[] = collectAttachmentIds(records)
+        .map((attId) => ({ attachmentId: attId, fileName: `inbox-attachment-${attId}` }))
 
       if (records.emails.length > 0) {
         sections.push({
           key: 'inbox_emails',
           records: records.emails.map((email) => {
-            for (const attId of email.attachmentIds ?? []) {
-              if (attId && !seenFiles.has(attId)) {
-                seenFiles.add(attId)
-                files.push({ attachmentId: attId, fileName: `inbox-attachment-${attId}` })
-              }
-            }
             return {
               id: email.id,
               messageId: email.messageId ?? null,
@@ -365,6 +386,23 @@ export function createInboxOpsPrivacyHandler(
               createdAt: toIso(email.createdAt),
             }
           }),
+        })
+      }
+
+      if (records.attachmentParts.length > 0) {
+        sections.push({
+          key: 'inbox_email_attachments',
+          records: records.attachmentParts.map((part) => ({
+            id: part.id,
+            inboxEmailId: part.inboxEmailId,
+            fileName: part.fileName ?? null,
+            mimeType: part.mimeType ?? part.declaredMimeType ?? null,
+            sizeBytes: part.sizeBytes ?? null,
+            status: part.status,
+            reason: part.reason ?? null,
+            attachmentId: part.attachmentId ?? null,
+            createdAt: toIso(part.createdAt),
+          })),
         })
       }
 
@@ -392,6 +430,7 @@ export function createInboxOpsPrivacyHandler(
             actionType: a.actionType,
             description: a.description,
             payload: a.payload,
+            sourceRefs: a.sourceRefs ?? null,
             status: a.status,
             createdAt: toIso(a.createdAt),
           })),
@@ -420,19 +459,18 @@ export function createInboxOpsPrivacyHandler(
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const runErase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
         const records = await resolveRecords(ownerEm, request)
-        const filesToDeleteSet = new Set<string>()
-        for (const email of records.emails) {
-          for (const attId of email.attachmentIds ?? []) {
-            if (attId) filesToDeleteSet.add(attId)
-          }
-        }
-        const filesToDelete = Array.from(filesToDeleteSet)
+        const filesToDelete = collectAttachmentIds(records)
 
         const touched: PrivacyRecordRef[] = []
         const anonymizedRefs: PrivacyRecordRef[] = []
 
         for (const email of records.emails) {
           const ref: PrivacyRecordRef = { entityType: 'inbox_ops:inbox_email', recordId: email.id, organizationId: email.organizationId }
+          touched.push(ref)
+          anonymizedRefs.push(ref)
+        }
+        for (const part of records.attachmentParts) {
+          const ref: PrivacyRecordRef = { entityType: 'inbox_ops:inbox_email_attachment', recordId: part.id, organizationId: part.organizationId }
           touched.push(ref)
           anonymizedRefs.push(ref)
         }
@@ -454,12 +492,14 @@ export function createInboxOpsPrivacyHandler(
 
         const anonymizedCount =
           records.emails.length
+          + records.attachmentParts.length
           + records.proposals.length
           + records.actions.length
           + records.discrepancies.length
 
         const tableBreakdown: PrivacyEraseTableBreakdown[] = [
           ...(records.emails.length > 0 ? [{ table: 'inbox_emails', action: 'anonymize' as const, count: records.emails.length }] : []),
+          ...(records.attachmentParts.length > 0 ? [{ table: 'inbox_email_attachments', action: 'anonymize' as const, count: records.attachmentParts.length }] : []),
           ...(records.proposals.length > 0 ? [{ table: 'inbox_proposals', action: 'anonymize' as const, count: records.proposals.length }] : []),
           ...(records.actions.length > 0 ? [{ table: 'inbox_proposal_actions', action: 'anonymize' as const, count: records.actions.length }] : []),
           ...(records.discrepancies.length > 0 ? [{ table: 'inbox_discrepancies', action: 'anonymize' as const, count: records.discrepancies.length }] : []),
@@ -477,6 +517,22 @@ export function createInboxOpsPrivacyHandler(
             blockers: [],
             tableBreakdown,
           }
+        }
+
+        // Fence a running attachment ingest before anything else is written, so a claim the worker
+        // took after the scan is invalidated too and its next claim-conditional write fails.
+        const erasedEmailIds = records.emails.map((email) => email.id)
+        if (erasedEmailIds.length > 0) {
+          await ownerEm.nativeUpdate(
+            InboxEmail,
+            { ...scopeWhere(request.scope), id: { $in: erasedEmailIds } },
+            {
+              attachmentsClaimToken: null,
+              attachmentIds: null,
+              status: raw(`case when "status" = 'received' and "attachments_status" in ('pending', 'processing') then 'failed' else "status" end`),
+              attachmentsStatus: raw(`case when "attachments_status" is null then null else 'completed' end`),
+            },
+          )
         }
 
         // Preserve messageId and contentHash for inbound deduplication
@@ -507,6 +563,7 @@ export function createInboxOpsPrivacyHandler(
         for (const action of records.actions) {
           action.description = ''
           action.payload = {}
+          action.sourceRefs = null
           action.executionError = null
           action.metadata = null
           if (request.subject && action.matchedEntityId === request.subject.id) {
@@ -525,6 +582,30 @@ export function createInboxOpsPrivacyHandler(
         }
 
         await ownerEm.flush()
+
+        if (erasedEmailIds.length > 0) {
+          const ledgerScope = { ...scopeWhere(request.scope), inboxEmailId: { $in: erasedEmailIds } }
+          const storedParts = await ownerEm.find(
+            InboxEmailAttachment,
+            { ...ledgerScope, status: 'stored', attachmentId: { $ne: null } },
+            { fields: ['id', 'attachmentId'] },
+          )
+          const knownFiles = new Set(filesToDelete)
+          for (const part of storedParts) {
+            if (part.attachmentId && !knownFiles.has(part.attachmentId)) {
+              knownFiles.add(part.attachmentId)
+              filesToDelete.push(part.attachmentId)
+            }
+          }
+          await ownerEm.nativeUpdate(InboxEmailAttachment, ledgerScope, {
+            status: 'released',
+            fileName: null,
+            contentId: null,
+            extractedText: null,
+            inFlightAt: null,
+            updatedAt: new Date(),
+          })
+        }
 
         if (records.emails.length > 0 && messagesPrivacyService?.clearBySource) {
           const clearedMessages = await messagesPrivacyService.clearBySource(

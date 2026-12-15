@@ -58,6 +58,7 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'upload_token_hash',
   'lease_token',
   'claim_token',
+  'attachments_claim_token',
   'write_token',
   'attempt_token',
   'acceptance_token',

@@ -4,10 +4,16 @@ import { GET } from '../route'
 import { InboxEmail } from '../../../data/entities'
 
 const mockFindAndCountWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findAndCountWithDecryption: (...args: unknown[]) => mockFindAndCountWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback: string) => fallback })),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -18,9 +24,21 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   })),
 }))
 
+type LedgerCall = [method: string, ...args: unknown[]]
+const ledgerCalls: LedgerCall[] = []
+const mockLedgerRows = jest.fn<Promise<Array<{ inbox_email_id: string }>>, []>(async () => [])
+const ledgerQuery: Record<string, unknown> = {}
+for (const method of ['selectFrom', 'select', 'distinct', 'where']) {
+  ledgerQuery[method] = (...args: unknown[]) => {
+    ledgerCalls.push([method, ...args])
+    return ledgerQuery
+  }
+}
+ledgerQuery.execute = () => mockLedgerRows()
 const mockEm = {
   fork: jest.fn(),
   find: jest.fn(async () => [{ id: 'org-1', descendantIds: [] }]),
+  getKysely: jest.fn(() => ledgerQuery),
 }
 const mockContainer = {
   resolve: jest.fn((token: string) => {
@@ -76,6 +94,8 @@ describe('GET /api/inbox_ops/emails', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm.fork.mockReturnValue(mockEm)
+    mockFindAndCountWithDecryption.mockResolvedValue([[email], 1])
+    mockFindWithDecryption.mockResolvedValue([])
   })
 
   it('loads only scoped log fields and preserves redacted response keys', async () => {
@@ -102,6 +122,7 @@ describe('GET /api/inbox_ops/emails', () => {
         threadMessages: null,
         detectedLanguage: null,
         attachmentIds: null,
+        attachmentsStatus: null,
         isActive: null,
         metadata: null,
         organizationId: null,
@@ -109,6 +130,7 @@ describe('GET /api/inbox_ops/emails', () => {
         createdAt: null,
         updatedAt: null,
         deletedAt: null,
+        attachmentsRetryable: null,
       }],
       total: 3,
       page: 2,
@@ -146,8 +168,77 @@ describe('GET /api/inbox_ops/emails', () => {
       receivedAt: email.receivedAt.toISOString(),
       createdAt: email.createdAt.toISOString(),
       updatedAt: email.updatedAt.toISOString(),
+      attachmentsRetryable: false,
     })
     const [, , , options] = mockFindAndCountWithDecryption.mock.calls[0]
     expect(options).not.toHaveProperty('fields')
+  })
+
+  describe('attachmentsRetryable', () => {
+    const page = [
+      { ...email, id: 'email-pending', attachmentsStatus: 'pending' },
+      // A live claim is refused by the reprocess route (409 live_lease), so it offers no retry.
+      { ...email, id: 'email-processing', attachmentsStatus: 'processing', attachmentsClaimedAt: new Date() },
+      { ...email, id: 'email-stranded', attachmentsStatus: 'processing', attachmentsClaimedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      { ...email, id: 'email-unclaimed', attachmentsStatus: 'processing', attachmentsClaimedAt: null },
+      { ...email, id: 'email-timed-out', attachmentsStatus: 'completed' },
+      { ...email, id: 'email-completed', attachmentsStatus: 'completed' },
+      { ...email, id: 'email-plain', attachmentsStatus: null },
+    ]
+
+    it('is true for waiting or stranded ingests and for finished ones with an operator-fixable failed part, from one ledger query', async () => {
+      mockUserHasAllFeatures.mockResolvedValue(true)
+      mockFindAndCountWithDecryption.mockResolvedValue([page, page.length])
+      ledgerCalls.length = 0
+      mockLedgerRows.mockResolvedValueOnce([{ inbox_email_id: 'email-timed-out' }])
+
+      const response = await GET(new Request('http://localhost/api/inbox_ops/emails'))
+      const payload = await response.json()
+
+      expect(payload.items.map((item: { id: string; attachmentsRetryable: unknown; attachmentsStatus: unknown }) => [item.id, item.attachmentsStatus, item.attachmentsRetryable])).toEqual([
+        ['email-pending', 'pending', true],
+        ['email-processing', 'processing', false],
+        ['email-stranded', 'processing', true],
+        ['email-unclaimed', 'processing', true],
+        ['email-timed-out', 'completed', true],
+        ['email-completed', 'completed', false],
+        ['email-plain', null, false],
+      ])
+      expect(mockLedgerRows).toHaveBeenCalledTimes(1)
+      expect(ledgerCalls).toEqual([
+        ['selectFrom', 'inbox_email_attachments'],
+        ['select', 'inbox_email_id'],
+        ['distinct'],
+        ['where', 'inbox_email_id', 'in', ['email-timed-out', 'email-completed']],
+        ['where', 'tenant_id', '=', 'tenant-1'],
+        ['where', 'organization_id', '=', 'org-1'],
+        ['where', 'status', '=', 'failed'],
+        ['where', 'reason', 'in', ['ingest_timeout', 'quota_exceeded', 'partition_unavailable']],
+        ['where', 'deleted_at', 'is', null],
+      ])
+    })
+
+    it('runs no ledger query for a page without finished ingests', async () => {
+      mockUserHasAllFeatures.mockResolvedValue(true)
+      mockFindAndCountWithDecryption.mockResolvedValue([[page[0], page[6]], 2])
+
+      const payload = await (await GET(new Request('http://localhost/api/inbox_ops/emails'))).json()
+
+      expect(payload.items.map((item: { attachmentsRetryable: unknown }) => item.attachmentsRetryable)).toEqual([true, false])
+      expect(mockLedgerRows).not.toHaveBeenCalled()
+    })
+
+    it('is redacted with attachmentsStatus for log-only viewers, without querying the ledger', async () => {
+      mockUserHasAllFeatures.mockResolvedValue(false)
+      mockFindAndCountWithDecryption.mockResolvedValue([page, page.length])
+
+      const payload = await (await GET(new Request('http://localhost/api/inbox_ops/emails'))).json()
+
+      for (const item of payload.items as Array<Record<string, unknown>>) {
+        expect(item.attachmentsRetryable).toBeNull()
+        expect(item.attachmentsStatus).toBeNull()
+      }
+      expect(mockLedgerRows).not.toHaveBeenCalled()
+    })
   })
 })
