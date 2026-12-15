@@ -34,7 +34,7 @@ test.describe('TC-RLS-007: local scheduled jobs with legacy IDs under RLS', () =
            (id, tenant_id, scope_type, name, schedule_type, schedule_value, timezone, target_type,
             target_queue, source_type, source_module, is_enabled, next_run_at)
          values ($1, $2, 'tenant', $3, 'interval', '1h', 'UTC', 'queue',
-                 'scheduler-test', 'module', 'scheduler', true, now() - interval '1 minute')`,
+                 'scheduler-test', 'module', 'scheduler', true, timestamptz '2000-01-01 00:00:00+00')`,
         [scheduleId, first.tenantId, scheduleName],
       ))
       await expect.poll(async () => withClient(async (database) => {
