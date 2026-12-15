@@ -645,16 +645,12 @@ async function dispatchRequest(
           getTelemetryRuntime()?.recordHttpDuration(method, durationRouteLabel, durationStatus, startedAt)
         } catch (telemetryError) {
           // Do not call reportError here — recursing into a failing telemetry sink would compound the failure.
-          try {
-            logger.warn('Failed to record HTTP request duration telemetry', {
-              method,
-              route: durationRouteLabel,
-              status: durationStatus,
-              err: telemetryError,
-            })
-          } catch {
-            // Never let a failing logger replace the response/original error or skip admission release.
-          }
+          logger.warn('Failed to record HTTP request duration telemetry', {
+            method,
+            route: durationRouteLabel,
+            status: durationStatus,
+            err: telemetryError,
+          })
         }
       }
     } finally {
