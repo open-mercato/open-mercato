@@ -27,7 +27,10 @@ async function exists(file) {
 async function directoryNames(directory) {
   if (!await exists(directory)) return []
   const entries = await readdir(directory, { withFileTypes: true })
-  return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort()
+  return entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right, 'en'))
 }
 
 async function findModuleSource(moduleRoot, candidates) {
