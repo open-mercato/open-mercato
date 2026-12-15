@@ -131,7 +131,7 @@ export type RetentionModuleSource = {
 
 export type CreatePrivacyRetentionSettingsServiceDeps = {
   container: AwilixContainer
-  /** @deprecated Unused; retained as optional for backward compatibility with existing callers. */
+  /** Unused; retained as optional for backward compatibility with existing callers. */
   em?: EntityManager
   getModules?: () => ReadonlyArray<RetentionModuleSource>
 }
