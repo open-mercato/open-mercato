@@ -69,6 +69,8 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
+        "deployment/shared-redis",
+        "deployment/read-replicas",
         "deployment/readiness-scanner",
         "deployment/enterprise-backup-recovery",
         "deployment/railway",
@@ -83,6 +85,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/overview",
         "user-guide/login",
         "user-guide/self-service-onboarding",
+        "user-guide/legal-documents-and-consent",
         "user-guide/users-and-roles",
         "user-guide/api-keys",
         "user-guide/feature-toggles",
@@ -210,6 +213,7 @@ const sidebars: SidebarsConfig = {
         "architecture/cache-cli",
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
+        "architecture/document-ocr-providers",
         "architecture/data-encryption",
       ],
     },
@@ -218,11 +222,13 @@ const sidebars: SidebarsConfig = {
       label: "Enterprise Edition",
       items: [
         "enterprise/overview",
+        "enterprise/per-tenant-branding",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
+        "enterprise/privacy-request-inbox",
         {
           type: "category",
           label: "Security",
@@ -582,6 +588,15 @@ const sidebars: SidebarsConfig = {
             "framework/workflows/services",
             "framework/workflows/extending",
             "framework/workflows/testing",
+          ],
+        },
+        {
+          type: "category",
+          label: "Guided Tours",
+          items: [
+            "framework/guided-tours/index",
+            "framework/guided-tours/embedded",
+            "framework/guided-tours/standalone",
           ],
         },
         {

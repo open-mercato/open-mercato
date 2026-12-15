@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
+import { assertExemptionCount } from '../../../../scripts/lib/guard-allowlist.cjs'
 
 /**
  * Workspace-wide optimistic-lock UI-coverage guard (record_locks Phase 6b Step 5).
@@ -56,6 +57,7 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
+const INLINE_EXEMPT_CEILING = 51
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/
@@ -73,6 +75,11 @@ const OTHER_LOCK_PRIMITIVE =
  * are valid.
  */
 const WORKSPACE_ALLOWLIST: Record<string, string> = {
+  // --- agent_orchestrator model pricing (immutable price versions + global sync) ---
+  'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/PriceDetailDrawer.tsx':
+    'exempt — retires a tenant price version: versions are immutable (create-only, never edited in place) and retire is a one-shot soft-delete, so there is no concurrent in-place edit to conflict with.',
+  'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/page.tsx':
+    'exempt — queues the global price sync job (deduplicated) and toggles a watched-model set membership (idempotent add/remove); neither edits a versioned record.',
   // --- ai_assistant per-tenant config surfaces (single-admin settings) ---
   'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/agents/AiAgentSettingsPageClient.tsx':
     'exempt — per-tenant AI agent enablement/override config (single-admin settings toggles), not a collaborative-edit record surface. Outside Step-5 named scope.',
@@ -241,6 +248,15 @@ describe('optimistic locking (workspace) — mutating UI calls send the version 
     const appCandidates = candidates.map(toRepoRelative).filter((rel) => rel.startsWith('apps/'))
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodosTable.tsx')
     expect(appCandidates).toContain('apps/mercato/src/modules/example/components/TodoForm.tsx')
+  })
+
+  it('keeps the number of source files with an inline exemption at the committed ceiling', () => {
+    const templateFiles: string[] = []
+    collectSources(join(packagesRoot, 'create-app', 'template', 'src', 'modules'), templateFiles)
+    const exemptFiles = [...files, ...templateFiles]
+      .filter((file) => INLINE_EXEMPT.test(readFileSync(file, 'utf8')))
+
+    assertExemptionCount('optimistic-lock-exempt files', exemptFiles.length, INLINE_EXEMPT_CEILING)
   })
 
   it('every mutating UI file across packages is covered, inline-exempt, or allowlisted', () => {

@@ -60,6 +60,23 @@ describe('checkout ACL dependency declarations', () => {
     expect(viewPii?.dependsOn).toContain('customers.people.view')
   })
 
+  test('session features chain view and manage to the checkout read feature', () => {
+    const byId = new Map(
+      (checkoutFeatures as FeatureDescriptor[]).map((feature) => [feature.id, feature]),
+    )
+    expect(byId.get('checkout.sessions.view')?.dependsOn).toEqual(['checkout.view'])
+    expect(byId.get('checkout.sessions.manage')?.dependsOn).toEqual(['checkout.sessions.view'])
+  })
+
+  test('admin gets both session features and employee only the session read feature', () => {
+    const adminFeatures = (setup.defaultRoleFeatures?.admin ?? []) as string[]
+    const employeeFeatures = (setup.defaultRoleFeatures?.employee ?? []) as string[]
+
+    expect(adminFeatures).toEqual(expect.arrayContaining(['checkout.sessions.view', 'checkout.sessions.manage']))
+    expect(employeeFeatures).toContain('checkout.sessions.view')
+    expect(employeeFeatures).not.toContain('checkout.sessions.manage')
+  })
+
   test('employee default role gets read-only checkout access without PII', () => {
     const employeeFeatures = (setup.defaultRoleFeatures?.employee ?? []) as string[]
 
@@ -70,6 +87,7 @@ describe('checkout ACL dependency declarations', () => {
       'checkout.delete',
       'checkout.export',
       'checkout.viewPii',
+      'checkout.sessions.manage',
     ]) {
       expect(employeeFeatures).not.toContain(restricted)
     }

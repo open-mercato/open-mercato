@@ -43,7 +43,7 @@ Verified on `b0304f2986`.
 | `security.password.change` (`security.profile`, Enterprise) | Current and new plaintext password, in the redo input. The command has no `undo` | `packages/enterprise/src/modules/security/api/profile/password/route.ts:66-69`; `commands/changePassword.ts` |
 | `checkout.link.*`, `checkout.template.*` create, update, delete | Plaintext `password` in the redo input, which is the raw request body (`api/links/route.ts:75`, `api/templates/route.ts:71`). `passwordHash` in the undo payload (`commands/links.ts:176-180, 373-378, 483-487`, same in `templates.ts`). Restore writes the hash back (`commands/shared.ts:303`) | `packages/checkout/src/modules/checkout/` |
 | `devices.user_devices.register`, `update` (`devices.user_device`) | Raw `pushToken` in the redo input (`data/validators.ts:14, 36`). Snapshots and undo payloads have carried only a fingerprint since the module was created | `packages/core/src/modules/devices/commands/{register,update}.ts` |
-| `cart.merge` (`cart.cart_merge_log`) | The whole `CartMergeInput` in the redo input: plaintext guest `sourceToken` plus the buyer's `routeContext` | `packages/core/src/modules/cart/commands/merge.ts:243-257, 688-702` |
+| `cart.merge` (`cart.cart_merge_log`) | The whole `CartMergeInput` in the redo input: plaintext guest `sourceToken` plus the buyer's `routeContext` | `packages/cart/src/modules/cart/commands/merge.ts:243-257, 688-702` |
 | Staff user delete (`auth.user`) | `passwordHash` in the undo payload (`commands/users.ts:1189-1208`, captured at `:1786`). Undo writes it back (`:1234, :1246`). Create and update already strip both (`:436-447`, `:967-983`). Before `b21eb70c2d` (v0.9.0), create and update stored the plaintext password in the redo input | `packages/core/src/modules/auth/commands/users.ts` |
 
 - In every release, these credentials sit only in `command_payload`. Audit snapshots were sanitized from the start: checkout via `toCheckoutAuditSnapshot` (`checkout/commands/shared.ts:353-357`), devices via redaction and later a fingerprint, staff users via the view serializer.
@@ -249,3 +249,6 @@ Verdict: ready for implementation. Phase 3 waits for the contract file.
 
 ### 2026-11-20
 - Rewritten to minimal GDPR scope
+
+### 2026-12-07
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.

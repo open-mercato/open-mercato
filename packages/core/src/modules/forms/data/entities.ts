@@ -241,7 +241,7 @@ export class FormSubmissionActor {
  * Invariants (enforced at the service layer; the only allowed UPDATE paths
  * are the anonymization tombstone (phase 2b) and the coalesce-after-cap
  * branch in `SubmissionService.save` when `revision_number` would exceed
- * `FORMS_REVISION_CAP`). Never DELETE.
+ * `FORMS_REVISION_CAP`). Only the subject erasure owner may delete eligible revisions.
  *
  * The `data` column is an envelope ciphertext managed directly by the
  * forms-module `EncryptionService` — NOT the global `findWithDecryption`

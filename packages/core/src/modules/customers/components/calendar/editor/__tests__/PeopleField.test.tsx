@@ -2,12 +2,14 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { PeopleField, type PeopleFieldAvailability } from '../PeopleField'
 import { searchPeopleOptions } from '../lookups'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { EditorParticipant } from '../../../../lib/calendar/editorPayload'
+import { clearScopeCookies, writeScopeCookies } from './scopeFixtures'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
@@ -15,8 +17,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('../lookups', () => ({
-  searchPeopleOptions: jest.fn().mockResolvedValue([]),
+  searchPeopleOptions: jest.fn(),
 }))
+
+const staffLoadError = 'Unable to load team members. Check your permissions and try again.'
 
 function renderField(value: EditorParticipant[], onChange: jest.Mock, mode: 'multi' | 'single' = 'multi') {
   return renderWithProviders(
@@ -28,6 +32,7 @@ function renderField(value: EditorParticipant[], onChange: jest.Mock, mode: 'mul
       onChange={onChange}
       includeCustomers
     />,
+    { dict: { 'customers.assignableStaff.loadError': staffLoadError } },
   )
 }
 
@@ -40,6 +45,87 @@ async function typeQuery(text: string) {
 }
 
 describe('PeopleField', () => {
+  beforeEach(() => {
+    jest.mocked(searchPeopleOptions).mockReset().mockResolvedValue({ options: [], staffLoadFailed: false, customerLoadFailed: false })
+  })
+
+  it('announces a staff lookup failure while keeping the customer options selectable', async () => {
+    const customer = { userId: 'customer-id', name: 'Customer contact', email: null, isCustomer: true }
+    jest.mocked(searchPeopleOptions).mockResolvedValue({ options: [customer], staffLoadFailed: true, customerLoadFailed: false })
+    const onChange = jest.fn()
+    renderField([], onChange)
+
+    await typeQuery('Customer')
+
+    const alert = await screen.findByRole('alert')
+    const listbox = screen.getByRole('listbox', { name: 'Participants' })
+    expect(alert).toHaveTextContent(staffLoadError)
+    expect(listbox).not.toContainElement(alert)
+    expect(screen.getByRole('combobox')).toHaveAttribute('aria-controls', listbox.id)
+    fireEvent.click(within(listbox).getByRole('option', { name: /Customer contact/ }))
+    expect(onChange).toHaveBeenCalledWith([{ ...customer, email: undefined }])
+  })
+
+  it('shows the staff lookup failure instead of No results for an unavailable roster', async () => {
+    jest.mocked(searchPeopleOptions).mockResolvedValue({ options: [], staffLoadFailed: true, customerLoadFailed: false })
+    renderField([], jest.fn())
+
+    await typeQuery('Staff')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(staffLoadError)
+    expect(screen.queryByText('No results')).toBeNull()
+  })
+
+  it('keeps the active search busy when a superseded lookup finishes', async () => {
+    type Result = Awaited<ReturnType<typeof searchPeopleOptions>>
+    const first = Promise.withResolvers<Result>()
+    const second = Promise.withResolvers<Result>()
+    jest.mocked(searchPeopleOptions).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    renderField([], jest.fn())
+    await typeQuery('First')
+    await waitFor(() => expect(searchPeopleOptions).toHaveBeenCalledTimes(1))
+    const firstSignal = jest.mocked(searchPeopleOptions).mock.calls[0][1].signal
+
+    await typeQuery('Second')
+    expect(firstSignal.aborted).toBe(true)
+    await waitFor(() => expect(searchPeopleOptions).toHaveBeenCalledTimes(2))
+    await act(async () => { first.resolve({ options: [], staffLoadFailed: true, customerLoadFailed: false }) })
+
+    const listbox = screen.getByRole('listbox')
+    expect(listbox).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('status')).toHaveTextContent('Searching…')
+    expect(listbox).not.toContainElement(screen.getByRole('status'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await act(async () => { second.resolve({ options: [], staffLoadFailed: false, customerLoadFailed: false }) })
+    expect(await screen.findByText('No results')).toHaveAttribute('role', 'status')
+    expect(listbox).toHaveAttribute('aria-busy', 'false')
+  })
+
+  it('reloads results when switching tenants with All organizations selected', async () => {
+    const firstScope = { tenantId: 'tenant-1', organizationId: null }
+    const nextScope = { tenantId: 'tenant-2', organizationId: null }
+    const member = { userId: 'member-id', name: 'First tenant member', isCustomer: false, email: null }
+    jest.mocked(searchPeopleOptions).mockResolvedValueOnce({ options: [member], staffLoadFailed: false, customerLoadFailed: false })
+    writeScopeCookies(firstScope)
+    try {
+      renderField([], jest.fn())
+      await typeQuery('member')
+      expect(await screen.findByRole('option', { name: member.name })).toBeVisible()
+
+      act(() => {
+        writeScopeCookies(nextScope)
+        emitOrganizationScopeChanged(nextScope)
+      })
+
+      expect(screen.queryByRole('option', { name: member.name })).toBeNull()
+      expect(screen.getByRole('listbox')).toHaveAttribute('aria-busy', 'true')
+      expect(await screen.findByText('No results')).toBeVisible()
+      expect(searchPeopleOptions).toHaveBeenCalledTimes(2)
+    } finally {
+      clearScopeCookies()
+    }
+  })
+
   it('removes the clicked guest chip by position when multiple guests have no userId', async () => {
     const guestOne: EditorParticipant = { name: 'Guest One', email: 'guest-one@example.org', isCustomer: false }
     const guestTwo: EditorParticipant = { name: 'Guest Two', email: 'guest-two@example.org', isCustomer: false }
@@ -99,6 +185,7 @@ describe('PeopleField', () => {
 
     await typeQuery('GUEST@example.org')
 
+    expect(await screen.findByText('No results')).toBeInTheDocument()
     expect(screen.queryByRole('option')).toBeNull()
   })
 
@@ -110,6 +197,7 @@ describe('PeopleField', () => {
 
     await typeQuery('guest@example.org')
 
+    expect(await screen.findByText('No results')).toBeInTheDocument()
     expect(screen.queryByRole('option')).toBeNull()
   })
 })
@@ -143,13 +231,17 @@ describe('PeopleField staff availability', () => {
   )
 
   beforeEach(() => {
-    mockPeople.mockResolvedValue([
-      staffOption(staffIds.leave, 'Robin Leave'),
-      staffOption(staffIds.free, 'Morgan Free'),
-      staffOption(staffIds.pending, 'Alex Pending'),
-      staffOption(staffIds.unknown, 'Casey Unknown'),
-      { userId: staffIds.customer, name: 'Taylor Customer', email: null, isCustomer: true },
-    ])
+    mockPeople.mockResolvedValue({
+      options: [
+        staffOption(staffIds.leave, 'Robin Leave'),
+        staffOption(staffIds.free, 'Morgan Free'),
+        staffOption(staffIds.pending, 'Alex Pending'),
+        staffOption(staffIds.unknown, 'Casey Unknown'),
+        { userId: staffIds.customer, name: 'Taylor Customer', email: null, isCustomer: true },
+      ],
+      staffLoadFailed: false,
+      customerLoadFailed: false,
+    })
     mockApi.mockReset()
   })
 

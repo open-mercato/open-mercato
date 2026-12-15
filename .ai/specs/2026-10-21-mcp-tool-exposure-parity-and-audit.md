@@ -494,7 +494,7 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 |---|---|---|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma list of tool names / `prefix.*` globs; unset = all |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma list removed after the allowlist |
-| `OM_MCP_MUTATION_MODE` | unset → `approval` (`NODE_ENV=production`) / `direct` (otherwise) | Operator choice per deployment: `approval` \| `deny` \| `direct`; applies to MCP servers (and agent-tool channel policy on `/tools/execute`) |
+| `OM_MCP_MUTATION_MODE` | unset → `approval` | Operator choice per deployment: `approval` \| `deny` \| `direct`; applies to MCP servers (and agent-tool channel policy on `/tools/execute`) |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` (24 h) | Lifetime of pending actions created in `approval` mode (chat rows keep `AI_PENDING_ACTION_TTL_SECONDS`) |
 | `OM_MCP_AGENT_TOOLS` | `on` | `off` hides all agent-backed tools |
 | `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | (audit_logs) extra access-log kinds kept for core retention |
@@ -518,7 +518,7 @@ Contract surfaces touched (`BACKWARD_COMPATIBILITY.md`):
 | 12 | AI tool names | New agent tool names are FROZEN once published | FROZEN | Module authors choose names deliberately |
 | 13 | CLI | New optional flags | additive | — |
 | — | `tools/list` content on `mcp:serve-http` | Now filtered by the API key ACL | **Behaviour change** | Documented in `UPGRADE_NOTES.md`; matches documented intent (mcp.mdx "a tool appears only if the API key's ACL covers it"); clients relying on seeing uncallable tools gain nothing (calls already failed) |
-| — | `OM_MCP_MUTATION_MODE` | Unset in `NODE_ENV=production` → `approval` (was `direct`; supersedes Q1 production non-flip, #12135); non-production keeps `direct`; explicit `direct` / `deny` / `approval` overrides preserved | **Behaviour change** (STABLE operational default) | Immediate flip under Emergency Security Exception + explicit core-team compatibility decision covering retention of explicit `direct` opt-in (`#12135` comments `#7583776754`, `#7587288575`); documented in `UPGRADE_NOTES.md` and `BACKWARD_COMPATIBILITY.md` |
+| — | `OM_MCP_MUTATION_MODE` | Unset → `approval` across all environments (was `direct` outside production in #12135; supersedes Q1 non-flip, #12234); explicit `direct` / `deny` / `approval` overrides preserved | **Behaviour change** (STABLE operational default) | Immediate flip with explicit `direct` opt-in retained (`#12135` + `#12234`); eliminates `NODE_ENV` mismatch between `next start` and standalone `mcp:serve-http`; documented in `upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md` and `BACKWARD_COMPATIBILITY.md` |
 | — | `prepareMutation` internals | Diff / record-version / idempotency code extracted into private helpers shared with `prepareRawToolMutation` | Internal | Signature and behaviour unchanged; existing tests stay green |
 
 One stacked `ai_assistant` migration (approval-mode columns, Phase 3). `audit_logs` change is an env-read addition.
@@ -529,9 +529,9 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.md
 
 MCP Code Mode execution requires an explicit direct setting. Discovery and typed tools keep their existing policies. Existing Code Mode users can migrate to typed tools or configure direct mode deliberately. A bridge that retained implicit direct mode would keep granting Code Mode write authority without an operator choosing it. Full-app Compose forwards the same setting to the app and MCP sidecar so both report the same exposure. See [upgrade guidance](../../UPGRADE_NOTES.md#mcp-code-mode-execution-requires-explicit-direct-mode). Maintainer acknowledgment is pending.
 
-### Production default for `OM_MCP_MUTATION_MODE` (#12135)
+### Default `approval` for `OM_MCP_MUTATION_MODE` (#12135, #12234)
 
-When `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime resolution defaults to `approval` instead of `direct` (production full-app Compose and Railway manifests also default to `approval`). The removed vulnerable surface is the fail-open unset fallback (`unset → direct` in production), which is closed immediately with no bridge or toggle retaining unset-to-`direct` in production. Explicit `OM_MCP_MUTATION_MODE=direct` / `--mutation-mode direct` remains available as an intentional operator-configured opt-in (also required for Code Mode), explicitly approved under a core-team compatibility decision by `@kmrosiek` (`#12135` comments `#7583776754` and `#7587288575`). See [upgrade guidance](../../UPGRADE_NOTES.md#mcp-mutation-mode-production-approval) and `BACKWARD_COMPATIBILITY.md` (`## 2026-12-10 — #12135`).
+When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime resolution defaults to `approval` across all environments (development, test, and production), eliminating the `NODE_ENV` split between `next start` and standalone `mcp:serve-http` / `mcp:serve` processes. Explicit `OM_MCP_MUTATION_MODE=direct` / `--mutation-mode direct` remains available as an intentional opt-in (also required for Code Mode). See [upgrade guidance](../../upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md) and `BACKWARD_COMPATIBILITY.md` (`## 2026-12-10 — #12135`, `## 2026-12-10 — #12234`).
 
 ## Implementation Plan
 
@@ -838,3 +838,7 @@ When `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MO
 
 - Production default hardening (supersedes the production portion of Q1): when `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, `resolveMcpExposureConfig` now defaults `mutationMode` to `approval` instead of `direct` (non-production environments keep `direct`; explicit `direct` / `deny` / `approval` overrides are preserved). Production full-app Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and Railway deployment variable computation (`computeRailwayVariables`) also default `OM_MCP_MUTATION_MODE` to `approval`. `resolveToolsApiMutationMode` keys its cache on both `OM_MCP_MUTATION_MODE` and `NODE_ENV`.
 - Core-team compatibility decision (`#12135` comments `#7583776754`, `#7587288575`): immediate production default flip (`unset → approval`) removes the fail-open unset fallback with no bridge, while explicitly approving retention of operator-configured `OM_MCP_MUTATION_MODE=direct` opt-in under the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception.
+
+### 2026-12-14
+
+- Extended §5 Audit to MCP HTTP transport authentication (#12601): invalid/expired `x-om-session-token` headers on an authenticated API key write a bounded, tenant-scoped `access_logs` row (`ai_assistant.mcp_transport_auth`, registered under core retention); missing, invalid, inactive-tenant, or throttled API-key rejections emit a rate-limited `warn` log and `om.mcp.transport_auth.rejected` telemetry counter without writing to the DB before auth succeeds.

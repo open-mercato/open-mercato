@@ -15,7 +15,11 @@ import type {
 import { getEnrichersForEntity } from './enricher-registry'
 import { logEnricherTiming } from '../umes/enricher-timing'
 import { createLogger } from '../logger'
-import { getTelemetryRuntime } from '../telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  reportTelemetryError,
+  withTelemetrySpan,
+} from '../telemetry/runtime'
 import { authorizeFeatures } from '../../security/featurePolicy'
 
 const logger = createLogger('shared').child({ component: 'umes' })
@@ -47,10 +51,24 @@ function logMetricRecordingFailure(enricherId: string, err: unknown, failedAt: n
   })
 }
 
+type EnricherOutcome = 'success' | 'error' | 'timeout'
+
+type EnricherExecutionResult<T> =
+  | { ok: true; value: T }
+  | { ok: false }
+
+class EnricherTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Enricher timed out after ${ms}ms`)
+    this.name = 'EnricherTimeoutError'
+  }
+}
+
 function recordEnricherDuration(
   enricherId: string,
   moduleId: string,
   targetEntity: string,
+  outcome: EnricherOutcome,
   elapsedMs: number,
   finishedAt: number,
 ): void {
@@ -58,8 +76,8 @@ function recordEnricherDuration(
   try {
     getTelemetryRuntime()?.recordHistogram?.(
       ENRICHER_DURATION_METRIC,
-      elapsedMs / 1000,
-      { 'enricher.id': enricherId },
+      Math.max(0, elapsedMs) / 1000,
+      { 'enricher.id': enricherId, outcome },
       's',
     )
   } catch (err) {
@@ -100,10 +118,92 @@ function logSlowEnricher(enricherId: string, elapsedMs: number, finishedAt: numb
   })
 }
 
-function timeoutPromise(ms: number): Promise<never> {
-  return new Promise((_, reject) =>
-    setTimeout(() => reject(new Error(`Enricher timed out after ${ms}ms`)), ms),
-  )
+async function runObservedEnricher<T>(
+  entry: EnricherRegistryEntry,
+  targetEntity: string,
+  timeoutMs: number,
+  fn: () => Promise<T>,
+): Promise<EnricherExecutionResult<T>> {
+  const enricher = entry.enricher
+
+  const execute = async (): Promise<EnricherExecutionResult<T>> => {
+    const startTime = performance.now()
+    let outcome: EnricherOutcome = 'success'
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const work = Promise.resolve(fn())
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new EnricherTimeoutError(timeoutMs)), timeoutMs)
+      })
+      const value = await Promise.race([work, timeout])
+      return { ok: true, value }
+    } catch (err) {
+      const timedOut = err instanceof EnricherTimeoutError
+      outcome = timedOut ? 'timeout' : 'error'
+      if (enricher.critical) {
+        throw err
+      }
+      logger.warn('Enricher failed', { enricherId: enricher.id, err })
+      reportTelemetryError(err, {
+        module: 'umes',
+        code: timedOut ? 'umes.enricher_timeout' : 'umes.enricher_failed',
+        attributes: {
+          'enricher.id': enricher.id,
+          'enricher.target_entity': targetEntity,
+        },
+      })
+      return { ok: false }
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+      const finishedAt = performance.now()
+      const elapsedMs = Math.max(0, finishedAt - startTime)
+      logSlowEnricher(enricher.id, elapsedMs, finishedAt)
+      recordEnricherDuration(enricher.id, entry.moduleId, targetEntity, outcome, elapsedMs, finishedAt)
+    }
+  }
+
+  let execution: Promise<EnricherExecutionResult<T>> | undefined
+  let criticalRejected = false
+  let criticalRejection: unknown
+  const runOnce = (): Promise<EnricherExecutionResult<T>> => {
+    if (!execution) {
+      execution = execute().catch((err) => {
+        criticalRejected = true
+        criticalRejection = err
+        throw err
+      })
+      execution.catch(() => {})
+    }
+    return execution
+  }
+
+  try {
+    await withTelemetrySpan(`enricher ${enricher.id}`, runOnce, {
+      kind: 'internal',
+      attributes: {
+        'enricher.id': enricher.id,
+        'enricher.target_entity': targetEntity,
+      },
+    })
+  } catch (error) {
+    if (criticalRejected && Object.is(error, criticalRejection)) {
+      throw error
+    }
+    reportTelemetryError(error, {
+      module: 'umes',
+      code: execution
+        ? 'umes.enricher_span_finalization_failed'
+        : 'umes.enricher_span_setup_failed',
+      attributes: {
+        'enricher.id': enricher.id,
+        'enricher.target_entity': targetEntity,
+      },
+    })
+  }
+
+  return execution ?? runOnce()
 }
 
 function hasRequiredFeatures(
@@ -417,10 +517,7 @@ export async function applyResponseEnrichers<T extends Record<string, unknown>>(
   for (const entry of activeEntries) {
     const enricher = entry.enricher
     const timeout = enricher.timeout ?? DEFAULT_TIMEOUT
-    const startTime = Date.now()
-
     try {
-      let result: T[]
       const recordIds = currentItems.map((item) => extractRecordId(item))
       const shouldUseCache = enricher.cache?.strategy === 'read-through'
       const cacheKey = shouldUseCache
@@ -443,52 +540,52 @@ export async function applyResponseEnrichers<T extends Record<string, unknown>>(
         }
       }
 
-      if (enricher.enrichMany) {
-        result = await Promise.race([
-          enricher.enrichMany(currentItems, enricherContext) as Promise<T[]>,
-          timeoutPromise(timeout),
-        ])
-      } else {
-        throw new Error(
-          `Enricher ${enricher.id} must implement enrichMany() for list endpoints`,
-        )
-      }
-
-      const finishedAt = Date.now()
-      const elapsedMs = finishedAt - startTime
-      logSlowEnricher(enricher.id, elapsedMs, finishedAt)
-      recordEnricherDuration(enricher.id, entry.moduleId, targetEntity, elapsedMs, finishedAt)
-
-      currentItems = result
-      if (shouldUseCache && cacheKey) {
-        const envelope = buildCacheEnvelope(inputItems, result)
-        if (envelope) {
-          await writeEnricherCache(
-            cache,
-            cacheKey,
-            envelope,
-            getEnricherCacheTtl(enricher),
-            getEnricherCacheTags(enricher, context),
+      const execution = await runObservedEnricher(entry, targetEntity, timeout, () => {
+        if (!enricher.enrichMany) {
+          throw new Error(
+            `Enricher ${enricher.id} must implement enrichMany() for list endpoints`,
           )
-        } else {
-          logSkippedCacheWrite(enricher)
         }
+        return enricher.enrichMany(currentItems, enricherContext) as Promise<T[]>
+      })
+
+      if (execution.ok) {
+        currentItems = execution.value
+        if (shouldUseCache && cacheKey) {
+          const envelope = buildCacheEnvelope(inputItems, execution.value)
+          if (envelope) {
+            await writeEnricherCache(
+              cache,
+              cacheKey,
+              envelope,
+              getEnricherCacheTtl(enricher),
+              getEnricherCacheTags(enricher, context),
+            )
+          } else {
+            logSkippedCacheWrite(enricher)
+          }
+        }
+        enrichedBy.push(enricher.id)
+        continue
       }
-      enrichedBy.push(enricher.id)
     } catch (err) {
-      if (enricher.critical) {
-        throw err
-      }
-
+      if (enricher.critical) throw err
       logger.warn('Enricher failed', { enricherId: enricher.id, err })
-      enricherErrors.push(enricher.id)
-
-      if (enricher.fallback) {
-        currentItems = currentItems.map((item) => ({
-          ...item,
-          ...enricher.fallback,
-        })) as T[]
-      }
+      reportTelemetryError(err, {
+        module: 'umes',
+        code: 'umes.enricher_failed',
+        attributes: {
+          'enricher.id': enricher.id,
+          'enricher.target_entity': targetEntity,
+        },
+      })
+    }
+    enricherErrors.push(enricher.id)
+    if (enricher.fallback) {
+      currentItems = currentItems.map((item) => ({
+        ...item,
+        ...enricher.fallback,
+      })) as T[]
     }
   }
 
@@ -529,8 +626,6 @@ export async function applyResponseEnricherToRecord<T extends Record<string, unk
   for (const entry of activeEntries) {
     const enricher = entry.enricher
     const timeout = enricher.timeout ?? DEFAULT_TIMEOUT
-    const startTime = Date.now()
-
     try {
       const recordId = extractRecordId(currentRecord)
       const shouldUseCache = enricher.cache?.strategy === 'read-through'
@@ -550,42 +645,45 @@ export async function applyResponseEnricherToRecord<T extends Record<string, unk
           }
         }
       }
-      const result = await Promise.race([
+
+      const execution = await runObservedEnricher(entry, targetEntity, timeout, () =>
         enricher.enrichOne(currentRecord, enricherContext) as Promise<T>,
-        timeoutPromise(timeout),
-      ])
+      )
 
-      const finishedAt = Date.now()
-      const elapsedMs = finishedAt - startTime
-      recordEnricherDuration(enricher.id, entry.moduleId, targetEntity, elapsedMs, finishedAt)
-
-      currentRecord = result
-      if (shouldUseCache && cacheKey) {
-        const envelope = buildCacheEnvelope([inputRecord], [result])
-        if (envelope) {
-          await writeEnricherCache(
-            cache,
-            cacheKey,
-            envelope,
-            getEnricherCacheTtl(enricher),
-            getEnricherCacheTags(enricher, context),
-          )
-        } else {
-          logSkippedCacheWrite(enricher)
+      if (execution.ok) {
+        currentRecord = execution.value
+        if (shouldUseCache && cacheKey) {
+          const envelope = buildCacheEnvelope([inputRecord], [execution.value])
+          if (envelope) {
+            await writeEnricherCache(
+              cache,
+              cacheKey,
+              envelope,
+              getEnricherCacheTtl(enricher),
+              getEnricherCacheTags(enricher, context),
+            )
+          } else {
+            logSkippedCacheWrite(enricher)
+          }
         }
+        enrichedBy.push(enricher.id)
+        continue
       }
-      enrichedBy.push(enricher.id)
     } catch (err) {
-      if (enricher.critical) {
-        throw err
-      }
-
+      if (enricher.critical) throw err
       logger.warn('Enricher failed', { enricherId: enricher.id, err })
-      enricherErrors.push(enricher.id)
-
-      if (enricher.fallback) {
-        currentRecord = { ...currentRecord, ...enricher.fallback } as T
-      }
+      reportTelemetryError(err, {
+        module: 'umes',
+        code: 'umes.enricher_failed',
+        attributes: {
+          'enricher.id': enricher.id,
+          'enricher.target_entity': targetEntity,
+        },
+      })
+    }
+    enricherErrors.push(enricher.id)
+    if (enricher.fallback) {
+      currentRecord = { ...currentRecord, ...enricher.fallback } as T
     }
   }
 

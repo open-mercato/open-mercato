@@ -1,4 +1,7 @@
+import { createContainer } from 'awilix'
+import { parseScopedCommandInput, type ScopedContext } from '@open-mercato/shared/lib/api/scoped'
 import {
+  INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY,
   interactionCreateSchema,
   interactionUpdateSchema,
 } from '../validators'
@@ -12,6 +15,27 @@ const userA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const userB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 describe('interaction validators — extended scheduling fields', () => {
+  it('passes task widget values through scoped create and update validation', () => {
+    const ctx: ScopedContext = {
+      auth: { sub: userA, tenantId, orgId },
+      container: createContainer(),
+      organizationScope: null,
+      selectedOrganizationId: orgId,
+      organizationIds: [orgId],
+    }
+    const translate = (key: string, fallback?: string) => fallback ?? key
+    const injectedFields = { reminderOffset: 0, severity: false, tenantId: 'widget value' }
+    const create = parseScopedCommandInput(interactionCreateSchema, {
+      entityId, interactionType: 'task', title: 'Follow up', injectedFields, cf_severity: 'high',
+    }, ctx, translate)
+    expect(create).toMatchObject({ entityId, tenantId, organizationId: orgId, injectedFields, customFields: { severity: 'high' } })
+
+    const update = parseScopedCommandInput(interactionUpdateSchema, {
+      id: interactionId, status: 'waiting', injectedFields: { reminderOffset: null },
+    }, ctx, translate)
+    expect(update).toMatchObject({ id: interactionId, status: 'waiting', injectedFields: { reminderOffset: null } })
+  })
+
   it.each(['meeting', 'call', 'email', 'note', 'event', 'task', 'visit'])('accepts a timezone independently of event type %s', (interactionType) => {
     expect(interactionCreateSchema.parse({ tenantId, organizationId: orgId, entityId, interactionType, timezone: 'America/New_York' }).timezone).toBe('America/New_York')
     expect(interactionUpdateSchema.parse({ id: interactionId, timezone: 'Europe/Warsaw' }).timezone).toBe('Europe/Warsaw')
@@ -45,6 +69,29 @@ describe('interaction validators — extended scheduling fields', () => {
     ],
     guestPermissions: { canInviteOthers: true, canModify: false, canSeeList: true },
   }
+
+  test('interactionCreateSchema accepts an omitted CRM parent for a native activity', () => {
+    expect(interactionCreateSchema.parse(basePayload).entityId).toBeUndefined()
+  })
+
+  test('interactionCreateSchema accepts an explicit null CRM parent for a native activity', () => {
+    expect(interactionCreateSchema.parse({ ...basePayload, entityId: null }).entityId).toBeNull()
+  })
+
+  test.each([undefined, null])('interactionCreateSchema requires a CRM parent for email when entityId is %s', (missingEntityId) => {
+    const result = interactionCreateSchema.safeParse({
+      tenantId,
+      organizationId: orgId,
+      interactionType: 'email',
+      entityId: missingEntityId,
+    })
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({
+        path: ['entityId'],
+        message: INTERACTION_EMAIL_PARENT_REQUIRED_MESSAGE_KEY,
+      }),
+    ])
+  })
 
   test('interactionCreateSchema preserves all extended fields', () => {
     const parsed = interactionCreateSchema.parse({ ...basePayload, entityId })
@@ -157,15 +204,15 @@ describe('interaction validators — extended scheduling fields', () => {
     ).toThrow()
   })
 
-  test('interactionUpdateSchema rejects a null entityId because the relation is required', () => {
-    expect(() =>
-      interactionUpdateSchema.parse({
-        id: interactionId,
-        tenantId,
-        organizationId: orgId,
-        entityId: null,
-      }),
-    ).toThrow()
+  test('interactionUpdateSchema accepts a null entityId to clear the primary CRM link', () => {
+    const parsed = interactionUpdateSchema.parse({
+      id: interactionId,
+      tenantId,
+      organizationId: orgId,
+      entityId: null,
+    })
+    expect(parsed.entityId).toBeNull()
+    expect(parsed.dealId).toBeUndefined()
   })
 
   test('interactionUpdateSchema rejects invalid linked entity type', () => {

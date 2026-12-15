@@ -82,6 +82,7 @@ import {
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
 import { databaseDeclarationsPlugin } from './database-declarations'
+import { loadModuleGeneratorPlugins, validateGeneratorPlugin } from './generator-plugin-loader'
 import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
@@ -287,6 +288,14 @@ type SerializableWorkerMetadata = {
   schedulerRequiredFeatures?: string[]
   lockDuration?: number
   maxStalledCount?: number
+  /**
+   * Whether the worker's `metadata.concurrency` is computed dynamically (e.g. from `process.env`
+   * or a helper function) rather than being a statically known literal or omitted altogether.
+   *
+   * When true, the generator emits a lazy `resolveConcurrency` thunk beside the static fallback
+   * `concurrency` so `mercato queue worker` evaluates the live `metadata.concurrency` at startup.
+   */
+  hasDynamicConcurrency?: boolean
   /**
    * Whether the worker's metadata declares an `onJobAbandoned` callback.
    *
@@ -815,6 +824,96 @@ export function namedObjectLiteralDeclaresProperty(sourceFile: string, exportNam
       })
     }
   }
+  return false
+}
+
+/**
+ * Whether a worker module's `metadata.concurrency` cannot be statically resolved to a
+ * constant number (or omitted altogether) and must therefore be evaluated at worker startup.
+ *
+ * Uses pure AST resolution, never `Function()` evaluation or
+ * `import()`, so `process.env.*` reads or helper calls in either `.ts` sources or compiled
+ * standalone `.js` modules are always detected as dynamic rather than frozen at generate time.
+ */
+export function workerMetadataHasDynamicConcurrency(sourceFile: string): boolean {
+  const cache = new Map<string, ParsedModuleResolutionContext | null>()
+  const context = loadParsedModuleResolutionContext(sourceFile, cache)
+  if (!context) return false
+
+  const { parsed, locals } = context
+  const exportedAliases = new Map<string, string>()
+  for (const statement of parsed.statements) {
+    if (
+      ts.isExportDeclaration(statement)
+      && statement.exportClause
+      && ts.isNamedExports(statement.exportClause)
+      && !statement.moduleSpecifier
+    ) {
+      for (const element of statement.exportClause.elements) {
+        exportedAliases.set(element.name.text, element.propertyName?.text ?? element.name.text)
+      }
+    }
+  }
+
+  let metadataInit: ts.Expression | undefined
+  for (const statement of parsed.statements) {
+    if (ts.isVariableStatement(statement)) {
+      const exportsDirectly = (ts.canHaveModifiers(statement) ? ts.getModifiers(statement) : undefined)
+        ?.some((modifier: ts.Modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || declaration.name.text !== 'metadata') continue
+        if (!exportsDirectly && !exportedAliases.has('metadata')) continue
+        metadataInit = declaration.initializer
+        break
+      }
+      if (metadataInit) break
+    }
+    if (
+      ts.isExpressionStatement(statement)
+      && ts.isBinaryExpression(statement.expression)
+      && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isPropertyAccessExpression(statement.expression.left)
+      && ts.isIdentifier(statement.expression.left.expression)
+      && statement.expression.left.expression.text === 'exports'
+      && statement.expression.left.name.text === 'metadata'
+    ) {
+      metadataInit = statement.expression.right
+      break
+    }
+  }
+
+  if (!metadataInit && exportedAliases.has('metadata')) {
+    metadataInit = locals.get(exportedAliases.get('metadata')!)
+  }
+
+  const visited = new Set<string>()
+  while (metadataInit) {
+    const unwrapped = unwrapExpression(metadataInit)
+    if (ts.isIdentifier(unwrapped) && !visited.has(unwrapped.text) && locals.has(unwrapped.text)) {
+      visited.add(unwrapped.text)
+      metadataInit = locals.get(unwrapped.text)
+      continue
+    }
+    metadataInit = unwrapped
+    break
+  }
+
+  const objectLiteral = metadataInit ? unwrapObjectLiteralExpression(metadataInit) : undefined
+  if (!objectLiteral) {
+    return true
+  }
+
+  for (const property of [...objectLiteral.properties].reverse()) {
+    if (ts.isSpreadAssignment(property) || ts.isComputedPropertyName(property.name)) return true
+    if (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name)) continue
+    if (property.name.text !== 'concurrency') continue
+
+    const expression = ts.isPropertyAssignment(property)
+      ? property.initializer
+      : ts.isShorthandPropertyAssignment(property) ? property.name : null
+    return !expression || typeof resolveExpressionValue(expression, context, new Set(), cache) !== 'number'
+  }
+
   return false
 }
 
@@ -2053,7 +2152,13 @@ function normalizeWorkerMetadata(raw: unknown): SerializableWorkerMetadata | nul
   const normalized: SerializableWorkerMetadata = {}
   if (typeof source.id === 'string' && source.id.length > 0) normalized.id = source.id
   if (typeof source.queue === 'string' && source.queue.length > 0) normalized.queue = source.queue
-  if (typeof source.concurrency === 'number') normalized.concurrency = source.concurrency
+  if (
+    typeof source.concurrency === 'number'
+    && Number.isFinite(source.concurrency)
+    && Math.floor(source.concurrency) > 0
+  ) {
+    normalized.concurrency = Math.floor(source.concurrency)
+  }
   if (typeof source.lockDuration === 'number') normalized.lockDuration = source.lockDuration
   if (typeof source.maxStalledCount === 'number') normalized.maxStalledCount = source.maxStalledCount
   if (typeof source.onJobAbandoned === 'function') normalized.hasJobAbandonedHook = true
@@ -2083,6 +2188,9 @@ async function loadWorkerMetadata(sourceFile: string): Promise<SerializableWorke
   // unresolvable identifier. Missing this is silent — the hook is simply never installed.
   if (!metadata.hasJobAbandonedHook && namedObjectLiteralDeclaresProperty(sourceFile, 'metadata', 'onJobAbandoned')) {
     metadata.hasJobAbandonedHook = true
+  }
+  if (workerMetadataHasDynamicConcurrency(sourceFile)) {
+    metadata.hasDynamicConcurrency = true
   }
   return metadata
 }
@@ -2685,9 +2793,14 @@ async function processApiRoutes(options: {
  * nowhere, and only fails at `build:app` — see `generated-registry-imports.test.ts`.
  */
 const ABANDON_HOOK_FACTORY = 'createLazyModuleWorkerAbandonHook'
+const CONCURRENCY_RESOLVER_FACTORY = 'createLazyModuleWorkerConcurrencyResolver'
 
 function workersDeclareAbandonHook(discovered: DiscoveredWorker[]): boolean {
   return discovered.some(({ metadata }) => metadata.hasJobAbandonedHook === true)
+}
+
+function workersDeclareDynamicConcurrency(discovered: DiscoveredWorker[]): boolean {
+  return discovered.some(({ metadata }) => metadata.hasDynamicConcurrency === true)
 }
 
 /**
@@ -2954,6 +3067,7 @@ function renderAstModuleRegistryFile(options: {
   moduleEntries: WriterFunction[]
   includeCreateElementImport?: boolean
   includeAbandonHookImport?: boolean
+  includeConcurrencyResolverImport?: boolean
 }): string {
   const sourceFile = createGeneratedSourceFile(options.fileName)
   addAutoGeneratedComment(sourceFile, options.generator)
@@ -2970,6 +3084,7 @@ function renderAstModuleRegistryFile(options: {
       { name: 'createLazyModuleSubscriber' },
       { name: 'createLazyModuleWorker' },
       ...(options.includeAbandonHookImport ? [{ name: ABANDON_HOOK_FACTORY }] : []),
+      ...(options.includeConcurrencyResolverImport ? [{ name: CONCURRENCY_RESOLVER_FACTORY }] : []),
       { name: 'Module', isTypeOnly: true },
     ],
   })
@@ -3392,6 +3507,14 @@ function processWorkersAst(discovered: DiscoveredWorker[]): WriterFunction[] {
         { name: 'id', value: workerId },
         { name: 'queue', value: metadata.queue },
         { name: 'concurrency', value: metadata.concurrency ?? 1 },
+        ...(metadata.hasDynamicConcurrency
+          ? [{
+            name: 'resolveConcurrency',
+            value: callExpression(identifier(CONCURRENCY_RESOLVER_FACTORY), [
+              arrowFunction({ body: importExpression(importPath) }),
+            ]),
+          }]
+          : []),
         ...(metadata.schedulerSafe === true ? [{ name: 'schedulerSafe', value: true }] : []),
         ...(metadata.schedulerRequiredFeatures
           ? [{ name: 'schedulerRequiredFeatures', value: arrayLiteral(metadata.schedulerRequiredFeatures, writeValue) }]
@@ -3921,21 +4044,22 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const pluginState = new Map<string, { imports: string[]; configs: string[] }>([
     [databaseDeclarationsPlugin.id, { imports: [], configs: [] }],
   ])
+  const pluginEntries = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPluginEntry[]>()
   for (const discovered of discovery.modules) {
     const resolved = discovered.resolve('generators.ts')
     if (!resolved) continue
     assertGeneratorPluginUsesTypeOnlyImports(resolved.absolutePath)
-    try {
-      const pluginMod = await import(buildCacheBustedSourceImportUrl(resolved.absolutePath))
-      const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-        pluginMod.generatorPlugins ?? pluginMod.default ?? []
-      for (const plugin of plugins) {
-        if (!pluginRegistry.has(plugin.id)) {
-          pluginRegistry.set(plugin.id, plugin)
-          pluginState.set(plugin.id, { imports: [], configs: [] })
-        }
+    const plugins = await loadModuleGeneratorPlugins({
+      moduleId: discovered.modId,
+      sourceFile: resolved.absolutePath,
+      importModule: (sourceFile) => import(buildCacheBustedSourceImportUrl(sourceFile)),
+    })
+    for (const plugin of plugins) {
+      if (!pluginRegistry.has(plugin.id)) {
+        pluginRegistry.set(plugin.id, plugin)
+        pluginState.set(plugin.id, { imports: [], configs: [] })
       }
-    } catch {}
+    }
   }
 
   const pluginOutputNames = resolveGeneratorPluginOutputNames(pluginRegistry)
@@ -3976,6 +4100,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const backendRouteRegistrations: BackendRouteRegistration[] = []
   let hasRouteComponents = false
   let hasAbandonHookWorkers = false
+  let hasDynamicConcurrencyWorkers = false
 
   // UMES conflict detection: collect file paths during module processing
   const umesConflictSources: Array<{
@@ -4110,7 +4235,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
 
     // Generator plugins: process each registered plugin's convention file
     for (const plugin of pluginRegistry.values()) {
-      processStandaloneConfig({
+      const pluginImportName = processStandaloneConfig({
         roots, imps, modId, importIdRef,
         relativePath: plugin.conventionFile,
         prefix: plugin.importPrefix,
@@ -4118,6 +4243,21 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         standaloneConfigs: pluginState.get(plugin.id)!.configs,
         configExpr: plugin.configExpr,
       })
+      const pluginFile = pluginImportName && typeof plugin.validate === 'function'
+        ? resolveModuleFile(roots, imps, plugin.conventionFile)
+        : null
+      if (pluginImportName && pluginFile) {
+        const sourceFile = pluginFile.absolutePath
+        const entries = pluginEntries.get(plugin.id) ?? []
+        entries.push({
+          moduleId: modId,
+          sourceFile,
+          importPath: sanitizeGeneratedModuleSpecifier(pluginFile.importPath),
+          importName: pluginImportName,
+          readSource: () => fs.readFileSync(sourceFile, 'utf8'),
+        })
+        pluginEntries.set(plugin.id, entries)
+      }
     }
 
     // 11. Setup: setup.ts
@@ -4270,6 +4410,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     // 18. Workers
     const discoveredWorkersForModule = await discovered.getWorkers()
     if (workersDeclareAbandonHook(discoveredWorkersForModule)) hasAbandonHookWorkers = true
+    if (workersDeclareDynamicConcurrency(discoveredWorkersForModule)) hasDynamicConcurrencyWorkers = true
     workers.push(...processWorkersAst(discoveredWorkersForModule))
 
     // Build combined customFieldSets expression
@@ -4558,6 +4699,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     moduleEntries: moduleDecls,
     includeCreateElementImport: hasRouteComponents,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('runtime', 'modules.runtime.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.runtime.generated.ts',
@@ -4566,6 +4708,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     moduleEntries: runtimeModuleDecls,
     includeCreateElementImport: true,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('frontend-routes', 'frontend-routes.generated.ts', () => renderAstManifestFile({
     fileName: 'frontend-routes.generated.ts',
@@ -4646,6 +4789,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     }
   }
 
+  for (const plugin of pluginRegistry.values()) {
+    await validateGeneratorPlugin({ plugin, entries: pluginEntries.get(plugin.id) ?? [] })
+  }
+
   // Generator plugin outputs (registered via modules' generators.ts)
   if (selectsRegistryOutput(options, 'plugins')) {
     for (const [pluginId, plugin] of pluginRegistry) {
@@ -4721,6 +4868,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
   const commandLoaderEntries: CommandLoaderGenerationEntry[] = []
   let hasRouteComponents = false
   let hasAbandonHookWorkers = false
+  let hasDynamicConcurrencyWorkers = false
   const seenBackendRoutePatterns = new Map<string, BackendRoutePatternOwner>()
 
   for (const discovered of discovery.modules) {
@@ -4898,6 +5046,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
 
     const discoveredWorkersForModule = await discovered.getWorkers()
     if (workersDeclareAbandonHook(discoveredWorkersForModule)) hasAbandonHookWorkers = true
+    if (workersDeclareDynamicConcurrency(discoveredWorkersForModule)) hasDynamicConcurrencyWorkers = true
     workers.push(...processWorkersAst(discoveredWorkersForModule))
 
     {
@@ -5064,6 +5213,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     moduleEntries: moduleDecls,
     includeCreateElementImport: hasRouteComponents,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('bootstrap', 'modules.bootstrap.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.bootstrap.generated.ts',
@@ -5071,6 +5221,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     imports: bootstrapImports,
     moduleEntries: bootstrapModuleDecls,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('i18n', 'modules.i18n.generated.ts', () => renderAstModuleRegistryFile({
     fileName: 'modules.i18n.generated.ts',
@@ -5126,6 +5277,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
  */
 async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRenderOptions): Promise<GeneratorResult> {
   let hasAbandonHookWorkers = false
+  let hasDynamicConcurrencyWorkers = false
   const { resolver, quiet = false } = options
   const { discovery } = options
   const result = createGeneratorResult()
@@ -5287,6 +5439,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     const discoveredWorkers = await discovered.getWorkers()
     const workerGenerationEntries = collectWorkerGenerationEntries(discoveredWorkers, modId)
     if (workersDeclareAbandonHook(discoveredWorkers)) hasAbandonHookWorkers = true
+    if (workersDeclareDynamicConcurrency(discoveredWorkers)) hasDynamicConcurrencyWorkers = true
     workers.push(...processWorkersAst(discoveredWorkers))
     devSupervisorWorkers.push(...workerGenerationEntries.map(({ importPath: _importPath, ...worker }) => worker))
 
@@ -5439,6 +5592,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     imports,
     moduleEntries: moduleDecls,
     includeAbandonHookImport: hasAbandonHookWorkers,
+    includeConcurrencyResolverImport: hasDynamicConcurrencyWorkers,
   }))
   writeOutput('cli', 'cli-modules.generated.ts', () => renderAstLegacyAliasFile({
     fileName: 'cli-modules.generated.ts',

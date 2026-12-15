@@ -22,9 +22,12 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
+
+const DEFINITIONS_VIEW_FEATURES = ['entities.definitions.view']
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['entities.definitions.view'] },
+  GET: { requireAuth: true },
 }
 
 const ALLOWED_ROUTE_CONTEXT_FIELDS = new Set(['kind', 'entity_id', 'product_id'])
@@ -36,6 +39,12 @@ const RECORD_POLICY_TARGETS = new Map([
   ['staff_time_tasks', 'staff:staff_time_task'],
 ])
 const DEFAULT_LABEL_FIELDS = ['name', 'title', 'code', 'email', 'id']
+const PRODUCT_VIEWER_TARGET = 'catalog:catalog_product'
+const PRODUCT_VIEWER_LABEL_FIELDS = new Set(['title', 'name', 'id'])
+const PRODUCT_VIEWER_SEARCH_FIELD = 'title'
+const EXCLUDED_DEFAULT_LABEL_FIELDS_BY_TABLE = new Map<string, ReadonlySet<string>>([
+  ['checkout_transactions', new Set(['email'])],
+])
 
 const logger = createLogger('entities')
 
@@ -121,6 +130,11 @@ export async function GET(req: Request) {
     throw error
   }
 
+  const productViewerOnly = !(await rbac.userHasAllFeatures(auth.sub, DEFINITIONS_VIEW_FEATURES, scope))
+  if (productViewerOnly && (entityId !== PRODUCT_VIEWER_TARGET || !scope.organizationId)) return forbidden()
+  if (productViewerOnly && requestedLabelField && !PRODUCT_VIEWER_LABEL_FIELDS.has(requestedLabelField)) return forbidden()
+  const projectedRouteContextFields = productViewerOnly ? [] : routeContextFields
+
   const resolveAccess = policyTarget
     ? container.resolve<RelationOptionAccess>(relationOptionAccessKey(policyTarget), { allowUnregistered: true })
     : undefined
@@ -138,7 +152,11 @@ export async function GET(req: Request) {
   }, { orderBy: { tenantId: 'desc nulls last', organizationId: 'desc nulls last' } }, scope)
   const declaredLabel = declared?.labelField
   const configuredLabel = classification.kind === 'custom' ? customEntity?.labelField : undefined
-  const labelCandidates = [declaredLabel, configuredLabel, ...DEFAULT_LABEL_FIELDS]
+  const excludedDefaultLabels = registeredTable ? EXCLUDED_DEFAULT_LABEL_FIELDS_BY_TABLE.get(registeredTable) : undefined
+  const defaultLabelFields = excludedDefaultLabels
+    ? DEFAULT_LABEL_FIELDS.filter((field) => !excludedDefaultLabels.has(field))
+    : DEFAULT_LABEL_FIELDS
+  const labelCandidates = [declaredLabel, configuredLabel, ...defaultLabelFields]
     .filter((field): field is string => Boolean(field))
   const metadata = registeredTable
     ? listEntityMetadata(em).find((entry) => entry.tableName === registeredTable)
@@ -167,11 +185,18 @@ export async function GET(req: Request) {
   const filters: Record<string, unknown> = {}
   if (ids.length === 1) filters.id = ids[0]
   else if (ids.length > 1) filters.id = { $in: ids }
-  if (q) filters[labelField] = { $ilike: `%${escapeLikePattern(q)}%` }
-  const fields = Array.from(new Set(['id', labelField, ...routeContextFields]))
+  if (q) filters[productViewerOnly ? PRODUCT_VIEWER_SEARCH_FIELD : labelField] = { $ilike: `%${escapeLikePattern(q)}%` }
+  const fields = Array.from(new Set(['id', labelField, ...projectedRouteContextFields]))
   const pageSize = Math.min(ids.length || 50, 100)
+  const accessSubject = resolveRouteAccessSubject({
+    request: req,
+    auth: scopedAuth,
+    requiredFeatures: productViewerOnly ? (requirement?.view ?? []) : DEFINITIONS_VIEW_FEATURES,
+    effectiveOrganizationId: scope.organizationId,
+  })
   const queryOptions: QueryOptions = {
     tenantId: scope.tenantId,
+    ...(accessSubject ? { accessSubject } : {}),
     ...(scope.organizationId
       ? { organizationId: scope.organizationId }
       : Array.isArray(organizationScope.filterIds) ? { organizationIds: organizationScope.filterIds } : {}),
@@ -244,7 +269,7 @@ export async function GET(req: Request) {
     rows = (await qe.query<Record<string, unknown>>(entityId, queryOptions)).items ?? []
   }
   const items = rows.map((it) => {
-    const routeContext = routeContextFields.reduce<Record<string, unknown>>((acc, field) => {
+    const routeContext = projectedRouteContextFields.reduce<Record<string, unknown>>((acc, field) => {
       if (it[field] !== undefined) {
         acc[field] = it[field]
       }
@@ -283,7 +308,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List relation options',
-      description: 'Returns up to 100 option entries for populating relation dropdowns, requiring target read access and accepting only declared or fixed safe label fields. An entityId that matches neither an active custom entity nor a registered ORM entity yields an empty option list.',
+      description: 'Returns up to 100 option entries for populating relation dropdowns, requiring target read access and accepting only declared or fixed safe label fields. Callers without entities.definitions.view may only look up catalog products in a selected organization (with catalog.products.view), labelled by title or id and without route context. An entityId that matches neither an active custom entity nor a registered ORM entity yields an empty option list.',
       query: relationOptionsQuerySchema,
       responses: [
         {
