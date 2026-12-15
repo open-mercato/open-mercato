@@ -67,6 +67,7 @@ import {
 import {
   CommandWriteRecoveryError,
   resolveCommandOperationStore,
+  resolveOperationScope,
   type CommandOperationFailureStage,
   type CommandOperationRecord,
 } from './operation-recovery'
@@ -572,7 +573,12 @@ export class CommandBus {
     const normalizedId = operationId.trim()
     const store = resolveCommandOperationStore(ctx)
     const existing = await store.get(normalizedId)
-    if (existing) return existing
+    const scope = resolveOperationScope(ctx)
+    if (existing) {
+      return existing.tenantId === scope.tenantId && existing.organizationId === scope.organizationId
+        ? existing
+        : null
+    }
 
     let service: CommandActionLogService | null = null
     try {
@@ -581,12 +587,8 @@ export class CommandBus {
       service = null
     }
     if (service && typeof service.findByOperationId === 'function') {
-      const scope = {
-        tenantId: ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null,
-        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-      }
       const log = await service.findByOperationId(normalizedId, scope)
-      if (log) {
+      if (log && (log.tenantId ?? null) === scope.tenantId && (log.organizationId ?? null) === scope.organizationId) {
         return {
           operationId: normalizedId,
           commandId: log.commandId,

@@ -122,12 +122,17 @@ function serializeRecordForCache(record: CommandOperationRecord): CommandOperati
 }
 
 export function createCacheBackedCommandOperationStore(cache?: CacheStrategy | null): CommandOperationStore {
+  return createOperationStore(cache, '')
+}
+
+function createOperationStore(cache: CacheStrategy | null | undefined, prefix: string): CommandOperationStore {
   return {
     async get(operationId: string): Promise<CommandOperationRecord | null> {
-      const mem = memoryFallbackStore.get(operationId)
+      const key = prefix + operationId
+      const mem = memoryFallbackStore.get(key)
       if (cache && typeof cache.get === 'function') {
         try {
-          const cached = await cache.get(`${OPERATION_CACHE_PREFIX}${operationId}`)
+          const cached = await cache.get(`${OPERATION_CACHE_PREFIX}${key}`)
           if (cached && typeof cached === 'object') {
             return cached as CommandOperationRecord
           }
@@ -138,10 +143,11 @@ export function createCacheBackedCommandOperationStore(cache?: CacheStrategy | n
       return mem ?? null
     },
     async set(record: CommandOperationRecord): Promise<void> {
-      memoryFallbackStore.set(record.operationId, record)
+      const key = prefix + record.operationId
+      memoryFallbackStore.set(key, record)
       if (cache && typeof cache.set === 'function') {
         try {
-          await cache.set(`${OPERATION_CACHE_PREFIX}${record.operationId}`, serializeRecordForCache(record), {
+          await cache.set(`${OPERATION_CACHE_PREFIX}${key}`, serializeRecordForCache(record), {
             ttl: OPERATION_CACHE_TTL_MS,
           })
         } catch {
@@ -149,6 +155,13 @@ export function createCacheBackedCommandOperationStore(cache?: CacheStrategy | n
         }
       }
     },
+  }
+}
+
+export function resolveOperationScope(ctx: CommandRuntimeContext) {
+  return {
+    tenantId: ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null,
+    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
   }
 }
 
@@ -167,7 +180,8 @@ export function resolveCommandOperationStore(ctx: CommandRuntimeContext): Comman
   } catch {
     cache = null
   }
-  return createCacheBackedCommandOperationStore(cache)
+  const scope = resolveOperationScope(ctx)
+  return createOperationStore(cache, JSON.stringify([scope.tenantId, scope.organizationId]) + ':')
 }
 
 export function clearMemoryCommandOperationStore(): void {

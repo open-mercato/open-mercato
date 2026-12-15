@@ -130,8 +130,14 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         expect(loggedPayloads).toHaveLength(0)
         expect(emittedEffects).toHaveLength(0)
 
+        const otherTenant = { ...ctx, auth: { ...ctx.auth, tenantId: 'tenant-2' } }
+        const otherOrganization = { ...ctx, selectedOrganizationId: 'org-2' }
+        await expect(bus.lookupOperation(operationId, otherTenant)).resolves.toBeNull()
+        await expect(bus.reconcileOperation(operationId, otherOrganization)).resolves.toBeNull()
+
         // Simulate process restart by clearing the in-memory map — cache-backed store survives
         clearMemoryCommandOperationStore()
+        await expect(bus.lookupOperation(operationId, otherOrganization)).resolves.toBeNull()
         const lookedUp = await bus.lookupOperation(operationId, ctx)
         expect(lookedUp?.status).toBe('domain_committed')
         expect(lookedUp?.operationId).toBe(operationId)
@@ -152,6 +158,11 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
 
         // Subsequent retry after process restart is a clean idempotent read
         clearMemoryCommandOperationStore()
+        await expect(bus.lookupOperation(operationId, otherTenant)).resolves.toBeNull()
+        await expect(bus.lookupOperation(operationId, otherOrganization)).resolves.toBeNull()
+        expect(actionLogService.findByOperationId).toHaveBeenLastCalledWith(operationId, {
+          tenantId: 'tenant-1', organizationId: 'org-2',
+        })
         const secondRetry = await bus.execute(commandId, {
           input: { title: 'Service A' },
           ctx,
