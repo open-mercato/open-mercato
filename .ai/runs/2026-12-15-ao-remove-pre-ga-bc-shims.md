@@ -68,8 +68,8 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ### Phase 3: Trace attributes
 
-- [ ] 3.1 Stop writing legacy LLM span keys in native capture
-- [ ] 3.2 Remove legacy backfill, read fallback and offloadArtifact adapter
+- [x] 3.1 Stop writing legacy LLM span keys in native capture — 86dc415792a
+- [x] 3.2 Remove legacy backfill, read fallback and offloadArtifact adapter — 86dc415792a
 
 ### Phase 4: Runtime alias
 
