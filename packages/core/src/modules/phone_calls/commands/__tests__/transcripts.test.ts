@@ -336,3 +336,40 @@ describe('transcript content hash', () => {
     }))).toThrow()
   })
 })
+
+describe('transcript encryption fail-closed guard', () => {
+  const originalEncryptionFlag = process.env.TENANT_DATA_ENCRYPTION
+
+  afterEach(() => {
+    if (originalEncryptionFlag === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalEncryptionFlag
+  })
+
+  it('fails closed when an encrypted tenant is missing the transcript encryption map and cannot materialize it', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const { em, versions } = createFakeEm()
+    const encryptionService = {
+      getEncryptedFieldNames: jest.fn(async (entityId: string) => {
+        if (entityId === 'phone_calls:phone_call') return ['raw_snapshot', 'provider_facts', 'recording_url']
+        return []
+      }),
+      invalidateMap: jest.fn(async () => undefined),
+    }
+    const ctx = {
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'tenantEncryptionService') return encryptionService
+          throw new Error(`[internal] unexpected dependency: ${name}`)
+        },
+      } as never,
+      auth: { sub: userId, tenantId, orgId: organizationId } as never,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+    }
+
+    await expect(recordTranscriptCommand.execute(recordInput(), ctx)).rejects.toMatchObject({ status: 503 })
+    expect(versions).toHaveLength(0)
+  })
+})

@@ -86,6 +86,41 @@ describe('emitOrderLifecycleEventsForTransition', () => {
     expect(emittedIds()).toEqual(['sales.order.confirmed'])
   })
 
+  it('emits revived when restoring a deleted non-confirmed live order via undo', async () => {
+    await emitOrderLifecycleEventsForTransition({
+      order: order('draft'),
+      previousStatus: null,
+      restoredFromDeletion: true,
+    })
+    await emitOrderLifecycleEventsForTransition({
+      order: order('on_hold'),
+      previousStatus: null,
+      restoredFromDeletion: true,
+    })
+
+    expect(emittedIds()).toEqual(['sales.order.revived', 'sales.order.revived'])
+  })
+
+  it('emits revived and confirmed when restoring a deleted confirmed order via undo', async () => {
+    await emitOrderLifecycleEventsForTransition({
+      order: order('confirmed'),
+      previousStatus: null,
+      restoredFromDeletion: true,
+    })
+
+    expect(emittedIds()).toEqual(['sales.order.revived', 'sales.order.confirmed'])
+  })
+
+  it('does not emit revived when restoring a deleted cancelled order via undo', async () => {
+    await emitOrderLifecycleEventsForTransition({
+      order: order('cancelled'),
+      previousStatus: null,
+      restoredFromDeletion: true,
+    })
+
+    expect(emittedIds()).toEqual(['sales.order.cancelled'])
+  })
+
   it('emits nothing when the status did not change or moved between live statuses', async () => {
     await emitOrderLifecycleEventsForTransition({ order: order('confirmed'), previousStatus: ' confirmed ' })
     await emitOrderLifecycleEventsForTransition({ order: order('fulfilled'), previousStatus: 'in_fulfillment' })

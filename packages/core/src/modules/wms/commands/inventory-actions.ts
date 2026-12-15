@@ -247,6 +247,26 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
+  const resolvedScope = scope ?? resolveScope(ctx)
+  const lot = await findOneWithDecryption(
+    em,
+    InventoryLot,
+    {
+      id: lotId,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    resolvedScope,
+  )
+  if (!lot) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
+  ensureTenantScope(ctx, lot.tenantId)
+  ensureOrganizationScope(ctx, lot.organizationId)
+  return lot
+}
+
 async function loadEffectiveProfileForVariant(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -288,7 +308,10 @@ async function resolveReceiveLotId(
   scope: Scope,
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
-  if (input.lotId?.trim()) return input.lotId.trim()
+  if (input.lotId?.trim()) {
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope)
+    return lot.id
+  }
   const lotNumber = input.lotNumber?.trim()
   if (!lotNumber) return undefined
 
@@ -834,6 +857,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope)
+      }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
@@ -1204,6 +1230,9 @@ export async function applyInventoryMoveInTransaction(
   if (sourceWarehouseId !== input.warehouseId || targetWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
+  if (input.lotId) {
+    await requireLot(trx, ctx, input.lotId, scope)
+  }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.fromLocationId,
@@ -1417,6 +1446,9 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
+      }
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope)
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,

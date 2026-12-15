@@ -25,6 +25,7 @@ type WorkerJobPayload = {
   payload: unknown
   options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'allowAllTenants'>
   persistentDeliveredInline?: boolean
+  targetSubscriberIds?: string[]
 }
 
 type WorkerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
@@ -33,7 +34,7 @@ const createMockJob = (
   event: string,
   payload: unknown,
   options?: WorkerJobPayload['options'],
-  extra?: { persistentDeliveredInline?: boolean },
+  extra?: { persistentDeliveredInline?: boolean; targetSubscriberIds?: string[] },
 ): QueuedJob<WorkerJobPayload> => ({
   id: 'test-job-id',
   payload: { event, payload, options, ...extra },
@@ -380,7 +381,7 @@ describe('Events Worker', () => {
       expect(called).toBe(true)
     })
 
-    it('should run all subscribers even when one fails, then throw to trigger retry', async () => {
+    it('isolates partial fan-out failures by enqueuing targeted retries only for failed subscribers', async () => {
       const subscriber1Calls: unknown[] = []
       const subscriber2Calls: unknown[] = []
       const bus = createBusWith([
@@ -400,20 +401,63 @@ describe('Events Worker', () => {
           handler: async (payload) => { subscriber2Calls.push(payload) },
         },
       ])
+      const enqueueQueuedRetry = jest.fn(async () => undefined)
+      const busWithRetrySpy: EventBus = { ...bus, enqueueQueuedRetry }
 
-      await expect(handle(createMockJob('test.event', { data: 'test' }), createMockContext(bus))).rejects.toThrow(
-        '[internal] 1/2 subscriber(s) failed for event "test.event": a:failing-subscriber'
-      )
+      await expect(
+        handle(createMockJob('test.event', { data: 'test' }, { tenantId: 't1', organizationId: 'o1' }), createMockContext(busWithRetrySpy)),
+      ).resolves.toBeUndefined()
 
       expect(subscriber1Calls.length).toBe(1)
       expect(subscriber2Calls).toEqual([{ data: 'test' }])
-
+      expect(enqueueQueuedRetry).toHaveBeenCalledTimes(1)
+      expect(enqueueQueuedRetry).toHaveBeenCalledWith(
+        'test.event',
+        { data: 'test' },
+        { tenantId: 't1', organizationId: 'o1', allowAllTenants: undefined },
+        ['a:failing-subscriber'],
+      )
       expect(workerLoggerError).toHaveBeenCalledTimes(1)
       expect(workerLoggerError).toHaveBeenCalledWith('Subscriber failed for event', {
         event: 'test.event',
         subscriberId: 'a:failing-subscriber',
         err: expect.any(Error),
       })
+
+      // Replaying the targeted retry job invokes ONLY the failed subscriber, never the succeeded sibling.
+      await expect(
+        handle(
+          createMockJob('test.event', { data: 'test' }, { tenantId: 't1', organizationId: 'o1' }, { targetSubscriberIds: ['a:failing-subscriber'] }),
+          createMockContext(busWithRetrySpy),
+        ),
+      ).rejects.toThrow('[internal] 1/1 subscriber(s) failed for event "test.event": a:failing-subscriber')
+      expect(subscriber1Calls.length).toBe(2)
+      expect(subscriber2Calls).toEqual([{ data: 'test' }])
+    })
+
+    it('falls back to throwing when isolated retry enqueue fails', async () => {
+      const bus = createBusWith([
+        {
+          id: 'a:failing-subscriber',
+          event: 'test.event',
+          persistent: true,
+          handler: async () => { throw new Error('Subscriber A failed') },
+        },
+        {
+          id: 'b:working-subscriber',
+          event: 'test.event',
+          persistent: true,
+          handler: async () => undefined,
+        },
+      ])
+      const busWithFailingEnqueue: EventBus = {
+        ...bus,
+        enqueueQueuedRetry: jest.fn(async () => { throw new Error('queue down') }),
+      }
+
+      await expect(
+        handle(createMockJob('test.event', { data: 'test' }), createMockContext(busWithFailingEnqueue)),
+      ).rejects.toThrow('[internal] 1/2 subscriber(s) failed for event "test.event": a:failing-subscriber')
     })
 
     it('should dispatch subscribers in parallel, not sequentially', async () => {

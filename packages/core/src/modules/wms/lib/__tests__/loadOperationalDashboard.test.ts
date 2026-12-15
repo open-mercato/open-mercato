@@ -662,6 +662,8 @@ describe('loadOperationalDashboard helpers', () => {
     const makeLot = (id: string, expiresAt: Date) =>
       ({
         id,
+        tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         lotNumber: id.toUpperCase(),
         sku: 'SKU-1',
         catalogVariantId: '44444444-4444-4444-8444-444444444444',
@@ -719,6 +721,8 @@ describe('loadOperationalDashboard helpers', () => {
     const makeLot = (id: string, expiresAt: Date | null, overrides: Partial<InventoryLot> = {}) =>
       ({
         id,
+        tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         lotNumber: id.toUpperCase(),
         sku: 'SKU-1',
         catalogVariantId: '44444444-4444-4444-8444-444444444444',
@@ -769,6 +773,27 @@ describe('loadOperationalDashboard helpers', () => {
       )
 
       expect(rows).toEqual([{ id: 'partly-reserved', category: 'expiringSoon', availableQuantity: 3 }])
+    })
+
+    it('excludes cross-tenant and cross-organization lots attached to a scoped balance', async () => {
+      const ownLot = makeLot('own-lot', new Date('2026-06-05T00:00:00.000Z'))
+      const otherTenantLot = makeLot('other-tenant-lot', new Date('2026-05-01T00:00:00.000Z'), {
+        tenantId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      })
+      const otherOrgLot = makeLot('other-org-lot', new Date('2026-06-02T00:00:00.000Z'), {
+        organizationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      })
+
+      const rows = await loadExpiryLots(
+        [
+          makeBalance({ warehouseId: warehouseA, lot: ownLot, quantityOnHand: '4' }),
+          makeBalance({ warehouseId: warehouseA, lot: otherTenantLot, quantityOnHand: '10' }),
+          makeBalance({ warehouseId: warehouseA, lot: otherOrgLot, quantityOnHand: '10' }),
+        ],
+        warehouseA,
+      )
+
+      expect(rows).toEqual([{ id: 'own-lot', category: 'expiringSoon', availableQuantity: 4 }])
     })
 
     it('splits lots between expiring soon and past due on the UTC day and window boundaries', async () => {

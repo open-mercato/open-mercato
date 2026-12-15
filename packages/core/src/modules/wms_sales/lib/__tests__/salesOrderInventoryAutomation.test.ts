@@ -69,7 +69,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
       query: jest
         .fn()
         .mockResolvedValueOnce({
-          items: [{ id: 'order-1', order_number: 'SO-1' }],
+          items: [{ id: 'order-1', order_number: 'SO-1', status: 'confirmed' }],
         })
         .mockResolvedValueOnce({
           items: [
@@ -145,7 +145,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     const queryEngine = {
       query: jest
         .fn()
-        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-STG' }] })
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-STG', status: 'confirmed' }] })
         .mockResolvedValueOnce({
           items: [
             {
@@ -232,7 +232,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     const queryEngine = {
       query: jest
         .fn()
-        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-2' }] })
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-2', status: 'confirmed' }] })
         .mockResolvedValueOnce({
           items: [
             {
@@ -351,6 +351,36 @@ describe('cancelled sales orders (issue #4521)', () => {
     expect(queryEngine.query).toHaveBeenCalledTimes(1)
     expect(execute).not.toHaveBeenCalled()
   })
+
+  it.each(['on_hold', 'draft', 'pending'])('never reserves stock for a non-confirmed %p order', async (status) => {
+    const { ctx, queryEngine } = buildCtx(status)
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('never reserves stock for a confirmed order that is already fulfilled', async () => {
+    const queryEngine = {
+      query: jest.fn().mockResolvedValue({
+        items: [{ id: 'order-1', order_number: 'SO-9', status: 'confirmed', fulfillment_status: 'fulfilled' }],
+      }),
+    }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+    await reserveInventoryForConfirmedOrder(payload, {
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => ({}) }
+        if (name === 'commandBus') return { execute }
+        if (name === 'queryEngine') return queryEngine
+        if (name === 'featureTogglesService') return featureTogglesService
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    })
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(execute).not.toHaveBeenCalled()
+  })
 })
 
 describe('releaseInventoryForCancelledOrder', () => {
@@ -424,6 +454,20 @@ describe('releaseInventoryForCancelledOrder', () => {
   it('still releases when the order row no longer exists', async () => {
     findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-active' } as InventoryReservation])
     const { ctx } = buildCtx([])
+
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
+
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({
+        input: expect.objectContaining({ reservationId: 'reservation-active' }),
+      }),
+    )
+  })
+
+  it.each(['on_hold', 'draft'])('still releases active reservations when order moved to non-reservable %p before cancellation ran', async (status) => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-active' } as InventoryReservation])
+    const { ctx } = buildCtx([{ id: 'order-1', status }])
 
     await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
 

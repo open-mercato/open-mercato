@@ -28,6 +28,12 @@ type EventJobPayload = {
    * here would double-run them, so the job is a no-op.
    */
   persistentDeliveredInline?: boolean
+  /**
+   * Optional subscriber-ID allowlist for isolated retry jobs. When set, only
+   * these persistent subscribers run so already-succeeded sibling subscribers
+   * are never replayed.
+   */
+  targetSubscriberIds?: string[]
 }
 
 type HandlerContext = {
@@ -114,12 +120,17 @@ export default async function handle(
   job: QueuedJob<EventJobPayload>,
   ctx: JobContext & HandlerContext
 ): Promise<void> {
-  const { event, payload, options, persistentDeliveredInline } = job.payload
+  const { event, payload, options, persistentDeliveredInline, targetSubscriberIds } = job.payload
   if (persistentDeliveredInline) {
     return
   }
 
   const bus = resolveEventBus(ctx, event)
+  const dispatchOptions = {
+    tenantId: options?.tenantId,
+    organizationId: options?.organizationId,
+    allowAllTenants: options?.allowAllTenants,
+  }
   // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
   // built for this job. Handing it to the bus keeps subscribers on that job's
   // `em` instead of whichever container happened to construct the bus.
@@ -129,13 +140,10 @@ export default async function handle(
   const results = await bus.dispatchQueued(
     event,
     payload,
-    {
-      tenantId: options?.tenantId,
-      organizationId: options?.organizationId,
-      allowAllTenants: options?.allowAllTenants,
-    },
+    dispatchOptions,
     ctx.resolve,
     ctx.container,
+    targetSubscriberIds,
   )
 
   // A resolvable bus with an empty registry is the residual silent-loss path:
@@ -154,6 +162,41 @@ export default async function handle(
     }
     logger.warn('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
     return
+  }
+
+  const failures = results.filter((result) => !result.ok)
+  if (
+    failures.length > 0 &&
+    failures.length < results.length &&
+    typeof bus.enqueueQueuedRetry === 'function'
+  ) {
+    for (const failure of failures) {
+      logger.error('Subscriber failed for event', {
+        event,
+        subscriberId: failure.subscriberId,
+        err: failure.error,
+      })
+    }
+    const unqueuedFailures: QueuedDispatchResult[] = []
+    for (const failure of failures) {
+      try {
+        await bus.enqueueQueuedRetry(event, payload, dispatchOptions, [failure.subscriberId])
+      } catch (enqueueError) {
+        logger.error('Failed to enqueue isolated retry for subscriber', {
+          event,
+          subscriberId: failure.subscriberId,
+          err: enqueueError,
+        })
+        unqueuedFailures.push(failure)
+      }
+    }
+    if (unqueuedFailures.length === 0) {
+      return
+    }
+    const failedIds = unqueuedFailures.map((failure) => failure.subscriberId).join(', ')
+    throw new Error(
+      `[internal] ${unqueuedFailures.length}/${results.length} subscriber(s) failed for event "${event}": ${failedIds}`,
+    )
   }
 
   reportFailures(event, results)
