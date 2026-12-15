@@ -19,10 +19,17 @@ describe('Shopify credential masking', () => {
 
   it('preserves, replaces and clears a stored token through the usual save contract', () => {
     expect(mergeMaskedSecretCredentials(integration.credentials, scope, legacyCredentials, ['accessToken'])).toEqual(legacyCredentials)
+    expect(mergeMaskedSecretCredentials(integration.credentials, { ...scope, accessToken: MASKED_SECRET_VALUE }, legacyCredentials)).toEqual(legacyCredentials)
     expect(mergeMaskedSecretCredentials(integration.credentials, { ...scope, accessToken: 'replacement' }, legacyCredentials)).toEqual({
       ...scope,
       accessToken: 'replacement',
     })
     expect(mergeMaskedSecretCredentials(integration.credentials, scope, legacyCredentials)).toEqual(scope)
+
+    const cleared = mergeMaskedSecretCredentials(integration.credentials, { ...scope, accessToken: '' }, legacyCredentials)
+    expect(cleared).toEqual({ ...scope, accessToken: '' })
+    const maskedAfterClear = maskSecretCredentials(integration.credentials, cleared)
+    expect(maskedAfterClear.credentials).toEqual(scope)
+    expect(maskedAfterClear.secretFieldsConfigured.accessToken).toBe(false)
   })
 })

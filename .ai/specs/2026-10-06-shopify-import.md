@@ -121,6 +121,7 @@ Executable Playwright coverage lives in `packages/sync-shopify/src/modules/sync_
 | Repeat order run / idempotent skip | yes |
 | Marketplace detail UI reachability | yes |
 | Tenant/organization scoping smoke | yes |
+| Legacy `accessToken` masking, save contract, and credentials permission boundary (#8892) | yes |
 
 Unit tests cover nested pagination fixtures, order financial mapping (tax-inclusive rates, shipping tax, free-shipping discount), client-credentials exchange, preset failure reporting (`sync_shopify.preset_failed`), and adapter cancellation. Fixture data is created per run and cleaned up in `finally`.
 
