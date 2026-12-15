@@ -10,7 +10,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { BackupRun } from '../data/entities'
 import { emitBackupEvent } from '../events'
 import { withBackupRunUpdateLock } from './archiveLock'
-import { computeDefaultMaxDownloadBytes, mapDriverErrorToBackupError } from './cliRemote'
+import { computeDefaultMaxDownloadBytes, mapDriverErrorToBackupError } from './storageDownload'
 import { closeBackupConfigDrivers, loadBackupIdentities, resolveBackupConfig } from './config'
 import { privateDirectory, readBoundedFile } from './engine/artifacts'
 import { BackupError } from './engine/errors'
