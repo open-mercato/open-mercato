@@ -99,15 +99,15 @@ surfaces abused `module_configs`:
 
 ### Phase 1: Schema
 
-- [ ] 1.1 Entities, stacked migration, snapshot, privacy + RLS inventory
+- [x] 1.1 Entities, stacked migration, snapshot, privacy + RLS inventory — 5a6b98985bf
 
 ### Phase 2: Retention cursors
 
-- [ ] 2.1 DB-backed retention cursor store
+- [x] 2.1 DB-backed retention cursor store — 602ed4b3bbb
 
 ### Phase 3: OTel export ledger
 
-- [ ] 3.1 Export ledger recording and health queries
+- [x] 3.1 Export ledger recording and health queries — b36fceec036
 
 ### Phase 4: Auto-approval command
 
