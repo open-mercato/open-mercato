@@ -255,7 +255,7 @@ export type RunDetailView = {
   otel: RunOtelLinkView | null
 }
 
-export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
+export type AgentRuntime = 'native' | 'opencode' | 'external'
 
 export type AgentDefinitionSource = 'code' | 'file'
 
@@ -829,13 +829,7 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
   if (!id) return null
   const resultKind = item.resultKind === 'proposal' ? 'proposal' : 'research'
   const runtime: AgentRuntime =
-    item.runtime === 'opencode'
-      ? 'opencode'
-      : item.runtime === 'external'
-        ? 'external'
-        : item.runtime === 'native'
-          ? 'native'
-          : 'in-process'
+    item.runtime === 'opencode' ? 'opencode' : item.runtime === 'external' ? 'external' : 'native'
   return {
     id,
     label: asString(item.label) ?? id,

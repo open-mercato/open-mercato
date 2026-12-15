@@ -127,7 +127,7 @@ export type NativeAgentRunnerDeps = {
  * validates the structured output against the agent's result schema, persists a
  * thin AgentRun (and, for proposal results, an AgentProposal) through the
  * audited Command path, and returns the typed AgentResult union. Dispatch
- * target for BOTH `runtime: 'native'` and the legacy `'in-process'` alias.
+ * target for `runtime: 'native'`.
  *
  * Native additions over the pre-extraction `runInProcess`:
  * - `createRun` stamps `runtime: 'native'` + `externalRunId = runId`, so the
