@@ -439,6 +439,7 @@ const crud = makeCrudRoute({
         const scoped = withScopedPayload(raw ?? {}, ctx, translate, {
           organizationForbiddenError: () => notFound(translate('customers.errors.company_not_found', 'Company not found')),
         })
+        if (Object.hasOwn(scoped, 'identifiers')) throw badRequest(translate('customers.identifiers.errors.collection'))
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = withExactAmounts(companyUpdateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
@@ -577,12 +578,12 @@ export const openApi = createCustomersCrudOpenApi({
   create: {
     schema: companyCreateSchema,
     responseSchema: companyCreateResponseSchema,
-    description: `Creates a company record and associated profile data. Send relationshipType as an array of normalized tokens. Omitting it or sending [] creates a company with no types. A null value or an unknown token returns 400. ${parentCompanyErrorsDescription}`,
+    description: `Creates a company and its profile. Supply up to 32 identifiers in the same transaction. An explicit taxId takes precedence over the first eligible tax identifier. A duplicate on this company returns 409 and invalid type-specific details return 422. Send relationshipType as an array of normalized tokens. Omitting it or sending [] creates a company with no types. A null value or an unknown token returns 400. ${parentCompanyErrorsDescription}`,
   },
   update: {
     schema: companyUpdateSchema,
     responseSchema: defaultOkResponseSchema,
-    description: `Updates company profile fields, tags, or custom attributes. Send relationshipType as an array of normalized tokens. Omitting it preserves the current types and [] clears them. A null value or an unknown new token returns 400. A stale company version returns 409. Send parentCompanyId as null to clear the parent. ${parentCompanyErrorsDescription}`,
+    description: `Updates company profile fields, tags, or custom attributes. Changing taxId updates only the primary tax identifier. Send individual changes to /customers/company-identifiers. Sending identifiers here returns 400. Send relationshipType as an array of normalized tokens. Omitting it preserves the current types and [] clears them. A null value or an unknown new token returns 400. A stale company version returns 409. Send parentCompanyId as null to clear the parent. ${parentCompanyErrorsDescription}`,
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),

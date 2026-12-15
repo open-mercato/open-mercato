@@ -44,7 +44,7 @@ export function sameIdentifier(left: Identity, right: Identity): boolean {
     left.country === right.country && left.value === right.value
 }
 
-function invalid(field: keyof CompanyIdentifierDraft, error: string) {
+export function invalidIdentifier(field: keyof CompanyIdentifierDraft, error: string) {
   return new CrudHttpError(422, { code: 'company_identifier_invalid', error, fieldErrors: { [field]: error } })
 }
 
@@ -56,14 +56,14 @@ export function identifierValues(
 ): IdentifierValues {
   const normalized = normalizeCompanyIdentifier(draft)
   if ('error' in normalized) {
-    throw invalid(normalized.error, translate(`customers.identifiers.errors.${normalized.error}`))
+    throw invalidIdentifier(normalized.error, translate(`customers.identifiers.errors.${normalized.error}`))
   }
   if (isIdentifierCiphertext(normalized.rawValue) || isIdentifierCiphertext(normalized.value)) {
-    throw invalid('value', translate('customers.identifiers.errors.value'))
+    throw invalidIdentifier('value', translate('customers.identifiers.errors.value'))
   }
   const eligible = normalized.value.length <= COMPANY_TAX_ID_MAX_LENGTH
   if (options.editingPrimary && normalized.category === 'tax' && !eligible) {
-    throw invalid('value', translate('customers.identifiers.errors.primaryLength'))
+    throw invalidIdentifier('value', translate('customers.identifiers.errors.primaryLength'))
   }
   return {
     category: normalized.category,

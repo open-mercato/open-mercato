@@ -6,10 +6,19 @@ import type { StartedTestContainer } from 'testcontainers'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import * as customers from '../../data/entities'
+import { restoreCompanyTaxId, writeCompanyTaxId } from '../../commands/companyIdentifierMirror'
+import {
+  assertIdentifierAvailable,
+  identifierSnapshot,
+  removeCompanyIdentifiers,
+  restoreCompanyIdentifiers,
+  stageInitialIdentifiers,
+} from '../../commands/companyIdentifierRecords'
+import { initialCompanyIdentifiers } from '../../lib/companyIdentifierValues'
 import { defaultEncryptionMaps } from '../../encryption'
 import { backfillCompanyIdentifiers } from '../../lib/backfillCompanyIdentifiers'
 import { hashCompanyIdentifier } from '../../lib/companyIdentifierLookup'
@@ -170,6 +179,76 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     expect(await em.execute(
       'select id from customer_company_identifiers where company_entity_id = ?', [otherTenantCompanyId],
     )).toEqual([])
+  })
+
+  it.each([false, true])('preserves verified and deleted rows across VAT writes and replay (keyed=%s)', async (keyed) => {
+    if (keyed) process.env.LOOKUP_HASH_PEPPER = randomUUID()
+    const translate = (key: string) => key
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const setup = orm.em.fork()
+    setup.create(EncryptionMap, {
+      ...scope, isActive: true, entityId: profileEntity, fieldsJson: [{ field: 'tax_id' }],
+      createdAt: new Date(), updatedAt: new Date(),
+    })
+    await setup.flush()
+    await migrate('up')
+    const companyEntityId = await createCompany(scope, 'DE009')
+    const owner = { ...scope, companyEntityId }
+    const values = initialCompanyIdentifiers(null, [
+      { category: 'tax', type: 'eu_vat', country: 'DE', value: 'de 00-9' },
+      { category: 'registration', type: 'de_hrb', country: 'DE', value: 'HRB 143' },
+    ], scope.organizationId, translate)
+    const verifiedAt = new Date('2026-10-24T11:00:00Z')
+    const created = await orm.em.fork().transactional(async (em) => {
+      const [primary, registration] = stageInitialIdentifiers(em, owner, values)
+      primary.verifiedAt = verifiedAt
+      primary.verificationSource = 'fixture'
+      registration.deletedAt = new Date()
+      await em.flush()
+      return [primary, registration].map(identifierSnapshot)
+    })
+    const profile = async (em: typeof setup) => {
+      const current = await findOneWithDecryption(em, customers.CustomerCompanyProfile, {
+        ...scope, entity: companyEntityId,
+      }, undefined, scope)
+      if (!current) throw new Error('[internal] Missing company profile')
+      return current
+    }
+    const read = async () => (await findWithDecryption(orm.em.fork(), customers.CustomerCompanyIdentifier,
+      owner, { orderBy: { category: 'desc' } }, scope)).map(identifierSnapshot)
+    await expect(orm.em.fork().transactional(async (em) =>
+      writeCompanyTaxId(em, owner, await profile(em), 'DE009', translate))).resolves.toBeNull()
+    await expect(read()).resolves.toEqual(created)
+    await expect(orm.em.fork().transactional((em) =>
+      assertIdentifierAvailable(em, owner, values[0], translate))).rejects.toMatchObject({ status: 409 })
+    const change = await orm.em.fork().transactional(async (em) =>
+      writeCompanyTaxId(em, owner, await profile(em), 'AB 07', translate))
+    expect(change).toMatchObject({
+      before: created[0],
+      after: { id: created[0].id, value: 'AB 07', type: 'generic_tax', country: null, verifiedAt: null, verificationSource: null },
+    })
+    await expect(orm.em.fork().transactional((em) =>
+      removeCompanyIdentifiers(em, owner, translate, created))).rejects.toMatchObject({ status: 409 })
+    const logged = JSON.parse(JSON.stringify(change))
+    await orm.em.fork().transactional(async (em) => restoreCompanyTaxId(em, owner, await profile(em), 'DE009', logged, translate))
+    expect((await profile(orm.em.fork())).taxId).toBe('DE009')
+    const restored = await read()
+    expect(restored).toEqual([{ ...created[0], updatedAt: expect.any(Date) }, created[1]])
+    await expect(orm.em.fork().transactional(async (em) =>
+      restoreCompanyTaxId(em, owner, await profile(em), 'DE009', logged, translate))).rejects.toMatchObject({ status: 409 })
+    const snapshots = await orm.em.fork().transactional((em) => removeCompanyIdentifiers(em, owner, translate, restored))
+    expect(await read()).toEqual([])
+    await orm.em.fork().transactional((em) =>
+      restoreCompanyIdentifiers(em, owner, JSON.parse(JSON.stringify(snapshots)), 'DE009', translate))
+    expect(await read()).toEqual(restored)
+    const persisted = await setup.execute<Array<{ value: string; value_hash: string | null }>>(
+      'select value, value_hash from customer_company_identifiers where company_entity_id = ? and is_primary', [companyEntityId],
+    )
+    expect(decryptWithAesGcm(persisted[0].value, dek)).toBe('DE009')
+    expect(persisted[0].value_hash).toBe(keyed ? hashCompanyIdentifier('DE009', scope.organizationId) : null)
+    await orm.em.fork().transactional(async (em) => writeCompanyTaxId(em, owner, await profile(em), null, translate))
+    expect((await read()).every((row) => row.deletedAt)).toBe(true)
+    expect((await profile(orm.em.fork())).taxId).toBeNull()
   })
 
   it('rolls back earlier batches when a later VAT ID conflicts with an existing primary', async () => {
