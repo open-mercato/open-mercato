@@ -5,7 +5,7 @@ import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchSt
 import { extensionPoints } from '@open-mercato/core/modules/customer_accounts/extension-points'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Globe, Settings } from 'lucide-react'
+import { Check, Globe, Settings } from 'lucide-react'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -286,6 +286,9 @@ function CreateUserDialog({
                       )}
                       className="rounded-full"
                     >
+                      <span className="size-3">
+                        {isSelected && <Check aria-hidden="true" className="size-full" />}
+                      </span>
                       {role.label}
                     </Button>
                   )

@@ -20,8 +20,6 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('next/link', () => ({ children, href }: any) => <a href={href}>{children}</a>)
 
-jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }))
-
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: ({ actions }: any) => <div>{actions}</div>,
 }))
@@ -94,6 +92,37 @@ describe('PortalUsersPageClient — create user organization (#5576)', () => {
       }
       return { ok: true, status: 201, result: { ok: true }, response: new Response() } as never
     })
+  })
+
+  it('shows a decorative check only on pressed role buttons', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { items: [currentOrgRole, { id: 'role-viewer', name: 'Current Viewer' }] },
+      response: new Response(),
+    } as never)
+    render(<PortalUsersPageClient portalOrigin="https://shop.example.com" activeOrganizationId="org-home" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create User' }))
+    const buyer = await screen.findByRole('button', { name: 'Current Buyer', pressed: false })
+    const viewer = screen.getByRole('button', { name: 'Current Viewer', pressed: false })
+    expect(buyer.querySelector('svg')).toBeNull()
+    expect(viewer.querySelector('svg')).toBeNull()
+
+    fireEvent.click(buyer)
+    expect(screen.getByRole('button', { name: 'Current Buyer', pressed: true })).toBe(buyer)
+    expect(buyer.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(viewer.querySelector('svg')).toBeNull()
+
+    fireEvent.click(viewer)
+    expect(screen.getByRole('button', { name: 'Current Viewer', pressed: true })).toBe(viewer)
+    expect(viewer.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+
+    fireEvent.click(buyer)
+    expect(screen.getByRole('button', { name: 'Current Buyer', pressed: false })).toBe(buyer)
+    expect(buyer.querySelector('svg')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Current Viewer', pressed: true })).toBe(viewer)
+    expect(viewer.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('lets the admin pick an organization, loads its roles, and sends organizationId on create', async () => {
