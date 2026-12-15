@@ -145,6 +145,8 @@
   "auth.acl.features.checkout.delete": "Eliminar enlaces y plantillas de pago",
   "auth.acl.features.checkout.edit": "Editar enlaces y plantillas de pago",
   "auth.acl.features.checkout.export": "Exportar transacciones de pago",
+  "auth.acl.features.checkout.sessions.manage": "Gestionar sesiones de pago (forzar caducidad, forzar recálculo de precios)",
+  "auth.acl.features.checkout.sessions.view": "Ver sesiones de pago",
   "auth.acl.features.checkout.view": "Ver enlaces y transacciones de pago",
   "auth.acl.features.checkout.viewPii": "Ver datos personales de los clientes en los pagos",
   "auth.acl.features.communication_channels.admin": "Administrar todos los canales de comunicación (en todo el inquilino)",

@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test as base } from '@playwright/test'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
@@ -15,6 +15,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
+import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 
 export const integrationMeta = { dependsOnModules: ['audit_logs'] }
 
@@ -28,9 +29,18 @@ async function loadAppRuntime() {
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/commands/flush')>('@open-mercato/shared/lib/commands/flush'),
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/commands/transaction-lifetime')>('@open-mercato/shared/lib/commands/transaction-lifetime'),
   ])
-  await bootstrapFromAppRoot(resolveAppRoot())
-  return { createRequestContainer, withAtomicFlush, getTransactionLifetime }
+  return { bootstrapFromAppRoot, createRequestContainer, withAtomicFlush, getTransactionLifetime }
 }
+
+const test = base.extend<object, { appRuntime: Awaited<ReturnType<typeof loadAppRuntime>> }>({
+  appRuntime: [async ({}, use) => {
+    const runtime = await loadAppRuntime()
+    await withNextRuntime(async () => {
+      await runtime.bootstrapFromAppRoot(resolveAppRoot())
+      await use(runtime)
+    })
+  }, { scope: 'worker', timeout: 120_000 }],
+})
 
 type ReplayRow = {
   execution_state: string
@@ -124,14 +134,7 @@ function runtimeContext(
 }
 
 test.describe.serial('TC-AUTH-066: caller-owned replay transaction lifetime', () => {
-  let runtime: Awaited<ReturnType<typeof loadAppRuntime>>
-
-  test.beforeAll(async () => {
-    test.setTimeout(120_000)
-    runtime = await loadAppRuntime()
-  })
-
-  test('keeps ambient undo invisible until the true outer commit', async ({ request }) => {
+  test('keeps ambient undo invisible until the true outer commit', async ({ request, appRuntime }) => {
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -155,7 +158,7 @@ test.describe.serial('TC-AUTH-066: caller-owned replay transaction lifetime', ()
       expect(update.status(), await update.text()).toBe(200)
       const source = await latestReplayRow(userId, actorUserId)
 
-      const { createRequestContainer, withAtomicFlush, getTransactionLifetime } = runtime
+      const { createRequestContainer, withAtomicFlush, getTransactionLifetime } = appRuntime
       const container = await createRequestContainer()
       const commandBus = container.resolve('commandBus') as CommandBus
       const em = container.resolve('em') as EntityManager
@@ -183,7 +186,7 @@ test.describe.serial('TC-AUTH-066: caller-owned replay transaction lifetime', ()
     }
   })
 
-  test('outer rollback restores the source and releases the replay lease for retry', async ({ request }) => {
+  test('outer rollback restores the source and releases the replay lease for retry', async ({ request, appRuntime }) => {
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -208,7 +211,7 @@ test.describe.serial('TC-AUTH-066: caller-owned replay transaction lifetime', ()
       expect(update.status(), await update.text()).toBe(200)
       const source = await latestReplayRow(userId, actorUserId)
 
-      const { createRequestContainer, withAtomicFlush, getTransactionLifetime } = runtime
+      const { createRequestContainer, withAtomicFlush, getTransactionLifetime } = appRuntime
       const container = await createRequestContainer()
       const commandBus = container.resolve('commandBus') as CommandBus
       const em = container.resolve('em') as EntityManager
@@ -239,7 +242,7 @@ test.describe.serial('TC-AUTH-066: caller-owned replay transaction lifetime', ()
     }
   })
 
-  test('outer rollback suppresses role-changing redo notifications until a real commit', async ({ request }) => {
+  test('outer rollback suppresses role-changing redo notifications until a real commit', async ({ request, appRuntime }) => {
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -273,7 +276,7 @@ test.describe.serial('TC-AUTH-066: caller-owned replay transaction lifetime', ()
       expect(await countUserRole(userId, roleId)).toBe(0)
       const notificationsBefore = await countRoleAssignedNotifications(userId)
 
-      const { createRequestContainer, withAtomicFlush, getTransactionLifetime } = runtime
+      const { createRequestContainer, withAtomicFlush, getTransactionLifetime } = appRuntime
       const container = await createRequestContainer()
       const commandBus = container.resolve('commandBus') as CommandBus
       const actionLogService = container.resolve('actionLogService') as ActionLogService
