@@ -282,6 +282,7 @@
   "agent_orchestrator.artifacts.promoted": "Angehängt",
   "agent_orchestrator.artifacts.title": "Dateien",
   "agent_orchestrator.audit.actions.chains": "Aktionsketten im Namen",
+  "agent_orchestrator.audit.autoApprovalPolicy.update": "Richtlinie für automatische Genehmigung aktualisieren",
   "agent_orchestrator.audit.col.action": "Aktion",
   "agent_orchestrator.audit.col.agent": "Agent",
   "agent_orchestrator.audit.col.claim": "Fall",

@@ -282,6 +282,7 @@
   "agent_orchestrator.artifacts.promoted": "첨부됨",
   "agent_orchestrator.artifacts.title": "파일",
   "agent_orchestrator.audit.actions.chains": "대리 실행 체인",
+  "agent_orchestrator.audit.autoApprovalPolicy.update": "자동 승인 정책 업데이트",
   "agent_orchestrator.audit.col.action": "작업",
   "agent_orchestrator.audit.col.agent": "에이전트",
   "agent_orchestrator.audit.col.claim": "건",
