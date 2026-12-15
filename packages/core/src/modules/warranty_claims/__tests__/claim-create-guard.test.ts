@@ -1,5 +1,6 @@
 import { asValue, createContainer } from 'awilix'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -127,5 +128,25 @@ test('external intake returns an existing claim without a create callback', asyn
   expect(response.status).toBe(200)
   await expect(response.json()).resolves.toEqual(externalResponse)
   expect(execute).not.toHaveBeenCalled()
+  expect(afterSuccess).not.toHaveBeenCalled()
+})
+
+test.each([false, true])('portal submit rejection preserves the error when compensation fails: %s', async (compensationFails) => {
+  const submitError = new CrudHttpError(409, { error: 'Submission rejected' })
+  execute.mockResolvedValueOnce({ result: { claimId } }).mockRejectedValueOnce(submitError)
+  if (compensationFails) {
+    execute.mockRejectedValueOnce(new Error('[internal] Compensation failed'))
+  }
+
+  const response = await createPortalClaim(portalRequest())
+
+  expect(response.status).toBe(409)
+  await expect(response.json()).resolves.toEqual({ error: 'Submission rejected' })
+  expect(execute.mock.calls.map(([command]) => command)).toEqual([
+    'warranty_claims.claim.create',
+    'warranty_claims.claim.submit',
+    'warranty_claims.claim.delete',
+  ])
+  expect(execute).toHaveBeenLastCalledWith('warranty_claims.claim.delete', expect.objectContaining({ input: { id: claimId } }))
   expect(afterSuccess).not.toHaveBeenCalled()
 })
