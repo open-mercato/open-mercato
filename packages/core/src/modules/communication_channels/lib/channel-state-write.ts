@@ -18,8 +18,10 @@ export async function withLockedChannel<Result>(
   em: EntityManager,
   channel: Pick<CommunicationChannel, 'id' | 'tenantId' | 'organizationId'>,
   update: (current: CommunicationChannel, transaction: EntityManager) => Promise<Result>,
+  options: { beforeLock?: (transaction: EntityManager) => Promise<void> } = {},
 ): Promise<Result | undefined> {
   return em.fork({ clear: true }).transactional(async (transaction) => {
+    if (options.beforeLock) await options.beforeLock(transaction)
     const scope = { tenantId: channel.tenantId, organizationId: channel.organizationId ?? null }
     const current = await findOneWithDecryption(transaction, CommunicationChannel, {
       id: channel.id,

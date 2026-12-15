@@ -111,6 +111,7 @@ function makeHarness() {
     rbacService: { loadAcl: async () => ({ isSuperAdmin: false, features: [] }) },
     em,
     agentRunSessionStore: new InMemoryAgentRunSessionStore(),
+    tenantEncryptionService: {},
   }
   const container = {
     resolve(name: string) {
@@ -247,6 +248,35 @@ describe('OpenCodeAgentRunner output pipeline', () => {
     const toolScope = persisted.verdict.checks.find((check) => check.kind === 'tool_scope')
     expect(toolScope?.result).toBe('pass')
     expect(persisted.verdict.result).not.toBe('block')
+  })
+
+  it('hands reference resolvers the run user and the session key its tools read as', async () => {
+    const entry = registerOpenCodeAgent('opencode.integrity_reference_principal_agent', [{
+      id: 'deals',
+      kind: 'reference_exists',
+      ids: 'data.dealIds[*]',
+      resolver: 'acme.deal',
+      onViolation: 'flag',
+    }])
+    const harness = makeHarness()
+    const scopes: unknown[] = []
+    const registrations = harness.container as unknown as { resolve: (name: string) => unknown }
+    const baseResolve = registrations.resolve.bind(registrations)
+    registrations.resolve = (name: string) => name === 'agentReferenceResolver:acme.deal'
+      ? {
+          id: 'acme.deal',
+          contractVersion: 1,
+          async resolve(refs: Array<{ id: string }>, scope: unknown) {
+            scopes.push(scope)
+            return new Map(refs.map((ref) => [ref.id, { status: 'exists' as const }]))
+          },
+        }
+      : baseResolve(name)
+    const outcome = { ...RAW_OUTCOME, data: { ...RAW_OUTCOME.data, dealIds: ['deal-1'] } }
+
+    await makeRunner(harness, makeClient(harness.container, outcome)).run(entry, { content: CONTENT }, runCtx)
+
+    expect(scopes).toEqual([{ tenantId: 'tenant-1', organizationId: 'org-1', principal: { userId: 'user-1', apiKeyId: 'key-1' } }])
   })
 
   it('maps OpenCode MCP tool names back to registry ids for tool_consulted', async () => {

@@ -5,10 +5,40 @@ import {
   MAX_CUSTOM_FIELD_KEYS_PER_RECORD,
   TOO_MANY_CUSTOM_FIELDS_ERROR,
 } from '@open-mercato/shared/modules/entities/validation'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CustomFieldDef, CustomFieldValue } from '../data/entities'
 import { loadScopedCustomFieldDefs } from './scoped-field-defs'
 import { encryptCustomEntityDocument } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+
+const logger = createLogger('entities').child({ component: 'helpers' })
+
+// Both setRecordCustomFields and setRecordCustomFieldsBatch treat a rollback
+// failure and an onChanged callback failure as best-effort: the write itself
+// already committed (or is being re-thrown for its own, more important,
+// error), so neither should mask the original error or block the caller. They
+// must still be observable rather than silently discarded (#10904 review).
+// The telemetry runtime itself is called best-effort too: a throwing reporter
+// must not reject an already-committed onChanged callback (which would block
+// the next batch entry's callback) or mask a rollback failure's own original
+// error, so any throw here is swallowed behind a warning log instead of
+// propagating (#10904 re-review).
+function reportBestEffortFailure(
+  err: unknown,
+  code: string,
+  attributes: Record<string, string | number | boolean | undefined>,
+) {
+  try {
+    getTelemetryRuntime()?.reportError(err, { module: 'entities', code, attributes })
+  } catch (reportErr) {
+    logger.warn('best-effort telemetry reporter threw while reporting a failure', {
+      code,
+      attributes,
+      reportError: reportErr instanceof Error ? reportErr.message : String(reportErr),
+    })
+  }
+}
 
 /** @internal */
 export async function encryptCustomEntityRecordDocument(
@@ -110,135 +140,31 @@ function pickSingleValue(candidates: Primitive[], currentValue: unknown): Primit
   return present.length ? present[present.length - 1] : null
 }
 
-export async function setRecordCustomFields(
-  em: EntityManager,
-  opts: SetRecordCustomFieldsOptions,
-): Promise<void> {
-  const { entityId, recordId, values } = opts
-  const organizationId = opts.organizationId ?? null
-  const tenantId = opts.tenantId ?? null
-  const preferDefs = opts.preferDefs !== false
-
-  let defsByKey: Map<string, CustomFieldDef> | undefined
-  if (preferDefs) {
-    defsByKey = await loadScopedCustomFieldDefs(em, { entityId, organizationId, tenantId })
-  }
-
+// Shared per-record value-row computation behind setRecordCustomFields and
+// setRecordCustomFieldsBatch: given the definitions and existing rows a caller
+// already loaded (once, for one record or for a whole batch), figures out the
+// delete/create/update plan for THIS record's keys only. Never flushes or
+// deletes stale rows beyond what this record's own fieldKey set touches, so
+// the two callers' single shared flush boundary stays correct either way.
+async function buildRecordCustomFieldUpdates(params: {
+  entityId: string
+  recordId: string
+  organizationId: string | null
+  tenantId: string | null
+  values: Record<string, PrimitiveOrArray>
+  defsByKey: Map<string, CustomFieldDef> | undefined
+  existingRowsByKey: Map<string, CustomFieldValue[]>
+  reconcileScopeFilter: Record<string, unknown>
+  em: EntityManager
+  getEncryptionService: () => TenantDataEncryptionService | null
+  encryptionCache: Map<string | null, string | null>
+}): Promise<CustomFieldValue[]> {
+  const {
+    entityId, recordId, organizationId, tenantId, values, defsByKey,
+    existingRowsByKey, reconcileScopeFilter, em, getEncryptionService, encryptionCache,
+  } = params
   const toPersist: CustomFieldValue[] = []
-  let encryptionService: TenantDataEncryptionService | null | undefined
-  const encryptionCache = new Map<string | null, string | null>()
-  const getEncryptionService = () => {
-    if (encryptionService !== undefined) return encryptionService
-    encryptionService = resolveTenantEncryptionService(em as any, opts.encryptionService)
-    return encryptionService
-  }
-  // A write owns every value row a reader in ITS OWN tenant scope could return for this
-  // record: same logical key (entityId, recordId, fieldKey), any organization, and either
-  // the caller's tenant or the instance-global NULL tenant — exactly what the Query Engine
-  // matches. Organization is left out because the Query Engine's value join does not filter
-  // it (engine.ts, the cf join and the EXISTS subquery), so a row from a scope the record
-  // has left is indistinguishable from the live one (#5970). The query-index reader does
-  // scope organization_id, but it never sees another organization's row for a record it is
-  // indexing, so dropping the column here cannot widen what it returns.
-  //
-  // This relies on recordId being unique across organizations and tenants for a given
-  // entityId — true of every ORM-backed caller, which passes the record's own primary key.
-  // A caller that passed a per-organization natural key — or a recordId that is only unique
-  // WITHIN an organization, as custom_entities_storage's EAV backcompat writes are — would
-  // have one organization's write delete another's live rows. Those callers opt into
-  // pinOrganizationId (see SetRecordCustomFieldsOptions) to restore the organization pin.
-  //
-  // Scope of the delete, precisely: another TENANT's own rows are never touched. Rows with a
-  // NULL tenant are, deliberately — they are instance-global and answer every tenant's reads,
-  // so leaving one behind would reproduce the very duplicate this reconciles. Spelled as an
-  // explicit $or rather than `$in: [tenantId, null]` because SQL `IN (NULL)` never matches a
-  // NULL row.
-  const tenantScopeFilter = { $or: [{ tenantId }, { tenantId: null }] }
-  const pinOrganizationId = opts.pinOrganizationId === true
-  const reconcileScopeFilter = pinOrganizationId
-    ? { organizationId, ...tenantScopeFilter }
-    : tenantScopeFilter
   const keys = Object.keys(values)
-  const presentKeyCount = keys.filter((key) => values[key] !== undefined).length
-  if (preferDefs && presentKeyCount > MAX_CUSTOM_FIELD_KEYS_PER_RECORD) {
-    throw new Error(TOO_MANY_CUSTOM_FIELDS_ERROR)
-  }
-
-  // Run the per-key delete+insert work inside ONE database transaction so a
-  // multi-value replacement is atomic and isolated. The array branch deletes the
-  // existing rows for a key and inserts the replacements; without an enclosing
-  // transaction those can land in separate commit boundaries under MikroORM's
-  // FlushMode.AUTO (a query elsewhere in the unit auto-flushes part of the work),
-  // which intermittently left the field with the delete applied but the inserts
-  // missing — the multi-select EDIT reverted to []. The single commit below makes
-  // it all-or-nothing. We only open our own transaction when the caller has not
-  // already started one (commands fork the request em and may run setCustomFields
-  // outside their own withAtomicFlush tx); join an ambient transaction otherwise.
-  const txEm = em as {
-    begin?: () => Promise<void>
-    commit?: () => Promise<void>
-    rollback?: () => Promise<void>
-    isInTransaction?: () => boolean
-  }
-  const txCapable =
-    typeof txEm.begin === 'function' &&
-    typeof txEm.commit === 'function' &&
-    typeof txEm.rollback === 'function' &&
-    typeof txEm.isInTransaction === 'function'
-  const ownCustomFieldTransaction = txCapable && !txEm.isInTransaction!()
-  if (ownCustomFieldTransaction) await txEm.begin!()
-  try {
-  // ONE value read for every key that takes the scalar branch, instead of one per key in the
-  // loop below. The cost of writing a record's custom fields was linear in its key count in
-  // sequential round trips: an entity with 24 defined keys spent ~18 of them here, which on a
-  // bulk import is the dominant cost of the whole write path — the queries themselves are
-  // ~1 ms each, it is their number that hurts.
-  //
-  // Only the SCALAR-branch keys are prefetched. The array branch replaces its key's rows
-  // wholesale through `nativeDelete`, so a row loaded here for such a key would be a managed
-  // entity standing behind a deleted row; the two sets are disjoint, so the loop below reads
-  // exactly the rows it always did.
-  //
-  // The filter is the reconciliation scope, NOT the caller's exact scope: the scalar branch may
-  // reuse a row from the caller's scope and delete every other reachable row as stale (#5970),
-  // so the prefetch must load exactly the rows that branch would have loaded. A key that takes
-  // the branch with an echoed array (single-value def, #6468) is prefetched too — it has to see
-  // the duplicates it heals.
-  //
-  // It does move the auto-flush schedule, which this file cares about elsewhere: under
-  // FlushMode.AUTO an `em.find` flushes only when the unit of work has a queued action for the
-  // entity it queries, so the per-key lookups used to interleave N such trigger points with the
-  // array branch's delete-then-insert. There is now exactly one, and it runs before this
-  // function has dirtied anything.
-  //
-  // Bounded by MAX_CUSTOM_FIELD_KEYS_PER_RECORD (128) — but note that cap is only enforced above
-  // when `preferDefs` is set.
-  const scalarKeys = keys.filter((key) => {
-    const raw = values[key]
-    if (raw === undefined) return false
-    const def = defsByKey?.get(key)
-    const collapseToSingle = Array.isArray(raw) && def !== undefined && def.configJson?.multi !== true
-    const isArray = (Array.isArray(raw) && !collapseToSingle)
-      || (raw === null && def?.configJson?.multi === true)
-    return !isArray
-  })
-  const existingRowsByKey = new Map<string, CustomFieldValue[]>()
-  if (scalarKeys.length > 0) {
-    const existing = await em.find(CustomFieldValue, {
-      entityId,
-      recordId,
-      fieldKey: { $in: scalarKeys },
-      ...reconcileScopeFilter,
-    })
-    // Group in query order: the survivor search below keeps the first non-deleted row in the
-    // caller's exact scope, which is the same row (and same undefined-order tie-break) the
-    // per-key lookup produced.
-    for (const row of existing) {
-      const rows = existingRowsByKey.get(row.fieldKey)
-      if (rows) rows.push(row)
-      else existingRowsByKey.set(row.fieldKey, [row])
-    }
-  }
   for (const fieldKey of keys) {
     const raw = values[fieldKey]
     if (raw === undefined) continue
@@ -344,13 +270,157 @@ export async function setRecordCustomFields(
         break
     }
   }
+  return toPersist
+}
+
+function scalarKeysOf(values: Record<string, PrimitiveOrArray>, defsByKey: Map<string, CustomFieldDef> | undefined): string[] {
+  return Object.keys(values).filter((key) => {
+    const raw = values[key]
+    if (raw === undefined) return false
+    const def = defsByKey?.get(key)
+    const collapseToSingle = Array.isArray(raw) && def !== undefined && def.configJson?.multi !== true
+    const isArray = (Array.isArray(raw) && !collapseToSingle)
+      || (raw === null && def?.configJson?.multi === true)
+    return !isArray
+  })
+}
+
+export async function setRecordCustomFields(
+  em: EntityManager,
+  opts: SetRecordCustomFieldsOptions,
+): Promise<void> {
+  const { entityId, recordId, values } = opts
+  const organizationId = opts.organizationId ?? null
+  const tenantId = opts.tenantId ?? null
+  const preferDefs = opts.preferDefs !== false
+
+  let defsByKey: Map<string, CustomFieldDef> | undefined
+  if (preferDefs) {
+    defsByKey = await loadScopedCustomFieldDefs(em, { entityId, organizationId, tenantId })
+  }
+
+  let encryptionService: TenantDataEncryptionService | null | undefined
+  const encryptionCache = new Map<string | null, string | null>()
+  const getEncryptionService = () => {
+    if (encryptionService !== undefined) return encryptionService
+    encryptionService = resolveTenantEncryptionService(em as any, opts.encryptionService)
+    return encryptionService
+  }
+  // A write owns every value row a reader in ITS OWN tenant scope could return for this
+  // record: same logical key (entityId, recordId, fieldKey), any organization, and either
+  // the caller's tenant or the instance-global NULL tenant — exactly what the Query Engine
+  // matches. Organization is left out because the Query Engine's value join does not filter
+  // it (engine.ts, the cf join and the EXISTS subquery), so a row from a scope the record
+  // has left is indistinguishable from the live one (#5970). The query-index reader does
+  // scope organization_id, but it never sees another organization's row for a record it is
+  // indexing, so dropping the column here cannot widen what it returns.
+  //
+  // This relies on recordId being unique across organizations and tenants for a given
+  // entityId — true of every ORM-backed caller, which passes the record's own primary key.
+  // A caller that passed a per-organization natural key — or a recordId that is only unique
+  // WITHIN an organization, as custom_entities_storage's EAV backcompat writes are — would
+  // have one organization's write delete another's live rows. Those callers opt into
+  // pinOrganizationId (see SetRecordCustomFieldsOptions) to restore the organization pin.
+  //
+  // Scope of the delete, precisely: another TENANT's own rows are never touched. Rows with a
+  // NULL tenant are, deliberately — they are instance-global and answer every tenant's reads,
+  // so leaving one behind would reproduce the very duplicate this reconciles. Spelled as an
+  // explicit $or rather than `$in: [tenantId, null]` because SQL `IN (NULL)` never matches a
+  // NULL row.
+  const tenantScopeFilter = { $or: [{ tenantId }, { tenantId: null }] }
+  const pinOrganizationId = opts.pinOrganizationId === true
+  const reconcileScopeFilter = pinOrganizationId
+    ? { organizationId, ...tenantScopeFilter }
+    : tenantScopeFilter
+  const keys = Object.keys(values)
+  const presentKeyCount = keys.filter((key) => values[key] !== undefined).length
+  if (preferDefs && presentKeyCount > MAX_CUSTOM_FIELD_KEYS_PER_RECORD) {
+    throw new Error(TOO_MANY_CUSTOM_FIELDS_ERROR)
+  }
+
+  // Run the per-key delete+insert work inside ONE database transaction so a
+  // multi-value replacement is atomic and isolated. The array branch deletes the
+  // existing rows for a key and inserts the replacements; without an enclosing
+  // transaction those can land in separate commit boundaries under MikroORM's
+  // FlushMode.AUTO (a query elsewhere in the unit auto-flushes part of the work),
+  // which intermittently left the field with the delete applied but the inserts
+  // missing — the multi-select EDIT reverted to []. The single commit below makes
+  // it all-or-nothing. We only open our own transaction when the caller has not
+  // already started one (commands fork the request em and may run setCustomFields
+  // outside their own withAtomicFlush tx); join an ambient transaction otherwise.
+  const txEm = em as {
+    begin?: () => Promise<void>
+    commit?: () => Promise<void>
+    rollback?: () => Promise<void>
+    isInTransaction?: () => boolean
+  }
+  const txCapable =
+    typeof txEm.begin === 'function' &&
+    typeof txEm.commit === 'function' &&
+    typeof txEm.rollback === 'function' &&
+    typeof txEm.isInTransaction === 'function'
+  const ownCustomFieldTransaction = txCapable && !txEm.isInTransaction!()
+  if (ownCustomFieldTransaction) await txEm.begin!()
+  try {
+  // ONE value read for every key that takes the scalar branch, instead of one per key in the
+  // loop below. The cost of writing a record's custom fields was linear in its key count in
+  // sequential round trips: an entity with 24 defined keys spent ~18 of them here, which on a
+  // bulk import is the dominant cost of the whole write path — the queries themselves are
+  // ~1 ms each, it is their number that hurts.
+  //
+  // Only the SCALAR-branch keys are prefetched. The array branch replaces its key's rows
+  // wholesale through `nativeDelete`, so a row loaded here for such a key would be a managed
+  // entity standing behind a deleted row; the two sets are disjoint, so the loop below reads
+  // exactly the rows it always did.
+  //
+  // The filter is the reconciliation scope, NOT the caller's exact scope: the scalar branch may
+  // reuse a row from the caller's scope and delete every other reachable row as stale (#5970),
+  // so the prefetch must load exactly the rows that branch would have loaded. A key that takes
+  // the branch with an echoed array (single-value def, #6468) is prefetched too — it has to see
+  // the duplicates it heals.
+  //
+  // It does move the auto-flush schedule, which this file cares about elsewhere: under
+  // FlushMode.AUTO an `em.find` flushes only when the unit of work has a queued action for the
+  // entity it queries, so the per-key lookups used to interleave N such trigger points with the
+  // array branch's delete-then-insert. There is now exactly one, and it runs before this
+  // function has dirtied anything.
+  //
+  // Bounded by MAX_CUSTOM_FIELD_KEYS_PER_RECORD (128) — but note that cap is only enforced above
+  // when `preferDefs` is set.
+  const scalarKeys = scalarKeysOf(values, defsByKey)
+  const existingRowsByKey = new Map<string, CustomFieldValue[]>()
+  if (scalarKeys.length > 0) {
+    const existing = await em.find(CustomFieldValue, {
+      entityId,
+      recordId,
+      fieldKey: { $in: scalarKeys },
+      ...reconcileScopeFilter,
+    })
+    // Group in query order: the survivor search below keeps the first non-deleted row in the
+    // caller's exact scope, which is the same row (and same undefined-order tie-break) the
+    // per-key lookup produced.
+    for (const row of existing) {
+      const rows = existingRowsByKey.get(row.fieldKey)
+      if (rows) rows.push(row)
+      else existingRowsByKey.set(row.fieldKey, [row])
+    }
+  }
+  const toPersist = await buildRecordCustomFieldUpdates({
+    entityId, recordId, organizationId, tenantId, values, defsByKey,
+    existingRowsByKey, reconcileScopeFilter, em, getEncryptionService, encryptionCache,
+  })
 
   if (toPersist.length) em.persist(toPersist)
   await em.flush()
     if (ownCustomFieldTransaction) await txEm.commit!()
   } catch (err) {
     if (ownCustomFieldTransaction) {
-      try { await txEm.rollback!() } catch { /* surface the original error, not a rollback failure */ }
+      try {
+        await txEm.rollback!()
+      } catch (rollbackErr) {
+        // Surface the original error, not a rollback failure — but still observe it.
+        reportBestEffortFailure(rollbackErr, 'entities.custom_field_write_rollback_failed', { entityId, recordId })
+      }
     }
     throw err
   }
@@ -360,7 +430,179 @@ export async function setRecordCustomFields(
     if (typeof opts.onChanged === 'function') {
       await opts.onChanged({ entityId, recordId, organizationId, tenantId })
     }
-  } catch {
-    // Non-blocking
+  } catch (onChangedErr) {
+    // Non-blocking: the custom-field write already committed.
+    reportBestEffortFailure(onChangedErr, 'entities.custom_field_on_changed_failed', { entityId, recordId })
+  }
+}
+
+export type SetRecordCustomFieldsBatchEntry = {
+  recordId: string
+  values: Record<string, PrimitiveOrArray>
+  onChanged?: SetRecordCustomFieldsOptions['onChanged']
+  // See SetRecordCustomFieldsOptions.pinOrganizationId. Entries that pin and
+  // entries that don't are prefetched/reconciled in separate scope groups so
+  // one rare pinned caller never widens every other child's reconcile query.
+  pinOrganizationId?: boolean
+}
+
+export type SetRecordCustomFieldsBatchOptions = {
+  entityId: string
+  organizationId?: string | null
+  tenantId?: string | null
+  preferDefs?: boolean
+  encryptionService?: TenantDataEncryptionService | null
+  items: SetRecordCustomFieldsBatchEntry[]
+}
+
+// Writes custom fields for N sibling records of the SAME entityId/organizationId/
+// tenantId scope (e.g. every item on one shipment, every allocation on one payment)
+// with ONE definition lookup and ONE flush instead of the N each would cost calling
+// setRecordCustomFields in a loop — the per-request-size-dependent cost #10912 and
+// the review on #10904 both flagged. Per-record write semantics (collapse rules,
+// stale-row reconciliation, encryption) are identical to setRecordCustomFields,
+// via the shared buildRecordCustomFieldUpdates helper; only the definition load,
+// existing-row prefetch and final flush/transaction are batched across records.
+export async function setRecordCustomFieldsBatch(
+  em: EntityManager,
+  opts: SetRecordCustomFieldsBatchOptions,
+): Promise<void> {
+  const { entityId, items } = opts
+  if (!items.length) return
+  if (items.length === 1) {
+    const only = items[0]
+    await setRecordCustomFields(em, {
+      entityId,
+      recordId: only.recordId,
+      organizationId: opts.organizationId,
+      tenantId: opts.tenantId,
+      values: only.values,
+      preferDefs: opts.preferDefs,
+      onChanged: only.onChanged,
+      encryptionService: opts.encryptionService,
+      pinOrganizationId: only.pinOrganizationId,
+    })
+    return
+  }
+
+  const organizationId = opts.organizationId ?? null
+  const tenantId = opts.tenantId ?? null
+  const preferDefs = opts.preferDefs !== false
+
+  let defsByKey: Map<string, CustomFieldDef> | undefined
+  if (preferDefs) {
+    defsByKey = await loadScopedCustomFieldDefs(em, { entityId, organizationId, tenantId })
+  }
+
+  let encryptionService: TenantDataEncryptionService | null | undefined
+  const encryptionCache = new Map<string | null, string | null>()
+  const getEncryptionService = () => {
+    if (encryptionService !== undefined) return encryptionService
+    encryptionService = resolveTenantEncryptionService(em, opts.encryptionService)
+    return encryptionService
+  }
+
+  const tenantScopeFilter = { $or: [{ tenantId }, { tenantId: null }] }
+  const pinnedScopeFilter = { organizationId, ...tenantScopeFilter }
+
+  const txEm = em as {
+    begin?: () => Promise<void>
+    commit?: () => Promise<void>
+    rollback?: () => Promise<void>
+    isInTransaction?: () => boolean
+  }
+  const txCapable =
+    typeof txEm.begin === 'function' &&
+    typeof txEm.commit === 'function' &&
+    typeof txEm.rollback === 'function' &&
+    typeof txEm.isInTransaction === 'function'
+  const ownCustomFieldTransaction = txCapable && !txEm.isInTransaction!()
+  if (ownCustomFieldTransaction) await txEm.begin!()
+
+  const allToPersist: CustomFieldValue[] = []
+  try {
+    const groups: Array<{ entries: SetRecordCustomFieldsBatchEntry[]; reconcileScopeFilter: Record<string, unknown> }> = [
+      { entries: items.filter((item) => item.pinOrganizationId !== true), reconcileScopeFilter: tenantScopeFilter },
+      { entries: items.filter((item) => item.pinOrganizationId === true), reconcileScopeFilter: pinnedScopeFilter },
+    ]
+
+    for (const group of groups) {
+      if (!group.entries.length) continue
+      let presentKeyCount = 0
+      const scalarKeyUnion = new Set<string>()
+      const scalarKeysByRecord = new Map<string, string[]>()
+      for (const entry of group.entries) {
+        presentKeyCount = Object.keys(entry.values).filter((key) => entry.values[key] !== undefined).length
+        if (preferDefs && presentKeyCount > MAX_CUSTOM_FIELD_KEYS_PER_RECORD) {
+          throw new Error(TOO_MANY_CUSTOM_FIELDS_ERROR)
+        }
+        const scalarKeys = scalarKeysOf(entry.values, defsByKey)
+        scalarKeysByRecord.set(entry.recordId, scalarKeys)
+        scalarKeys.forEach((key) => scalarKeyUnion.add(key))
+      }
+
+      const existingRowsByRecord = new Map<string, Map<string, CustomFieldValue[]>>()
+      if (scalarKeyUnion.size > 0) {
+        const recordIds = group.entries.map((entry) => entry.recordId)
+        const existing = await em.find(CustomFieldValue, {
+          entityId,
+          recordId: { $in: recordIds },
+          fieldKey: { $in: Array.from(scalarKeyUnion) },
+          ...group.reconcileScopeFilter,
+        })
+        for (const row of existing) {
+          let byKey = existingRowsByRecord.get(row.recordId)
+          if (!byKey) {
+            byKey = new Map<string, CustomFieldValue[]>()
+            existingRowsByRecord.set(row.recordId, byKey)
+          }
+          const rows = byKey.get(row.fieldKey)
+          if (rows) rows.push(row)
+          else byKey.set(row.fieldKey, [row])
+        }
+      }
+
+      for (const entry of group.entries) {
+        const existingRowsByKey = existingRowsByRecord.get(entry.recordId) ?? new Map<string, CustomFieldValue[]>()
+        const toPersist = await buildRecordCustomFieldUpdates({
+          entityId,
+          recordId: entry.recordId,
+          organizationId,
+          tenantId,
+          values: entry.values,
+          defsByKey,
+          existingRowsByKey,
+          reconcileScopeFilter: group.reconcileScopeFilter,
+          em,
+          getEncryptionService,
+          encryptionCache,
+        })
+        allToPersist.push(...toPersist)
+      }
+    }
+
+    if (allToPersist.length) em.persist(allToPersist)
+    await em.flush()
+    if (ownCustomFieldTransaction) await txEm.commit!()
+  } catch (err) {
+    if (ownCustomFieldTransaction) {
+      try {
+        await txEm.rollback!()
+      } catch (rollbackErr) {
+        // Surface the original error, not a rollback failure — but still observe it.
+        reportBestEffortFailure(rollbackErr, 'entities.custom_field_write_rollback_failed', { entityId, recordCount: items.length })
+      }
+    }
+    throw err
+  }
+
+  for (const entry of items) {
+    if (typeof entry.onChanged !== 'function') continue
+    try {
+      await entry.onChanged({ entityId, recordId: entry.recordId, organizationId, tenantId })
+    } catch (onChangedErr) {
+      // Non-blocking: the custom-field write already committed.
+      reportBestEffortFailure(onChangedErr, 'entities.custom_field_on_changed_failed', { entityId, recordId: entry.recordId })
+    }
   }
 }

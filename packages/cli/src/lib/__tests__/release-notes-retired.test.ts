@@ -17,8 +17,11 @@ describe('RELEASE_NOTES.md retirement (issue #4024)', () => {
     expect(fs.existsSync(path.join(repoRoot, 'RELEASE_NOTES.md'))).toBe(false)
   })
 
-  it('keeps the migrated deprecation notes in UPGRADE_NOTES.md', () => {
-    const upgradeNotes = fs.readFileSync(path.join(repoRoot, 'UPGRADE_NOTES.md'), 'utf8')
+  it('keeps the migrated deprecation notes in the archived 0.6.5 -> 0.6.6 upgrade notes', () => {
+    const upgradeNotes = fs.readFileSync(
+      path.join(repoRoot, 'upgrade-notes', 'versions', '0.6.5-to-0.6.6.md'),
+      'utf8',
+    )
     expect(upgradeNotes).toContain('MODULE_FACTS_ALLOWLIST')
     expect(upgradeNotes).toContain('per-module standalone AI guides')
   })

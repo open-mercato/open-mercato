@@ -53,7 +53,18 @@ jest.mock('../../../dictionaries/cache', () => ({
   invalidateDictionaryCache: (...args: unknown[]) => invalidateDictionaryCacheMock(...args),
 }))
 
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GET, PATCH, metadata } from '../route'
+
+function patchSortModes(dictionarySortModes: Record<string, string>) {
+  return PATCH(
+    new Request('http://localhost/api/customers/settings/dictionary-sort-modes', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dictionarySortModes }),
+    }),
+  )
+}
 
 describe('customer dictionary sort modes settings route', () => {
   beforeEach(() => {
@@ -154,5 +165,28 @@ describe('customer dictionary sort modes settings route', () => {
     )
     expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
     expect(invalidateDictionaryCacheMock).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an unrestricted all-organizations view', { selectedId: null, filterIds: null }],
+    ['all organizations narrowed to where the caller manages settings', { selectedId: null, filterIds: [organizationId] }],
+  ])('rejects a deal type sort change in %s instead of saving it to the home organization', async (_label, scope) => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({ tenantId, allowedIds: null, ...scope })
+
+    const response = await patchSortModes({ deal_types: 'label_desc' })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'customer_dictionary_organization_required' })
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('still saves other dictionaries in the all-organizations view', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({ tenantId, selectedId: null, filterIds: null, allowedIds: null })
+
+    const response = await patchSortModes({ statuses: 'label_asc' })
+
+    expect(response.status).toBe(200)
+    expect(commandBusExecuteMock).toHaveBeenCalled()
   })
 })

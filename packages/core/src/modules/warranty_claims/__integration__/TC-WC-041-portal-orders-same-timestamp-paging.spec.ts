@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
@@ -28,16 +28,36 @@ async function createOrder(
   token: string,
   input: { customerId: string; orderNumber: string; placedAt: string },
 ): Promise<string> {
-  const response = await apiRequest(request, 'POST', '/api/sales/orders', {
-    token,
-    data: {
-      currencyCode: 'USD',
-      lines: [{ currencyCode: 'USD', quantity: 1, name: `QA seed line ${input.orderNumber}`, unitPriceNet: 0, unitPriceGross: 0 }],
-      customerEntityId: input.customerId,
-      orderNumber: input.orderNumber,
-      placedAt: input.placedAt,
-    },
-  })
+  let response: APIResponse
+  try {
+    response = await apiRequest(request, 'POST', '/api/sales/orders', {
+      token,
+      retryTransport: false,
+      data: {
+        currencyCode: 'USD',
+        lines: [{ currencyCode: 'USD', quantity: 1, name: `QA seed line ${input.orderNumber}`, unitPriceNet: 0, unitPriceGross: 0 }],
+        customerEntityId: input.customerId,
+        orderNumber: input.orderNumber,
+        placedAt: input.placedAt,
+      },
+    })
+  } catch (error) {
+    if (!(error instanceof Error) || !/timeout|socket|ECONNRESET|idle-session/i.test(error.message)) throw error
+    let recoveredOrderId: string | undefined
+    await expect.poll(async () => {
+      const query = new URLSearchParams({ customerId: input.customerId, search: input.orderNumber })
+      const readBack = await apiRequest(request, 'GET', `/api/sales/orders?${query}`, { token })
+      expect(readBack.status(), 'the owned order can be read after an ambiguous create').toBe(200)
+      const body = await readJsonSafe<{
+        items?: Array<{ id?: string; orderNumber?: string; customerEntityId?: string }>
+      }>(readBack)
+      recoveredOrderId = body?.items?.find((order) =>
+        order.orderNumber === input.orderNumber && order.customerEntityId === input.customerId,
+      )?.id
+      return recoveredOrderId
+    }, { message: `recover the exact scoped order ${input.orderNumber} after transport failure` }).toBeTruthy()
+    return recoveredOrderId!
+  }
   const body = await readJsonSafe<{ id?: string | null }>(response)
   expect(response.status(), `sales order ${input.orderNumber} should be created`).toBe(201)
   expect(body?.id, 'sales order create response should include id').toBeTruthy()

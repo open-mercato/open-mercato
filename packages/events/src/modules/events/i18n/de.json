@@ -1,3 +1,4 @@
 {
-  "events.optionalRequires.workflows": "Ereigniskatalog für Workflow-Auslöser"
+  "events.optionalRequires.workflows": "Ereigniskatalog für Workflow-Auslöser",
+  "events.stream.transportUnavailable": "Ereignistransport nicht verfügbar"
 }

@@ -34,6 +34,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   }),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant-1', selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'] }),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({
     sub: 'user-1',
@@ -166,6 +170,15 @@ describe('POST /api/entities/entities — optimistic locking', () => {
       isActive: true,
       updatedAt: currentUpdatedAt,
     })
+  })
+
+  it.each([true, false])('preserves an existing restriction of %s when metadata omits the field', async (accessRestricted) => {
+    const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted }
+    mockEm.findOne.mockResolvedValue(entity)
+
+    expect((await POST(buildRequest())).status).toBe(200)
+    expect(entity.accessRestricted).toBe(accessRestricted)
+    expect(mockEm.flush).toHaveBeenCalled()
   })
 
   it.each([

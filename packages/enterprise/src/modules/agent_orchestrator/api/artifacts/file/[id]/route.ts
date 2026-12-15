@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { AgentRunArtifact } from '../../../../data/entities'
 import { getArtifactBytes } from '../../../../lib/runtime/artifactFileStore'
 
@@ -11,8 +12,9 @@ import { getArtifactBytes } from '../../../../lib/runtime/artifactFileStore'
  * Stream one captured artifact's decrypted bytes (file plane, #12). Org-scoped
  * and gated by the same feature that gates run-trace reads: a cross-org artifact
  * id returns 404 (never the bytes). Mirrors the attachments file route's response
- * hardening (`Content-Security-Policy: default-src 'none'; sandbox`, `nosniff`) so
- * an agent-authored HTML/SVG artifact cannot execute in the app origin.
+ * hardening (`Content-Security-Policy: default-src 'none'; sandbox`, `nosniff`) and
+ * always answers with `Content-Disposition: attachment`, so an agent-authored
+ * HTML/SVG artifact is downloaded instead of rendered in the app origin.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.trace.view'] },
@@ -32,8 +34,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   const parsedId = idSchema.safeParse(id)
   if (!parsedId.success) return NextResponse.json({ error: 'Artifact not found' }, { status: 404 })
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? undefined }
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
   const em = (container.resolve('em') as EntityManager).fork()
 
   const artifact = await em.findOne(AgentRunArtifact, { id: parsedId.data, ...scope, deletedAt: null })
@@ -41,18 +44,16 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const bytes = await getArtifactBytes(
     container as unknown as { resolve<T = unknown>(name: string): T },
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? '' },
+    { tenantId: auth.tenantId, organizationId: organizationId ?? '' },
     artifact.storageKey,
   )
   if (!bytes) return NextResponse.json({ error: 'Artifact bytes unavailable' }, { status: 404 })
 
-  const url = new URL(req.url)
-  const asDownload = url.searchParams.get('download') === '1'
   const safeName = artifact.fileName.replace(/["\\]/g, '_')
   const headers = new Headers({
     'Content-Type': artifact.mimeType || 'application/octet-stream',
     'Content-Length': String(bytes.length),
-    'Content-Disposition': `${asDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
+    'Content-Disposition': `attachment; filename="${safeName}"`,
     // Agent-authored bytes are untrusted: block any active content + sniffing.
     'Content-Security-Policy': "default-src 'none'; sandbox",
     'X-Content-Type-Options': 'nosniff',
@@ -68,7 +69,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Stream a captured artifact’s decrypted bytes',
       description:
-        'Streams the decrypted bytes of one AgentRunArtifact. Org-scoped; gated by agent_orchestrator.trace.view. Pass ?download=1 to force an attachment disposition.',
+        'Streams the decrypted bytes of one AgentRunArtifact. Org-scoped; gated by agent_orchestrator.trace.view. Always served with an attachment disposition and a sandboxing CSP; the legacy ?download=1 flag is accepted and has no further effect.',
       responses: [{ status: 200, description: 'Artifact bytes' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

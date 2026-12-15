@@ -5,6 +5,7 @@ import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primiti
 import { Undo2, Plus } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -40,12 +41,13 @@ type SalesReturnsSectionProps = {
   orderId: string
   currencyCode?: string | null
   documentUpdatedAt?: string | null
+  recurrenceLocked?: boolean
 }
 
 // One date formatter for this page rather than three with incompatible semantics.
 export { formatDisplayDate }
 
-export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt }: SalesReturnsSectionProps) {
+export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, recurrenceLocked = false }: SalesReturnsSectionProps) {
   const t = useT()
   const locale = useLocale()
   const { organizationId, tenantId } = useOrganizationScopeDetail()
@@ -269,26 +271,41 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt }
     [confirm, loadReturns, orderId, organizationId, tenantId, t],
   )
 
+  const recurrenceLockedMessage = t(
+    'sales.recurring.errors.returnLocked',
+    'Returns cannot change an invoiced recurring order. Issue a credit memo to refund the customer.',
+  )
+
   if (loading) return <LoadingMessage label={t('sales.returns.loading', 'Loading returns…')} />
   if (error) return <ErrorMessage label={error} />
 
   if (!rows.length) {
     return (
       <div className="space-y-4">
+        {recurrenceLocked ? (
+          <Alert status="warning" style="lighter" data-testid="sales-returns-recurrence-locked">
+            <AlertDescription>{recurrenceLockedMessage}</AlertDescription>
+          </Alert>
+        ) : null}
         <TabEmptyState
           title={emptyState.title}
-          description={emptyState.description}
-          action={{
-            label: t('sales.returns.create', 'Create return'),
-            icon: <Plus className="mr-2 h-4 w-4" aria-hidden />,
-            onClick: () => setDialogOpen(true),
-          }}
+          description={recurrenceLocked ? undefined : emptyState.description}
+          action={
+            recurrenceLocked
+              ? undefined
+              : {
+                  label: t('sales.returns.create', 'Create return'),
+                  icon: <Plus className="mr-2 h-4 w-4" aria-hidden />,
+                  onClick: () => setDialogOpen(true),
+                }
+          }
         />
         <ReturnDialog
           open={dialogOpen}
           orderId={orderId}
           lines={lines}
           documentUpdatedAt={documentUpdatedAt}
+          recurrenceLocked={recurrenceLocked}
           onClose={() => setDialogOpen(false)}
           onSaved={async () => {
             emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
@@ -301,12 +318,18 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt }
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-end">
-        <Button type="button" onClick={() => setDialogOpen(true)}>
-          <Plus className="mr-2 h-4 w-4" aria-hidden />
-          {t('sales.returns.create', 'Create return')}
-        </Button>
-      </div>
+      {recurrenceLocked ? (
+        <Alert status="warning" style="lighter" data-testid="sales-returns-recurrence-locked">
+          <AlertDescription>{recurrenceLockedMessage}</AlertDescription>
+        </Alert>
+      ) : (
+        <div className="flex items-center justify-end">
+          <Button type="button" onClick={() => setDialogOpen(true)}>
+            <Plus className="mr-2 h-4 w-4" aria-hidden />
+            {t('sales.returns.create', 'Create return')}
+          </Button>
+        </div>
+      )}
 
       <div className="overflow-hidden rounded-md border">
         <div className="grid grid-cols-[1fr_auto_auto_auto] gap-3 border-b bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground">
@@ -336,21 +359,23 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt }
                 {formatMoney(ret.total, currencyCode ?? null, locale)}
               </div>
               <div className="flex justify-end">
-                <RowActions
-                  items={[
-                    {
-                      id: 'edit',
-                      label: t('ui.actions.edit', 'Edit'),
-                      onSelect: () => handleEdit(ret),
-                    },
-                    {
-                      id: 'delete',
-                      label: t('ui.actions.delete', 'Delete'),
-                      destructive: true,
-                      onSelect: () => void handleDelete(ret),
-                    },
-                  ]}
-                />
+                {recurrenceLocked ? null : (
+                  <RowActions
+                    items={[
+                      {
+                        id: 'edit',
+                        label: t('ui.actions.edit', 'Edit'),
+                        onSelect: () => handleEdit(ret),
+                      },
+                      {
+                        id: 'delete',
+                        label: t('ui.actions.delete', 'Delete'),
+                        destructive: true,
+                        onSelect: () => void handleDelete(ret),
+                      },
+                    ]}
+                  />
+                )}
               </div>
             </div>
           ))}
@@ -362,6 +387,7 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt }
         orderId={orderId}
         lines={lines}
         documentUpdatedAt={documentUpdatedAt}
+        recurrenceLocked={recurrenceLocked}
         onClose={() => setDialogOpen(false)}
         onSaved={async () => {
           emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
@@ -370,7 +396,7 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt }
       />
 
       <ReturnEditDialog
-        open={editRecord !== null}
+        open={editRecord !== null && !recurrenceLocked}
         returnRecord={editRecord}
         orderId={orderId}
         organizationId={organizationId ?? null}

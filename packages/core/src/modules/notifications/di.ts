@@ -1,8 +1,10 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { asFunction } from 'awilix'
 import { createNotificationService } from './lib/notificationService'
 import { createNotificationPreferenceService } from './lib/notificationPreferenceService'
+import { createNotificationsPrivacyHandler } from './lib/privacy'
 
 export function register(container: AppContainer): void {
   container.register({
@@ -15,6 +17,9 @@ export function register(container: AppContainer): void {
     notificationPreferenceService: asFunction(({ em }) =>
       createNotificationPreferenceService({ em })
     ).scoped().proxy(),
+    notificationsPrivacyHandler: asScopedService((scope) =>
+      createNotificationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

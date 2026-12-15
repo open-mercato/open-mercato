@@ -167,9 +167,29 @@ async function loadExampleContacts(em: EntityManager, scope: Scope, customerIds:
   }))
 }
 
+async function readCustomerAddressCustomValues(
+  em: EntityManager,
+  scope: Scope,
+  customerId: string,
+  addressId: string,
+  options?: { includeCustomValues?: boolean },
+): Promise<{ id: string; customValues?: unknown } | null> {
+  const includeCustomValues = options?.includeCustomValues !== false
+  const source = await findOneWithDecryption(
+    em,
+    CustomerAddress,
+    { id: addressId, entity: customerId, ...scope },
+    { fields: includeCustomValues ? ['id', 'tenantId', 'organizationId', 'customValues'] : ['id', 'tenantId', 'organizationId'] },
+    scope,
+  )
+  if (!source) return null
+  return includeCustomValues ? { id: source.id, customValues: source.customValues } : { id: source.id }
+}
+
 export const customerReferenceReader = {
   resolveCustomerSnapshot,
   resolveAddressSnapshot,
+  readCustomerAddressCustomValues,
   loadExampleCustomers,
   loadExampleAddresses,
   loadExampleContacts,

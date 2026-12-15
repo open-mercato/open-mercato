@@ -21,6 +21,8 @@ const moduleTelemetryIcon = React.createElement(
 export const metadata = {
   requireAuth: true,
   requireFeatures: ['configs.system_status.view'],
+  visible: (ctx?: { auth?: { canAccessInstallationAdmin?: () => Promise<boolean> } }) =>
+    ctx?.auth?.canAccessInstallationAdmin?.() ?? false,
   pageTitle: 'Module telemetry',
   pageTitleKey: 'configs.config.nav.moduleTelemetry',
   pageGroup: 'System',

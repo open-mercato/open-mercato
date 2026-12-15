@@ -1,10 +1,11 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/customer_accounts/extension-points'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Globe, Settings } from 'lucide-react'
+import { Check, Globe, Settings } from 'lucide-react'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -285,6 +286,9 @@ function CreateUserDialog({
                       )}
                       className="rounded-full"
                     >
+                      <span className="size-3">
+                        {isSelected && <Check aria-hidden="true" className="size-full" />}
+                      </span>
                       {role.label}
                     </Button>
                   )
@@ -328,7 +332,7 @@ export function PortalUsersPageClient({
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)

@@ -8,7 +8,8 @@ const searchParams = new URLSearchParams()
 const translate = (_key: string, fallback?: string) => fallback ?? _key
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  usePathname: () => '/backend/staff/time-tracking/support',
   useSearchParams: () => searchParams,
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => translate }))

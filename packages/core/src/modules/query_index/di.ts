@@ -12,6 +12,7 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeFieldHook, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import { HybridQueryEngine } from './lib/engine'
 import { bindEncryptionServiceToRequest } from './lib/request-encryption'
 import {
@@ -20,7 +21,8 @@ import {
   resolveQueryIndexRecordScope,
   resolveQueryIndexSourceMetadata,
 } from './lib/subscriber-scope'
-import { isSearchDebugEnabled } from './lib/search-tokens'
+import { isSearchDebugEnabled, setSearchTokenAccessExcludedFieldsResolver } from './lib/search-tokens'
+import { createQueryIndexPrivacyHandler } from './lib/privacy'
 
 const logger = createLogger('query_index').child({ component: 'crud-bridge' })
 const LEGACY_BUS_SETUP_MAX_ATTEMPTS = 50
@@ -132,6 +134,15 @@ async function recordBridgeError(input: {
   })
 }
 
+function registerSearchTokenAccessExcludedFields(container: Pick<AppContainer, 'hasRegistration' | 'resolve'>): void {
+  setSearchTokenAccessExcludedFieldsResolver(async (entityType, tenantId) => {
+    if (!container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)) return []
+    const hook = container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+    if (typeof hook?.excludedIndexFields !== 'function') return []
+    return hook.excludedIndexFields(entityType, tenantId)
+  })
+}
+
 const makeUpsertHandler = (entityType: string) => async (payload: any, ctx: any) => {
   let em: EntityManager | null = null
   let id = ''
@@ -237,9 +248,16 @@ const makeDeleteHandler = (entityType: string) => async (payload: any, ctx: any)
 }
 
 function registerLegacy(container: AppContainer) {
+  registerSearchTokenAccessExcludedFields(container)
   // Override queryEngine with hybrid that prefers JSONB index when available
   try {
     const em = (container.resolve('em') as any)
+    const accessScopeQueryHook = () => container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      : null
+    const accessScopeFieldHook = () => container.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      : null
     const basic = new BasicQueryEngine(
       em,
       undefined,
@@ -250,6 +268,7 @@ function registerLegacy(container: AppContainer) {
           return null
         }
       },
+      accessScopeQueryHook,
     )
     const hybrid = new HybridQueryEngine(
       em,
@@ -282,9 +301,14 @@ function registerLegacy(container: AppContainer) {
           return null
         }
       },
+      accessScopeQueryHook,
+      accessScopeFieldHook,
     )
     // Replace existing registration
-    ;(container as any).register({ queryEngine: { resolve: () => hybrid } })
+    ;(container as any).register({
+      queryEngine: { resolve: () => hybrid },
+      queryIndexPrivacyHandler: { resolve: () => createQueryIndexPrivacyHandler(em) },
+    })
   } catch {}
 
   // Subscribe to CRUD events and forward to query_index subscribers for unified handling
@@ -398,13 +422,20 @@ export function setupQueryIndexCrudBridge(bus: Pick<EventBus, 'on'>): void {
 }
 
 function registerProcess(container: AppContainer): void {
+  registerSearchTokenAccessExcludedFields(container)
   container.register({
     queryEngine: asScopedService((scope) => {
       const em = scope.resolve<EntityManager>('em')
       const encryption = () => scope.hasRegistration('tenantEncryptionService')
         ? scope.resolve<TenantDataEncryptionService>('tenantEncryptionService')
         : null
-      const basic = new BasicQueryEngine(em, undefined, () => bindEncryptionServiceToRequest(encryption(), em))
+      const accessScopeQueryHook = () => scope.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+        ? scope.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+        : null
+      const accessScopeFieldHook = () => scope.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+        ? scope.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+        : null
+      const basic = new BasicQueryEngine(em, undefined, () => bindEncryptionServiceToRequest(encryption(), em), accessScopeQueryHook)
       return new HybridQueryEngine(
         em,
         basic,
@@ -412,7 +443,13 @@ function registerProcess(container: AppContainer): void {
         () => scope.hasRegistration('vectorIndexService') ? scope.resolve<VectorIndexService>('vectorIndexService') : null,
         encryption,
         () => scope.hasRegistration('cache') ? scope.resolve<CacheStrategy>('cache') : null,
+        accessScopeQueryHook,
+        accessScopeFieldHook,
       )
+    }),
+    queryIndexPrivacyHandler: asScopedService((scope) => {
+      const em = scope.resolve<EntityManager>('em')
+      return createQueryIndexPrivacyHandler(em)
     }),
   })
   registerProcessEventSetup(container, setupQueryIndexCrudBridge)

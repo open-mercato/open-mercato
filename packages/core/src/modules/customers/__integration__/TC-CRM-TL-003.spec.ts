@@ -32,7 +32,7 @@ import { expectFocusedDeal, pickCalendarDate, utcMonthDayLabel } from './helpers
  * Default week window: column 0 = last week, 1 = this week, 2..4 = following weeks.
  */
 
-const PASSWORD = 'Secret123!';
+const PASSWORD = `Aa1!${crypto.randomUUID()}`;
 
 function todayKey(): string {
   return toUtcDateKey(new Date()) as string;

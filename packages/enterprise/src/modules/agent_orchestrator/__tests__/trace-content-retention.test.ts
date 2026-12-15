@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { AgentContextBundle, AgentSpan } from '../data/entities'
+import { AgentContextBundle, AgentSpan, AgentTraceContentRetentionCursor } from '../data/entities'
 
 type Row = Record<string, unknown>
 
@@ -34,7 +34,12 @@ function mockSortByCreatedAtThenId(rows: Row[]): Row[] {
   return [...rows].sort((left, right) => mockCompare(left.createdAt, right.createdAt) || mockCompare(left.id, right.id))
 }
 
+const mockCursorRows: Row[] = []
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn(async (_em: unknown, _entity: unknown, where: Row) =>
+    mockCursorRows.find((row) => mockMatches(row, where)) ?? null,
+  ),
   findWithDecryption: jest.fn(
     async (_em: unknown, entity: unknown, where: Row, options: { offset?: number; limit?: number } = {}) => {
       const matched = mockSortByCreatedAtThenId((mockRows.get(entity) ?? []).filter((row) => mockMatches(row, where)))
@@ -49,7 +54,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 }))
 
 import {
-  createModuleConfigTraceContentRetentionCursorStore,
+  createTraceContentRetentionCursorStore,
   purgeExpiredTraceContent,
   type TraceContentRetentionCursorPosition,
   type TraceContentRetentionCursorStore,
@@ -372,64 +377,89 @@ describe('purgeExpiredTraceContent', () => {
   })
 })
 
-describe('module config trace content retention cursor store', () => {
-  function createConfigContainer(initial: Record<string, { value: unknown; source: string }> = {}) {
-    const records = new Map(Object.entries(initial))
-    const service = {
-      getRecord: jest.fn(async (moduleId: string, name: string, scope?: { tenantId?: string | null }) =>
-        records.get(`${moduleId}|${name}|${scope?.tenantId ?? ''}`) ?? null,
-      ),
-      setValue: jest.fn(
-        async (moduleId: string, name: string, value: unknown, scope?: { tenantId?: string | null }) => {
-          records.set(`${moduleId}|${name}|${scope?.tenantId ?? ''}`, { value, source: 'tenant' })
-        },
-      ),
-    }
-    const container = { resolve: (name: string) => (name === 'moduleConfigService' ? service : undefined) } as unknown as AwilixContainer
-    return { container, service }
+describe('database trace content retention cursor store', () => {
+  beforeEach(() => {
+    mockCursorRows.length = 0
+  })
+
+  function createUpsertingEm() {
+    const upsert = jest.fn(async (_entity: unknown, data: Row) => {
+      const existing = mockCursorRows.find(
+        (row) =>
+          row.tenantId === data.tenantId && row.organizationId === data.organizationId && row.source === data.source,
+      )
+      if (existing) {
+        existing.cursorCreatedAt = data.cursorCreatedAt
+        existing.cursorRowId = data.cursorRowId
+        existing.updatedAt = data.updatedAt
+        return existing
+      }
+      mockCursorRows.push({ ...data })
+      return data
+    })
+    return { em: { upsert } as unknown as EntityManager, upsert }
   }
 
-  it('stores one tenant-scoped cursor per organization and row family', async () => {
-    const { container, service } = createConfigContainer()
-    const store = createModuleConfigTraceContentRetentionCursorStore(container)
-    const position = { createdAt: new Date('2026-09-01T00:00:00.123Z'), rowId: '00000000-0000-4000-8000-000000000001' }
+  it('upserts one row per tenant, organization and row family on the scope unique key', async () => {
+    const { em, upsert } = createUpsertingEm()
+    const store = createTraceContentRetentionCursorStore(em)
+    const first = { createdAt: new Date('2026-09-01T00:00:00.123Z'), rowId: '00000000-0000-4000-8000-000000000001' }
+    const second = { createdAt: new Date('2026-09-02T00:00:00.000Z'), rowId: '00000000-0000-4000-8000-000000000002' }
 
     expect(await store.read(SCOPE_A, 'llm_span')).toBeNull()
-    await store.write(SCOPE_A, 'llm_span', position)
+    await store.write(SCOPE_A, 'llm_span', first)
+    await store.write(SCOPE_A, 'llm_span', second)
 
-    expect(service.setValue).toHaveBeenCalledWith(
-      'agent_orchestrator',
-      'trace_content_retention_cursor:org-A:llm_span',
-      { createdAt: '2026-09-01T00:00:00.123Z', rowId: position.rowId },
-      { tenantId: 'tenant-A', organizationId: 'org-A' },
+    expect(upsert).toHaveBeenCalledWith(
+      AgentTraceContentRetentionCursor,
+      expect.objectContaining({
+        tenantId: 'tenant-A',
+        organizationId: 'org-A',
+        source: 'llm_span',
+        cursorCreatedAt: first.createdAt,
+        cursorRowId: first.rowId,
+      }),
+      {
+        onConflictFields: ['tenantId', 'organizationId', 'source'],
+        onConflictAction: 'merge',
+        onConflictMergeFields: ['cursorCreatedAt', 'cursorRowId', 'updatedAt'],
+      },
     )
-    expect(await store.read(SCOPE_A, 'llm_span')).toEqual(position)
+    expect(mockCursorRows).toHaveLength(1)
+    expect(await store.read(SCOPE_A, 'llm_span')).toEqual(second)
     expect(await store.read(SCOPE_A, 'context_bundle')).toBeNull()
     expect(await store.read(SCOPE_B, 'llm_span')).toBeNull()
   })
 
-  it('ignores an instance-level or malformed cursor value', async () => {
-    const { container } = createConfigContainer({
-      'agent_orchestrator|trace_content_retention_cursor:org-A:llm_span|tenant-A': {
-        value: { createdAt: '2026-09-01T00:00:00.000Z', rowId: 'row-1' },
-        source: 'instance',
-      },
-      'agent_orchestrator|trace_content_retention_cursor:org-A:context_bundle|tenant-A': {
-        value: { createdAt: 'not a date', rowId: 'row-2' },
-        source: 'tenant',
-      },
-    })
-    const store = createModuleConfigTraceContentRetentionCursorStore(container)
+  it('reads a row without a position as no cursor', async () => {
+    mockCursorRows.push({ ...SCOPE_A, source: 'context_bundle', cursorCreatedAt: null, cursorRowId: null })
+    const store = createTraceContentRetentionCursorStore(createUpsertingEm().em)
 
-    expect(await store.read(SCOPE_A, 'llm_span')).toBeNull()
     expect(await store.read(SCOPE_A, 'context_bundle')).toBeNull()
   })
 
-  it('fails loudly when the module config service is missing', async () => {
-    const container = { resolve: () => undefined } as unknown as AwilixContainer
-    const store = createModuleConfigTraceContentRetentionCursorStore(container)
+  it('resumes the sweep from the stored cursor when no store is injected', async () => {
+    const { container, deletedKeys } = createContainer({ retentionDays: 30 })
+    const oldKey = contentKey(60, 'old')
+    const newerKey = contentKey(45, 'newer')
+    const oldSpan = llmSpan(SCOPE_A, 60, oldKey, null)
+    const newerSpan = llmSpan(SCOPE_A, 45, newerKey, null)
+    mockRows.set(AgentSpan, [oldSpan, newerSpan])
+    mockRows.set(AgentContextBundle, [])
+    mockCursorRows.push({
+      ...SCOPE_A,
+      source: 'llm_span',
+      cursorCreatedAt: oldSpan.createdAt,
+      cursorRowId: oldSpan.id,
+    })
+    const { em, upsert } = createUpsertingEm()
 
-    await expect(store.read(SCOPE_A, 'llm_span')).rejects.toThrow('moduleConfigService unavailable')
+    const result = await purgeExpiredTraceContent(container, em, SCOPE_A, { now: NOW })
+
+    expect(result.deleted).toBe(1)
+    expect(deletedKeys.map((entry) => entry.key)).toEqual([newerKey])
+    expect(upsert).toHaveBeenCalledTimes(1)
+    expect(mockCursorRows[0]).toEqual(expect.objectContaining({ cursorRowId: newerSpan.id }))
   })
 })
 

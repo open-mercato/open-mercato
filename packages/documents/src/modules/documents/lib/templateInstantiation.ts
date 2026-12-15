@@ -9,7 +9,7 @@ import { getEntityRegistryEntry, getEntityTokenFieldNames } from './entityRegist
 import { isDocumentEntityRegistryModuleEnabled } from './entityRegistryAvailability.server'
 import { verifyEntityRegistrySelections } from './entityRegistry.server'
 import { materializeDocumentHtml, type MaterializedDocumentHtml } from './collabMaterializer'
-import { renderTemplateTokens, type TemplateRenderResult } from './templateFill'
+import { renderTemplateTokens, replaceBracedTemplateTokens, type TemplateRenderResult } from './templateFill'
 import {
   canonicalizeTemplatePreviewInput,
   computeTemplatePreviewDigest,
@@ -64,10 +64,12 @@ export function clearOmittedOptionalSlotTokens(
   )
   if (omittedOptional.size === 0) return bodyHtml
 
-  return bodyHtml.replace(
-    /{{\s*([a-z][a-zA-Z0-9]*)\.[^{}]+?\s*}}/g,
-    (token, slot: string) => omittedOptional.has(slot) ? '' : token,
-  )
+  return replaceBracedTemplateTokens(bodyHtml, (body) => {
+    const separator = body.indexOf('.')
+    if (separator <= 0 || separator === body.length - 1) return
+    const slot = body.slice(0, separator).trimStart()
+    if (omittedOptional.has(slot)) return ''
+  })
 }
 
 function validateTemplateRevision(template: DocumentTemplate, submitted: string): void {

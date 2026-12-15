@@ -1,5 +1,7 @@
 # Eval Case Tool Mocks
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Implemented · **Created:** 2026-11-17 · **Module:** `agent_orchestrator` (enterprise), with one additive seam in `ai-assistant`
 > **Extends (does not replace):** [`2026-10-21-eval-reports-and-reproducible-regression.md`](./2026-10-21-eval-reports-and-reproducible-regression.md). Its §(c) owns the file-based eval sets, the frozen manifest and the content hash. Its §(d) owns tool record/replay and the A-3 model replay.
 > **Roadmap item:** A-4 in the agent-platform gap audit (open-mercato/open-mercato#9648), feature 28: "Tool and API mocks per case, strict or name-only matching, mock usage report". See [Scope Decision: API mocks](#scope-decision-api-mocks) for why "API mocks" is delivered as tool mocks.

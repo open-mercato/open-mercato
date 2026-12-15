@@ -11,6 +11,11 @@
  * survive the crossing.
  */
 import { POST } from '../api/agents/[id]/run/route'
+import { AttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({
+  t: (key: string, fallback?: string) => key === 'attachments.errors.storageConfigurationInvalid' ? 'Localized storage unavailable' : fallback ?? key,
+}) }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -112,6 +117,16 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
     expect(await res.json()).toMatchObject({ code: 'api_key_missing' })
   })
 
+  it.each(['partition_missing', 'invalid_config', 'validator_rejected'] as const)('maps typed storage %s to a redacted localized 503', async (reason) => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(new AttachmentStorageConfigurationError(reason))
+    const response = await POST(makeRequest(), { params })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Localized storage unavailable', code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason,
+    })
+  })
+
   it('still reports an unrelated failure as an unclassified 500 that names itself', async () => {
     await mockAuthAndScope()
     await setupContainerThrowing(new TypeError('column "nope" does not exist'))
@@ -174,6 +189,41 @@ describe('POST /api/agent_orchestrator/agents/:id/run — structured output and 
   it('keeps an ordinary provider 400 unclassified', async () => {
     await mockAuthAndScope()
     await setupContainerThrowing(apiCallError(400, 'messages: text content blocks must be non-empty'))
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(500)
+    expect((await res.json()).code).toBe('agent_run_failed')
+  })
+})
+
+/** `AgentPolicyError('runtime_override_disabled')` as it reaches the route: name and code, no prototype. */
+function prototypeLessRuntimeOverrideDisabledError() {
+  const error = new Error('Agent "deals.health_check" has runtime override disabled (allowRuntimeOverride: false).')
+  error.name = 'AgentPolicyError'
+  ;(error as Error & { code?: string }).code = 'runtime_override_disabled'
+  return error
+}
+
+describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRuntimeOverride: false', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('answers 400 runtime_override_disabled instead of an unclassified 500', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(prototypeLessRuntimeOverrideDisabledError())
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
+  })
+
+  it('leaves other AgentPolicyError codes to the unclassified 500', async () => {
+    await mockAuthAndScope()
+    const error = new Error('policy denied')
+    error.name = 'AgentPolicyError'
+    ;(error as Error & { code?: string }).code = 'agent_features_denied'
+    await setupContainerThrowing(error)
 
     const res = await POST(makeRequest(), { params })
     expect(res.status).toBe(500)

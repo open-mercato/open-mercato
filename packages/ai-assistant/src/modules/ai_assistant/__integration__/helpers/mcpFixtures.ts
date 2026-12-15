@@ -25,6 +25,7 @@ export const ACTIONS_PATH = '/api/ai_assistant/ai/actions';
 export const ACCESS_LOGS_PATH = '/api/audit_logs/audit-logs/access';
 export const PENDING_ACTIONS_PAGE = '/backend/config/ai-assistant/pending-actions';
 export const MCP_AUDIT_RESOURCE_KIND = 'ai_assistant.mcp_tool_call';
+export const MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND = 'ai_assistant.mcp_transport_auth';
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const DEAL_MUTATION_TOOL = 'customers.update_deal_stage';
 export const DEAL_READ_TOOL = 'customers.list_deals';

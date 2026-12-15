@@ -1,3 +1,4 @@
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
@@ -41,6 +42,7 @@ import {
   commandActorScope,
   commandScopeWhere,
   ensureOrganizationScope,
+  ensureSameScope,
   ensureTenantScope,
   emitCatalogQueryIndexEvent,
   extractUndoPayload,
@@ -49,8 +51,7 @@ import {
   getErrorConstraint,
   getErrorMessage,
 } from './shared'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
-import { isSalesModuleAvailable } from '../lib/salesModuleAvailability'
+import { resolveCatalogCommerceLookup, type CatalogCommerceLookup } from '../services/catalogCommerceLookup'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitRelatedPriceChanges } from './priceSideEffects'
 
@@ -66,6 +67,7 @@ const variantCrudEvents: CrudEventsConfig = {
 }
 
 type VariantSnapshot = {
+  translations?: DeletedTranslationSnapshot[]
   id: string
   productId: string
   organizationId: string
@@ -78,6 +80,7 @@ type VariantSnapshot = {
   statusEntryId: string | null
   isDefault: boolean
   isActive: boolean
+  omnibusExempt?: boolean | null
   weightValue: string | null
   weightUnit: string | null
   taxRateId: string | null
@@ -107,6 +110,7 @@ const VARIANT_CHANGE_KEYS = [
   'statusEntryId',
   'isDefault',
   'isActive',
+  'omnibusExempt',
   'weightValue',
   'weightUnit',
   'taxRateId',
@@ -154,6 +158,7 @@ async function loadVariantSnapshot(
     statusEntryId: record.statusEntryId ?? null,
     isDefault: record.isDefault,
     isActive: record.isActive,
+    omnibusExempt: record.omnibusExempt ?? null,
     weightValue: record.weightValue ?? null,
     weightUnit: record.weightUnit ?? null,
     taxRateId: record.taxRateId ?? null,
@@ -183,6 +188,7 @@ function variantSeedFromSnapshot(snapshot: VariantSnapshot): Record<string, unkn
     statusEntryId: snapshot.statusEntryId ?? null,
     isDefault: snapshot.isDefault,
     isActive: snapshot.isActive,
+    omnibusExempt: snapshot.omnibusExempt ?? null,
     weightValue: snapshot.weightValue ?? null,
     weightUnit: snapshot.weightUnit ?? null,
     taxRateId: snapshot.taxRateId ?? null,
@@ -207,6 +213,7 @@ function applyVariantSnapshot(record: CatalogProductVariant, snapshot: VariantSn
   record.statusEntryId = snapshot.statusEntryId ?? null
   record.isDefault = snapshot.isDefault
   record.isActive = snapshot.isActive
+  if (snapshot.omnibusExempt !== undefined) record.omnibusExempt = snapshot.omnibusExempt
   record.weightValue = snapshot.weightValue ?? null
   record.weightUnit = snapshot.weightUnit ?? null
   record.taxRateId = snapshot.taxRateId ?? null
@@ -221,6 +228,7 @@ function applyVariantSnapshot(record: CatalogProductVariant, snapshot: VariantSn
 
 async function resolveVariantTaxRate(
   em: EntityManager,
+  lookup: CatalogCommerceLookup | undefined,
   product: CatalogProduct,
   taxRateIdInput: string | null | undefined,
   taxRateInput: number | string | null | undefined
@@ -240,16 +248,11 @@ async function resolveVariantTaxRate(
   if (!taxRateIdInput) {
     return { taxRateId: product.taxRateId ?? null, taxRate: product.taxRate ?? normalizedRate }
   }
-  if (!isSalesModuleAvailable(em, SalesTaxRate)) {
+  if (!lookup) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(400, { error: translate('catalog.products.errors.taxClassNotFound', 'Tax class not found') })
   }
-  const record = await em.findOne(SalesTaxRate, {
-    id: taxRateIdInput,
-    organizationId,
-    tenantId,
-    deletedAt: null,
-  })
+  const record = await lookup.loadTaxRate(em, { organizationId, tenantId }, taxRateIdInput)
   if (!record) {
     throw new CrudHttpError(400, { error: 'Tax class not found' })
   }
@@ -655,6 +658,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
     ensureOrganizationScope(ctx, product.organizationId)
     const { taxRateId, taxRate } = await resolveVariantTaxRate(
       em,
+      resolveCatalogCommerceLookup(ctx.container),
       product,
       parsed.taxRateId ?? null,
       parsed.taxRate
@@ -683,6 +687,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       statusEntryId: parsed.statusEntryId ?? null,
       isDefault: parsed.isDefault ?? false,
       isActive: parsed.isActive ?? true,
+      omnibusExempt: parsed.omnibusExempt ?? null,
       weightValue: toNumericString(parsed.weightValue),
       weightUnit: parsed.weightUnit ?? null,
       taxRateId,
@@ -931,7 +936,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
 
     const taxRateProvided = parsed.taxRateId !== undefined || parsed.taxRate !== undefined
     const resolvedTaxRate = taxRateProvided
-      ? await resolveVariantTaxRate(em, product, parsed.taxRateId ?? null, parsed.taxRate)
+      ? await resolveVariantTaxRate(em, resolveCatalogCommerceLookup(ctx.container), product, parsed.taxRateId ?? null, parsed.taxRate)
       : null
 
     // Re-validate GTIN against the merged record state: a partial update may
@@ -970,6 +975,9 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
             if (parsed.statusEntryId !== undefined) record.statusEntryId = parsed.statusEntryId ?? null
             if (parsed.isDefault !== undefined) record.isDefault = parsed.isDefault
             if (parsed.isActive !== undefined) record.isActive = parsed.isActive
+            if (Object.prototype.hasOwnProperty.call(parsed, 'omnibusExempt')) {
+              record.omnibusExempt = parsed.omnibusExempt ?? null
+            }
             if (Object.prototype.hasOwnProperty.call(parsed, 'weightValue')) {
               record.weightValue = toNumericString(parsed.weightValue)
             }
@@ -1094,6 +1102,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
         statusEntryId: before.statusEntryId ?? null,
         isDefault: before.isDefault,
         isActive: before.isActive,
+        omnibusExempt: before.omnibusExempt ?? null,
         weightValue: before.weightValue ?? null,
         weightUnit: before.weightUnit ?? null,
         dimensions: before.dimensions ? cloneJson(before.dimensions) : null,
@@ -1152,6 +1161,12 @@ const deleteVariantCommand: CommandHandler<
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
+      if (ctx.transactionalEm) {
+        const translations = await captureDeletedTranslations(em, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }, [
+          { entityType: E.catalog.catalog_product_variant, entityId: snapshot.id },
+        ])
+        if (translations.length) snapshot.translations = translations
+      }
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -1218,6 +1233,7 @@ const deleteVariantCommand: CommandHandler<
       organizationId: snapshot?.organizationId ?? record.organizationId,
       tenantId: snapshot?.tenantId ?? record.tenantId,
       action: 'deleted',
+      translationsHandled: wereDeletedTranslationsCaptured(em),
     })
     await emitCrudSideEffects({
       dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
@@ -1235,6 +1251,8 @@ const deleteVariantCommand: CommandHandler<
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as VariantSnapshot | undefined
     if (!before) return null
+    const publicSnapshot = { ...before }
+    delete publicSnapshot.translations
     const { translate } = await resolveTranslations()
     return {
       actionLabel: translate('catalog.audit.variants.delete', 'Delete product variant'),
@@ -1244,11 +1262,9 @@ const deleteVariantCommand: CommandHandler<
       parentResourceId: before.productId ?? null,
       tenantId: before.tenantId,
       organizationId: before.organizationId,
-      snapshotBefore: before,
+      snapshotBefore: publicSnapshot,
       payload: {
-        undo: {
-          before,
-        } satisfies VariantUndoPayload,
+        undo: { before } satisfies VariantUndoPayload,
       },
       context: { cacheAliases: ['catalog.price'] },
     }
@@ -1257,8 +1273,11 @@ const deleteVariantCommand: CommandHandler<
     const payload = extractUndoPayload<VariantUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let record = await em.findOne(CatalogProductVariant, { id: before.id })
+    if (record) ensureSameScope(record, before.organizationId, before.tenantId)
     if (!record) {
       const product = await requireProduct(em, before.productId, {
         tenantId: before.tenantId,
@@ -1275,6 +1294,7 @@ const deleteVariantCommand: CommandHandler<
         statusEntryId: before.statusEntryId ?? null,
         isDefault: before.isDefault,
         isActive: before.isActive,
+        omnibusExempt: before.omnibusExempt ?? null,
         weightValue: before.weightValue ?? null,
         weightUnit: before.weightUnit ?? null,
         dimensions: before.dimensions ? cloneJson(before.dimensions) : null,
@@ -1285,14 +1305,19 @@ const deleteVariantCommand: CommandHandler<
       })
       em.persist(record)
     }
-    ensureTenantScope(ctx, before.tenantId)
-    ensureOrganizationScope(ctx, before.organizationId)
-    applyVariantSnapshot(record, before)
+    const restored = record
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    if (before.prices?.length) {
-      await restoreVariantPricesFromSnapshots(em, record, before.prices, dataEngine)
+    const restoreVariant = async () => {
+      applyVariantSnapshot(restored, before)
+      if (before.prices?.length) {
+        await restoreVariantPricesFromSnapshots(em, restored, before.prices, dataEngine)
+      }
     }
-    await em.flush()
+    const phases = [restoreVariant]
+    if (before.translations?.length) {
+      phases.push(() => restoreDeletedTranslations(em, { tenantId: before.tenantId, organizationId: before.organizationId }, before.translations))
+    }
+    await withAtomicFlush(em, phases, { transaction: Boolean(before.translations?.length), label: 'catalog.variants.delete:undo' })
     await capturePriceHistoryEntries(em, before.prices, 'undo', {
       metadata: { undoneCommand: 'catalog.variants.delete' },
       cache: resolveOmnibusCache(ctx.container),

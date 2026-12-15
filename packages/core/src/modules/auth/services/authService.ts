@@ -7,6 +7,7 @@ import { User, Role, UserRole, Session, PasswordReset, type SessionSsoProvenance
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { AuthSessionRejectedError, matchesPasswordSessionProof, type PasswordSessionProof } from '../lib/sessionEligibility'
 import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
@@ -18,29 +19,29 @@ export class AuthService {
 
   async findUserByEmail(email: string) {
     const emailHashes = emailHashLookupValues(email)
-    return findOneWithDecryption(this.em, User, {
+    return runWithSealedReadsKept(() => findOneWithDecryption(this.em, User, {
       deletedAt: null,
       $or: [
         { email },
         { emailHash: { $in: emailHashes } },
       ],
-    } as any)
+    } as any))
   }
 
   async findUsersByEmail(email: string) {
     const emailHashes = emailHashLookupValues(email)
-    return findWithDecryption(this.em, User, {
+    return runWithSealedReadsKept(() => findWithDecryption(this.em, User, {
       deletedAt: null,
       $or: [
         { email },
         { emailHash: { $in: emailHashes } },
       ],
-    } as any)
+    } as any))
   }
 
   async findUserByEmailAndTenant(email: string, tenantId: string) {
     const emailHashes = emailHashLookupValues(email)
-    return findOneWithDecryption(
+    return runWithSealedReadsKept(() => findOneWithDecryption(
       this.em,
       User,
       {
@@ -53,7 +54,7 @@ export class AuthService {
       } as any,
       undefined,
       { tenantId },
-    )
+    ))
   }
 
   async verifyPassword(user: User | null, password: string) {
@@ -116,13 +117,13 @@ export class AuthService {
   async getUserRoles(user: User, tenantId?: string | null): Promise<string[]> {
     const resolvedTenantId = tenantId ?? user.tenantId ?? null
     if (!resolvedTenantId) return []
-    const links = await findWithDecryption(
+    const links = await runWithSealedReadsKept(() => findWithDecryption(
       this.em,
       UserRole,
       { user, deletedAt: null, role: { tenantId: resolvedTenantId, deletedAt: null } as any },
       { populate: ['role'] },
       { tenantId: resolvedTenantId, organizationId: user.organizationId ?? null },
-    )
+    ))
     // A populated `role` can still be null when the link points at a soft-deleted
     // role (the Role soft-delete filter suppresses hydration), e.g. an admin link
     // orphaned by a re-seed during interrupted-provisioning recovery. Dropping such
@@ -148,12 +149,12 @@ export class AuthService {
   private async findLockedSessionUser(em: EntityManager, user: User): Promise<User | null> {
     const tenantId = user.tenantId ?? null
     const organizationId = user.organizationId ?? null
-    return findOneWithDecryption(
+    return runWithSealedReadsKept(() => findOneWithDecryption(
       em, User,
       { id: user.id, tenantId, organizationId, deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId, organizationId },
-    )
+    ))
   }
 
   protected async createSessionWithEntityManager(
@@ -197,6 +198,10 @@ export class AuthService {
   }
 
   async refreshFromSessionToken(token: string) {
+    return runWithSealedReadsKept(() => this.refreshFromSessionTokenWithSealedReads(token), { driverOutage: true })
+  }
+
+  private async refreshFromSessionTokenWithSealedReads(token: string) {
     const now = new Date()
     const hashedToken = hashAuthToken(token)
     const sess = await this.em.findOne(Session, { token: hashedToken })
@@ -209,8 +214,14 @@ export class AuthService {
     return { user, roles, session: sess }
   }
 
-  async requestPasswordReset(email: string) {
-    const user = await this.findUserByEmail(email)
+  async requestPasswordReset(email: string, tenantId?: string) {
+    let user: User | null
+    if (tenantId) {
+      user = await this.findUserByEmailAndTenant(email, tenantId)
+    } else {
+      const users = await this.findUsersByEmail(email)
+      user = users.length === 1 ? users[0] : null
+    }
     if (!user) return null
     const requestedEmail = user.email
     return this.em.transactional(async (txEm) => {
@@ -218,8 +229,10 @@ export class AuthService {
       if (!currentUser || currentUser.email !== requestedEmail) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
-      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: new Date() })
+      const now = new Date()
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+      await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
+      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
       await txEm.persist(row).flush()
       return { user: currentUser, token: rawToken }
     })
@@ -261,6 +274,7 @@ export class AuthService {
         { usedAt: now },
       )
       if (affected === 0) return null
+      await txEm.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: now })
       user.passwordHash = passwordHash
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })

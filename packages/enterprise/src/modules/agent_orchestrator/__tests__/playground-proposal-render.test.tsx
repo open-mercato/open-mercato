@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
+import pl from '../i18n/pl.json'
 import { ProposalCard } from '../components/ProposalCard'
 import { mapAdHocProposal, mapProposal } from '../components/types'
 import { normalizeProposalEnvelope } from '../data/proposalEnvelope'
@@ -120,6 +121,18 @@ describe('ProposalCard (playground, read-only) — the empty state is honest', (
     // The heading count is the option count, not zero.
     const heading = screen.getByText(dict['agent_orchestrator.proposal.options.heading'])
     expect(heading.parentElement?.textContent).toContain('2')
+  })
+
+  it('uses the picker label and translates the action without rewriting the proposal', () => {
+    const proposal = { options: [{ ...RUN_PROPOSAL.options[0], label: 'deals.health_check' }] }
+    const label = 'Ocena kondycji szansy'
+    const adHoc = mapAdHocProposal('deals.health_check', proposal)
+    renderWithProviders(<ProposalCard adHoc={adHoc} agentLabel={label} />, { dict: pl })
+
+    expect(screen.getByText(`${label} proponuje`)).toBeTruthy()
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(screen.getByText('Ustaw etap')).toBeTruthy()
+    expect(normalizeProposalEnvelope(adHoc.payload).options[0].label).toBe('deals.health_check')
   })
 
   it('still renders the empty state when the agent genuinely proposed nothing', () => {

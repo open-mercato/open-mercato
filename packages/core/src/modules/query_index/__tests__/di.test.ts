@@ -584,8 +584,8 @@ describe('query_index process registrations', () => {
     expect(firstEngine).not.toBe(secondEngine)
     expect(first.resolve('queryEngine')).toBe(firstEngine)
     const { BasicQueryEngine } = await import('@open-mercato/shared/lib/query/engine')
-    expect(BasicQueryEngine).toHaveBeenCalledWith(firstEm, undefined, expect.any(Function))
-    expect(BasicQueryEngine).toHaveBeenCalledWith(secondEm, undefined, expect.any(Function))
+    expect(BasicQueryEngine).toHaveBeenCalledWith(firstEm, undefined, expect.any(Function), expect.any(Function))
+    expect(BasicQueryEngine).toHaveBeenCalledWith(secondEm, undefined, expect.any(Function), expect.any(Function))
   })
 
   it('covers new custom-field entities after startup and resolves the emitting caller', async () => {

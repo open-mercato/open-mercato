@@ -1,0 +1,74 @@
+{
+  "name": "@open-mercato/rate-limit-provider-redis",
+  "version": "0.11.0",
+  "license": "MIT",
+  "description": "Default Redis rate-limit provider for Open Mercato",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "sideEffects": false,
+  "openMercato": {
+    "rateLimitProvider": {
+      "contractVersion": 1,
+      "id": "open-mercato/redis",
+      "edition": "oss"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "rate-limit",
+    "redis",
+    "open-mercato",
+    "rate-limit-provider"
+  ],
+  "dependencies": {
+    "rate-limiter-flexible": "^11.2.0",
+    "zod": "^4.6.6"
+  },
+  "peerDependencies": {
+    "ioredis": "^5.0.0 || ^6.0.0"
+  },
+  "peerDependenciesMeta": {
+    "ioredis": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "esbuild": "^0.28.2",
+    "ioredis": "^6.0.0",
+    "jest": "^30.4.2",
+    "ts-jest": "^29.4.12",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/rate-limit-provider-redis"
+  }
+}

@@ -901,8 +901,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(Session, { user: parsed.id })
         }
-        if (emailChanged) {
-          await em.nativeDelete(PasswordReset, { user: parsed.id, usedAt: null })
+        if (hashed || emailChanged) {
+          await em.nativeDelete(PasswordReset, { user: String(user.id), usedAt: null })
         }
 
         if (Array.isArray(parsed.roles)) {

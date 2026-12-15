@@ -19,7 +19,13 @@ export const integrationMeta = { dependsOnModules: ['progress'] }
 type CreateResponse = { id?: string };
 type ProductListResponse = { items?: Array<Record<string, unknown>> };
 type BulkDeleteResponse = { ok?: boolean; progressJobId?: string | null; message?: string };
-type ProgressJobResponse = { id?: string; status?: string; errorMessage?: string | null };
+type ProgressJobResponse = {
+  id?: string;
+  status?: string;
+  processedCount?: number;
+  resultSummary?: { affectedCount?: number };
+  errorMessage?: string | null;
+};
 
 const PROGRESS_POLL_INTERVAL_MS = 300;
 const PROGRESS_POLL_TIMEOUT_MS = 30_000;
@@ -42,11 +48,9 @@ const BULK_DELETE_QUEUE = 'catalog-product-bulk-delete';
  * unit test's mocked `resolveOrganizationScopeForRequest`/queue:
  * - a non-superadmin user homed in org A, with role-ACL access to org A and
  *   org B, bulk-deletes product P_B with org B selected -> P_B must be gone.
- * - the same user bulk-deletes product P_A (which lives in org A) with org B
- *   still selected -> P_A must be left alone, because a cross-organization
- *   delete is rejected by the command's own organization-scope guard
- *   (`ensureOrganizationScope`) once the worker payload correctly carries the
- *   selected organization.
+ * - the same user submits P_A and the already deleted P_B with org B selected.
+ *   Both are absent within org B, so the operation completes and P_A remains
+ *   available in org A.
  */
 test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () => {
   test('bulk-delete respects the selected organization, not the caller home org', async ({ request }) => {
@@ -176,7 +180,7 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
         'product B must be gone after the org-B-scoped bulk-delete',
       ).toBe(0);
 
-      // --- Scenario 2: wrong scope. Bulk-delete P_A (org A) with org B selected. ---
+      // --- Scenario 2: delete a product from another org and an already-deleted product. ---
       const bulkDeleteAResponse = await apiRequestWithSelectedOrg(
         request,
         'POST',
@@ -184,7 +188,7 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
         {
           token: userToken,
           selectedOrgId: orgBId,
-          data: { confirm: true, ids: [productAId], scope: 'selected' },
+          data: { confirm: true, ids: [productAId, productBId], scope: 'selected' },
         },
       );
       const bulkDeleteABody = await readJsonSafe<BulkDeleteResponse>(bulkDeleteAResponse);
@@ -195,13 +199,11 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
       );
 
       const jobA = await waitForProgressJob(request, superadminToken, orgBId, jobAId);
-      // With org B selected, the worker's command-level organization-scope guard
-      // (`ensureOrganizationScope`) must reject deleting a product that belongs to
-      // org A, so the job fails rather than silently succeeding across orgs.
-      expect(
-        jobA.status,
-        `deleting an org-A product while org B is selected must not succeed (job: ${JSON.stringify(jobA)})`,
-      ).toBe('failed');
+      expect(jobA).toMatchObject({
+        status: 'completed',
+        processedCount: 2,
+        resultSummary: { affectedCount: 2 },
+      });
 
       const productAAfterWrongScopeDelete = await apiRequest(
         request,

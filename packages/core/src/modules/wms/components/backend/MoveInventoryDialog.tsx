@@ -698,7 +698,9 @@ export function MoveInventoryDialog({
                   value={form.fromLocationId}
                   onChange={(next) => patchForm({ fromLocationId: next.trim() })}
                   loadSuggestions={async (query) => {
-                    const options = await loadLocationOptions(form.warehouseId, query)
+                    const options = await loadLocationOptions(form.warehouseId, query, {
+                      inactiveLabel: t('wms.common.inactive', 'Inactive'),
+                    })
                     registerOptionLabels(options)
                     return options.map((option) => ({
                       value: option.value,
@@ -726,7 +728,7 @@ export function MoveInventoryDialog({
                 onChange={(next) => patchForm({ toLocationId: next.trim() })}
                 loadSuggestions={async (query) => {
                   const scopedWarehouseId = form.warehouseId.trim() || initialWarehouseId?.trim() || ''
-                  const options = await loadLocationOptions(scopedWarehouseId, query)
+                  const options = await loadLocationOptions(scopedWarehouseId, query, { activeOnly: true })
                   registerOptionLabels(options)
                   return options
                     .filter((option) => option.value !== form.fromLocationId)

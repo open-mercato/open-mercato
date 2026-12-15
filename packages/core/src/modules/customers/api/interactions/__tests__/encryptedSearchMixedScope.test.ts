@@ -127,8 +127,15 @@ const mockGetEncryptedFieldNames = jest.fn<Promise<string[]>, [string, string | 
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
   resolveTenantEncryptionService: () => ({
     isEnabled: () => mockIsEnabled(),
-    getEncryptedFieldNames: (entityId: string, tenant: string | null, organizationId: string | null) =>
-      mockGetEncryptedFieldNames(entityId, tenant, organizationId),
+    getEncryptedFieldNames: async (
+      entityId: string,
+      tenant: string | null,
+      organizationId: string | null,
+      options?: { ignoreRuntimeHealth?: boolean },
+    ) => {
+      const enabled = options?.ignoreRuntimeHealth ? process.env.TENANT_DATA_ENCRYPTION !== 'no' : mockIsEnabled()
+      return enabled ? mockGetEncryptedFieldNames(entityId, tenant, organizationId) : []
+    },
     decryptEntityPayload: async (_entityId: string, payload: { id: string }, _tenant: string | null, organizationId: string | null) =>
       (organizationId === childOrgId ? plaintextById.get(payload.id) ?? {} : {}),
   }),
@@ -210,8 +217,15 @@ describe('interactions list — search across organizations with different encry
   test('keeps the SQL search when encryption is off', async () => {
     scope = { filterIds: null, selectedId: null }
     mockIsEnabled.mockReturnValue(false)
-
-    const ids = await searchIds('renewal')
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    let ids: string[]
+    try {
+      ids = await searchIds('renewal')
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
 
     expect(ids).toEqual([rowId(1)])
     expect(organizationDiscoveryQueries()).toHaveLength(0)
