@@ -831,10 +831,7 @@ export type EvalAssertionSeverity = z.infer<typeof evalAssertionSeverity>
 export const evalAssertionCreateSchema = z.object({
   key: z.string().min(1).max(100),
   /**
-   * Registry scorer to run. OPTIONAL for backward compatibility: an existing
-   * client that only sends `key` keeps working, because the route falls back to
-   * `key` — the pre-column resolution rule. New clients should send it explicitly,
-   * since it is what allows several assertions to share one scorer.
+   * Registry scorer to run. Separate from `key` so several assertions can share one scorer.
    *
    * Config is NOT validated here: `evalAssertionUpdateSchema` derives from this
    * object via `.partial()`, and Zod v4 rejects composition over refined schemas
@@ -842,7 +839,7 @@ export const evalAssertionCreateSchema = z.object({
    * runs in the route through `parseScorerConfig`, which also yields a far better
    * 422 body than a refinement could.
    */
-  scorerKey: z.string().min(1).max(100).optional(),
+  scorerKey: z.string().min(1).max(100),
   title: z.string().min(1).max(200),
   description: z.string().max(4000).optional(),
   appliesTo: z.string().min(1).max(100).default('*'),

@@ -199,6 +199,4 @@ export type ScorerDescriptor = {
   group: ScorerGroup
   kind: ScorerKind
   fields: ReadonlyArray<ScorerField>
-  deprecated?: boolean
-  deprecatedInFavourOf?: string
 }

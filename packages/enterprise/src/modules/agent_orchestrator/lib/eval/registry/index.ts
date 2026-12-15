@@ -26,68 +26,28 @@ const registry = new Map<string, ScorerDefinition<never>>(
   definitions.map((definition) => [definition.scorerKey, definition]),
 )
 
-/**
- * Renamed keys. `min_confidence` is the only alias: it and `confidence_threshold`
- * both read `run.confidence` and neither touches `expected`, so the rename is
- * provably behaviour-preserving. `required_keys` is deliberately NOT aliased — see
- * the note on its definition.
- */
-export const DEPRECATED_SCORER_ALIASES: Readonly<Record<string, string>> = {
-  min_confidence: 'confidence_threshold',
-}
-
 export function getScorerDefinition(scorerKey: string): ScorerDefinition<never> | undefined {
-  const canonical = DEPRECATED_SCORER_ALIASES[scorerKey] ?? scorerKey
-  return registry.get(canonical)
+  return registry.get(scorerKey)
 }
 
 export function listScorerDefinitions(): ReadonlyArray<ScorerDefinition<never>> {
   return definitions
 }
 
-/**
- * Resolution chain, widest-compatible first:
- *   1. the `scorer_key` column (Phase 1 onward)
- *   2. `config.scorer` — the undocumented indirection shipped before this column
- *      existed, retained as a read-fallback for ≥1 minor
- *   3. the assertion `key`, which used to double as the scorer identity
- */
-export function resolveScorerKey(assertion: {
-  scorerKey?: string | null
-  key: string
-  config?: unknown
-}): string {
-  if (assertion.scorerKey) return assertion.scorerKey
-  const config = (assertion.config as Record<string, unknown> | null) ?? {}
-  if (typeof config.scorer === 'string' && config.scorer) return config.scorer
-  return assertion.key
+/** The registry scorer an assertion runs: its non-null `scorer_key` column. */
+export function resolveScorerKey(assertion: { scorerKey: string }): string {
+  return assertion.scorerKey
 }
 
 /** Serializable projection for the browser — never ships `configSchema` or `score`. */
 export function describeScorers(): ScorerDescriptor[] {
-  const described = definitions.map((definition) => ({
+  return definitions.map((definition) => ({
     scorerKey: definition.scorerKey,
     labelKey: definition.labelKey,
     group: definition.group,
     kind: definition.kind,
     fields: definition.fields,
   }))
-  const aliases = Object.entries(DEPRECATED_SCORER_ALIASES).flatMap(([alias, canonical]) => {
-    const target = registry.get(canonical)
-    if (!target) return []
-    return [
-      {
-        scorerKey: alias,
-        labelKey: `agent_orchestrator.evalAssertions.scorer.${alias}`,
-        group: target.group,
-        kind: target.kind,
-        fields: target.fields,
-        deprecated: true,
-        deprecatedInFavourOf: canonical,
-      },
-    ]
-  })
-  return [...described, ...aliases]
 }
 
 export type ScorerConfigParseResult =
@@ -110,12 +70,9 @@ export function parseScorerConfig(
   const definition = getScorerDefinition(scorerKey)
   if (!definition) return { ok: false, issues: [`unknown scorer "${scorerKey}"`] }
 
-  // `config.scorer` is the deprecated indirection: strip it before validation so a
-  // legacy row does not fail on an unrecognised property.
   const source = (rawConfig as Record<string, unknown> | null) ?? {}
-  const { scorer: _legacyScorerKey, ...rest } = source
   const schema = mode === 'write' ? definition.writeConfigSchema ?? definition.configSchema : definition.configSchema
-  const parsed = schema.safeParse(rest)
+  const parsed = schema.safeParse(source)
   if (!parsed.success) {
     return { ok: false, issues: parsed.error.issues.map((issue) => `${issue.path.join('.') || '.'}: ${issue.message}`) }
   }

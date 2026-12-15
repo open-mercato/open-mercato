@@ -39,25 +39,22 @@ export const metadata = routeMetadata
 
 /**
  * Resolves which registry scorer this assertion runs and validates its config
- * against that scorer's schema. `scorerKey` is optional on the wire so existing
- * clients that only send `key` keep working — falling back to `key` reproduces the
- * pre-column resolution rule.
+ * against that scorer's schema.
  *
  * A malformed config is a 422 HERE, at the write boundary. At EVALUATION time the
  * same failure yields a skipped result instead, so a bad config stays visible
  * without ever flipping `AgentRun.evalPassed`.
  */
-function resolveScorerForWrite(scorerKey: string | undefined, key: string, config: unknown): string {
-  const resolved = scorerKey ?? key
-  const parsed = parseScorerConfig(resolved, config, 'write')
+function resolveScorerForWrite(scorerKey: string, config: unknown): string {
+  const parsed = parseScorerConfig(scorerKey, config, 'write')
   if (!parsed.ok) {
     throw new CrudHttpError(422, {
       error: '[internal] invalid assertion configuration',
-      scorerKey: resolved,
+      scorerKey,
       issues: parsed.issues,
     })
   }
-  return resolved
+  return scorerKey
 }
 
 /**
@@ -153,7 +150,7 @@ const crud = makeCrudRoute<
       if (!organizationId || !tenantId) {
         throw new CrudHttpError(400, { error: '[internal] organization and tenant context required' })
       }
-      const scorerKey = resolveScorerForWrite(input.scorerKey, input.key, input.config)
+      const scorerKey = resolveScorerForWrite(input.scorerKey, input.config)
       assertRubricRefKnown(scorerKey, input.appliesTo, input.config)
       return {
         tenantId,
@@ -198,7 +195,7 @@ const crud = makeCrudRoute<
         input.config !== undefined && JSON.stringify(input.config ?? null) !== JSON.stringify(row.config ?? null)
       if (scorerChanged || configChanged) {
         const nextConfig = input.config !== undefined ? input.config : row.config
-        row.scorerKey = resolveScorerForWrite(input.scorerKey ?? row.scorerKey, input.key ?? row.key, nextConfig)
+        row.scorerKey = resolveScorerForWrite(input.scorerKey ?? row.scorerKey, nextConfig)
       }
       if (scorerChanged || configChanged || appliesToChanged) {
         assertRubricRefKnown(row.scorerKey, row.appliesTo, input.config !== undefined ? input.config : row.config)

@@ -83,7 +83,7 @@ describe('evaluateRun', () => {
   it('passes a gate when output is present and records a result', async () => {
     const { em, storeFor } = createFakeEm({
       runs: [run()],
-      assertions: [assertion({ key: 'output_present', severity: 'gate' })],
+      assertions: [assertion({ key: 'output_present', scorerKey: 'output_present', severity: 'gate' })],
     })
     const result = await evaluateRun(em, SCOPE, 'run-1')
     expect(result.evalPassed).toBe(true)
@@ -94,7 +94,7 @@ describe('evaluateRun', () => {
   it('fails the run when a gate assertion fails (empty output)', async () => {
     const { em, storeFor } = createFakeEm({
       runs: [run({ output: {} })],
-      assertions: [assertion({ key: 'output_present', severity: 'gate' })],
+      assertions: [assertion({ key: 'output_present', scorerKey: 'output_present', severity: 'gate' })],
     })
     const result = await evaluateRun(em, SCOPE, 'run-1')
     expect(result.evalPassed).toBe(false)
@@ -104,7 +104,7 @@ describe('evaluateRun', () => {
   it('never blocks on a failing warn assertion (evalPassed stays null without a gate)', async () => {
     const { em } = createFakeEm({
       runs: [run({ confidence: 0.1 })],
-      assertions: [assertion({ key: 'min_confidence', severity: 'warn', config: { threshold: 0.8 } })],
+      assertions: [assertion({ key: 'min_confidence', scorerKey: 'confidence_threshold', severity: 'warn', config: { threshold: 0.8 } })],
     })
     const result = await evaluateRun(em, SCOPE, 'run-1')
     expect(result.evaluated).toBe(1)
@@ -115,8 +115,8 @@ describe('evaluateRun', () => {
     const { em } = createFakeEm({
       runs: [run({ confidence: 0.1, output: { ok: true } })],
       assertions: [
-        assertion({ key: 'output_present', severity: 'gate' }),
-        assertion({ key: 'min_confidence', severity: 'warn', config: { threshold: 0.8 } }),
+        assertion({ key: 'output_present', scorerKey: 'output_present', severity: 'gate' }),
+        assertion({ key: 'min_confidence', scorerKey: 'confidence_threshold', severity: 'warn', config: { threshold: 0.8 } }),
       ],
     })
     const result = await evaluateRun(em, SCOPE, 'run-1')
@@ -128,7 +128,7 @@ describe('evaluateRun', () => {
     const input = { claim: 'CLM-1' }
     const { em, storeFor } = createFakeEm({
       runs: [run({ input, output: { ok: true } })],
-      assertions: [assertion({ key: 'output_present', severity: 'gate' })],
+      assertions: [assertion({ key: 'output_present', scorerKey: 'output_present', severity: 'gate' })],
       evalCases: [
         {
           id: 'golden-1',
@@ -177,7 +177,7 @@ describe('evaluateRun', () => {
   it('does not match when the input key differs (no golden verdict)', async () => {
     const { em, storeFor } = createFakeEm({
       runs: [run({ input: { claim: 'CLM-2' }, output: { ok: true } })],
-      assertions: [assertion({ key: 'output_present', severity: 'gate' })],
+      assertions: [assertion({ key: 'output_present', scorerKey: 'output_present', severity: 'gate' })],
       evalCases: [
         {
           id: 'golden-1',

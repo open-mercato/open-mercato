@@ -1,5 +1,4 @@
 import {
-  DEPRECATED_SCORER_ALIASES,
   describeScorers,
   getScorerDefinition,
   listScorerDefinitions,
@@ -46,12 +45,12 @@ describe('scorer registry — catalog', () => {
     }
   })
 
-  it('projects a serializable descriptor set including deprecated aliases', () => {
+  it('projects one serializable descriptor per registered scorer', () => {
     const described = describeScorers()
     // Descriptors cross the network to the browser: no functions, no zod schemas.
     expect(JSON.parse(JSON.stringify(described))).toEqual(described)
-    const alias = described.find((entry) => entry.scorerKey === 'min_confidence')
-    expect(alias).toMatchObject({ deprecated: true, deprecatedInFavourOf: 'confidence_threshold' })
+    expect(described.map((entry) => entry.scorerKey)).toEqual(listScorerDefinitions().map((definition) => definition.scorerKey))
+    expect(described.find((entry) => entry.scorerKey === 'min_confidence')).toBeUndefined()
   })
 
   it('resolves llm_judge as a first-class member so the form can render it', () => {
@@ -61,27 +60,14 @@ describe('scorer registry — catalog', () => {
   })
 })
 
-describe('scorer registry — key resolution (backward compatibility)', () => {
-  it('prefers the scorer_key column', () => {
-    expect(resolveScorerKey({ scorerKey: 'no_pii', key: 'anything', config: { scorer: 'output_present' } })).toBe('no_pii')
+describe('scorer registry — key resolution', () => {
+  it('reads the scorer_key column', () => {
+    expect(resolveScorerKey({ scorerKey: 'no_pii' })).toBe('no_pii')
   })
 
-  // MANDATED FIXTURE (c): rows written before the column relied on this indirection.
-  it('falls back to config.scorer when the column is absent', () => {
-    expect(resolveScorerKey({ key: 'my-slug', config: { scorer: 'no_pii' } })).toBe('no_pii')
-  })
-
-  it('falls back to the assertion key last', () => {
-    expect(resolveScorerKey({ key: 'output_present', config: null })).toBe('output_present')
-  })
-
-  it('resolves the deprecated min_confidence alias to confidence_threshold', () => {
-    expect(DEPRECATED_SCORER_ALIASES.min_confidence).toBe('confidence_threshold')
-    expect(getScorerDefinition('min_confidence')?.scorerKey).toBe('confidence_threshold')
-  })
-
-  it('strips the deprecated config.scorer key rather than rejecting the config', () => {
-    expect(parseScorerConfig('no_pii', { scorer: 'no_pii' })).toEqual({ ok: true, config: {} })
+  it('no longer resolves the retired min_confidence alias', () => {
+    expect(getScorerDefinition('min_confidence')).toBeUndefined()
+    expect(runScorer('min_confidence', runView(), null, {}).evidence).toMatchObject({ reason: 'unknown_scorer' })
   })
 })
 
