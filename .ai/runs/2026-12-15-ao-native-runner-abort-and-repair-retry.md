@@ -68,9 +68,9 @@ Propagate cooperative `AbortSignal` cancellation (and honor `ctx.runTimeoutMs`) 
 
 ### Phase 2: Bounded 1-turn structured-output repair retry & trace/replay integration
 
-- [ ] 2.1 Add per-agent outputRepair opt-out in defineAgent and fileAgentGovernance
-- [ ] 2.2 Add bounded deterministic repair prompt builder and om.step.kind trace attribute support
-- [ ] 2.3 Implement 1-turn tool-free repair retry in NativeAgentRunner with trace and usage aggregation
+- [x] 2.1 Add per-agent outputRepair opt-out in defineAgent and fileAgentGovernance — eb84d45bf2f
+- [x] 2.2 Add bounded deterministic repair prompt builder and om.step.kind trace attribute support — eb84d45bf2f
+- [x] 2.3 Implement 1-turn tool-free repair retry in NativeAgentRunner with trace and usage aggregation — eb84d45bf2f
 
 ### Phase 3: Tests & Validation
 
