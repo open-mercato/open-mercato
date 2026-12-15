@@ -104,7 +104,7 @@ function isPlainHeaderMap(value: unknown): value is Record<string, unknown> {
 /**
  * Validate and normalize interceptor-returned headers into a lowercase map.
  * Rejects arrays, non-plain objects, non-string values, prototype keys, invalid RFC 9110
- * header names, and values containing NUL, CR, LF, or code points above U+00FF.
+ * header names, and values outside HTTP field content (HTAB, visible ASCII, and obs-text).
  */
 function parseIncomingResponseHeaders(incoming: unknown): Record<string, string> {
   if (!isPlainHeaderMap(incoming)) {
@@ -119,7 +119,7 @@ function parseIncomingResponseHeaders(incoming: unknown): Record<string, string>
     if (
       FORBIDDEN_HEADER_KEYS.has(name) ||
       !HEADER_NAME_PATTERN.test(name) ||
-      /[\0\r\n]|[^\x00-\xFF]/.test(rawValue)
+      /[^\t\x20-\x7E\x80-\xFF]/.test(rawValue)
     ) {
       throw new InvalidInterceptorHeaderError(rawName)
     }

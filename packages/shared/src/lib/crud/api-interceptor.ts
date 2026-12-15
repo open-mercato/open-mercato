@@ -100,9 +100,8 @@ export type InterceptorAfterResult = {
    * `X-Foo` and `x-foo` are one header and the last writer wins. Without that they would survive
    * as two object keys and `new Headers()` would APPEND them (`x-foo: a, b`) instead.
    *
-   * A name that is not an RFC 9110 token, or a value containing NUL/CR/LF or a code point above
-   * U+00FF, fails the response with the runner's attributed 500 rather than throwing unattributed
-   * inside `new Headers()` at whichever call site builds the response.
+   * Names must be RFC 9110 tokens. Values allow horizontal tabs, visible ASCII and
+   * bytes 0x80–0xFF. Invalid headers produce an attributed 500 before HTTP serialization.
    */
   headers?: Record<string, string>
   /**

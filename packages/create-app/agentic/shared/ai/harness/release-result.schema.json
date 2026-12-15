@@ -25,7 +25,7 @@
     "runnerPolicy": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["primaryRunner", "portabilityRunner", "reasoningEffort"],
+      "required": ["primaryRunner", "portabilityRunner"],
       "properties": {
         "primaryRunner": { "enum": ["codex", "claude"] },
         "portabilityRunner": { "type": ["string", "null"], "enum": ["codex", "claude", null] },

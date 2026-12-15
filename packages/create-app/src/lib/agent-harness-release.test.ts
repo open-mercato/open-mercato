@@ -1470,7 +1470,7 @@ test('release plan, schema, and codex lanes record and forward non-null reasonin
       }
     }
   }
-  assert.ok(schema.properties.runnerPolicy.required.includes('reasoningEffort'))
+  assert.deepEqual(schema.properties.runnerPolicy.required, ['primaryRunner', 'portabilityRunner'])
   assert.deepEqual(schema.properties.runnerPolicy.properties.reasoningEffort.enum, ['minimal', 'low', 'medium', 'high', 'xhigh', null])
 
   const releaseSource = fs.readFileSync(releaseScript, 'utf8')
@@ -1521,7 +1521,7 @@ test('quality metrics expose first-pass, correction, context, review, and catego
   assert.equal(metrics.reviewVerdicts.requestChanges, 1)
 })
 
-test('release command fails closed before execution and stores a sanitized exact coverage report', { skip: !targetSandboxAvailable }, () => {
+test('release command fails closed and stores a report compatible with legacy v1 runner policies', { skip: !targetSandboxAvailable }, async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'om-release-controller-')))
   const harness = path.join(root, '.ai', 'harness')
   fs.mkdirSync(path.join(harness, 'fixtures'), { recursive: true })
@@ -1548,6 +1548,13 @@ test('release command fails closed before execution and stores a sanitized exact
     const report = JSON.parse(fs.readFileSync(path.join(resultDirectory, file), 'utf8'))
     assert.equal(report.status, 'fail')
     assert.deepEqual(report.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null, reasoningEffort: null })
+    const validator = await import(new URL('../../agentic/shared/scripts/validate-knowledge-change.mjs', import.meta.url).href) as {
+      validateJsonSchema: (value: unknown, schema: unknown) => string[]
+    }
+    const schema = JSON.parse(fs.readFileSync(releaseSchema, 'utf8'))
+    const legacyReport = { ...report, runnerPolicy: { primaryRunner: 'codex', portabilityRunner: null } }
+    assert.equal(legacyReport.schemaVersion, 1)
+    assert.deepEqual(validator.validateJsonSchema(legacyReport, schema), [])
     assert.deepEqual(report.coverage.writable.missingTargetCaseIds, ['OMH-002', 'OMH-003'])
     assert.deepEqual(report.steps, [])
     assert.equal(report.metrics.outcomes.results, 0)

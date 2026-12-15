@@ -255,6 +255,8 @@ describe('runCustomRouteAfterInterceptors', () => {
   test.each([
     ['an invalid header name', { 'x foo': 'v' }],
     ['a value carrying CRLF', { 'x-foo': 'a\r\nx-injected: 1' }],
+    ['a control character', { 'x-foo': 'a\u0001b' }],
+    ['DEL', { 'x-foo': 'a\u007fb' }],
     ['a value outside Latin-1', { 'x-foo': 'café €' }],
     ['an array instead of a header map', ['a']],
     ['a non-string header value', { 'x-foo': 42 }],
@@ -284,7 +286,7 @@ describe('runCustomRouteAfterInterceptors', () => {
     expect(result.headers).toEqual({ 'x-test': '1' })
   })
 
-  test('accepts a value that new Headers() accepts, so validation is no stricter than the response', async () => {
+  test('accepts horizontal tabs and Latin-1 in header values', async () => {
     registerApiInterceptors([
       {
         moduleId: 'example',
@@ -294,7 +296,7 @@ describe('runCustomRouteAfterInterceptors', () => {
             targetRoute: 'auth/login',
             methods: ['POST'],
             async after() {
-              return { headers: { 'x-foo': 'caf\u00e9\u0001' } }
+              return { headers: { 'x-foo': 'caf\u00e9\tmenu' } }
             },
           },
         ],
@@ -304,7 +306,7 @@ describe('runCustomRouteAfterInterceptors', () => {
     const result = await runCustomRouteAfterInterceptors(buildArgs())
     expect(result.ok).toBe(true)
     expect(() => new Headers(result.headers)).not.toThrow()
-    expect(result.headers['x-foo']).toBe('caf\u00e9\u0001')
+    expect(result.headers['x-foo']).toBe('caf\u00e9\tmenu')
   })
 
   test('propagates interceptor exceptions as failed responses', async () => {

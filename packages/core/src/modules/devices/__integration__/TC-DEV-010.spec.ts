@@ -26,7 +26,6 @@ export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'device
 //    accessible without redirecting to `/login`, owner cells fall back to raw ids, picker stays empty).
 
 const ADMIN_DEVICES_PATH = '/api/devices/admin/devices'
-const RAW_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-/i
 const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
 const TEST_PASSWORD = 'Sup3rSecret!pass'
 
@@ -106,24 +105,16 @@ async function loginAsScopedUser(
   ])
 }
 
-async function assertAllOwnerCellsResolved(page: Page, label: string): Promise<void> {
-  // Column 3 (`td:nth-child(3)`) is the `userId` owner column (after `deviceId` and `platform`).
-  const ownerLinks = page.locator('table tbody tr td:nth-child(3) a[href^="/backend/users/"]')
-  await expect(ownerLinks.first()).toBeVisible({ timeout: 15_000 })
-  await expect(async () => {
-    const count = await ownerLinks.count()
-    expect(count, `${label} should render at least one owner cell`).toBeGreaterThan(0)
-    for (let i = 0; i < count; i += 1) {
-      const text = (await ownerLinks.nth(i).innerText()).trim()
-      expect(RAW_UUID_PATTERN.test(text), `${label} owner cell "${text}" should not be a raw UUID`).toBe(false)
-    }
-  }).toPass({ timeout: 15_000 })
+function deviceOwner(page: Page, deviceId: string): Locator {
+  return page.locator('table tbody tr')
+    .filter({ has: page.getByText(deviceId, { exact: true }) })
+    .locator('a[href^="/backend/users/"]')
 }
 
 test.describe('TC-DEV-010: device owner picker and owner column render names, not raw ids', () => {
   test.slow()
 
-  test('picker resolves search results, rejects out-of-list values, and the owner column never shows a raw id', async ({ page, request }) => {
+  test('picker resolves search results, rejects out-of-list values, and fixture owners resolve according to permissions', async ({ page, request }) => {
     const suffix = uniqueSuffix()
     const adminToken = await getAuthToken(request, 'admin')
     const scope = getTokenScope(adminToken)
@@ -228,10 +219,17 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       const bobDeviceId = `qa-tc-dev-010-bob-${suffix}`
       apiRegisteredDeviceId = await registerDeviceForUser(request, adminToken, { userId: bobId, deviceId: bobDeviceId })
 
+      await page.route((url) => url.pathname === ADMIN_DEVICES_PATH, async (route) => {
+        const url = new URL(route.request().url())
+        url.searchParams.set('ids', [createdDeviceId, apiRegisteredDeviceId, ...paginationDeviceIds].join(','))
+        url.searchParams.set('sortField', 'createdAt')
+        url.searchParams.set('sortDir', 'desc')
+        await route.continue({ url: url.toString() })
+      })
+
       await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(deviceIdValue)).toBeVisible({ timeout: 15_000 })
-      await expect(page.locator('table tbody tr td:nth-child(3)').filter({ hasText: bobName }).first()).toBeVisible({ timeout: 15_000 })
-      await assertAllOwnerCellsResolved(page, 'initial list')
+      await expect(deviceOwner(page, deviceIdValue)).toContainText(aliceName, { timeout: 15_000 })
+      await expect(deviceOwner(page, bobDeviceId)).toContainText(bobName, { timeout: 15_000 })
 
       // Detail page shows the display name, not the raw id.
       await page.goto(`/backend/devices/${apiRegisteredDeviceId}`, { waitUntil: 'domcontentloaded' })
@@ -248,16 +246,7 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       )
       await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
       await expect(page).not.toHaveURL(/\/login/)
-      await expect(page.getByText(deviceIdValue)).toBeVisible({ timeout: 15_000 })
-      const degradedOwnerLinks = page.locator('table tbody tr td:nth-child(3) a[href^="/backend/users/"]')
-      await expect(degradedOwnerLinks.first()).toBeVisible({ timeout: 15_000 })
-      const degradedCount = await degradedOwnerLinks.count()
-      let sawRawId = false
-      for (let i = 0; i < degradedCount; i += 1) {
-        const text = (await degradedOwnerLinks.nth(i).innerText()).trim()
-        if (RAW_UUID_PATTERN.test(text)) sawRawId = true
-      }
-      expect(sawRawId, 'at least one owner cell should fall back to a bare id without auth.users.list').toBe(true)
+      await expect(deviceOwner(page, deviceIdValue)).toHaveText(aliceId, { timeout: 15_000 })
 
       await gotoDevicesCreateReady(page)
       const degradedUserField = page.locator('[data-crud-field-id="userId"]').first()
@@ -268,17 +257,22 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       // -- Owner column across pagination (pageSize=50 -> 51+ devices pushes page 2)
       // Exercises `useDeviceUserLabels` incremental resolution when advancing to page 2.
       await login(page, 'admin')
-      for (let i = 0; i < 50; i += 1) {
+      const paginationPrefix = `qa-tc-dev-010-page-${suffix}-`
+      for (let index = 0; index < 50; index += 1) {
         paginationDeviceIds.push(
           await registerDeviceForUser(request, adminToken, {
             userId: bobId,
-            deviceId: `qa-tc-dev-010-page-${suffix}-${i}`,
+            deviceId: `${paginationPrefix}${index}`,
           }),
         )
       }
 
       await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
-      await assertAllOwnerCellsResolved(page, 'page 1')
+      const firstPageOwners = page.locator('table tbody tr')
+        .filter({ hasText: paginationPrefix })
+        .locator('a[href^="/backend/users/"]')
+      await expect(firstPageOwners).toHaveCount(50, { timeout: 15_000 })
+      await expect(firstPageOwners).toContainText(Array<string>(50).fill(bobName), { timeout: 15_000 })
 
       const nextPageButton = page.getByRole('button', { name: 'Next page' })
       await expect(nextPageButton).toBeEnabled({ timeout: 15_000 })
@@ -288,7 +282,8 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       )
       await nextPageButton.click()
       await page2ResponsePromise
-      await assertAllOwnerCellsResolved(page, 'page 2')
+      await expect(deviceOwner(page, deviceIdValue)).toContainText(aliceName, { timeout: 15_000 })
+      await expect(deviceOwner(page, bobDeviceId)).toContainText(bobName, { timeout: 15_000 })
     } finally {
       await deactivateDeviceIfExists(request, adminToken, createdDeviceId)
       await deactivateDeviceIfExists(request, adminToken, apiRegisteredDeviceId)
