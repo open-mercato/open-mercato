@@ -4,12 +4,18 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { traceCapturePolicySchema, type TraceCapturePolicy } from '../data/validators'
 import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../lib/access/invokeDenial'
+import {
+  attachTenantConfigBeforeSnapshot,
+  readTenantConfigBeforeSnapshot,
+  readTenantConfigRow,
+  undoTenantConfigAtomically,
+  writeTenantConfigAtomically,
+} from '../lib/settings/tenantConfigStore'
 import {
   TRACE_CAPTURE_CONFIG_MODULE,
   TRACE_CAPTURE_CONFIG_NAME,
@@ -39,51 +45,7 @@ type TraceCapturePolicyUndoPayload = {
   tenantId: string
   before: unknown
   after: TraceCapturePolicy | null
-}
-
-type ModuleConfigRecordLike = {
-  value: unknown
-  source?: string
-  updatedAt?: string
-}
-
-type ModuleConfigServiceLike = {
-  getRecord(
-    moduleId: string,
-    name: string,
-    scope?: { tenantId?: string | null },
-  ): Promise<ModuleConfigRecordLike | null>
-  setValue(
-    moduleId: string,
-    name: string,
-    value: unknown,
-    scope?: { tenantId?: string | null },
-  ): Promise<ModuleConfigRecordLike | null>
-  invalidate(moduleId: string, name?: string, scope?: { tenantId?: string | null }): Promise<void>
-}
-
-function resolveModuleConfig(container: AwilixContainer): ModuleConfigServiceLike {
-  try {
-    return container.resolve('moduleConfigService') as ModuleConfigServiceLike
-  } catch {
-    throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
-  }
-}
-
-/**
- * The tenant row read past the module-config cache, so the optimistic-lock
- * version and the undo snapshot always reflect the stored row.
- */
-async function readTenantRecord(
-  service: ModuleConfigServiceLike,
-  tenantId: string,
-): Promise<ModuleConfigRecordLike | null> {
-  await service.invalidate(TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME, { tenantId })
-  const record = await service.getRecord(TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME, {
-    tenantId,
-  })
-  if (!record || record.source === 'instance') return null
-  return record
+  afterUpdatedAt?: string | null
 }
 
 /**
@@ -125,36 +87,39 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
   isUndoable: true,
   async prepare(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
-    const service = resolveModuleConfig(ctx.container)
-    const record = await readTenantRecord(service, input.tenantId)
+    const record = await readTenantConfigRow(ctx.container, {
+      moduleId: TRACE_CAPTURE_CONFIG_MODULE,
+      name: TRACE_CAPTURE_CONFIG_NAME,
+      tenantId: input.tenantId,
+    })
     return { before: record?.value ?? null }
   },
   async execute(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
-    const service = resolveModuleConfig(ctx.container)
-    const current = await readTenantRecord(service, input.tenantId)
-    enforceCommandOptimisticLock({
+    const saved = await writeTenantConfigAtomically({
+      container: ctx.container,
+      moduleId: TRACE_CAPTURE_CONFIG_MODULE,
+      name: TRACE_CAPTURE_CONFIG_NAME,
+      tenantId: input.tenantId,
       resourceKind: TRACE_CAPTURE_POLICY_RESOURCE_KIND,
-      resourceId: input.tenantId,
-      current: current?.updatedAt ?? null,
+      value: input.policy,
       request: ctx.request ?? null,
     })
-    const saved = await service.setValue(
-      TRACE_CAPTURE_CONFIG_MODULE,
-      TRACE_CAPTURE_CONFIG_NAME,
-      input.policy,
-      { tenantId: input.tenantId },
+    return attachTenantConfigBeforeSnapshot(
+      { policy: input.policy, source: 'tenant' as const, updatedAt: saved.updatedAt },
+      saved.before,
     )
-    return { policy: input.policy, source: 'tenant', updatedAt: saved?.updatedAt ?? null }
   },
   async buildLog({ input, result, snapshots, ctx }) {
     const parsed = updateTraceCapturePolicySchema.parse(input)
     const { translate } = await resolveTranslations()
+    const atomicBefore = readTenantConfigBeforeSnapshot(result)
     const undo: TraceCapturePolicyUndoPayload = {
       tenantId: parsed.tenantId,
-      before: snapshots.before ?? null,
+      before: atomicBefore.found ? atomicBefore.before : (snapshots.before ?? null),
       after: result.policy,
+      afterUpdatedAt: result.updatedAt,
     }
     return {
       actionLabel: translate(
@@ -188,13 +153,16 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
     const payload = extractUndoPayload<TraceCapturePolicyUndoPayload>(logEntry)
     if (!payload?.tenantId) return
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const service = resolveModuleConfig(ctx.container)
-    await service.setValue(
-      TRACE_CAPTURE_CONFIG_MODULE,
-      TRACE_CAPTURE_CONFIG_NAME,
-      payload.before ?? null,
-      { tenantId: payload.tenantId },
-    )
+    await undoTenantConfigAtomically({
+      container: ctx.container,
+      moduleId: TRACE_CAPTURE_CONFIG_MODULE,
+      name: TRACE_CAPTURE_CONFIG_NAME,
+      tenantId: payload.tenantId,
+      resourceKind: TRACE_CAPTURE_POLICY_RESOURCE_KIND,
+      before: payload.before ?? null,
+      after: payload.after,
+      afterUpdatedAt: payload.afterUpdatedAt ?? null,
+    })
   },
 }
 
