@@ -13,7 +13,7 @@ import {
 
 const logger = createLogger('customers')
 
-const REDACTED_INTERACTION_FIELDS: readonly string[] = ['title', 'body', 'participants', 'linkedEntities', 'custom']
+const REDACTED_INTERACTION_FIELDS: readonly string[] = ['title', 'body', 'meetingUrl', 'meetingDetails', 'participants', 'linkedEntities', 'custom']
 
 const INTERACTION_RESOURCE_KIND = 'customers.interaction'
 const PERSON_RESOURCE_KIND = 'customers.person'

@@ -53,6 +53,9 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'title' },
       { field: 'body' },
+      { field: 'meeting_url' },
+      { field: 'meeting_details' },
+      { field: 'participants' },
     ],
   },
   {

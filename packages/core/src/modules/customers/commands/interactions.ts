@@ -131,6 +131,9 @@ type InteractionSnapshot = {
     durationMinutes: number | null
     timezone?: string | null
     location: string | null
+    meetingUrl?: string | null
+    meetingProvider?: string | null
+    meetingDetails?: CustomerInteraction['meetingDetails']
     allDay: boolean | null
     recurrenceRule: string | null
     recurrenceEnd: Date | null
@@ -334,6 +337,9 @@ async function loadInteractionSnapshot(
       durationMinutes: interaction.durationMinutes ?? null,
       timezone: interaction.timezone ?? null,
       location: interaction.location ?? null,
+      meetingUrl: interaction.meetingUrl ?? null,
+      meetingProvider: interaction.meetingProvider ?? null,
+      meetingDetails: interaction.meetingDetails ?? null,
       allDay: interaction.allDay ?? null,
       recurrenceRule: interaction.recurrenceRule ?? null,
       recurrenceEnd: interaction.recurrenceEnd ?? null,
@@ -631,6 +637,9 @@ type InteractionGraphValues = {
   durationMinutes: number | null
   timezone: string | null
   location: string | null
+  meetingUrl: string | null
+  meetingProvider: string | null
+  meetingDetails: CustomerInteraction['meetingDetails']
   allDay: boolean | null
   recurrenceRule: string | null
   recurrenceEnd: Date | null
@@ -669,6 +678,9 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
     durationMinutes: values.durationMinutes,
     timezone: values.timezone ?? null,
     location: values.location,
+    meetingUrl: values.meetingUrl,
+    meetingProvider: values.meetingProvider,
+    meetingDetails: values.meetingDetails,
     allDay: values.allDay,
     recurrenceRule: values.recurrenceRule,
     recurrenceEnd: values.recurrenceEnd,
@@ -758,6 +770,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         durationMinutes: parsed.durationMinutes ?? null,
         timezone: canonicalCalendarTimezone(parsed.timezone) ?? null,
         location: parsed.location ?? null,
+        meetingUrl: parsed.meetingUrl ?? null,
+        meetingProvider: parsed.meetingProvider ?? null,
+        meetingDetails: parsed.meetingDetails ?? null,
         allDay: parsed.allDay ?? null,
         recurrenceRule: parsed.recurrenceRule ?? null,
         recurrenceEnd: parsed.recurrenceEnd ?? null,
@@ -885,6 +900,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           durationMinutes: after.interaction.durationMinutes,
           timezone: after.interaction.timezone ?? null,
           location: after.interaction.location,
+          meetingUrl: after.interaction.meetingUrl ?? null,
+          meetingProvider: after.interaction.meetingProvider ?? null,
+          meetingDetails: after.interaction.meetingDetails ?? null,
           allDay: after.interaction.allDay,
           recurrenceRule: after.interaction.recurrenceRule,
           recurrenceEnd: after.interaction.recurrenceEnd,
@@ -915,6 +933,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.durationMinutes = after.interaction.durationMinutes
         interaction.timezone = after.interaction.timezone ?? null
         interaction.location = after.interaction.location
+        interaction.meetingUrl = after.interaction.meetingUrl ?? null
+        interaction.meetingProvider = after.interaction.meetingProvider ?? null
+        interaction.meetingDetails = after.interaction.meetingDetails ?? null
         interaction.allDay = after.interaction.allDay
         interaction.recurrenceRule = after.interaction.recurrenceRule
         interaction.recurrenceEnd = after.interaction.recurrenceEnd
@@ -1021,6 +1042,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         recurrenceRule: interaction.recurrenceRule,
         recurrenceEnd: interaction.recurrenceEnd,
         location: interaction.location,
+        meetingUrl: interaction.meetingUrl ?? null,
+        meetingProvider: interaction.meetingProvider ?? null,
+        meetingDetails: interaction.meetingDetails ?? null,
         participants: interaction.participants,
         priority: interaction.priority,
         linkedEntities: interaction.linkedEntities,
@@ -1122,6 +1146,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (parsed.pinned !== undefined) interaction.pinned = parsed.pinned
       if (sameTypeFields.durationMinutes !== undefined) interaction.durationMinutes = sameTypeFields.durationMinutes as number | null
       if (sameTypeFields.location !== undefined) interaction.location = sameTypeFields.location as string | null
+      if (sameTypeFields.meetingUrl !== undefined) interaction.meetingUrl = sameTypeFields.meetingUrl as string | null
+      if (sameTypeFields.meetingProvider !== undefined) interaction.meetingProvider = sameTypeFields.meetingProvider as string | null
+      if (sameTypeFields.meetingDetails !== undefined) interaction.meetingDetails = sameTypeFields.meetingDetails as CustomerInteraction['meetingDetails']
       if (sameTypeFields.allDay !== undefined) interaction.allDay = sameTypeFields.allDay as boolean | null
       if (sameTypeFields.recurrenceRule !== undefined) interaction.recurrenceRule = sameTypeFields.recurrenceRule as string | null
       if (sameTypeFields.recurrenceEnd !== undefined) interaction.recurrenceEnd = sameTypeFields.recurrenceEnd as Date | null
@@ -1138,6 +1165,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         else if (field === 'recurrenceRule') interaction.recurrenceRule = null
         else if (field === 'recurrenceEnd') interaction.recurrenceEnd = null
         else if (field === 'location') interaction.location = null
+        else if (field === 'meetingUrl') interaction.meetingUrl = null
+        else if (field === 'meetingProvider') interaction.meetingProvider = null
+        else if (field === 'meetingDetails') interaction.meetingDetails = null
         else if (field === 'participants') interaction.participants = null
         else if (field === 'priority') interaction.priority = null
       }
@@ -1245,6 +1275,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           durationMinutes: before.interaction.durationMinutes,
           timezone: before.interaction.timezone ?? null,
           location: before.interaction.location,
+          meetingUrl: before.interaction.meetingUrl ?? null,
+          meetingProvider: before.interaction.meetingProvider ?? null,
+          meetingDetails: before.interaction.meetingDetails ?? null,
           allDay: before.interaction.allDay,
           recurrenceRule: before.interaction.recurrenceRule,
           recurrenceEnd: before.interaction.recurrenceEnd,
@@ -1276,6 +1309,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.durationMinutes = before.interaction.durationMinutes
         interaction.timezone = before.interaction.timezone ?? null
         interaction.location = before.interaction.location
+        interaction.meetingUrl = before.interaction.meetingUrl ?? null
+        interaction.meetingProvider = before.interaction.meetingProvider ?? null
+        interaction.meetingDetails = before.interaction.meetingDetails ?? null
         interaction.allDay = before.interaction.allDay
         interaction.recurrenceRule = before.interaction.recurrenceRule
         interaction.recurrenceEnd = before.interaction.recurrenceEnd
@@ -1720,6 +1756,9 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             durationMinutes: before.interaction.durationMinutes,
             timezone: before.interaction.timezone ?? null,
             location: before.interaction.location,
+            meetingUrl: before.interaction.meetingUrl ?? null,
+            meetingProvider: before.interaction.meetingProvider ?? null,
+            meetingDetails: before.interaction.meetingDetails ?? null,
             allDay: before.interaction.allDay,
             recurrenceRule: before.interaction.recurrenceRule,
             recurrenceEnd: before.interaction.recurrenceEnd,
@@ -1752,6 +1791,9 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.durationMinutes = before.interaction.durationMinutes
           interaction.timezone = before.interaction.timezone ?? null
           interaction.location = before.interaction.location
+          interaction.meetingUrl = before.interaction.meetingUrl ?? null
+          interaction.meetingProvider = before.interaction.meetingProvider ?? null
+          interaction.meetingDetails = before.interaction.meetingDetails ?? null
           interaction.allDay = before.interaction.allDay
           interaction.recurrenceRule = before.interaction.recurrenceRule
           interaction.recurrenceEnd = before.interaction.recurrenceEnd

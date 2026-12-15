@@ -21,9 +21,9 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CustomerDeal, CustomerInteraction } from '../../data/entities'
+import { CustomerDeal, CustomerInteraction, type CustomerInteractionMeetingDetails } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
-import { calendarTimezoneSchema, interactionBodyFormatSchema, interactionCreateSchema, interactionUpdateSchema, type InteractionBodyFormat } from '../../data/validators'
+import { calendarTimezoneSchema, interactionBodyFormatSchema, interactionCreateSchema, interactionMeetingDetailsSchema, interactionUpdateSchema, type InteractionBodyFormat } from '../../data/validators'
 import { parseScopedCommandInput } from '../utils'
 import {
   createCustomersCrudOpenApi,
@@ -201,6 +201,9 @@ type InteractionListRow = {
   timezone: string | null
   duration_minutes: number | null
   location: string | null
+  meeting_url: string | null
+  meeting_provider: string | null
+  meeting_details: CustomerInteractionMeetingDetails | null
   all_day: boolean | null
   recurrence_rule: string | null
   recurrence_end: Date | null
@@ -348,6 +351,9 @@ const INTERACTION_LIST_COLUMNS = [
   'timezone',
   'duration_minutes',
   'location',
+  'meeting_url',
+  'meeting_provider',
+  'meeting_details',
   'all_day',
   'recurrence_rule',
   'recurrence_end',
@@ -608,7 +614,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       resolveEncryptedFieldsAcrossOrganizations({
         service: encryptionService,
         entityId: CUSTOMER_INTERACTION_ENTITY_ID,
-        fields: [sortConfig.column, 'title', 'body'],
+        fields: [sortConfig.column, 'title', 'body', 'participants'],
         tenantId: auth.tenantId,
         organizationIds: organizationIds ?? [null],
       }),
@@ -616,21 +622,29 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     const sortFieldIsEncrypted = encryptedFields.has(sortConfig.column)
     const searchTerm = query.search
     const searchNeedsDecryption = Boolean(searchTerm) && (encryptedFields.has('title') || encryptedFields.has('body'))
-    const filterQuery = searchNeedsDecryption ? { ...query, search: undefined } : query
+    const actorUserIdLower = query.actorUserId ? query.actorUserId.toLowerCase() : null
+    const actorNeedsDecryption = Boolean(actorUserIdLower) && encryptedFields.has('participants')
+    const filterQuery = {
+      ...query,
+      ...(searchNeedsDecryption ? { search: undefined } : {}),
+      ...(actorNeedsDecryption ? { actorUserId: undefined } : {}),
+    }
 
     let pageRows: InteractionListRow[]
     let hasMore: boolean
 
-    if (sortFieldIsEncrypted || searchNeedsDecryption) {
+    if (sortFieldIsEncrypted || searchNeedsDecryption || actorNeedsDecryption) {
       // Every candidate carries its own organization: the scan can span organizations
       // with different encryption maps, and `decryptRow` resolves the map per row.
       // Without the column a sort-only scan decrypted every row under the selected
       // organization's map and left another organization's ciphertext in the sort.
-      const candidateColumns = Array.from(new Set(
-        searchNeedsDecryption
-          ? ['id', 'organization_id', 'title', 'body', sortConfig.column]
-          : ['id', 'organization_id', sortConfig.column],
-      ))
+      const candidateColumns = Array.from(new Set([
+        'id',
+        'organization_id',
+        sortConfig.column,
+        ...(searchNeedsDecryption ? ['title', 'body'] : []),
+        ...(actorNeedsDecryption ? ['owner_user_id', 'participants'] : []),
+      ]))
       let candidateQuery = applyInteractionListFilters(
         db.selectFrom('customer_interactions').select(candidateColumns),
         { tenantId: auth.tenantId, organizationIds, query: filterQuery, accessPredicate },
@@ -641,7 +655,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
         sharedConversations: emailShareGrants,
         sharedChannelIds: emailSharedChannelIds,
       })
-      const cap = searchNeedsDecryption ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
+      const cap = (searchNeedsDecryption || actorNeedsDecryption) ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
       if (!sortFieldIsEncrypted) {
         // Ordered in SQL so the bound keeps the rows the requested sort puts first.
         candidateQuery = candidateQuery
@@ -657,12 +671,26 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
           component: 'interactions.GET',
           cap,
           search: searchNeedsDecryption,
+          actorFilter: actorNeedsDecryption,
           sortField: sortConfig.column,
           tenantId: auth.tenantId,
         })
       }
 
       const decryptPayload = encryptionService?.decryptEntityPayload?.bind(encryptionService)
+      const matchesActor = (row: Record<string, unknown>): boolean => {
+        if (!actorUserIdLower) return true
+        if (typeof row.owner_user_id === 'string' && row.owner_user_id.toLowerCase() === actorUserIdLower) {
+          return true
+        }
+        const participants = row.participants
+        if (!Array.isArray(participants)) return false
+        return participants.some((entry) =>
+          entry && typeof entry === 'object' && typeof (entry as { userId?: unknown }).userId === 'string'
+          && (entry as { userId: string }).userId.toLowerCase() === actorUserIdLower,
+        )
+      }
+      const needsRowMatch = searchNeedsDecryption || actorNeedsDecryption
       const { pageIds, hasMore: encryptedHasMore } = await resolveEncryptedSortPage({
         candidates: candidateRows,
         decryptRow: async (row) => {
@@ -681,7 +709,11 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
         sortDir,
         cursorId: cursor?.id ?? null,
         limit: query.limit,
-        matches: searchNeedsDecryption ? (row) => matchesDecryptedSearch(row, searchTerm as string) : undefined,
+        matches: needsRowMatch
+          ? (row) =>
+              (!searchNeedsDecryption || matchesDecryptedSearch(row, searchTerm as string))
+              && (!actorNeedsDecryption || matchesActor(row))
+          : undefined,
       })
       hasMore = encryptedHasMore
 
@@ -832,6 +864,9 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       durationMinutes: row.duration_minutes ?? null,
       timezone: row.timezone ?? null,
       location: row.location ?? null,
+      meetingUrl: row.meeting_url ?? null,
+      meetingProvider: row.meeting_provider ?? null,
+      meetingDetails: row.meeting_details ?? null,
       allDay: row.all_day ?? null,
       recurrenceRule: row.recurrence_rule ?? null,
       recurrenceEnd: toIsoString(row.recurrence_end),
@@ -915,6 +950,9 @@ const interactionListItemSchema = z
     durationMinutes: z.number().nullable().optional(),
     timezone: z.string().nullable().optional(),
     location: z.string().nullable().optional(),
+    meetingUrl: z.string().nullable().optional(),
+    meetingProvider: z.string().nullable().optional(),
+    meetingDetails: interactionMeetingDetailsSchema.nullable().optional(),
     allDay: z.boolean().nullable().optional(),
     recurrenceRule: z.string().nullable().optional(),
     recurrenceEnd: z.string().nullable().optional(),

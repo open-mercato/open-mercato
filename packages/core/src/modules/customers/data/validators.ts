@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
+import { isAllowedMeetingEntryPointUri, isAllowedMeetingUrl, MEETING_ENTRY_POINT_TYPES } from '@open-mercato/shared/lib/url/meetingEntryPoint'
 import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
@@ -596,11 +597,52 @@ export type InteractionBodyFormat = z.infer<typeof interactionBodyFormatSchema>
 
 export const interactionInjectedFieldsSchema = z.record(z.string(), z.unknown()).optional()
 
+export const interactionMeetingUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(isAllowedMeetingUrl, { message: 'customers.calendar.editor.validation.meetingUrlInvalid' })
+
+export const interactionMeetingProviderSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9_]{1,50}$/, { message: 'customers.calendar.editor.validation.meetingProviderInvalid' })
+
+export const interactionMeetingEntryPointSchema = z
+  .object({
+    type: z.enum(MEETING_ENTRY_POINT_TYPES),
+    uri: z.string().trim().min(1).max(2048),
+    label: z.string().trim().max(200).optional(),
+    pin: z.string().trim().max(50).optional(),
+    regionCode: z.string().trim().max(10).optional(),
+  })
+  .strict()
+  .superRefine((entry, ctx) => {
+    if (!isAllowedMeetingEntryPointUri(entry.type, entry.uri)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['uri'],
+        message: 'customers.calendar.editor.validation.meetingEntryPointUriInvalid',
+      })
+    }
+  })
+
+export const interactionMeetingDetailsSchema = z
+  .object({
+    conferenceId: z.string().trim().max(200).optional(),
+    entryPoints: z.array(interactionMeetingEntryPointSchema).max(10).optional(),
+    notes: z.string().trim().max(2000).optional(),
+  })
+  .strict()
+
 const interactionExtendedFields = {
   injectedFields: interactionInjectedFieldsSchema,
   timezone: calendarTimezoneSchema.optional().nullable(),
   durationMinutes: z.number().int().min(0).optional().nullable(),
   location: z.string().trim().max(500).optional().nullable(),
+  meetingUrl: interactionMeetingUrlSchema.optional().nullable(),
+  meetingProvider: interactionMeetingProviderSchema.optional().nullable(),
+  meetingDetails: interactionMeetingDetailsSchema.optional().nullable(),
   allDay: z.boolean().optional().nullable(),
   recurrenceRule: z.string().trim().max(500).optional().nullable(),
   recurrenceEnd: z.coerce.date().optional().nullable(),

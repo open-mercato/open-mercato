@@ -667,13 +667,32 @@ export class CustomerActivity {
   expression:
     `create index "customer_interactions_email_channel_idx" on "customer_interactions" ("channel_id", "entity_id") where "interaction_type" = 'email' and "channel_id" is not null and "deleted_at" is null`,
 })
+export type CustomerInteractionMeetingEntryPoint = {
+  type: 'video' | 'phone' | 'sip' | 'more'
+  uri: string
+  label?: string
+  pin?: string
+  regionCode?: string
+}
+
+export type CustomerInteractionMeetingDetails = {
+  conferenceId?: string
+  entryPoints?: CustomerInteractionMeetingEntryPoint[]
+  notes?: string
+}
+
 @Index({
   name: 'customer_interactions_deal_idx',
   expression:
     `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
 })
+@Index({
+  name: 'customer_interactions_linked_entities_gin_idx',
+  expression:
+    `create index "customer_interactions_linked_entities_gin_idx" on "customer_interactions" using gin ("linked_entities" jsonb_path_ops)`,
+})
 export class CustomerInteraction {
-  [OptionalProps]?: 'status' | 'pinned' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'timezone' | 'durationMinutes' | 'location' | 'allDay' | 'recurrenceRule' | 'recurrenceEnd' | 'participants' | 'reminderMinutes' | 'visibility' | 'linkedEntities' | 'guestPermissions' | 'externalMessageId' | 'channelProviderKey' | 'channelId'
+  [OptionalProps]?: 'status' | 'pinned' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'timezone' | 'durationMinutes' | 'location' | 'meetingUrl' | 'meetingProvider' | 'meetingDetails' | 'allDay' | 'recurrenceRule' | 'recurrenceEnd' | 'participants' | 'reminderMinutes' | 'visibility' | 'linkedEntities' | 'guestPermissions' | 'externalMessageId' | 'channelProviderKey' | 'channelId'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -774,6 +793,15 @@ export class CustomerInteraction {
 
   @Property({ name: 'location', type: 'text', nullable: true })
   location?: string | null
+
+  @Property({ name: 'meeting_url', type: 'text', nullable: true })
+  meetingUrl?: string | null
+
+  @Property({ name: 'meeting_provider', type: 'text', nullable: true })
+  meetingProvider?: string | null
+
+  @Property({ name: 'meeting_details', type: 'jsonb', nullable: true })
+  meetingDetails?: CustomerInteractionMeetingDetails | null
 
   @Property({ name: 'all_day', type: 'boolean', nullable: true })
   allDay?: boolean | null

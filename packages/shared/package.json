@@ -109,6 +109,10 @@
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
     },
+    "./lib/url/meetingEntryPoint": {
+      "types": "./src/lib/url/meetingEntryPoint.ts",
+      "default": "./dist/lib/url/meetingEntryPoint.js"
+    },
     "./lib/events/patterns": {
       "types": "./src/lib/events/patterns.ts",
       "default": "./dist/lib/events/patterns.js"
