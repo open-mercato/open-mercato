@@ -40,6 +40,8 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     await bootstrapSchedulerTriggerProviders(appDir)
     const { bootstrapEventTransportProviders } = await import('./lib/event-transport-manifest.js')
     await bootstrapEventTransportProviders(appDir)
+    const { bootstrapVectorStoreProviders } = await import('./lib/vector-provider-manifest.js')
+    await bootstrapVectorStoreProviders(appDir)
 
     if (mode === 'server-start') return true
 

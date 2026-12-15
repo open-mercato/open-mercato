@@ -490,7 +490,7 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
       {},
       { tenantId: input.tenantId, organizationId: input.organizationId },
     )
-    if (!cart) return { found: false }
+    if (!cart || isHiddenFromPresentedBuyer(cart, input.freshContext)) return { found: false }
 
     // §5.2 triggers 2-4 — see `lib/triggers.ts`'s own doc comment for the storefront-only
     // caveat on triggers 2/3 and the `totalsComputedAt`-as-staleness-proxy judgment call.
@@ -530,7 +530,7 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
             {},
             { tenantId: input.tenantId, organizationId: input.organizationId },
           )
-          if (!stored) return { found: false }
+          if (!stored || isHiddenFromPresentedBuyer(stored, input.freshContext)) return { found: false }
           return { found: true, cart: toCartSummary(stored) }
         }
       }
@@ -538,6 +538,17 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
 
     return { found: true, cart: toCartSummary(cart) }
   },
+}
+
+/**
+ * §8.4 (D-R5-21): a storefront read never hands an identified basket to another buyer or to
+ * an anonymous request. The route edge checks the owner before `cart.get` runs; this repeats
+ * the check on every row `cart.get` reads, so a login that identified the basket in between
+ * (including while a read-triggered reprice yielded) still gets the uniform `found: false`.
+ */
+function isHiddenFromPresentedBuyer(cart: Cart, freshContext: ResolvedCartRouteContext | undefined): boolean {
+  if (!freshContext || !cart.customerUserId) return false
+  return cart.customerUserId !== (freshContext.customerUserId ?? null)
 }
 
 /**
@@ -642,6 +653,21 @@ export type CartRepriceResult = {
    * `ADD_FREE_ITEM` effect whose product failed the buyer's assortment scope. Mirrors
    * `priceChanges`: present only when non-empty. */
   warnings?: CartPromotionWarning[]
+}
+
+/**
+ * §8.4 (D-R5-21): trigger 2 re-identifies in one direction only. A guest basket becomes the
+ * presenting buyer's; an identified basket is never re-identified to another buyer or to
+ * anonymous. Checked on the row re-read under the cart lock, so a request that resolved a
+ * guest basket before a concurrent login identified it cannot turn it back. The answer is the
+ * uniform unknown-cart `404`, and nothing is written.
+ */
+function assertBuyerIdentityChangeAllowed(cart: Cart, input: CartRepriceInput): void {
+  if (input.trigger !== 'buyer_context_changed') return
+  const storedCustomerUserId = cart.customerUserId ?? null
+  if (storedCustomerUserId !== null && storedCustomerUserId !== (input.customerUserId ?? null)) {
+    throw notFound('[internal] cart not found')
+  }
 }
 
 function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): void {
@@ -977,6 +1003,7 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       [
         async () => {
           await em.refresh(cart)
+          assertBuyerIdentityChangeAllowed(cart, input)
           assertCartActiveUnderLock(cart)
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })

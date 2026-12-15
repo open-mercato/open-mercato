@@ -80,7 +80,8 @@ export type AgentWindowMetricsView = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency?: Record<string, number>
   disposedProposals: number
   currency: string | null
   source: 'rollup' | 'live'
@@ -89,6 +90,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
+  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
+  source?: 'runtime' | 'eval' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -491,7 +494,15 @@ export function mapAgentWindowMetrics(item: Record<string, unknown>): AgentWindo
     evalPassRate: asNumber(item.evalPassRate),
     avgLatencyMs: asNumber(item.avgLatencyMs),
     avgCostMinor: asNumber(item.avgCostMinor),
-    costMinorTotal: asNumber(item.costMinorTotal) ?? 0,
+    costMinorTotal: asNumber(item.costMinorTotal),
+    costMinorByCurrency:
+      item.costMinorByCurrency && typeof item.costMinorByCurrency === 'object' && !Array.isArray(item.costMinorByCurrency)
+        ? Object.fromEntries(
+            Object.entries(item.costMinorByCurrency as Record<string, unknown>).filter(
+              ([, v]) => typeof v === 'number' && Number.isFinite(v),
+            ),
+          ) as Record<string, number>
+        : undefined,
     disposedProposals: asNumber(item.disposedProposals) ?? 0,
     currency: asString(item.currency),
     source,
@@ -564,6 +575,10 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
+function asRunSource(value: unknown): 'runtime' | 'eval' | null {
+  return value === 'runtime' || value === 'eval' ? value : null
+}
+
 function mapUsageReasoningTokens(raw: unknown): number | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const value = asNumber((raw as Record<string, unknown>).reasoning)
@@ -577,6 +592,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
   return {
     id,
     agentId,
+    source: asRunSource(item.source),
     status: asString(item.status),
     resultKind: asString(item.result_kind) ?? asString(item.resultKind),
     errorMessage: asString(item.error_message) ?? asString(item.errorMessage),

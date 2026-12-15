@@ -71,7 +71,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
       jobs: { type: 'string' }, 'chunk-size-bytes': { type: 'string' }, 'max-output-bytes': { type: 'string' }, 'max-staging-bytes': { type: 'string' },
       'deadline-seconds': { type: 'string' }, 'take-over-lock': { type: 'string' }, 'verify-mode': { type: 'string' },
       'checks-file': { type: 'string' }, 'canary-keys-file': { type: 'string' }, report: { type: 'string' }, progress: { type: 'string' }, 'binaries-dir': { type: 'string' }, 'trusted-partial-sha256': { type: 'string' }, 'labels-file': { type: 'string' },
-      'storage-provider': { type: 'string' }, 'storage-provider-module': { type: 'string' }, 'artifact-id': { type: 'string' }, 'storage-prefix': { type: 'string' }, 'max-download-bytes': { type: 'string' },
+      'storage-provider': { type: 'string' }, 'storage-provider-module': { type: 'string' }, destination: { type: 'string' }, 'artifact-id': { type: 'string' }, 'storage-prefix': { type: 'string' }, 'max-download-bytes': { type: 'string' },
     } })
     const values = parsed.values
     json = Boolean(values.json)
@@ -82,9 +82,10 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
       io.stdout(json ? JSON.stringify({ schemaVersion: 1, command: 'help', runId:requestId, status: 'completed', help: backupTranslation('backups.cli.help'), warnings: [] }) + '\n' : backupTranslation('backups.cli.help') + '\n')
       return 0
     }
-    const configure = async () => {
+    const configure = async (destinationOutputDir?: string) => {
       const overrides: RecoveryOverrides = {}
       if (values.output !== undefined) overrides.backupOutput = values.output
+      else if (destinationOutputDir !== undefined) overrides.backupOutput = destinationOutputDir
       if (values.workspace !== undefined) overrides.backupWorkspace = values.workspace
       if (values['binaries-dir'] !== undefined) overrides.binariesDir = values['binaries-dir']
       if (values['recipients-file'] !== undefined) overrides.recipientsFile = values['recipients-file']
@@ -95,6 +96,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
     if (command === 'configure') {
       configuration = await configure()
       const storageStatic = await inspectCliBackupStorageStatic({
+        destinationFlag: values.destination,
         providerFlag: values['storage-provider'],
         providerModuleFlag: values['storage-provider-module'],
       })
@@ -111,6 +113,8 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         status: 'completed',
         assurance: 'configuration-plan-only',
         ...configuration,
+        ...(storageStatic.destinationId !== undefined ? { destinationId: storageStatic.destinationId } : {}),
+        ...(storageStatic.destinations !== undefined ? { destinations: storageStatic.destinations } : {}),
         storageProviderId: storageStatic.storageProviderId,
         storageProviderSource: storageStatic.storageProviderSource,
         storageRequiredEnv: storageStatic.requiredEnv,
@@ -123,7 +127,13 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
     if (!parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false) || !parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false) || !parseBooleanWithDefault(process.env.OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED, false)) throw new BackupError('BACKUP_ENTERPRISE_RIGHTS_REQUIRED', 3)
     const resumeCommand = (name: string, id: string, partialDigest?: string): string => {
       const args = [name]
-      const effective = { ...values, output: configuration?.paths.backupOutput ?? values.output, workspace: configuration?.paths.backupWorkspace ?? values.workspace, 'binaries-dir': configuration?.binaries.directory ?? values['binaries-dir'] }
+      const effective = {
+        ...values,
+        ...(activeRemoteStorage?.destinationId && values.destination === undefined ? { destination: activeRemoteStorage.destinationId } : {}),
+        output: configuration?.paths.backupOutput ?? values.output,
+        workspace: configuration?.paths.backupWorkspace ?? values.workspace,
+        'binaries-dir': configuration?.binaries.directory ?? values['binaries-dir'],
+      }
       for (const [key, value] of Object.entries(effective)) {
         if (['resume', 'confirm-target', 'help', 'trusted-partial-sha256'].includes(key)) continue
         if (value === true) args.push(`--${key}`)
@@ -145,7 +155,25 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
     const deadline = number('deadline-seconds', 21600)
     if (jobs < 1 || jobs > 8 || deadline < 1 || deadline > 86400) throw new BackupError('BACKUP_INVALID_RESOURCE_OPTION', 2)
     timeout = setTimeout(() => abort.abort('deadline'), deadline * 1000); timeout.unref()
-    configuration = await configure()
+    const artifact = typeof values.artifact === 'string' ? values.artifact : parsed.positionals[1]
+    const rawArtifactId = typeof values['artifact-id'] === 'string' ? values['artifact-id'] : undefined
+    const rawStoragePrefix = typeof values['storage-prefix'] === 'string' ? values['storage-prefix'] : undefined
+    if (artifact && (rawArtifactId || rawStoragePrefix)) {
+      throw new BackupError('BACKUP_INVALID_ARGUMENTS', 2)
+    }
+
+    const remoteStorage: CliResolvedBackupStorage | null = await resolveCliBackupStorage({
+      command,
+      operation,
+      destinationFlag: values.destination,
+      providerFlag: values['storage-provider'],
+      providerModuleFlag: values['storage-provider-module'],
+      hasExplicitOutput: typeof values.output === 'string' && values.output.trim().length > 0,
+      hasExplicitArtifact: typeof artifact === 'string' && artifact.trim().length > 0,
+    })
+    activeRemoteStorage = remoteStorage
+
+    configuration = await configure(remoteStorage?.outputDir)
     const validDefaultFile = (field: 'recipientsFile' | 'identityFile') => {
       if (configuration!.missingPrerequisites.some(item => item.field === field)) return false
       requireRecoveryCustodyFile(configuration!, field)
@@ -154,17 +182,6 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
     if ((command === 'create' || command === 'status') && values['recipients-file'] === undefined && (configuration.provenance.recipientsFile !== 'platform-default' || validDefaultFile('recipientsFile'))) values['recipients-file'] = configuration.paths.recipientsFile
     if (values['identity-file'] === undefined && (['status', 'verify', 'restore', 'exercise'].includes(command) || values.resume !== undefined || command === 'preflight' && operation !== 'create') && (configuration.provenance.identityFile !== 'platform-default' || validDefaultFile('identityFile'))) values['identity-file'] = configuration.paths.identityFile
 
-    const remoteStorage: CliResolvedBackupStorage | null = await resolveCliBackupStorage({
-      providerFlag: values['storage-provider'],
-      providerModuleFlag: values['storage-provider-module'],
-    })
-    activeRemoteStorage = remoteStorage
-    const artifact = typeof values.artifact === 'string' ? values.artifact : parsed.positionals[1]
-    const rawArtifactId = typeof values['artifact-id'] === 'string' ? values['artifact-id'] : undefined
-    const rawStoragePrefix = typeof values['storage-prefix'] === 'string' ? values['storage-prefix'] : undefined
-    if (artifact && (rawArtifactId || rawStoragePrefix)) {
-      throw new BackupError('BACKUP_INVALID_ARGUMENTS', 2)
-    }
     if ((rawArtifactId || rawStoragePrefix) && !remoteStorage) {
       throw new BackupError('BACKUP_STORAGE_CONFIG_INVALID', 3)
     }
@@ -295,7 +312,14 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         let statusResult: unknown = await getBackupStatus(resolvedArtifact,{identities,workspace:statusWorkspace,identityFile:typeof values['identity-file']==='string'?values['identity-file']:undefined,sourceService:native.sourceService,recipientsFile:typeof values['recipients-file']==='string'?values['recipients-file']:undefined,trustedManifestSha256:typeof values['trusted-manifest-sha256']==='string'?values['trusted-manifest-sha256']:undefined})
         if (typeof statusWorkspace === 'string' && basename(resolvedArtifact).endsWith('.partial')) statusResult = { ...statusResult as object, ...await trustedPartialStatus(resolvedArtifact, statusWorkspace, basename(resolvedArtifact).slice(1,-8)) }
         if (statusResult && typeof statusResult === 'object' && 'resumeCommand' in statusResult && typeof statusResult.resumeCommand === 'string') statusResult.resumeCommand = `PGSERVICEFILE=${shellQuote(configuration!.paths.serviceFile)} PGPASSFILE=${shellQuote(configuration!.paths.passwordFile)} ` + statusResult.resumeCommand + (configuration!.binaries.directory ? ` '--binaries-dir' ${shellQuote(configuration!.binaries.directory)}` : '')
-        return remoteStorage ? { ...statusResult as object, providerId: remoteStorage.providerId, storagePrefix: remotePrefix } : statusResult
+        return remoteStorage && remotePrefix
+          ? {
+              ...statusResult as object,
+              providerId: remoteStorage.providerId,
+              ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
+              storagePrefix: remotePrefix,
+            }
+          : statusResult
       })
     } else if (command === 'verify') {
       if (!artifact && !remotePrefix) throw new BackupError('BACKUP_REQUIRED_ARTIFACT', 2)
@@ -306,7 +330,13 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
           backupId: verified.manifest.backupId,
           consistency: verified.index.consistency,
           encryption: verified.manifest.encryption.mode,
-          ...(remoteStorage ? { providerId: remoteStorage.providerId, storagePrefix: remotePrefix } : {}),
+          ...(remoteStorage && remotePrefix
+            ? {
+                providerId: remoteStorage.providerId,
+                ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
+                storagePrefix: remotePrefix,
+              }
+            : {}),
         }
       })
     } else if (command === 'preflight') {
@@ -326,7 +356,13 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
             return {
               confirmationChallenge: await target.challenge({ backupId: backup.manifest.backupId, manifestSha256: required('trusted-manifest-sha256'), sourceIdentity: backup.index.identity }),
               targetIdentity: await target.identity(),
-              ...(remoteStorage ? { providerId: remoteStorage.providerId, storagePrefix: remotePrefix } : {}),
+              ...(remoteStorage && remotePrefix
+                ? {
+                    providerId: remoteStorage.providerId,
+                    ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
+                    storagePrefix: remotePrefix,
+                  }
+                : {}),
             }
           } finally { await target.close() }
         })
@@ -344,7 +380,12 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         if(recipientsFile)await recipientsFromFile(recipientsFile)
         result = {
           ...(await preflightBackup((io.sourceFactory ?? createPostgresSource)(native))),
-          ...(remoteStorage ? { providerId: remoteStorage.providerId } : {}),
+          ...(remoteStorage
+            ? {
+                providerId: remoteStorage.providerId,
+                ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
+              }
+            : {}),
         }}
       result={...result as object,operation}
     } else if (command === 'create') {
@@ -360,7 +401,11 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
       }
       if (values['no-encryption'] && confirmUnencrypted) notice('backup.warning.unencrypted', backupTranslation('backups.cli.unencrypted'))
       const workspacePath = required('workspace')
-      const localOutputDir = remoteStorage?.isRemote ? join(workspacePath, 'staging') : required('output')
+      const localOutputDir = remoteStorage?.isRemote
+        ? join(workspacePath, 'staging')
+        : remoteStorage?.outputDir && values.output === undefined
+          ? remoteStorage.outputDir
+          : required('output')
       if (remoteStorage?.isRemote) {
         await mkdir(localOutputDir, { recursive: true, mode: 0o700 })
       }
@@ -443,12 +488,14 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         result = {
           ...created,
           providerId: remoteStorage.providerId,
+          ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
           storagePrefix,
         }
       } else if (remoteStorage) {
         result = {
           ...created,
           providerId: remoteStorage.providerId,
+          ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
           storagePrefix: remoteStorage.storage.storagePrefixForBackup(created.backupId),
         }
       } else {
@@ -460,7 +507,14 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         const target = (io.targetFactory ?? createPostgresTarget)(native)
         const shared = { artifact: resolvedArtifact, binariesDir: native.binariesDir, resumeCommand: (id: string) => resumeCommand(command, id), trustedManifestSha256: required('trusted-manifest-sha256'), identities, target, jobs, workspace: required('workspace'), confirmation: required('confirm-target'), resume: typeof values.resume === 'string' ? values.resume : undefined, verifyMode: values['verify-mode'] === 'streaming' ? 'streaming' as const : 'full' as const, maxStagingBytes: number('max-staging-bytes', 1024 * 1024 * 1024), reportPath: typeof values.report === 'string' ? values.report : undefined, signal: signal, progress }
         const ran = command === 'exercise' ? await exerciseBackup({ ...shared, checksFile: required('checks-file'), canaryKeysFile: typeof values['canary-keys-file'] === 'string' ? values['canary-keys-file'] : undefined }) : await restoreBackup(shared)
-        return remoteStorage ? { ...ran as object, providerId: remoteStorage.providerId, storagePrefix: remotePrefix } : ran
+        return remoteStorage && remotePrefix
+          ? {
+              ...ran as object,
+              providerId: remoteStorage.providerId,
+              ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
+              storagePrefix: remotePrefix,
+            }
+          : ran
       })
     } else throw new BackupError('BACKUP_UNKNOWN_COMMAND', 2)
     const unencrypted = result && typeof result === 'object' && 'encryption' in result && result.encryption === 'none'

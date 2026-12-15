@@ -17,6 +17,7 @@ import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { SearchService } from '../../service'
 import type { SearchIndexer } from '../../indexer/search-indexer'
+import type { VectorStoreResolver } from '../../vector/provider'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { FULLTEXT_INDEXING_QUEUE_NAME, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
 import { createSearchWorkerHandler } from './lib/worker-database'
@@ -257,9 +258,33 @@ async function statusCommand(): Promise<void> {
       console.log('')
     }
 
+    // Vector Store section
+    try {
+      const vectorStoreResolver = container.resolve<VectorStoreResolver>('vectorStoreResolver')
+      if (vectorStoreResolver) {
+        const activeStore = await vectorStoreResolver.getActiveStoreDescriptor()
+        const enabledCapabilities = Object.entries(activeStore.capabilities)
+          .filter(([, supported]) => supported)
+          .map(([name]) => name)
+        console.log('Vector Store:')
+        console.log('-------------')
+        console.log(`  Provider: ${activeStore.id}`)
+        console.log(`  Label: ${activeStore.label}`)
+        console.log(`  Status: ${activeStore.status.toUpperCase()}`)
+        if (activeStore.reasonCode) {
+          console.log(`  Reason: ${activeStore.reasonCode}`)
+        }
+        console.log(`  Capabilities: ${enabledCapabilities.length > 0 ? enabledCapabilities.join(', ') : '(none)'}`)
+        console.log('')
+      }
+    } catch {
+      // Vector store resolver not registered in this container
+    }
+
     // Check environment variables
     console.log('Environment:')
     console.log('------------')
+    console.log(`  VECTOR_STORE_PROVIDER: ${process.env.VECTOR_STORE_PROVIDER ?? 'open-mercato/pgvector (default)'}`)
     console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ?? '(not set)'}`)
     console.log(`  MEILISEARCH_API_KEY: ${process.env.MEILISEARCH_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OPENAI_API_KEY: ${process.env.OPENAI_API_KEY ? '(set)' : '(not set)'}`)

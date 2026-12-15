@@ -48,11 +48,11 @@ export async function GET(req: Request, ctx: RouteContext) {
   const em = (container.resolve('em') as EntityManager).fork()
   const scope = { tenantId: auth.tenantId, organizationId }
 
-  const freshByAgent = await readFreshRollupsByAgent(em, scope, windowSpanMs, [agentId])
+  const freshByAgent = await readFreshRollupsByAgent(em, scope, window, [agentId])
   const candidate = freshByAgent.get(agentId)
   if (candidate) {
     const parsed = agentMetricRollupMetricsSchema.safeParse(candidate.metrics)
-    if (parsed.success) {
+    if (parsed.success && parsed.data.costMinorByCurrency !== undefined) {
       return NextResponse.json({
         agentId,
         window,
