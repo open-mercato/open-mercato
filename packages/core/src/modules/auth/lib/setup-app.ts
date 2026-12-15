@@ -100,6 +100,15 @@ const DERIVED_EMAIL_ENV = {
 export type DemoUserRole = 'superadmin' | 'admin' | 'employee'
 export type DemoUserEmail = { role: DemoUserRole; email: string }
 
+type SetupUserSeed = {
+  email: string
+  roles: string[]
+  name?: string | null
+  passwordHash?: string | null
+  generatedPassword?: string | null
+  isDemo?: boolean
+}
+
 /**
  * Returns the canonical list of demo user emails the setup path may have
  * seeded. Honors OM_INIT_ADMIN_EMAIL / OM_INIT_EMPLOYEE_EMAIL exactly the
@@ -272,14 +281,14 @@ export async function setupInitialTenant(
 
   const prepareNewTenantUsers = async () => {
     const passwordHash = await resolvePasswordHash(primaryUser)
-    const baseUsers: Array<{
-      email: string
-      roles: string[]
-      name?: string | null
-      passwordHash?: string | null
-      generatedPassword?: string | null
-    }> = [
-      { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser) },
+    const isDemoPrimary = process.env.OM_INIT_FLOW === 'true'
+      && parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) === true
+      && !shouldKeepDemoSuperadminDuringInit()
+      && primaryUser.email.trim().toLowerCase() === DEMO_SUPERADMIN_EMAIL
+      && passwordHash !== null
+      && await getPasswordHasher().verify(DEMO_BOOTSTRAP_PASSWORD, passwordHash)
+    const baseUsers: SetupUserSeed[] = [
+      { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser), isDemo: isDemoPrimary },
     ]
     if (includeDerivedUsers) {
       const adminOverride = readEnvValue(DERIVED_EMAIL_ENV.admin)
@@ -305,8 +314,8 @@ export async function setupInitialTenant(
       // random one-time password and surface it via `generatedPassword` so the
       // operator can capture it. Production callers without env vars and
       // without the opt-in already threw above.
-      const fallbackAdminPwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
-      const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
+      const fallbackAdminPwd = isProduction ? generateDerivedPassword() : DEMO_BOOTSTRAP_PASSWORD
+      const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_BOOTSTRAP_PASSWORD
       const adminPasswordPlain = envAdminPwd ?? fallbackAdminPwd
       const employeePasswordPlain = envEmployeePwd ?? fallbackEmployeePwd
       const passwordSchema = buildPasswordSchema()
@@ -319,12 +328,14 @@ export async function setupInitialTenant(
         roles: ['admin'],
         passwordHash: adminPasswordHash,
         generatedPassword: envAdminPwd ? null : adminPasswordPlain,
+        isDemo: true,
       })
       addUniqueBaseUser(baseUsers, {
         email: employeeEmail,
         roles: ['employee'],
         passwordHash: employeePasswordHash,
         generatedPassword: envEmployeePwd ? null : employeePasswordPlain,
+        isDemo: true,
       })
     }
     return { passwordHash, baseUsers }
@@ -349,6 +360,7 @@ export async function setupInitialTenant(
     let reusedExistingUser = false
     let materializedEncryptionEntityIds: string[] = []
     const userSnapshots: Array<{ user: User; roles: string[]; created: boolean; generatedPassword?: string | null }> = []
+    const demoUserIds: string[] = []
 
     await em.transactional(async (tem) => {
       if (!existingUser) return
@@ -458,7 +470,7 @@ export async function setupInitialTenant(
 
         for (const base of baseUsers) {
           const resolvedPasswordHash = base.passwordHash ?? passwordHash
-          let user = await findOneWithDecryption(tem, User, { email: base.email }, {}, { tenantId: tenantId ?? null, organizationId: organizationId ?? null })
+          let user = await findOneWithDecryption(tem, User, { email: base.email, tenantId, organizationId, deletedAt: null }, {}, { tenantId, organizationId })
           const confirm = primaryUser.confirm ?? true
           const encryptedPayload = encryptionService
             ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
@@ -490,6 +502,7 @@ export async function setupInitialTenant(
             userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: base.generatedPassword ?? null })
           }
           await tem.flush()
+          if (base.isDemo) demoUserIds.push(user.id)
           const assignedRoles = await Promise.all(
             base.roles.map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
           )
@@ -515,7 +528,7 @@ export async function setupInitialTenant(
     }
 
     await ensureDefaultRoleAcls(em, tenantId, resolvedModules, { includeSuperadminRole })
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, { tenantId, organizationId })
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, { tenantId, organizationId }, demoUserIds)
 
     await runTenantCreatedHooks(em, { tenantId, organizationId }, resolvedModules, options.container)
 
@@ -579,10 +592,7 @@ function readEnvValue(key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function addUniqueBaseUser(
-  baseUsers: Array<{ email: string; roles: string[]; name?: string | null; passwordHash?: string | null; generatedPassword?: string | null }>,
-  entry: { email: string; roles: string[]; name?: string | null; passwordHash?: string | null; generatedPassword?: string | null },
-) {
+function addUniqueBaseUser(baseUsers: SetupUserSeed[], entry: SetupUserSeed) {
   if (!entry.email) return
   const normalized = entry.email.toLowerCase()
   if (baseUsers.some((user) => user.email.toLowerCase() === normalized)) return
@@ -590,13 +600,13 @@ function addUniqueBaseUser(
 }
 
 /**
- * Well-known demo password seeded for derived admin@/employee@ accounts in
+ * Well-known demo password used by development bootstrap accounts in
  * non-production (`NODE_ENV !== 'production'`) when no env override is set.
  * Keeps the documented `yarn dev` / `mercato init` DX predictable. Never used
  * in production: the production branch either consumes env-supplied values or
  * falls back to `generateDerivedPassword()` so credentials remain non-guessable.
  */
-const DEMO_DERIVED_PASSWORD = 'secret'
+const DEMO_BOOTSTRAP_PASSWORD = 'secret'
 
 /**
  * Generate a policy-compliant password with at least 96 bits of entropy for a derived
@@ -872,7 +882,7 @@ export async function syncRoleAclFor(
 }
 
 /**
- * Neutralizes every demo account the setup path may have seeded
+ * Neutralizes the demo accounts the current setup just provisioned
  * (superadmin, admin, employee — honoring OM_INIT_*_EMAIL overrides)
  * when SELF_SERVICE_ONBOARDING_ENABLED is on and the operator did not
  * opt in to keeping demo credentials via shouldKeepDemoSuperadminDuringInit.
@@ -885,7 +895,9 @@ export async function syncRoleAclFor(
 export async function deactivateDemoUsersIfSelfOnboardingEnabled(
   em: EntityManager,
   { tenantId, organizationId }: TenantSetupScope,
+  demoUserIds: readonly string[],
 ) {
+  if (!demoUserIds.length) return
   if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) !== true) return
   if (shouldKeepDemoSuperadminDuringInit()) return
   for (const { role, email } of resolveDemoUserEmails()) {
@@ -893,7 +905,13 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(
       const user = await findOneWithDecryption(
         em,
         User,
-        { tenantId, organizationId, deletedAt: null, $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] },
+        {
+          tenantId,
+          organizationId,
+          id: { $in: [...demoUserIds] },
+          deletedAt: null,
+          $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }],
+        },
         {},
         { tenantId, organizationId },
       )

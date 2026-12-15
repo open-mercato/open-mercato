@@ -34,6 +34,7 @@ const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLog
 jest.setTimeout(30_000)
 
 type DemoUserRow = {
+  id?: string
   email: string
   emailHash?: string
   passwordHash: string | null
@@ -50,13 +51,15 @@ const ENV_KEYS = [
 ]
 
 const setupScope = { tenantId: 'setup-tenant', organizationId: 'setup-org' }
+const demoUserIds = ['0', '1', '2']
 
 function buildEm(initialRows: DemoUserRow[], options: { throwForEmails?: Set<string> } = {}) {
   const throwForEmails = options.throwForEmails ?? new Set<string>()
-  const rows = initialRows.map((row) => ({ ...row }))
+  const rows = initialRows.map((row, index) => ({ ...row, id: row.id ?? String(index) }))
   const queriedEmails: string[] = []
   const findOne = jest.fn(async (Entity: typeof User, where: {
     email?: string
+    id?: { $in: string[] }
     $or?: [{ email: string }, { emailHash: { $in: string[] } }]
   }) => {
     if (Entity !== User) return null
@@ -67,7 +70,9 @@ function buildEm(initialRows: DemoUserRow[], options: { throwForEmails?: Set<str
     if (throwForEmails.has(email)) {
       throw new Error(`SIMULATED_DECRYPTION_FAILURE for ${email}`)
     }
-    return rows.find((row) => row.email === email || (row.emailHash && emailHashes.includes(row.emailHash))) ?? null
+    return rows.find((row) =>
+      where.id?.$in.includes(row.id) && (row.email === email || (row.emailHash && emailHashes.includes(row.emailHash))),
+    ) ?? null
   })
   const flush = jest.fn(async () => undefined)
   const persist = jest.fn(function persist(this: any) {
@@ -111,7 +116,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
         { email: 'employee@acme.com', passwordHash: 'hash-emp', isConfirmed: true },
       ])
 
-      await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+      await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
       for (const row of rows) {
         expect(row.passwordHash).toBeNull()
@@ -132,7 +137,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'override-employee@example.com', passwordHash: 'hash-emp', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
     expect(queriedEmails).toEqual(
       expect.arrayContaining([
@@ -156,7 +161,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
     expect(findOne).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
@@ -171,7 +176,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
         { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
       ])
 
-      await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+      await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
       expect(findOne).not.toHaveBeenCalled()
       expect(flush).not.toHaveBeenCalled()
@@ -190,7 +195,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'employee@acme.com', passwordHash: 'hash-emp', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
     expect(findOne).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
@@ -208,7 +213,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { throwForEmails: new Set(['superadmin@acme.com']) },
     )
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
     const superadminRow = rows.find((row) => row.email === 'superadmin@acme.com')!
     const adminRow = rows.find((row) => row.email === 'admin@acme.com')!
@@ -240,7 +245,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'admin@acme.com', passwordHash: 'hash-admin', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
     const adminRow = rows.find((row) => row.email === 'admin@acme.com')!
     expect(adminRow.passwordHash).toBeNull()
@@ -257,7 +262,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'employee@acme.com', passwordHash: null, isConfirmed: false },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
     // Nothing was dirty → no flush at all.
     expect(flush).not.toHaveBeenCalled()
@@ -267,15 +272,15 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
     process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
     const [emailHash] = emailHashLookupValues('admin@acme.com')
     const { em, rows, flush, findOne } = buildEm([
+      { id: 'existing-owner', email: 'sealed-operator-email', emailHash, passwordHash: 'hash-operator', isConfirmed: true },
       { email: 'sealed-demo-email', emailHash, passwordHash: 'hash-admin', isConfirmed: true },
-      { email: 'sealed-operator-email', passwordHash: 'hash-operator', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope, demoUserIds)
 
-    expect(findOne).toHaveBeenCalledWith(User, expect.objectContaining(setupScope), {})
-    expect(rows[0]).toMatchObject({ passwordHash: null, isConfirmed: false })
-    expect(rows[1]).toMatchObject({ passwordHash: 'hash-operator', isConfirmed: true })
+    expect(findOne).toHaveBeenCalledWith(User, expect.objectContaining({ ...setupScope, id: { $in: demoUserIds } }), {})
+    expect(rows[0]).toMatchObject({ passwordHash: 'hash-operator', isConfirmed: true })
+    expect(rows[1]).toMatchObject({ passwordHash: null, isConfirmed: false })
     expect(flush).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -163,6 +164,57 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
       const otherAccounts = await readAccounts(existing)
       expect(otherAccounts.get(adminEmail)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
       expect(otherAccounts.get(employeeEmail)).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+    } finally {
+      process.env = previousEnv
+    }
+  }, 60_000)
+
+  it('keeps an encrypted owner active when the signup email matches a demo selector', async () => {
+    const setup = options()
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      OM_INIT_FLOW: 'false',
+      OM_INIT_ADMIN_EMAIL: setup.primaryUser.email,
+    }
+    try {
+      const { tenantId, organizationId } = await setupInitialTenant(orm!.em.fork(), {
+        ...setup,
+        includeDerivedUsers: false,
+        includeSuperadminRole: false,
+        primaryUserRoles: ['admin'],
+      })
+      const [owner] = await orm!.em.getConnection().execute(
+        'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+        [tenantId, organizationId],
+      )
+      expect(owner.email).not.toBe(setup.primaryUser.email)
+      expect(owner).toMatchObject({ password_hash: expect.any(String), is_confirmed: true })
+    } finally {
+      process.env = previousEnv
+    }
+  }, 60_000)
+
+  it('deactivates the encrypted default demo owner created by development init', async () => {
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      OM_INIT_FLOW: 'true',
+      OM_INIT_SUPERADMIN_EMAIL: '',
+    }
+    try {
+      const { tenantId, organizationId } = await setupInitialTenant(orm!.em.fork(), {
+        ...options(),
+        primaryUser: { email: 'superadmin@acme.com', hashedPassword: await getPasswordHasher().hash('secret') },
+      })
+      const [owner] = await orm!.em.getConnection().execute(
+        'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+        [tenantId, organizationId],
+      )
+      expect(owner.email).not.toBe('superadmin@acme.com')
+      expect(owner).toMatchObject({ password_hash: null, is_confirmed: false })
     } finally {
       process.env = previousEnv
     }
