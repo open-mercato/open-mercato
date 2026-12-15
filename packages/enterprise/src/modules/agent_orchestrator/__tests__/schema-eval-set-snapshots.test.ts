@@ -77,6 +77,15 @@ describe('agent_eval_set_snapshots schema, migration and snapshot sync', () => {
     expect(enforce).toBeGreaterThan(backfill)
   })
 
+  it('backfills agent_version from the newest versioned agent run of the same tenant and organization', () => {
+    const backfill = upSql.slice(upSql.indexOf('set "agent_version" = ('))
+    expect(backfill).toContain('"case_run"."suite_run_id" = "suite"."id"')
+    expect(backfill).toContain('"case_run"."tenant_id" = "suite"."tenant_id" and "case_run"."organization_id" = "suite"."organization_id"')
+    expect(backfill).toContain('"run"."tenant_id" = "case_run"."tenant_id" and "run"."organization_id" = "case_run"."organization_id"')
+    expect(backfill).toContain('"run"."agent_version" is not null order by "run"."created_at" desc limit 1')
+    expect(upSql.indexOf('set "agent_version" = (')).toBeGreaterThan(upSql.indexOf('add column "agent_version"'))
+  })
+
   it('backfills manifest_hash only from sha256 pins', () => {
     expect(upSql).toContain(
       `set "manifest_hash" = "eval_set_version" where "manifest_hash" is null and "eval_set_version" like 'sha256:%'`,

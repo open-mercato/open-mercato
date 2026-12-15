@@ -25,6 +25,11 @@ export class Migration20261215120000_agent_eval_set_snapshots extends Migration 
     this.addSql(
       `update "agent_eval_suite_runs" set "manifest_hash" = "eval_set_version" where "manifest_hash" is null and "eval_set_version" like 'sha256:%';`,
     )
+    // The agent version a run measured comes from plain agent_runs columns, so it is
+    // stamped here the way suite completion stamps it: the newest versioned case run.
+    this.addSql(
+      `update "agent_eval_suite_runs" as "suite" set "agent_version" = (select "run"."agent_version" from "agent_eval_case_runs" as "case_run" join "agent_runs" as "run" on "run"."id" = "case_run"."agent_run_id" and "run"."tenant_id" = "case_run"."tenant_id" and "run"."organization_id" = "case_run"."organization_id" where "case_run"."suite_run_id" = "suite"."id" and "case_run"."tenant_id" = "suite"."tenant_id" and "case_run"."organization_id" = "suite"."organization_id" and "run"."agent_version" is not null order by "run"."created_at" desc limit 1) where "suite"."agent_version" is null;`,
+    )
     this.addSql(
       `update "agent_eval_suite_runs" set "updated_at" = coalesce("finished_at", "started_at", "created_at") where "updated_at" is null;`,
     )

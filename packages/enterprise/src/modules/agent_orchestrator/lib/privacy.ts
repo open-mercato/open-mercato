@@ -22,6 +22,7 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentGuardrailCheck,
   AgentPrincipal,
   AgentProposal,
@@ -50,6 +51,15 @@ function toIso(value: Date | string | null | undefined): string | null {
   return value instanceof Date ? value.toISOString() : String(value)
 }
 
+function manifestCaseIds(manifest: unknown): string[] {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return []
+  const cases = (manifest as { cases?: unknown }).cases
+  if (!Array.isArray(cases)) return []
+  return cases
+    .map((entry) => (entry && typeof entry === 'object' ? (entry as { id?: unknown }).id : undefined))
+    .filter((id): id is string => typeof id === 'string')
+}
+
 function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   return {
     tenantId: scope.tenantId,
@@ -71,6 +81,7 @@ export type ProcessTreeData = {
   evalCaseRuns: AgentEvalCaseRun[]
   evalResults: AgentEvalResult[]
   evalCases: AgentEvalCase[]
+  evalSetSnapshots: AgentEvalSetSnapshot[]
 }
 
 export async function loadProcessTree(
@@ -93,6 +104,7 @@ export async function loadProcessTree(
       evalCaseRuns: [],
       evalResults: [],
       evalCases: [],
+      evalSetSnapshots: [],
     }
   }
 
@@ -178,6 +190,8 @@ export async function loadProcessTree(
         )
       : []
 
+  const evalSetSnapshots = await loadSnapshotsFreezingCases(em, scope, evalCases)
+
   return {
     processes,
     runs,
@@ -192,7 +206,32 @@ export async function loadProcessTree(
     evalCaseRuns,
     evalResults,
     evalCases,
+    evalSetSnapshots,
   }
+}
+
+/**
+ * Frozen eval-set manifests copy the input and expected output of every case they
+ * contain, so erasing a case must also erase each snapshot that froze it. A suite run
+ * pinned to an erased snapshot then reports `eval_set_unresolved` instead of replaying
+ * the erased content.
+ */
+async function loadSnapshotsFreezingCases(
+  em: EntityManager,
+  scope: PrivacyScope,
+  evalCases: AgentEvalCase[],
+): Promise<AgentEvalSetSnapshot[]> {
+  if (evalCases.length === 0) return []
+  const erasedCaseIds = new Set(evalCases.map((evalCase) => evalCase.id))
+  const agentIds = Array.from(new Set(evalCases.map((evalCase) => evalCase.agentDefinitionId)))
+  const snapshots = await findWithDecryption(
+    em,
+    AgentEvalSetSnapshot,
+    { ...scopeWhere(scope), agentDefinitionId: { $in: agentIds } },
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+  return snapshots.filter((snapshot) => manifestCaseIds(snapshot.manifest).some((id) => erasedCaseIds.has(id)))
 }
 
 export async function deleteProcessTree(
@@ -211,6 +250,7 @@ export async function deleteProcessTree(
   await removeIds(AgentEvalResult, tree.evalResults)
   await removeIds(AgentEvalCaseRun, tree.evalCaseRuns)
   await removeIds(AgentEvalCase, tree.evalCases)
+  await removeIds(AgentEvalSetSnapshot, tree.evalSetSnapshots)
   await removeIds(AgentRunArtifact, tree.artifacts)
   await removeIds(AgentRunSession, tree.sessions)
   await removeIds(AgentCorrection, tree.corrections)
@@ -428,6 +468,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...tree.evalCases.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCaseRuns.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case_run', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalResults.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_result', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.evalSetSnapshots.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_set_snapshot', recordId: row.id, organizationId: row.organizationId ?? null })),
       ]
 
       const filesToDelete = tree.artifacts
@@ -518,7 +559,8 @@ export function createAgentOrchestratorPrivacyHandler(
         tree.artifacts.length +
         tree.evalCases.length +
         tree.evalCaseRuns.length +
-        tree.evalResults.length
+        tree.evalResults.length +
+        tree.evalSetSnapshots.length
       if (!opts.dryRun) {
         if (tree.artifacts.length > 0) {
           await em.fork().transactional((tx) => prepareArtifactCleanup(tx, scope, tree.artifacts))

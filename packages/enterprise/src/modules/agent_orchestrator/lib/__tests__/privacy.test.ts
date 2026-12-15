@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { PrivacyEraseOptions, PrivacyEraseReceiptTransaction, PrivacyEraseResult, PrivacyRequest } from '@open-mercato/shared/modules/privacy'
-import { AgentRun, AgentRunArtifact, ProcessInstance } from '../../data/entities'
+import { AgentEvalCase, AgentEvalSetSnapshot, AgentRun, AgentRunArtifact, ProcessInstance } from '../../data/entities'
 import {
   createAgentDelegationsPrivacyHandler,
   createAgentOrchestratorPrivacyHandler,
@@ -160,6 +160,40 @@ describe('agent_orchestrator privacy handlers', () => {
       'intent committed', 'storage', 'receipt rolled back',
       'intent committed', 'storage', 'receipt committed',
     ])
+  })
+
+  it('erases every frozen eval-set snapshot that copied an erased eval case, and only those', async () => {
+    const { em, nativeDelete } = createMockEm()
+    const scope = { tenantId: 't1', organizationId: 'org-1' }
+    const snapshotWhere: unknown[] = []
+    mockedFind.mockImplementation(async (_manager, entity, where) => {
+      if (entity === ProcessInstance) return [{ ...scope, id: 'proc-1', status: 'completed', workflowInstanceId: 'wf-1' }]
+      if (entity === AgentRun && where.workflowInstanceId) return [{ ...scope, id: 'run-1' }]
+      if (entity === AgentEvalCase) return [{ ...scope, id: 'case-erased', agentDefinitionId: 'agent-a', sourceId: 'run-1' }]
+      if (entity === AgentEvalSetSnapshot) {
+        snapshotWhere.push(where)
+        return [
+          { ...scope, id: 'snap-with-case', manifest: { cases: [{ id: 'case-other' }, { id: 'case-erased' }] } },
+          { ...scope, id: 'snap-without-case', manifest: { cases: [{ id: 'case-other' }] } },
+        ]
+      }
+      return []
+    })
+    const handler = createAgentOrchestratorPrivacyHandler(em)
+
+    const result = await handler.eraseSubject!(
+      { scope, subject: { kind: 'customers:person', id: 'p1' }, lookup: {} },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+
+    expect(snapshotWhere).toEqual([{ ...scope, agentDefinitionId: { $in: ['agent-a'] } }])
+    expect(result.deletedRefs).toContainEqual({
+      entityType: 'agent_orchestrator:agent_eval_set_snapshot',
+      recordId: 'snap-with-case',
+      organizationId: 'org-1',
+    })
+    expect(result.deletedRefs).not.toContainEqual(expect.objectContaining({ recordId: 'snap-without-case' }))
+    expect(nativeDelete).toHaveBeenCalledWith(AgentEvalSetSnapshot, { ...scope, id: { $in: ['snap-with-case'] } })
   })
 
   it('refuses erasing an agent principal account and deletes human delegator grants', async () => {

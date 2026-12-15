@@ -19,6 +19,7 @@ export const privacy: PrivacyModuleDeclaration = {
         'agent_eval_cases',
         'agent_eval_case_runs',
         'agent_eval_results',
+        'agent_eval_set_snapshots',
       ],
       handler: 'agentOrchestratorPrivacyHandler',
       eraseMode: 'delete',
