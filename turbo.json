@@ -56,6 +56,12 @@
       "outputs": []
     },
     "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/eslint.config.mjs",
+        "$TURBO_ROOT$/packages/eslint-plugin-ds/**",
+        "$TURBO_ROOT$/scripts/typescript-js-require-hook.cjs"
+      ],
       "outputs": []
     },
     "generate": {

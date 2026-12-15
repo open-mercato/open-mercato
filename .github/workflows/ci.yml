@@ -1322,6 +1322,9 @@ jobs:
       - name: Setup Yarn dependencies
         if: env.IN_SCOPE == 'true'
         uses: ./.github/actions/setup-yarn-deps
+        with:
+          # GitHub-hosted jobs cannot restore the Blacksmith cache seeded by prepare.
+          save-cache: 'true'
 
       - name: Download build artifacts
         if: env.IN_SCOPE == 'true'
