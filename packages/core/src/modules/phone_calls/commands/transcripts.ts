@@ -9,6 +9,7 @@ import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/c
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { invalidateEncryptionMapScopes, upsertEncryptionMapSpecs } from '@open-mercato/shared/lib/encryption/maps'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -154,9 +155,6 @@ async function ensureTranscriptEncryptionMap(
 
   const transcriptMaps = defaultEncryptionMaps.filter((map) => map.entityId === TRANSCRIPT_ENTITY_ID)
   try {
-    const { invalidateEncryptionMapScopes, upsertEncryptionMapSpecs } = await import(
-      '@open-mercato/core/modules/entities/lib/encryption-maps'
-    )
     const materializedScopes = await upsertEncryptionMapSpecs(
       em,
       scope.tenantId,
