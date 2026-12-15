@@ -1,6 +1,8 @@
 /** @jest-environment node */
-import { buildRunInvocationStamp, createRun, type AgentRunCtx } from '../lib/runtime/persistence'
-import { createAgentRunCommand } from '../commands/runs'
+import { buildRunInvocationStamp, completeRun, createRun, failRun, type AgentRunCtx } from '../lib/runtime/persistence'
+import { completeAgentRunCommand, createAgentRunCommand, failAgentRunCommand } from '../commands/runs'
+import { integrityOutcomeFromChecks } from '../lib/guardrails/integrity/summary'
+import { INTEGRITY_RULE_CHECK_KIND } from '../data/validators'
 
 jest.mock('../events', () => ({ emitAgentOrchestratorEvent: jest.fn(async () => undefined) }))
 jest.mock('../lib/crudCache', () => ({ invalidateAgentRunCache: jest.fn(async () => undefined) }))
@@ -132,5 +134,75 @@ describe('agent_orchestrator.runs.create', () => {
       definitionHash: `sha256:${'b'.repeat(64)}`,
       captureLevel: 'off',
     })
+  })
+})
+
+describe('integrity stamps at the terminal transition', () => {
+  const RUN = '66666666-6666-4666-8666-666666666666'
+
+  function runCommandEnv(row: Record<string, unknown>) {
+    const em = { findOne: async () => row, flush: async () => undefined }
+    return { container: { resolve: (name: string) => (name === 'em' ? { fork: () => em } : undefined) } }
+  }
+
+  it('derives the run-level integrity outcome from in-memory output checks', () => {
+    const kind = Object.values(INTEGRITY_RULE_CHECK_KIND)[0]
+    expect(integrityOutcomeFromChecks([])).toBeNull()
+    expect(integrityOutcomeFromChecks([{ kind: 'schema', result: 'pass', evidence: null }])).toBeNull()
+    expect(
+      integrityOutcomeFromChecks([{ kind, result: 'warn', evidence: { ruleId: 'r1', outcome: 'needs_review' } }]),
+    ).toBe('needs_review')
+    expect(integrityOutcomeFromChecks([{ kind, result: 'pass', evidence: { ruleId: 'r1' } }])).toBe('clean')
+  })
+
+  it('forwards integrityOutcome and rawOutputKey through completeRun and failRun only when supplied', async () => {
+    const execute = jest.fn(async () => ({ result: { runId: RUN } }))
+    await completeRun({ execute } as never, {} as never, {
+      runId: RUN,
+      output: { kind: 'research', research: {} } as never,
+      resultKind: 'research',
+      integrityOutcome: 'repaired',
+      rawOutputKey: 'raw/key-1',
+    })
+    await failRun({ execute } as never, {} as never, { runId: RUN, errorMessage: 'boom' })
+    const calls = execute.mock.calls as unknown as Array<[string, { input: Record<string, unknown> }]>
+    expect(calls[0][1].input).toMatchObject({ integrityOutcome: 'repaired', rawOutputKey: 'raw/key-1' })
+    expect(calls[1][1].input).not.toHaveProperty('integrityOutcome')
+    expect(calls[1][1].input).not.toHaveProperty('rawOutputKey')
+  })
+
+  it('runs.complete stamps the columns and runs.fail leaves them untouched when absent', async () => {
+    const completed: Record<string, unknown> = { id: RUN, tenantId: TENANT, organizationId: ORG, agentId: 'agent.one' }
+    await completeAgentRunCommand.execute(
+      { runId: RUN, status: 'ok', output: {}, integrityOutcome: 'flagged', rawOutputKey: 'raw/key-2' },
+      runCommandEnv(completed) as never,
+    )
+    expect(completed).toMatchObject({ integrityOutcome: 'flagged', rawOutputKey: 'raw/key-2' })
+
+    const failed: Record<string, unknown> = {
+      id: RUN,
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: 'agent.one',
+      integrityOutcome: 'clean',
+      rawOutputKey: null,
+    }
+    await failAgentRunCommand.execute({ runId: RUN, errorMessage: 'boom' }, runCommandEnv(failed) as never)
+    expect(failed).toMatchObject({ status: 'error', integrityOutcome: 'clean', rawOutputKey: null })
+
+    await failAgentRunCommand.execute(
+      { runId: RUN, errorMessage: 'blocked', integrityOutcome: 'needs_review' },
+      runCommandEnv(failed) as never,
+    )
+    expect(failed.integrityOutcome).toBe('needs_review')
+  })
+
+  it('rejects an unknown integrity outcome', async () => {
+    await expect(
+      completeAgentRunCommand.execute(
+        { runId: RUN, status: 'ok', integrityOutcome: 'bogus' as never },
+        runCommandEnv({ id: RUN }) as never,
+      ),
+    ).rejects.toThrow()
   })
 })

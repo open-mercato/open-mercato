@@ -14,6 +14,7 @@ import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
 import type { AgentRunInvokerKind } from '../../data/entities'
+import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
   AiAgentCallSettings,
   AiAgentRunChannel,
@@ -357,6 +358,16 @@ export type RunUsageStamp = {
   costBreakdown?: Record<string, unknown> | null
 }
 
+/**
+ * Run-level integrity facts stamped at the terminal transition: the summary
+ * outcome of the output integrity checks and the raw-output artifact key.
+ * Absent fields leave the run columns untouched.
+ */
+export type RunIntegrityStamp = {
+  integrityOutcome?: IntegrityOutcome | null
+  rawOutputKey?: string | null
+}
+
 export async function completeRun(
   commandBus: CommandBus,
   commandCtx: CommandRuntimeContext,
@@ -366,7 +377,8 @@ export async function completeRun(
     resultKind: AgentResultKind
     /** Proposal confidence for proposal results; researcher runs have no confidence semantics. */
     confidence?: number | null
-  } & RunUsageStamp,
+  } & RunUsageStamp &
+    RunIntegrityStamp,
 ): Promise<void> {
   await withAuditedCommand(() =>
     commandBus.execute<
@@ -376,7 +388,8 @@ export async function completeRun(
         output: AgentResult
         resultKind: AgentResultKind
         confidence?: number | null
-      } & RunUsageStamp,
+      } & RunUsageStamp &
+        RunIntegrityStamp,
       { runId: string }
     >('agent_orchestrator.runs.complete', {
       input: {
@@ -386,6 +399,7 @@ export async function completeRun(
         resultKind: input.resultKind,
         ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
         ...pickUsageStamp(input),
+        ...pickIntegrityStamp(input),
       },
       ctx: commandCtx,
     }),
@@ -395,17 +409,29 @@ export async function completeRun(
 export async function failRun(
   commandBus: CommandBus,
   commandCtx: CommandRuntimeContext,
-  input: { runId: string; errorMessage: string } & RunUsageStamp,
+  input: { runId: string; errorMessage: string } & RunUsageStamp & RunIntegrityStamp,
 ): Promise<void> {
   await withAuditedCommand(() =>
-    commandBus.execute<{ runId: string; errorMessage: string } & RunUsageStamp, { runId: string }>(
+    commandBus.execute<{ runId: string; errorMessage: string } & RunUsageStamp & RunIntegrityStamp, { runId: string }>(
       'agent_orchestrator.runs.fail',
       {
-        input: { runId: input.runId, errorMessage: input.errorMessage, ...pickUsageStamp(input) },
+        input: {
+          runId: input.runId,
+          errorMessage: input.errorMessage,
+          ...pickUsageStamp(input),
+          ...pickIntegrityStamp(input),
+        },
         ctx: commandCtx,
       },
     ),
   )
+}
+
+function pickIntegrityStamp(input: RunIntegrityStamp): RunIntegrityStamp {
+  const stamp: RunIntegrityStamp = {}
+  if (input.integrityOutcome !== undefined) stamp.integrityOutcome = input.integrityOutcome
+  if (input.rawOutputKey !== undefined) stamp.rawOutputKey = input.rawOutputKey
+  return stamp
 }
 
 function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {

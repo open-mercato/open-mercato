@@ -50,7 +50,7 @@ import {
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import { integrityOutcomeFromChecks, readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
 import { getCurrentRunToolCallSink, withRunContext, type RunToolCallSink } from './runContext'
@@ -85,6 +85,7 @@ import {
   failRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
   type RunUsageStamp,
 } from './persistence'
 import { deriveRunConfidence } from './runConfidence'
@@ -789,6 +790,10 @@ export class NativeAgentRunner {
         })
     const guardEm = (this.container.resolve('em') as EntityManager).fork()
     const guardScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId, agentRunId: runId }
+    const integrityStamp: RunIntegrityStamp = {
+      integrityOutcome: integrityOutcomeFromChecks(verdict.checks),
+      rawOutputKey: integrityRawOutputKey,
+    }
 
     const parsed = entry.schema.safeParse(integrityOutcome ? integrityOutcome.finalOutput : rawObject)
     if (!parsed.success || verdict.result === 'block') {
@@ -806,7 +811,12 @@ export class NativeAgentRunner {
         : structuredFailure
           ? `${describeStructuredOutputFailure(structuredFailure)}: ${parsed.error.message}`
           : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...(await buildUsageStamp()) })
+      await failRun(this.commandBus, commandCtx, {
+        runId,
+        errorMessage: detail,
+        ...(await buildUsageStamp()),
+        ...integrityStamp,
+      })
       await captureTrace()
       const blocked = verdict.blockedReason
       if (blocked) {
@@ -841,6 +851,7 @@ export class NativeAgentRunner {
         resultKind: entry.resultKind,
         confidence: deriveRunConfidence(result),
         ...(await buildUsageStamp()),
+        ...integrityStamp,
       })
     } catch (err) {
       await failRunAfterUnexpectedError(err)

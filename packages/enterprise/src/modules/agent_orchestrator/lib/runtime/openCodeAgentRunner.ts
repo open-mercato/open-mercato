@@ -33,7 +33,7 @@ import {
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import { integrityOutcomeFromChecks, readCheckRuleId, type IntegrityOutcome } from '../guardrails/integrity/summary'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import { AgentGuardrailBlockedError } from './errors'
 import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
@@ -47,6 +47,7 @@ import {
   failRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
 } from './persistence'
 import { deriveRunConfidence } from './runConfidence'
 import type { AgentRunSessionStore } from './agentRunSessionStore'
@@ -432,6 +433,9 @@ export class OpenCodeAgentRunner {
           })
         : null
       integrityRawOutputKey = integrity?.rawOutputKey ?? null
+      const integrityStamp: RunIntegrityStamp = integrity
+        ? { integrityOutcome: integrity.integrityOutcome, rawOutputKey: integrity.rawOutputKey }
+        : {}
       const outputGuardResults =
         integrity?.guardResults ?? (await this.runOutputGuardrails({ entry, ctx, commandCtx, runId, capturedOutcome }))
 
@@ -440,7 +444,7 @@ export class OpenCodeAgentRunner {
       const parsed = entry.schema.safeParse(integrity ? integrity.finalOutput : capturedOutcome)
       if (!parsed.success) {
         const detail = parsed.error.message
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
         throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       }
 
@@ -449,7 +453,7 @@ export class OpenCodeAgentRunner {
         result = shapeResult(entry.resultKind, parsed.data, agentId)
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err)
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
         throw new OpenCodeRunFailedError(agentId, detail)
       }
 
@@ -458,6 +462,7 @@ export class OpenCodeAgentRunner {
         output: result,
         resultKind: entry.resultKind,
         confidence: deriveRunConfidence(result),
+        ...integrityStamp,
       })
 
       if (result.kind === 'proposal') {
@@ -671,6 +676,7 @@ export class OpenCodeAgentRunner {
     finalOutput: unknown
     guardResults: GuardResults
     rawOutputKey: string | null
+    integrityOutcome: IntegrityOutcome | null
     reviewRequest: OutputPipelineResult['reviewRequest']
     failureReport: OutputPipelineResult['failureReport']
   }> {
@@ -723,11 +729,13 @@ export class OpenCodeAgentRunner {
       proposalId: null,
     })
 
+    const rawOutputKey = rawOutputPointer?.key ?? null
+    const integrityOutcome = integrityOutcomeFromChecks(verdict.checks)
     if (verdict.result === 'block') {
       const blocked = verdict.blockedReason
       const parsed = entry.schema.safeParse(outcome.finalOutput)
       const detail = parsed.success ? 'guardrail block' : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, integrityOutcome, rawOutputKey })
       if (!blocked) throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       const blockingCheck = verdict.checks.find((check) => check.result === 'block')
       throw new AgentGuardrailBlockedError(agentId, detail, {
@@ -741,7 +749,8 @@ export class OpenCodeAgentRunner {
     return {
       finalOutput: outcome.finalOutput,
       guardResults,
-      rawOutputKey: rawOutputPointer?.key ?? null,
+      rawOutputKey,
+      integrityOutcome,
       reviewRequest: outcome.reviewRequest,
       failureReport: outcome.failureReport,
     }

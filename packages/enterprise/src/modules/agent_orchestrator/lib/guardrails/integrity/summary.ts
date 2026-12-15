@@ -95,6 +95,13 @@ function isIntegrityCheck(row: IntegrityCheckRow): boolean {
  * drops/repairs (`repaired`); otherwise the output passed untouched (`clean`).
  * Null when the run recorded no integrity rule check (agents without `integrity`).
  */
+/** The run-level integrity outcome of in-memory output checks; null when no integrity rule ran. */
+export function integrityOutcomeFromChecks(
+  checks: readonly Pick<GuardrailCheck, 'kind' | 'result' | 'evidence'>[],
+): IntegrityOutcome | null {
+  return buildIntegritySummary(integrityCheckRowsFromChecks(checks, 'output'))?.outcome ?? null
+}
+
 export function buildIntegritySummary(rows: readonly IntegrityCheckRow[]): IntegritySummary | null {
   const checks: IntegritySummaryCheck[] = []
   let needsReview = false

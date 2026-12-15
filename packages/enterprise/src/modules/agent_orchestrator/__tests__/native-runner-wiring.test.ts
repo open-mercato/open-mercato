@@ -1086,6 +1086,8 @@ describe('output pipeline wiring', () => {
     expect(result).toEqual({ kind: 'proposal', proposal: finalProposal })
     const completeInput = completeRunMock.mock.calls[0][2] as Record<string, unknown>
     expect(completeInput.output).toEqual({ kind: 'proposal', proposal: finalProposal })
+    expect(completeInput.integrityOutcome).toBe('repaired')
+    expect(completeInput).toHaveProperty('rawOutputKey')
     const proposalInput = createProposalMock.mock.calls[0][2] as Record<string, unknown>
     expect(proposalInput.payload).toEqual(finalProposal)
     const persisted = persistVerdictMock.mock.calls[0][2] as { verdict: { result: string; checks: Array<{ kind: string }> } }
@@ -1151,6 +1153,7 @@ describe('output pipeline wiring', () => {
     await expect(failure).rejects.toBeInstanceOf(AgentGuardrailBlockedError)
     await expect(failure).rejects.toMatchObject({ kind: 'evidence_quote', phase: 'output' })
     expect(failRunMock).toHaveBeenCalledTimes(1)
+    expect((failRunMock.mock.calls[0][2] as Record<string, unknown>).integrityOutcome).toBe('flagged')
     expect(completeRunMock).not.toHaveBeenCalled()
     expect(createProposalMock).not.toHaveBeenCalled()
     const persisted = persistVerdictMock.mock.calls[0][2] as { verdict: { result: string } }
