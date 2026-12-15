@@ -51,6 +51,10 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ## Progress
 
+PR: #12661
+
+Review follow-up: 02ea587ccfc (edit payload envelope guard, facts-path lift removed). Waived for maintainer decision: upgrade-notes fragment (brief excluded it) and a data fix for stored `min_confidence` assertions (brief excluded migrations).
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Eval legacy shims
