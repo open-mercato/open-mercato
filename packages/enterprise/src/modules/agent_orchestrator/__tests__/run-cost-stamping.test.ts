@@ -7,7 +7,7 @@ jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => {}),
 }))
 
-import { completeAgentRunCommand, failAgentRunCommand } from '../commands/runs'
+import { cancelAgentRunCommand, completeAgentRunCommand, failAgentRunCommand } from '../commands/runs'
 
 const RUN_ID = '55555555-5555-4555-8555-555555555555'
 
@@ -167,5 +167,21 @@ describe('runs.complete / runs.fail — additive confidence + usage/cost stamps'
     await failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'boom' }, makeCtx(em))
     expect(row.inputTokens).toBe(11)
     expect(row.costMinor).toBe(22)
+  })
+
+  it('runs.cancel sets status=cancelled, records reason, completedAt, and tokens/cost', async () => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor)
+    await cancelAgentRunCommand.execute(
+      { runId: RUN_ID, reason: 'MCP timeout 120s', inputTokens: 320, outputTokens: 45, costMinor: 1, currency: 'USD' },
+      makeCtx(em),
+    )
+    expect(row.status).toBe('cancelled')
+    expect(row.errorMessage).toBe('MCP timeout 120s')
+    expect(row.completedAt).toBeInstanceOf(Date)
+    expect(row.inputTokens).toBe(320)
+    expect(row.outputTokens).toBe(45)
+    expect(row.costMinor).toBe(1)
+    expect(row.currency).toBe('USD')
   })
 })

@@ -165,7 +165,7 @@ export function formatZodValidationErrors(
   const shown = issues.slice(0, maxIssues)
   for (const issue of shown) {
     const path = issue.path && issue.path.length > 0
-      ? issue.path.map((segment) => String(segment)).join('.')
+      ? issue.path.map((segment: PropertyKey) => String(segment)).join('.')
       : '(root)'
     const code = typeof issue.code === 'string' && issue.code.length > 0 ? ` (${issue.code})` : ''
     const rawMsg = typeof issue.message === 'string' && issue.message.trim().length > 0

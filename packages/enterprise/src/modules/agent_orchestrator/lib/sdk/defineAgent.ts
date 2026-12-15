@@ -211,6 +211,7 @@ export interface DefineAgentInput {
    * Validated at registration; stored parsed on `AgentRegistryEntry.evalRubrics`.
    * Additive/BC-safe: omitted means only the built-in rubrics resolve.
    */
+  evalRubrics?: Record<string, JudgeRubricInput>
   /**
    * Whether the native runtime may perform at most one tool-free repair turn
    * when structured-output generation or schema validation fails. Defaults to
