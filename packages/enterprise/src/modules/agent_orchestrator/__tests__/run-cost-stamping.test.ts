@@ -59,7 +59,11 @@ function makeCtx(em: EntityManager): CommandRuntimeContext {
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }
-  return { container } as unknown as CommandRuntimeContext
+  return {
+    container,
+    auth: { tenantId: '11111111-1111-4111-8111-111111111111' },
+    selectedOrganizationId: '22222222-2222-4222-8222-222222222222',
+  } as unknown as CommandRuntimeContext
 }
 
 function seedRunningRun(
@@ -167,6 +171,14 @@ describe('runs.complete / runs.fail — additive confidence + usage/cost stamps'
     await failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'boom' }, makeCtx(em))
     expect(row.inputTokens).toBe(11)
     expect(row.costMinor).toBe(22)
+  })
+
+  it.each(['tenantId', 'organizationId'])('runs.cancel rejects a different %s', async (field) => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor, { [field]: '33333333-3333-4333-8333-333333333333' })
+    await expect(cancelAgentRunCommand.execute({ runId: RUN_ID }, makeCtx(em))).rejects.toThrow('run not found')
+    expect(row.status).toBe('running')
+    expect(row.completedAt).toBeNull()
   })
 
   it('runs.cancel sets status=cancelled, records reason, completedAt, and tokens/cost', async () => {

@@ -3,6 +3,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, type AgentRunStatus } from '../data/entities'
 import { agentTypeSchema } from '../data/validators'
 import { emitAgentOrchestratorEvent } from '../events'
@@ -247,7 +248,11 @@ export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId:
   async execute(rawInput, ctx) {
     const input = cancelAgentRunSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId })
+    const tenantId = ctx.auth?.tenantId
+    const organizationId = ctx.selectedOrganizationId
+    if (!tenantId || !organizationId) throw new Error('[internal] agent run cancellation requires tenant and organization')
+    const scope = { tenantId, organizationId }
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = 'cancelled'
     if (input.reason !== undefined) run.errorMessage = input.reason

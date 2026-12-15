@@ -124,7 +124,7 @@ function stringifyBounded(value: unknown, maxChars: number): string {
     raw = value
   } else {
     try {
-      raw = JSON.stringify(value)
+      raw = JSON.stringify(value) ?? 'null'
     } catch {
       raw = String(value)
     }

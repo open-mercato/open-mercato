@@ -100,6 +100,7 @@ describe('buildStructuredOutputRepairPrompt', () => {
       failureReason: 'no_output' as const,
       validationSummary: '- data.summary: Required (invalid_type)',
       toolCalls: [
+        { toolName: 'lookup' },
         { toolName: 'customers.get_deal', result: { id: 'd1', title: 'Enterprise renewal', apiKey: 'sk-ant-1234567890abcdef' } },
       ],
     }
@@ -108,6 +109,7 @@ describe('buildStructuredOutputRepairPrompt', () => {
     expect(first).toBe(second)
     expect(first).toContain('{"dealId":"d1"}')
     expect(first).toContain('[PRIOR_TOOL_OBSERVATIONS]')
+    expect(first).toContain('lookup: result=null')
     expect(first).toContain('customers.get_deal')
     expect(first).toContain('[REDACTED]')
     expect(first).not.toContain('sk-ant-1234567890abcdef')

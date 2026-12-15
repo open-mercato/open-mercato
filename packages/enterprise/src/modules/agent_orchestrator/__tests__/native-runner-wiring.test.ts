@@ -3,6 +3,7 @@
 // the post-run trace capture on success AND failure, a capture failure never
 // fails the run, and the model call runs under the provider budget.
 
+import { toolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import { captureLogs } from './support/captureLogs'
 
 // Pulling in the agent runtime drags the ai_assistant tool registry with it,
@@ -978,6 +979,23 @@ describe('confidence + usage/cost stamping (data-honesty §3.2)', () => {
 })
 
 describe('output pipeline wiring', () => {
+  const dealTool = 'customers.get_deal'
+  const existingTool = toolRegistry.getTool(dealTool)
+
+  beforeAll(() => {
+    if (existingTool) return
+    toolRegistry.registerTool({
+      name: dealTool,
+      description: 'Read a deal',
+      inputSchema: z.object({ id: z.string() }),
+      handler: async () => ({ title: 'Big deal' }),
+    })
+  })
+
+  afterAll(() => {
+    if (!existingTool) toolRegistry.unregisterTool(dealTool)
+  })
+
   const CONTENT = 'The supplier shall deliver within 30 days. Late delivery incurs a penalty of 2% per week.'
   const integritySchema = z.object({
     kind: z.literal('proposal'),
@@ -2071,7 +2089,8 @@ describe('bounded 1-turn structured-output repair retry', () => {
     return Object.assign(error, fields)
   }
 
-  it('repairs an AI_NoOutputGeneratedError after tool calls in 1 tool-free turn with om.step.kind trace attribution and combined usage', async () => {
+  it.each([true, false])('repairs no output after tools and sums both turns with tracing enabled=%s', async (tracing) => {
+    if (!tracing) process.env.OM_AGENT_TRACE_CAPTURE = 'off'
     registerRepairAgent('native.repair_no_output_agent')
     const callSettings = { temperature: 0.1, seed: 42 }
 
@@ -2144,6 +2163,11 @@ describe('bounded 1-turn structured-output repair retry', () => {
       inputTokens: 150,
       outputTokens: 35,
     })
+
+    if (!tracing) {
+      expect(captureNativeRunTraceMock).not.toHaveBeenCalled()
+      return
+    }
 
     // Trace carries 2 distinct LLM spans, with the repair span marked via om.step.kind.
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput

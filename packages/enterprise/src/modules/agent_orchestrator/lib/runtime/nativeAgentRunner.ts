@@ -438,7 +438,7 @@ export class NativeAgentRunner {
     const onAgentStepFinish = async (event: unknown): Promise<void> => {
       if (traceEnabled || collectToolCalls || parentToolCallSink) {
         const record = buildNativeStepRecord(event, Date.now())
-        if (traceEnabled) stepRecords.push(record)
+        stepRecords.push(traceEnabled ? record : { ...record, toolCalls: [] })
         if (collectToolCalls || parentToolCallSink) {
           for (const toolCall of record.toolCalls) {
             const integrityToolCall: IntegrityToolCall = {
