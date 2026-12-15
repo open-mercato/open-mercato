@@ -77,5 +77,5 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: .turbo
-        key: turbo-lint-${{ runner.os }}-${{ github.sha }}
-        restore-keys: turbo-lint-${{ runner.os }}-
+        key: turbo-lint-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-${{ github.sha }}
+        restore-keys: turbo-lint-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-
