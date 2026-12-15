@@ -54,6 +54,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof guardrailCheckListQueryS
       result: 'result',
       createdAt: 'created_at',
     },
+    transformItem: (item: Record<string, unknown>) => ({
+      ...item,
+      ruleId: typeof item.rule_id === 'string' && item.rule_id.length > 0 ? item.rule_id : null,
+    }),
     buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
       if (query.id) filters.id = { $eq: query.id }
@@ -91,6 +95,7 @@ const guardrailCheckListItemSchema = z.object({
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
+  ruleId: z.string().nullable().optional(),
 })
 
 export const openApi = createAgentOrchestratorCrudOpenApi({
