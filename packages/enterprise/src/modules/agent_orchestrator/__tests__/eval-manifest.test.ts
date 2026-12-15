@@ -359,7 +359,12 @@ describe('eval-set manifest', () => {
         caseCount: manifest.cases.length,
         assertionCount: manifest.assertions.length,
       })
-      expect(store.get(AgentEvalSetSnapshot)?.[0]).toMatchObject({ ...SCOPE, agentDefinitionId: AGENT, manifest })
+      expect(store.get(AgentEvalSetSnapshot)?.[0]).toMatchObject({
+        ...SCOPE,
+        agentDefinitionId: AGENT,
+        manifest,
+        caseIds: manifest.cases.map((manifestCase) => manifestCase.id),
+      })
     })
 
     it('keeps one row per organization: another tenant freezing the same content gets its own', async () => {

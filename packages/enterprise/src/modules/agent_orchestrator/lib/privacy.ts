@@ -34,6 +34,7 @@ import {
   ProcessInstance,
   type ProcessInstanceStatus,
 } from '../data/entities'
+import { evictEvalSetManifests } from './eval/evalReplayService'
 
 const TERMINAL_PROCESS_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
 const TERMINAL_PROCESS_STATUS_LIST: ProcessInstanceStatus[] = ['completed', 'failed', 'cancelled']
@@ -49,15 +50,6 @@ export type ArtifactStorageRemover = {
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null
   return value instanceof Date ? value.toISOString() : String(value)
-}
-
-function manifestCaseIds(manifest: unknown): string[] {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return []
-  const cases = (manifest as { cases?: unknown }).cases
-  if (!Array.isArray(cases)) return []
-  return cases
-    .map((entry) => (entry && typeof entry === 'object' ? (entry as { id?: unknown }).id : undefined))
-    .filter((id): id is string => typeof id === 'string')
 }
 
 function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
@@ -88,6 +80,7 @@ export async function loadProcessTree(
   em: EntityManager,
   scope: PrivacyScope,
   processes: ProcessInstance[],
+  options: { includeEvalSetSnapshots?: boolean } = {},
 ): Promise<ProcessTreeData> {
   if (processes.length === 0) {
     return {
@@ -190,7 +183,9 @@ export async function loadProcessTree(
         )
       : []
 
-  const evalSetSnapshots = await loadSnapshotsFreezingCases(em, scope, evalCases)
+  const evalSetSnapshots = options.includeEvalSetSnapshots
+    ? await loadSnapshotsFreezingCases(em, scope, evalCases)
+    : []
 
   return {
     processes,
@@ -214,7 +209,8 @@ export async function loadProcessTree(
  * Frozen eval-set manifests copy the input and expected output of every case they
  * contain, so erasing a case must also erase each snapshot that froze it. A suite run
  * pinned to an erased snapshot then reports `eval_set_unresolved` instead of replaying
- * the erased content.
+ * the erased content. Only erasure and retention load them: `case_ids` is plain, so
+ * the lookup decrypts nothing.
  */
 async function loadSnapshotsFreezingCases(
   em: EntityManager,
@@ -222,16 +218,13 @@ async function loadSnapshotsFreezingCases(
   evalCases: AgentEvalCase[],
 ): Promise<AgentEvalSetSnapshot[]> {
   if (evalCases.length === 0) return []
-  const erasedCaseIds = new Set(evalCases.map((evalCase) => evalCase.id))
-  const agentIds = Array.from(new Set(evalCases.map((evalCase) => evalCase.agentDefinitionId)))
-  const snapshots = await findWithDecryption(
+  return findWithDecryption(
     em,
     AgentEvalSetSnapshot,
-    { ...scopeWhere(scope), agentDefinitionId: { $in: agentIds } },
-    undefined,
+    { ...scopeWhere(scope), caseIds: { $overlap: evalCases.map((evalCase) => evalCase.id) } },
+    { fields: ['id', 'tenantId', 'organizationId'] },
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
-  return snapshots.filter((snapshot) => manifestCaseIds(snapshot.manifest).some((id) => erasedCaseIds.has(id)))
 }
 
 export async function deleteProcessTree(
@@ -251,6 +244,7 @@ export async function deleteProcessTree(
   await removeIds(AgentEvalCaseRun, tree.evalCaseRuns)
   await removeIds(AgentEvalCase, tree.evalCases)
   await removeIds(AgentEvalSetSnapshot, tree.evalSetSnapshots)
+  evictEvalSetManifests(tree.evalSetSnapshots)
   await removeIds(AgentRunArtifact, tree.artifacts)
   await removeIds(AgentRunSession, tree.sessions)
   await removeIds(AgentCorrection, tree.corrections)
@@ -453,7 +447,7 @@ export function createAgentOrchestratorPrivacyHandler(
         })
       }
 
-      const tree = await loadProcessTree(em, request.scope, terminalProcesses)
+      const tree = await loadProcessTree(em, request.scope, terminalProcesses, { includeEvalSetSnapshots: true })
       const deletedRefs: PrivacyRecordRef[] = [
         ...tree.processes.map((row) => ({ entityType: 'agent_orchestrator:process_instance', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.runs.map((row) => ({ entityType: 'agent_orchestrator:agent_run', recordId: row.id, organizationId: row.organizationId ?? null })),
@@ -545,7 +539,7 @@ export function createAgentOrchestratorPrivacyHandler(
       if (expired.length === 0) {
         return { deleted: 0, anonymized: 0, done: true }
       }
-      const tree = await loadProcessTree(em, scope, expired)
+      const tree = await loadProcessTree(em, scope, expired, { includeEvalSetSnapshots: true })
       const count =
         tree.processes.length +
         tree.runs.length +

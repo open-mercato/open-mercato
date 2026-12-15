@@ -52,6 +52,17 @@ describe('agent_eval_set_snapshots schema, migration and snapshot sync', () => {
     expect(downSql).toContain('drop table if exists "agent_eval_set_snapshots"')
   })
 
+  it('keeps frozen case ids plain and GIN-indexed so erasure finds snapshots without decrypting', () => {
+    const table = loadTable('agent_eval_set_snapshots')
+    expect(table.columns.case_ids).toMatchObject({ type: 'text[]', nullable: false })
+    expect(table.indexes.find((index) => index.keyName === 'agent_eval_set_snapshots_case_ids_idx')).toMatchObject({
+      type: 'gin',
+      columnNames: ['case_ids'],
+    })
+    expect(upSql).toContain('"case_ids" text[] not null')
+    expect(upSql).toContain('create index "agent_eval_set_snapshots_case_ids_idx" on "agent_eval_set_snapshots" using gin ("case_ids")')
+  })
+
   it('promotes run metadata to suite-run columns', () => {
     const table = loadTable('agent_eval_suite_runs')
     expect(Object.keys(table.columns).sort()).toEqual(entityColumns('agent_eval_suite_runs'))

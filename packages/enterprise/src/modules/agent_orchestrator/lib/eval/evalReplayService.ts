@@ -156,6 +156,13 @@ export function resetEvalSetManifestCache(): void {
   manifestCache.clear()
 }
 
+/** Drops erased snapshots from this process's manifest cache. */
+export function evictEvalSetManifests(snapshots: ReadonlyArray<{ id: string; tenantId: string; organizationId: string }>): void {
+  for (const snapshot of snapshots) {
+    manifestCache.delete(evalSetManifestCacheKey(snapshot, snapshot.id))
+  }
+}
+
 type SuiteManifest = { pinned: false } | { pinned: true; manifest: EvalSetManifest | null }
 
 /**

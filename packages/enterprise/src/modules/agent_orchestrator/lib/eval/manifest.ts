@@ -352,6 +352,7 @@ export async function upsertEvalSetSnapshot(
     source: frozen.manifest.source,
     caseCount: frozen.manifest.cases.length,
     assertionCount: frozen.manifest.assertions.length,
+    caseIds: frozen.manifest.cases.map((manifestCase) => manifestCase.id),
     manifest: frozen.manifest,
   })
   try {

@@ -7,10 +7,13 @@ export class Migration20261215120000_agent_eval_set_snapshots extends Migration 
   override up(): void {
     // ── agent_eval_set_snapshots: one frozen manifest per (org, agent, content hash) ──
     this.addSql(
-      `create table "agent_eval_set_snapshots" ("id" uuid not null default gen_random_uuid(), "tenant_id" uuid not null, "organization_id" uuid not null, "agent_definition_id" varchar(100) not null, "version" varchar(100) not null, "label" varchar(100) null, "source" varchar(20) null, "case_count" int not null, "assertion_count" int not null, "manifest" jsonb not null, "created_at" timestamptz not null, primary key ("id"));`,
+      `create table "agent_eval_set_snapshots" ("id" uuid not null default gen_random_uuid(), "tenant_id" uuid not null, "organization_id" uuid not null, "agent_definition_id" varchar(100) not null, "version" varchar(100) not null, "label" varchar(100) null, "source" varchar(20) null, "case_count" int not null, "assertion_count" int not null, "case_ids" text[] not null, "manifest" jsonb not null, "created_at" timestamptz not null, primary key ("id"));`,
     )
     this.addSql(
       `create index "agent_eval_set_snapshots_tenant_org_idx" on "agent_eval_set_snapshots" ("tenant_id", "organization_id");`,
+    )
+    this.addSql(
+      `create index "agent_eval_set_snapshots_case_ids_idx" on "agent_eval_set_snapshots" using gin ("case_ids");`,
     )
     this.addSql(
       `alter table "agent_eval_set_snapshots" add constraint "agent_eval_set_snapshots_version_uq" unique ("organization_id", "agent_definition_id", "version");`,

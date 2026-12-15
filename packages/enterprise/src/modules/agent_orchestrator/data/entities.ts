@@ -1866,9 +1866,12 @@ export type EvalSuiteModelMode = 'live' | 'scripted' | 'mixed'
  * written on its first freeze and every later run of the same content reuses the
  * row. Immutable: the version IS the content hash, so a changed manifest is a new
  * row, never an update. `manifest` is encrypted — it carries decrypted case inputs.
+ * `case_ids` stays plain (opaque case UUIDs) so erasing a case finds every
+ * snapshot that froze it without decrypting any manifest.
  */
 @Entity({ tableName: 'agent_eval_set_snapshots' })
 @Index({ name: 'agent_eval_set_snapshots_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Index({ name: 'agent_eval_set_snapshots_case_ids_idx', properties: ['caseIds'], type: 'gin' })
 @Unique({
   name: 'agent_eval_set_snapshots_version_uq',
   properties: ['organizationId', 'agentDefinitionId', 'version'],
@@ -1903,6 +1906,9 @@ export class AgentEvalSetSnapshot {
 
   @Property({ name: 'assertion_count', type: 'integer' })
   assertionCount!: number
+
+  @Property({ name: 'case_ids', type: 'text[]' })
+  caseIds!: string[]
 
   @Property({ name: 'manifest', type: 'jsonb' })
   manifest!: unknown

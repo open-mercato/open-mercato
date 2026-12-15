@@ -7,6 +7,7 @@ type CacheEntry = { manifest: EvalSetManifest; bytes: number }
 export type EvalSetManifestCache = {
   get: (key: string) => EvalSetManifest | undefined
   set: (key: string, manifest: EvalSetManifest) => void
+  delete: (key: string) => void
   clear: () => void
   totalBytes: () => number
   size: () => number
@@ -40,6 +41,7 @@ export function createEvalSetManifestCache(
   }
 
   return {
+    delete: remove,
     get(key) {
       const entry = entries.get(key)
       if (!entry) return undefined
