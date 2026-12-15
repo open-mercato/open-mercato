@@ -20,6 +20,7 @@ import {
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../../../../../lib/email-delivery-policy'
 
 type RbacServiceLike = {
   loadAcl: (
@@ -199,6 +200,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   })
   if ('response' in guard) return guard.response
 
+  if (isChannelEmailDeliveryDisabled(channel)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json(
+      { error: t('communication_channels.errors.emailDeliveryDisabled', 'Email delivery is disabled') },
+      { status: 503 },
+    )
+  }
+
   const adapter = getChannelAdapter(channel.providerKey)
   if (!adapter) {
     return NextResponse.json(
@@ -301,6 +310,7 @@ export const openApi = {
         { status: 409, description: 'Channel not connected' },
         { status: 422, description: 'Invalid request body' },
         { status: 502, description: 'Provider error' },
+        { status: 503, description: 'Email delivery is disabled' },
       ],
     },
   },
