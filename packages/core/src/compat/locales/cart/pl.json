@@ -9,6 +9,7 @@
   "cart.errors.quantity_invalid": "Ilość musi być większa od zera, nie większa niż 999999999999.9999 i mieć najwyżej cztery miejsca po przecinku.",
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
+  "cart.optionalRequires.customer_accounts": "Logowanie klientów do koszyków zidentyfikowanych kupujących",
   "cart.warnings.code_no_longer_valid": "Wcześniej zastosowany kod nie jest już ważny",
   "cart.warnings.line_unavailable": "Ten produkt nie jest już dostępny",
   "cart.warnings.out_of_stock": "Ten produkt jest niedostępny w magazynie",

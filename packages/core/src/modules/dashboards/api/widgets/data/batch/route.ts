@@ -9,6 +9,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
+  buildWidgetDataCachePartitionKey,
   createWidgetDataService,
   type WidgetDataRequest,
   WidgetDataValidationError,
@@ -103,21 +104,27 @@ export async function POST(req: Request) {
 
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
+  const rbacService = container.resolve<RbacService>('rbacService')
+  const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
+    tenantId,
+    organizationId: rbacOrganizationId,
+  })
+  const cachePartitionKey = buildWidgetDataCachePartitionKey({
+    actorUserId: auth.sub,
+    userFeatures,
+    isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
+  })
+
   const cache = container.resolve<CacheStrategy>('cache')
   const service = createWidgetDataService(
     em,
-    { tenantId, organizationIds },
+    { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
     analyticsRegistry,
     cache,
     resolveOptionalBaseCurrencyResolver(container),
     resolveRouteRecordReadGuard(container, { request: req, auth }),
   )
 
-  const rbacService = container.resolve<RbacService>('rbacService')
-  const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
-    tenantId,
-    organizationId: rbacOrganizationId,
-  })
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)
     return rbacService.userHasAllFeatures(auth.sub, features, {
@@ -143,8 +150,8 @@ export async function POST(req: Request) {
           userFeatures,
         })
         if (!intercepted.ok) {
-          const message = intercepted.body.error
-          throw new WidgetDataValidationError(typeof message === 'string' ? message : 'Forbidden')
+          const message = intercepted.body?.error
+          throw new WidgetDataValidationError(typeof message === 'string' && message.length > 0 ? message : 'Forbidden')
         }
         return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
       },

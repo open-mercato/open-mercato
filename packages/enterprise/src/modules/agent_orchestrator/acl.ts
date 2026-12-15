@@ -19,6 +19,14 @@ export const features = [
     module: 'agent_orchestrator',
     dependsOn: ['agent_orchestrator.agents.view'],
   },
+  {
+    // Tenant price overrides decide what every run and process is reported to
+    // cost, so editing them is separate from managing agent presentation.
+    id: 'agent_orchestrator.pricing.manage',
+    title: 'Manage model prices',
+    module: 'agent_orchestrator',
+    dependsOn: ['agent_orchestrator.agents.view'],
+  },
   { id: 'agent_orchestrator.proposals.view', title: 'View proposals', module: 'agent_orchestrator' },
   {
     id: 'agent_orchestrator.proposals.dispose',

@@ -5,6 +5,7 @@ import { getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
 import { ScheduledJob } from '../../data/entities'
 import { registerSchedulerSafeCommands } from '../../lib/scheduler-safe-commands'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { finishScheduleExecution } from '../../lib/executionHistory'
 import { readBullmqNextRun } from '../../lib/bullmqNextRun'
 import executeScheduleWorker from '../execute-schedule.worker'
 
@@ -25,6 +26,12 @@ registerModules([
 ] as never)
 
 delete process.env.QUEUE_STRATEGY
+
+jest.mock('../../lib/executionHistory', () => ({
+  beginScheduleExecution: jest.fn(async () => ({ runId: 'schedule-run', token: 'history-write-token' })),
+  finishScheduleExecution: jest.fn(async () => undefined),
+  pruneScheduleExecutionHistory: jest.fn(async () => undefined),
+}))
 
 jest.mock('../../lib/bullmqNextRun', () => ({
   readBullmqNextRun: jest.fn(),
@@ -199,6 +206,9 @@ describe('executeScheduleWorker command actor attribution', () => {
     // ...and the command context carries that same identity.
     const [, { ctx }] = mockCommandExecute.mock.calls[0]
     expect(ctx.auth).toMatchObject({ sub: 'user-b', userId: 'user-b' })
+    expect(finishScheduleExecution).toHaveBeenLastCalledWith(
+      expect.anything(), schedule, { runId: 'schedule-run', token: 'history-write-token' }, 'completed', {},
+    )
   })
 
   it('keeps running an unattended run as the schedule creator', async () => {

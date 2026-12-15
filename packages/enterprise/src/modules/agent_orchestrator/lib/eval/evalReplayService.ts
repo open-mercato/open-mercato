@@ -729,6 +729,7 @@ async function scoreCaseRun(
       : null,
     latencyMs: run.latencyMs ?? null,
     costMinor: run.costMinor ?? null,
+    currency: run.currency ?? null,
   })
 }
 
@@ -742,6 +743,7 @@ async function finishCaseRun(
     score?: number | null
     latencyMs?: number | null
     costMinor?: number | null
+    currency?: string | null
     errorMessage?: string | null
   },
 ): Promise<ReplayCaseOutcome> {
@@ -751,6 +753,7 @@ async function finishCaseRun(
   caseRun.score = patch.score ?? null
   caseRun.latencyMs = patch.latencyMs ?? null
   caseRun.costMinor = patch.costMinor ?? null
+  caseRun.currency = patch.currency ?? null
   caseRun.errorMessage = patch.errorMessage ?? null
   await em.flush()
   return { caseRunId: caseRun.id, status: caseRun.status, passed: caseRun.passed ?? null, score: caseRun.score ?? null }
@@ -933,8 +936,13 @@ export async function replaySuiteRun(
 }
 
 /**
- * Finds the run this one should be compared against: the most recent COMPLETED
- * suite run for the same agent, excluding this one.
+ * Finds the run this one should be compared against: the most recent COMPLETED,
+ * error-free, measurable suite run for the same agent, excluding this one.
+ *
+ * A suite run whose cases errored (`errorCount > 0`) or produced no measurable
+ * score (`passScore === null`, e.g. every case errored or was skipped) has an
+ * incomplete or empty assertion summary; comparing against it would mask real
+ * regressions or distort pass-rate deltas.
  *
  * When the current run pins an `evalSetVersion`, the baseline must pin the same
  * one — comparing pass rates across different datasets would report dataset
@@ -949,12 +957,20 @@ export async function resolveBaselineSuiteRun(
     ...scope,
     agentDefinitionId: suiteRun.agentDefinitionId,
     status: 'completed',
+    errorCount: 0,
+    passScore: { $ne: null },
     id: { $ne: suiteRun.id },
     createdAt: { $lt: suiteRun.createdAt },
   }
   if (suiteRun.evalSetVersion) where.evalSetVersion = suiteRun.evalSetVersion
 
-  const previous = await em.find(AgentEvalSuiteRun, where, { orderBy: { createdAt: 'DESC' }, limit: 1 })
+  const previous = await findWithDecryption(
+    em,
+    AgentEvalSuiteRun,
+    where,
+    { orderBy: { createdAt: 'DESC' }, limit: 1 },
+    scope,
+  )
   return previous[0] ?? null
 }
 

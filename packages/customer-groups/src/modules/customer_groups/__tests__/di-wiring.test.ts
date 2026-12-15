@@ -1,7 +1,9 @@
 import { asFunction, asValue, createContainer, InjectionMode } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { register } from '../di'
+import type { CustomerCreditService, CustomerCreditServiceFactory } from '../services/customerCreditService'
 import type { CustomerGroupsService } from '../services/customerGroupsService'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -68,5 +70,104 @@ describe('customer_groups DI wiring', () => {
     })
 
     expect(() => scope.resolve('customerGroupsService')).toThrow(/missingCurrencyDependency/)
+  })
+
+  describe('customer credit keys', () => {
+    const COMPANY_ID = '33333333-3333-4333-8333-333333333333'
+    const CREDIT_METHODS = [
+      'checkCredit',
+      'getAccountExposure',
+      'getAccountExposures',
+      'reserveCredit',
+      'releaseCredit',
+      'settleCredit',
+      'adjustCredit',
+      'linkCreditReservationToOrder',
+    ]
+
+    function emWithoutAccounts() {
+      const findOne = jest.fn(async () => null)
+      return { em: { findOne } as unknown as EntityManager, findOne }
+    }
+
+    function termsStub(): CustomerGroupsService & { resolveTerms: jest.Mock } {
+      return {
+        resolveGroups: jest.fn(),
+        resolveTerms: jest.fn(async () => ({ allowPurchaseOnAccount: false })),
+        resolveAssortmentScope: jest.fn(),
+      } as unknown as CustomerGroupsService & { resolveTerms: jest.Mock }
+    }
+
+    function containerWithEm(em: EntityManager): AppContainer {
+      const container = createContainer<Record<string, unknown>>({ injectionMode: InjectionMode.CLASSIC }) as unknown as AppContainer
+      container.register({ em: asValue(em) })
+      register(container)
+      return container
+    }
+
+    const checkInput = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      buyer: { customerId: COMPANY_ID },
+      amount: restoreMoney({ amount: '10', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
+    }
+
+    test('resolves customerCreditService and customerCreditServiceFactory', () => {
+      const scope = buildContainer().createScope()
+
+      const service = scope.resolve<Record<string, unknown>>('customerCreditService')
+      const factory = scope.resolve<CustomerCreditServiceFactory>('customerCreditServiceFactory')
+      const bound = factory(emWithoutAccounts().em) as unknown as Record<string, unknown>
+
+      for (const method of CREDIT_METHODS) {
+        expect(typeof service[method]).toBe('function')
+        expect(typeof bound[method]).toBe('function')
+      }
+      expect(typeof bound.drainPendingEvents).toBe('function')
+    })
+
+    test('registers both keys per scope', () => {
+      const container = buildContainer()
+      const first = container.createScope()
+      const second = container.createScope()
+
+      expect(first.resolve('customerCreditService')).toBe(first.resolve('customerCreditService'))
+      expect(first.resolve('customerCreditService')).not.toBe(second.resolve('customerCreditService'))
+      expect(first.resolve('customerCreditServiceFactory')).not.toBe(second.resolve('customerCreditServiceFactory'))
+    })
+
+    test('adds no credit method to customerGroupsService (G26)', () => {
+      const customerGroupsService = buildContainer().createScope().resolve<Record<string, unknown>>('customerGroupsService')
+
+      for (const method of [...CREDIT_METHODS, 'drainPendingEvents']) {
+        expect(customerGroupsService[method]).toBeUndefined()
+      }
+    })
+
+    test('the factory binds each service to the em it is given', async () => {
+      const requestEm = emWithoutAccounts()
+      const callerEm = emWithoutAccounts()
+      const scope = containerWithEm(requestEm.em).createScope()
+      scope.register({ customerGroupsService: asValue(termsStub()) })
+
+      const factory = scope.resolve<CustomerCreditServiceFactory>('customerCreditServiceFactory')
+      const check = await factory(callerEm.em).checkCredit(checkInput)
+
+      expect(check.reason).toBe('not_permitted')
+      expect(callerEm.findOne).toHaveBeenCalled()
+      expect(requestEm.findOne).not.toHaveBeenCalled()
+    })
+
+    test('a customerGroupsService override in the scope is the one the credit service calls', async () => {
+      const requestEm = emWithoutAccounts()
+      const scope = containerWithEm(requestEm.em).createScope()
+      const override = termsStub()
+      scope.register({ customerGroupsService: asValue(override) })
+
+      await scope.resolve<CustomerCreditService>('customerCreditService').checkCredit(checkInput)
+      await scope.resolve<CustomerCreditServiceFactory>('customerCreditServiceFactory')(requestEm.em).checkCredit(checkInput)
+
+      expect(override.resolveTerms).toHaveBeenCalledTimes(2)
+      expect(override.resolveTerms).toHaveBeenCalledWith({ customerId: COMPANY_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    })
   })
 })

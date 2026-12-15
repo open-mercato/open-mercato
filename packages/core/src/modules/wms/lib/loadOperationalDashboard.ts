@@ -515,7 +515,7 @@ async function loadMovementDailyCounts(
 ): Promise<DailyCountRow[]> {
   const params: unknown[] = [scope.organizationId, scope.tenantId, start]
   let sql = `
-    select date_trunc('day', performed_at) as day, count(*)::int as count
+    select date_trunc('day', performed_at, 'UTC') as day, count(*)::int as count
     from wms_inventory_movements
     where organization_id = ? and tenant_id = ? and deleted_at is null
       and performed_at >= ?
@@ -540,7 +540,7 @@ async function loadMonthlyMovementTrends(
 ): Promise<OperationalDashboardTrendPoint[]> {
   const params: unknown[] = [scope.organizationId, scope.tenantId, monthlyStart]
   let sql = `
-    select date_trunc('month', performed_at) as month_start, type, count(*)::int as count
+    select date_trunc('month', performed_at, 'UTC') as month_start, type, count(*)::int as count
     from wms_inventory_movements
     where organization_id = ? and tenant_id = ? and deleted_at is null
       and performed_at >= ?
@@ -569,7 +569,7 @@ async function loadExpiringSoonDailyCounts(
   let sql = `
     select bucket.day as day, count(distinct l.id)::int as count
     from (
-      select generate_series(?::timestamptz, ?::timestamptz, interval '1 day') as day
+      select generate_series(?::timestamptz, ?::timestamptz, interval '24 hours') as day
     ) bucket
     join wms_inventory_lots l
       on l.organization_id = ?
@@ -578,7 +578,7 @@ async function loadExpiringSoonDailyCounts(
      and l.status = 'available'
      and l.expires_at is not null
      and l.expires_at >= bucket.day
-     and l.expires_at <= bucket.day + interval '${EXPIRING_SOON_DAYS} days'
+     and l.expires_at <= bucket.day + interval '${EXPIRING_SOON_DAYS * 24} hours'
   `
   if (scope.warehouseId) {
     sql += `
@@ -727,7 +727,7 @@ async function loadPastDueDailyCounts(
   let sql = `
     select bucket.day as day, count(distinct l.id)::int as count
     from (
-      select generate_series(?::timestamptz, ?::timestamptz, interval '1 day') as day
+      select generate_series(?::timestamptz, ?::timestamptz, interval '24 hours') as day
     ) bucket
     join wms_inventory_lots l
       on l.organization_id = ?
@@ -771,14 +771,14 @@ async function loadAgingReservationsDailyCounts(
   let sql = `
     select bucket.day as day, count(r.id)::int as count
     from (
-      select generate_series(?::timestamptz, ?::timestamptz, interval '1 day') as day
+      select generate_series(?::timestamptz, ?::timestamptz, interval '24 hours') as day
     ) bucket
     join wms_inventory_reservations r
       on r.organization_id = ?
      and r.tenant_id = ?
      and r.deleted_at is null
      and r.status = 'active'
-     and r.created_at <= bucket.day - (?::int * interval '1 day')
+     and r.created_at <= bucket.day - (?::int * interval '24 hours')
   `
   sql = appendWarehouseFilter(sql, params, scope.warehouseId)
   sql += ' group by bucket.day order by bucket.day'
