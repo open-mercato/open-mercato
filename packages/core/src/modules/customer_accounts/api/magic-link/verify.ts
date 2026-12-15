@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { magicLinkVerifySchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { magicLinkVerifySchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { runWithCustomerTokenTenant } from '../../lib/token-tenant'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
+import { issueCustomerSessionResponse } from '../../lib/sessionIssuance'
+import { consultCustomerSecondFactorGate } from '../../lib/secondFactorGateConsult'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
@@ -32,75 +31,47 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Invalid token' }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
-  const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
-  const customerUserService = container.resolve('customerUserService') as CustomerUserService
-  const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
-  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
-  const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+  const response = await runWithCustomerTokenTenant(parsed.data.token, 'magic_link', 'customer-magic-link', async (container, tenantId) => {
+    const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
+    const customerUserService = container.resolve('customerUserService') as CustomerUserService
+    const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+    const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const result = await customerTokenService.verifyEmailToken(parsed.data.token, 'magic_link')
-  if (!result) {
-    return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
-  }
+    const result = await em.transactional(async (tx) => {
+      const identity = await customerTokenService.verifyEmailToken(parsed.data.token, 'magic_link', tenantId, tx)
+      if (!identity) return null
+      return { account: await verifyCustomerEmail(tx, identity, customerSessionService) }
+    })
+    if (!result) return null
 
-  const user = await customerUserService.findById(result.userId, result.tenantId)
-  if (!user || !user.isActive) {
-    return NextResponse.json({ ok: false, error: 'Account not found or deactivated' }, { status: 401 })
-  }
+    if (!result.account) {
+      return NextResponse.json({ ok: false, error: 'Account not found or deactivated' }, { status: 401 })
+    }
 
-  // Auto-verify email on magic link login
-  if (!user.emailVerifiedAt) {
-    await em.nativeUpdate(CustomerUser, { id: user.id }, { emailVerifiedAt: new Date() })
-    user.emailVerifiedAt = new Date()
-  }
+    const { user, newlyVerified } = result.account
+    if (newlyVerified) await emitCustomerEmailVerified(user)
 
-  await customerUserService.resetFailedAttempts(user)
-  await customerUserService.updateLastLoginAt(user)
+    await customerUserService.resetFailedAttempts(user)
+    await customerUserService.updateLastLoginAt(user)
 
-  const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  })
+    const gateResponse = await consultCustomerSecondFactorGate({
+      container,
+      user,
+      tenantId: user.tenantId,
+      flow: 'magic_link',
+      request: req,
+    })
+    if (gateResponse) return gateResponse
 
-  const ip = getClientIp(req, 0)
-  const userAgent = req.headers.get('user-agent') || null
-  const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
-
-  void emitCustomerAccountsEvent('customer_accounts.login.success', {
-    id: user.id,
-    email: user.email,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  }).catch(() => undefined)
-
-  const res = NextResponse.json({
-    ok: true,
-    user: {
-      id: user.id,
-      email: user.email,
-      displayName: user.displayName,
+    return issueCustomerSessionResponse({
+      request: req,
+      user,
+      tenantId: user.tenantId,
+      container,
       emailVerified: true,
-    },
-    resolvedFeatures,
+    })
   })
-
-  res.cookies.set('customer_auth_token', jwt, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 8,
-  })
-  res.cookies.set('customer_session_token', rawToken, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 24 * 30,
-  })
-
-  return res
+  return response ?? NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
 }
 
 const loginSuccessSchema = z.object({
@@ -125,12 +96,13 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Magic link verification token.',
   },
   responses: [
-    { status: 200, description: 'Login successful', schema: loginSuccessSchema },
+    { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
+    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
   ],
 }
 

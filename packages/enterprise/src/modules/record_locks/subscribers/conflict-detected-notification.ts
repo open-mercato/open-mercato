@@ -1,16 +1,13 @@
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { ActionLogHistoryService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   isConflictNotificationEnabled,
   resolveRecordLockNotificationType,
   resolveRecordResourceLink,
 } from '../lib/notificationHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RecordLockService } from '../lib/recordLockService'
 
 const logger = createLogger('record_locks').child({ subscriber: 'conflict-detected-notification' })
@@ -34,7 +31,7 @@ type Payload = {
 }
 
 type ResolverContext = {
-  resolve: <T = unknown>(name: string) => T
+  resolve: <T = unknown>(name: string, options?: { allowUnregistered: true }) => T
 }
 
 function formatChangedFieldLabel(rawField: string): string {
@@ -53,19 +50,6 @@ function formatChangedFieldLabel(rawField: string): string {
   return words
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ')
-}
-
-function readActionLogChanges(log: ActionLog | null): Record<string, unknown> | null {
-  const rawChanges = log?.changesJson as unknown
-  if (rawChanges && typeof rawChanges === 'object' && !Array.isArray(rawChanges)) {
-    return rawChanges as Record<string, unknown>
-  }
-  if (typeof rawChanges !== 'string') return null
-
-  const parsed = parseDecryptedFieldValue(rawChanges)
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    ? parsed as Record<string, unknown>
-    : null
 }
 
 export default async function handle(payload: Payload, ctx: ResolverContext) {
@@ -88,24 +72,18 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
       organizationId,
     })) return
 
-    const em = (ctx.resolve('em') as EntityManager).fork()
-    const incomingLog = payload.incomingActionLogId
-      ? await findOneWithDecryption(
-          em,
-          ActionLog,
-          {
-            id: payload.incomingActionLogId,
-            tenantId: payload.tenantId,
-            organizationId,
-            resourceKind: payload.resourceKind,
-            resourceId: payload.resourceId,
-            deletedAt: null,
-          },
-          undefined,
-          { tenantId: payload.tenantId, organizationId: payload.organizationId ?? null },
-        )
+    const history = payload.incomingActionLogId
+      ? ctx.resolve<ActionLogHistoryService | undefined>('actionLogHistoryService', { allowUnregistered: true })
+      : undefined
+    const incomingLog = history && payload.incomingActionLogId
+      ? await history.findResourceHistoryById({
+          tenantId: payload.tenantId,
+          resourceKind: payload.resourceKind,
+          resourceId: payload.resourceId,
+          organization: { mode: 'exact', organizationId },
+        }, payload.incomingActionLogId)
       : null
-    const changesJson = readActionLogChanges(incomingLog)
+    const changesJson = incomingLog?.changesJson
     const changedFields = changesJson
       ? Object.keys(changesJson).slice(0, 12).map(formatChangedFieldLabel).join(', ')
       : ''

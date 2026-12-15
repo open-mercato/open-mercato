@@ -117,8 +117,7 @@ export const actionsArraySchema = createActionsArraySchema()
 // Date preprocessing helper
 const dateOrNull = z.preprocess((value) => {
   if (value === undefined || value === null || value === '') return null
-  const date = value instanceof Date ? value : new Date(String(value))
-  return Number.isNaN(date.getTime()) ? null : date
+  return typeof value === 'string' ? new Date(value) : value
 }, z.date().nullable())
 
 // Cross-field refine: effectiveTo must be later than effectiveFrom when both are provided.

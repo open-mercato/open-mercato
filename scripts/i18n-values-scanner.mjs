@@ -45,17 +45,17 @@ const NUMERIC_PATTERN = /^[\d.,\-\s%$€£¥]+$/
 const PLACEHOLDER_ONLY_PATTERN = /^\{\{?[^{}]+\}?\}$/
 const URL_PATTERN = /^(?:https?:|mailto:|tel:|\/|\.\/|\.\.\/|file:|data:)/
 
-export function isLegitimatelyIdenticalValue(value) {
+export function isLegitimatelyIdenticalValue(value, strict = false) {
   if (typeof value !== 'string') return true
   const trimmed = value.trim()
   if (trimmed.length === 0) return true
-  if (trimmed.length <= 2) return true
+  if (!strict && trimmed.length <= 2) return true
   if (NUMERIC_PATTERN.test(trimmed)) return true
   if (PLACEHOLDER_ONLY_PATTERN.test(trimmed)) return true
   if (URL_PATTERN.test(trimmed)) return true
-  if (ACRONYM_PATTERN.test(trimmed)) return true
+  if (!strict && ACRONYM_PATTERN.test(trimmed)) return true
   if (PROPER_NOUN_HINTS.has(trimmed)) return true
-  if (SINGLE_TOKEN_PATTERN.test(trimmed) && trimmed.length <= 4) return true
+  if (!strict && SINGLE_TOKEN_PATTERN.test(trimmed) && trimmed.length <= 4) return true
   return false
 }
 
@@ -74,13 +74,16 @@ export function flattenDictionary(source, prefix = '') {
   return result
 }
 
-export function compareLocale(enFlat, localeFlat, { allowlist } = {}) {
+export function compareLocale(enFlat, localeFlat, { allowlist, equivalents = {}, strict = false } = {}) {
   const allow = allowlist instanceof Set ? allowlist : new Set(allowlist ?? [])
   let identical = 0
   let identicalSignificant = 0
   let missing = 0
   let translated = 0
   const samples = []
+  const identicalKeys = []
+  const shortKeys = []
+  const emptyKeys = []
 
   for (const [key, enValue] of Object.entries(enFlat)) {
     const localeValue = localeFlat[key]
@@ -88,10 +91,16 @@ export function compareLocale(enFlat, localeFlat, { allowlist } = {}) {
       missing += 1
       continue
     }
-    if (localeValue === enValue) {
+    if (enValue.trim() && !localeValue.trim()) {
+      emptyKeys.push(key)
+      continue
+    }
+    if (localeValue.trim() === enValue.trim()) {
       identical += 1
-      if (allow.has(key)) continue
-      if (isLegitimatelyIdenticalValue(localeValue)) continue
+      if (allow.has(key) || equivalents[key] === enValue) continue
+      if (isLegitimatelyIdenticalValue(localeValue, strict)) continue
+      if (strict && isLegitimatelyIdenticalValue(localeValue)) shortKeys.push(key)
+      else identicalKeys.push(key)
       identicalSignificant += 1
       if (samples.length < 25) samples.push({ key, value: enValue })
       continue
@@ -106,5 +115,8 @@ export function compareLocale(enFlat, localeFlat, { allowlist } = {}) {
     missing,
     translated,
     samples,
+    identicalKeys,
+    shortKeys,
+    emptyKeys,
   }
 }

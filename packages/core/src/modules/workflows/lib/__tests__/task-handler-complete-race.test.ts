@@ -12,7 +12,10 @@ import type { AwilixContainer } from 'awilix'
 
 jest.mock('../find-definition', () => ({ findDefinitionForInstance: jest.fn() }))
 jest.mock('../transition-handler', () => ({ findValidTransitions: jest.fn(), executeTransition: jest.fn() }))
-jest.mock('../workflow-executor', () => ({ executeWorkflow: jest.fn() }))
+jest.mock('../workflow-executor', () => ({
+  findReservedContextKeys: jest.requireActual<typeof import('../workflow-executor')>('../workflow-executor').findReservedContextKeys,
+  executeWorkflow: jest.fn(),
+}))
 jest.mock('../step-handler', () => ({ exitStep: jest.fn() }))
 jest.mock('../parallel-handler', () => ({ resumeBranch: jest.fn() }))
 
@@ -38,7 +41,12 @@ function makeContender(storedTask: Row, instance: Row) {
     if (entity?.name === 'StepInstance') return { id: 'step-1', stepId: 'review', status: 'ACTIVE' }
     return null
   })
-  const nativeUpdate = jest.fn(async (_entity: unknown, where: Row, data: Row) => {
+  const nativeUpdate = jest.fn(async (entity: { name?: string }, where: Row, data: Row) => {
+    if (entity?.name === 'WorkflowInstance') {
+      if (instance.status !== where.status) return 0
+      instance.status = data.status
+      return 1
+    }
     if (!(where.status as { $in: string[] }).$in.includes(storedTask.status as string)) return 0
     for (const field of ['assignedTo', 'claimedBy']) {
       if (Object.prototype.hasOwnProperty.call(where, field) && storedTask[field] !== where[field]) return 0
@@ -76,7 +84,7 @@ function race(taskOverrides: Row, instanceStatus: string) {
     assignedTo: USER,
     claimedBy: null,
     branchInstanceId: null,
-    formSchema: null,
+    formSchema: { properties: { approved: { type: 'boolean' } } },
     ...taskOverrides,
   }
   const instance: Row = {

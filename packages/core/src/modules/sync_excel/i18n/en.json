@@ -1,4 +1,5 @@
 {
+  "sync_excel.import.errors.missingSubject": "Start this CSV import from a signed-in session.",
   "sync_excel.integration.description": "Upload CSV files, preview mappings, and run file-based imports through Data Sync.",
   "sync_excel.integration.title": "Excel / CSV Import",
   "sync_excel.mapping.targets.addressCompanyName": "Address company",

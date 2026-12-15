@@ -49,7 +49,16 @@ function buildDefinition(workflowId: string, assignedUserId: string) {
           stepId: 'review',
           stepName: 'Review',
           stepType: 'USER_TASK',
-          userTaskConfig: { assignedTo: assignedUserId },
+          userTaskConfig: {
+            assignedTo: assignedUserId,
+            formSchema: {
+              properties: {
+                staleSubmission: { type: 'boolean' },
+                retriedSubmission: { type: 'boolean' },
+                liveSubmission: { type: 'boolean' },
+              },
+            },
+          },
         },
         { stepId: 'end', stepName: 'End', stepType: 'END' },
       ],
@@ -110,6 +119,17 @@ test.describe('TC-WF-064: user task on a run that has ended', () => {
       expect(task?.id, 'the run should park on its user task').toBeTruthy()
       const taskId = task!.id!
       await pollWorkflowInstance(request, token, instanceId, (instance) => instance.status === 'PAUSED')
+
+      const refusedAdvance = await apiRequest(
+        request,
+        'POST',
+        `/api/workflows/instances/${encodeURIComponent(instanceId)}/advance`,
+        { token, data: {} },
+      )
+      expect(refusedAdvance.status()).toBe(409)
+      await expect(readJsonSafe<{ code?: string }>(refusedAdvance)).resolves.toMatchObject({
+        code: 'WORKFLOW_STEP_NOT_MANUALLY_ADVANCEABLE',
+      })
 
       const cancelResponse = await apiRequest(
         request,

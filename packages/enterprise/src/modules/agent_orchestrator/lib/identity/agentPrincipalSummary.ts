@@ -6,6 +6,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AgentPrincipal } from '../../data/entities'
 import { agentPrincipalToolAclModeSchema } from '../../data/validators'
 import type { AgentRegistryEntry } from '../sdk/defineAgent'
+import { resolveToolAclMode } from './resolveEffectiveToolAcl'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'principal-summary' })
 
@@ -84,7 +85,7 @@ export function summarizeAgentPrincipal(
     declared: Boolean(declaration),
     provisioned: Boolean(state),
     enabled: state?.enabled === true,
-    toolAcl: declaration?.toolAcl ?? 'caller',
+    toolAcl: resolveToolAclMode(entry),
     required: declaration?.required === true,
     ...(declaration ? { roleFeatures: [...declaration.roleFeatures] } : {}),
   }

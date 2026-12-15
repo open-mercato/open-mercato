@@ -19,6 +19,7 @@ import { useOptionalT, type TranslateFn } from '@open-mercato/shared/lib/i18n/co
 import { FieldRegistry } from '../fields/registry'
 import { slugify } from '@open-mercato/shared/lib/slugify'
 import { useConfirmDialog } from '../confirm-dialog'
+import { normalizeValidationRuleParams, ruleTakesNumericParam } from './validationRuleParams'
 import {
   Dialog,
   DialogContent,
@@ -75,6 +76,11 @@ export type FieldDefinitionsEditorProps = {
   onReorder?: (from: number, to: number) => void
   onTranslate?: (definition: FieldDefinition, index: number) => void
   renderFieldActions?: (definition: FieldDefinition, index: number) => React.ReactNode
+  renderFieldExtras?: (
+    definition: FieldDefinition,
+    onChange: (patch: Partial<FieldDefinition>) => void,
+    index: number,
+  ) => React.ReactNode
   listRef?: React.Ref<HTMLDivElement>
   listProps?: React.HTMLAttributes<HTMLDivElement>
   singleFieldsetPerRecord?: boolean
@@ -184,12 +190,15 @@ export function FieldDefinitionsEditor({
   onReorder,
   onTranslate,
   renderFieldActions,
+  renderFieldExtras,
   listRef,
   listProps,
   translate,
 }: FieldDefinitionsEditorProps) {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const dragIndex = React.useRef<number | null>(null)
+  const definitionRowKeys = React.useRef(new WeakMap<FieldDefinition, number>())
+  const nextDefinitionRowKey = React.useRef(0)
   const hasFieldsets = fieldsets.length > 0
   const contextT = useOptionalT()
   const t = React.useCallback<TranslateFn>(
@@ -467,13 +476,15 @@ export function FieldDefinitionsEditor({
         </div>
       )}
       {filteredDefinitions.map(({ definition, index }) => {
+        const rowKey = definitionRowKeys.current.get(definition) ?? nextDefinitionRowKey.current++
+        definitionRowKeys.current.set(definition, rowKey)
         const assignedFieldset = typeof definition.configJson?.fieldset === 'string' ? definition.configJson.fieldset : null
         const groupOptions = assignedFieldset
           ? fieldsets.find((fs) => fs.code === assignedFieldset)?.groups ?? []
           : availableGroups
         return (
         <div
-          key={definition.key || `def-${index}`}
+          key={rowKey}
           className="group"
           draggable
           onDragStart={() => { dragIndex.current = index }}
@@ -502,7 +513,10 @@ export function FieldDefinitionsEditor({
             definition={definition}
             error={errors?.[index]}
             kindOptions={resolvedKindOptions}
-            onChange={(next) => onDefinitionChange(index, next)}
+            onChange={(next) => {
+              definitionRowKeys.current.set(next, rowKey)
+              onDefinitionChange(index, next)
+            }}
             onRemove={() => onRemoveField(index)}
             allowFieldsetSelection={hasFieldsets}
             fieldsets={fieldsets}
@@ -512,6 +526,9 @@ export function FieldDefinitionsEditor({
             onRemoveGroup={removeGroup}
             onTranslate={onTranslate ? () => onTranslate(definition, index) : undefined}
             actions={renderFieldActions?.(definition, index)}
+            renderExtras={renderFieldExtras
+              ? (currentDefinition, onPatch) => renderFieldExtras(currentDefinition, onPatch, index)
+              : undefined}
             translate={t}
           />
         </div>
@@ -564,6 +581,10 @@ type FieldDefinitionCardProps = {
   onRemoveGroup?: (fieldsetCode: string, groupCode: string) => void
   onTranslate?: () => void
   actions?: React.ReactNode
+  renderExtras?: (
+    definition: FieldDefinition,
+    onChange: (patch: Partial<FieldDefinition>) => void,
+  ) => React.ReactNode
   translate?: TranslateFn
 }
 
@@ -581,6 +602,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
   onRemoveGroup,
   onTranslate,
   actions,
+  renderExtras,
   translate,
 }: FieldDefinitionCardProps) {
   const [local, setLocal] = React.useState<FieldDefinition>(definition)
@@ -641,15 +663,21 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
   )
 
   const sanitize = (def: FieldDefinition): FieldDefinition => {
-    if (!def.configJson || !Array.isArray(def.configJson.options)) return def
-    const normalizedOptions = normalizeCustomFieldOptions(def.configJson.options)
-    return {
-      ...def,
-      configJson: {
-        ...def.configJson,
-        options: normalizedOptions,
-      },
+    if (!def.configJson) return def
+    const configJson = { ...def.configJson }
+    let changed = false
+    if (Array.isArray(configJson.options)) {
+      configJson.options = normalizeCustomFieldOptions(configJson.options)
+      changed = true
     }
+    if (Array.isArray(configJson.validation)) {
+      const normalizedRules = normalizeValidationRuleParams(configJson.validation, def.kind)
+      if (normalizedRules !== configJson.validation) {
+        configJson.validation = normalizedRules
+        changed = true
+      }
+    }
+    return changed ? { ...def, configJson } : def
   }
 
   const replaceLocal = React.useCallback((next: FieldDefinition) => {
@@ -1150,13 +1178,15 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
                   placeholder={
                     rule?.rule === 'regex'
                       ? t('entities.customFields.editor.rulePatternPlaceholder', 'Pattern (e.g. ^[a-z]+$)')
-                      : (['lt','lte','gt','gte'].includes(rule?.rule)
+                      : (ruleTakesNumericParam(rule?.rule, local.kind)
                         ? t('entities.customFields.editor.ruleNumberPlaceholder', 'Number')
-                        : t('entities.customFields.editor.noParameterPlaceholder', '—'))
+                        : (rule?.rule === 'eq' || rule?.rule === 'ne'
+                          ? t('entities.customFields.editor.ruleValuePlaceholder', 'Value')
+                          : t('entities.customFields.editor.noParameterPlaceholder', '—')))
                   }
                   value={rule?.param ?? ''}
                   onChange={(event) => {
-                    const value = ['lt','lte','gt','gte'].includes(rule?.rule) ? Number(event.target.value) : event.target.value
+                    const value = event.target.value
                     apply((current) => {
                       const list = Array.isArray(current.configJson?.validation) ? [...current.configJson.validation] : []
                       const existing = (list[index] as any) || {}
@@ -1357,6 +1387,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
           contentClassName="gap-1 [&_label]:text-xs [&_label]:font-normal"
         />
       </div>
+      {renderExtras ? renderExtras(local, (patch) => apply(patch, true)) : null}
     </div>
     <Dialog
       open={optionDialogOpen}

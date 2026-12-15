@@ -92,6 +92,7 @@ describe('the trace shows which option was chosen and by whom', () => {
     expect(page).toContain('agent_orchestrator.traces.detail.chosenOption')
     expect(page).toContain('agent_orchestrator.traces.detail.disposedBy')
     expect(page).toContain('proposal.dispositionBy')
+    expect(page).toContain('proposal.dispositionByName ?? proposal.dispositionBy')
     // An auto-approval is a RULE, not a person — showing `rule:threshold` raw
     // would read as a user id.
     expect(page).toMatch(/proposal\.dispositionBy === 'rule:threshold'/)

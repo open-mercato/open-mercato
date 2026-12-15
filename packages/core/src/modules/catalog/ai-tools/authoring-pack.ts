@@ -44,18 +44,18 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
+import { resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { E } from '#generated/entities.ids.generated'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
+import type { CatalogAiToolDefinition, CatalogToolContext } from './types'
 import {
   buildProductBundle,
-  buildScope,
   listPriceKindsCore,
-  resolveAttributeSchema,
   resolveEm,
-  type AttributeSchemaResult,
   type ProductBundle,
   type ProductBundleResult,
 } from './_shared'
+import { emitCatalogCitations, toProductCitation } from './_citations'
 import type { CatalogPricingService } from '../services/catalogPricingService'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -84,14 +84,15 @@ type ProductContextMiss = {
 
 async function loadProductContext(
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   productId: string,
 ): Promise<ProductContextHit | ProductContextMiss> {
   const em = resolveEm(ctx)
-  const result: ProductBundleResult = await buildProductBundle(em, ctx, tenantId, productId)
+  const result: ProductBundleResult = await buildProductBundle(em, ctx, scope, productId)
   if (!result.found) {
     return { found: false as const, productId }
   }
+  emitCatalogCitations(ctx, [toProductCitation(result.product)])
   return { found: true as const, productId, bundle: result }
 }
 
@@ -130,12 +131,12 @@ const draftDescriptionFromAttributesTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18: returns the tenant-scoped product bundle (core fields + attributes + media metadata) alongside a JSON-Schema descriptor the surrounding agent turn uses via `runAiAgentObject` to draft a product description. The handler NEVER calls the model itself; it composes the context and the output shape.',
   inputSchema: draftDescriptionFromAttributesInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = draftDescriptionFromAttributesInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
@@ -201,21 +202,15 @@ const extractAttributesFromDescriptionTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18: returns the product bundle, the resolved attribute schema, and the description text the model should parse. The surrounding agent turn uses `runAiAgentObject` with the emitted JSON-Schema descriptor to produce the extracted attribute map. The `attributes` output shape intentionally uses `additionalProperties: true` because tenant attribute schemas are heterogeneous; any downstream write re-validates each value against the schema authoritatively.',
   inputSchema: extractAttributesFromDescriptionInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = extractAttributesFromDescriptionInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
-    const attributeSchema: AttributeSchemaResult = await resolveAttributeSchema(
-      ctx,
-      tenantId,
-      input.productId,
-      undefined,
-    )
     const description = input.descriptionOverride ?? hit.bundle.product.description ?? ''
     return {
       found: true as const,
@@ -226,7 +221,7 @@ const extractAttributesFromDescriptionTool: CatalogAiToolDefinition = {
       },
       context: {
         product: hit.bundle,
-        attributeSchema,
+        attributeSchema: hit.bundle.attributeSchema,
         description,
       },
       outputSchemaDescriptor: {
@@ -278,30 +273,25 @@ type UserMediaEntry = {
 async function loadUserMedia(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   attachmentIds: string[],
 ): Promise<UserMediaEntry[]> {
-  if (!attachmentIds.length) return []
+  if (!attachmentIds.length || scope.denyAll) return []
   const unique = Array.from(new Set(attachmentIds))
-  const where: Record<string, unknown> = {
-    tenantId,
-    id: { $in: unique },
-  }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
   const rows = await findWithDecryption<Attachment>(
     em,
     Attachment,
-    where as any,
-    { limit: unique.length } as any,
-    buildScope(ctx, tenantId),
+    { ...scope.where, id: { $in: unique } },
+    { limit: unique.length },
+    scope,
   )
-  const tenantScoped = rows.filter((row) => (row.tenantId ?? null) === tenantId)
+  const scopedRows = await filterAiToolAttachments(ctx, scope, rows, 'metadata')
   for (const dropped of unique) {
-    if (!tenantScoped.find((row) => row.id === dropped)) {
+    if (!scopedRows.some((row) => row.id === dropped)) {
       logger.warn('catalog.draft_description_from_media dropping attachment not in scope', { attachmentId: dropped })
     }
   }
-  return tenantScoped.map((row) => ({
+  return scopedRows.map((row) => ({
     attachmentId: row.id,
     fileName: row.fileName,
     mediaType: row.mimeType ?? null,
@@ -316,18 +306,18 @@ const draftDescriptionFromMediaTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18. Returns the product bundle, the product\'s media metadata, and any tenant-scoped user-uploaded attachment IDs (cross-tenant IDs are dropped with a warning). The handler does NOT fetch attachment bytes — the Step 3.7 attachment bridge resolves bytes when the surrounding agent turn dispatches this tool. Requires a vision-capable provider to use raw image bytes; OCR-text fallback for non-vision providers already flows through the Step 3.7 bridge.',
   inputSchema: draftDescriptionFromMediaInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising', 'media'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'media', 'citations'],
   isMutation: false,
   supportsAttachments: true,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = draftDescriptionFromMediaInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
     const em = resolveEm(ctx)
-    const userMedia = await loadUserMedia(em, ctx, tenantId, input.userUploadedAttachmentIds ?? [])
+    const userMedia = await loadUserMedia(em, ctx, scope, input.userUploadedAttachmentIds ?? [])
     const productMedia = hit.bundle.media.map((entry) => ({
       attachmentId: entry.attachmentId,
       fileName: entry.fileName,
@@ -394,12 +384,12 @@ const suggestTitleVariantsTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18: returns the product bundle and the target style. The surrounding agent turn uses `runAiAgentObject` to propose `maxVariants` (default 3, capped at 5) title variants matching the style.',
   inputSchema: suggestTitleVariantsInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = suggestTitleVariantsInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
@@ -540,12 +530,12 @@ const suggestPriceAdjustmentTool: CatalogAiToolDefinition = {
     'Structured-output helper for D18. Returns the product bundle, the current tenant-resolved price (via `catalogPricingService.selectBestPrice` when available, otherwise a fallback projection from the bundle prices), and the list of available price kinds. The surrounding agent turn uses `runAiAgentObject` to propose a price adjustment. `isMutation: false` is explicit — this tool NEVER writes; `catalog.update_product` (Step 5.14) recalculates authoritatively on the server before any write.',
   inputSchema: suggestPriceAdjustmentInput,
   requiredFeatures: ['catalog.pricing.manage'],
-  tags: ['read', 'catalog', 'authoring', 'merchandising', 'pricing'],
+  tags: ['read', 'catalog', 'authoring', 'merchandising', 'pricing', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = suggestPriceAdjustmentInput.parse(rawInput)
-    const hit = await loadProductContext(ctx, tenantId, input.productId)
+    const hit = await loadProductContext(ctx, scope, input.productId)
     if (!hit.found) {
       return { found: false as const, productId: input.productId }
     }
@@ -554,7 +544,7 @@ const suggestPriceAdjustmentTool: CatalogAiToolDefinition = {
       serviceResult === 'resolver_unavailable'
         ? currentPriceFromBundle(hit.bundle, input.priceKindId)
         : serviceResult
-    const priceKindsResult = await listPriceKindsCore(ctx, { limit: 100 }, tenantId)
+    const priceKindsResult = await listPriceKindsCore(ctx, { limit: 100 }, scope)
     const availablePriceKinds = priceKindsResult.items.map((row) => ({
       id: row.id,
       code: row.code,

@@ -25,13 +25,14 @@ export const ACTIONS_PATH = '/api/ai_assistant/ai/actions';
 export const ACCESS_LOGS_PATH = '/api/audit_logs/audit-logs/access';
 export const PENDING_ACTIONS_PAGE = '/backend/config/ai-assistant/pending-actions';
 export const MCP_AUDIT_RESOURCE_KIND = 'ai_assistant.mcp_tool_call';
+export const MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND = 'ai_assistant.mcp_transport_auth';
 export const CORRELATION_ID_HEADER = 'x-correlation-id';
 export const DEAL_MUTATION_TOOL = 'customers.update_deal_stage';
 export const DEAL_READ_TOOL = 'customers.list_deals';
 export const GET_PENDING_ACTION_TOOL = 'ai_assistant.get_pending_action';
 export const DEAL_INITIAL_STATUS = 'open';
 export const DEAL_TARGET_STATUS = 'in_progress';
-export const FIXTURE_PASSWORD = 'Secret123!';
+export const FIXTURE_PASSWORD = 'QaSecret123!';
 export const REQUESTER_FEATURES = ['ai_assistant.view', 'customers.deals.view', 'customers.deals.manage'];
 export const APPROVER_FEATURES = [...REQUESTER_FEATURES, 'ai_assistant.pending_actions.approve'];
 

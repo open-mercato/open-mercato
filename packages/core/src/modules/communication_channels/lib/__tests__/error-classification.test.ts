@@ -1,4 +1,31 @@
-import { classifyOutboundError, computeBackoffMs, isReauthError } from '../error-classification'
+import { classifyOutboundError, computeBackoffMs, isCredentialsKeyUnavailableError, isReauthError } from '../error-classification'
+
+describe('isCredentialsKeyUnavailableError', () => {
+  it('recognizes the credential service error contract without loading its module', () => {
+    const error = Object.assign(new Error('[internal] Key unavailable'), {
+      code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE',
+      reason: 'no-dek',
+    })
+
+    expect(isCredentialsKeyUnavailableError(error)).toBe(true)
+  })
+
+  it.each(['sealed-while-disabled', 'undecryptable', undefined])('does not retry the credential reason %s', (reason) => {
+    const error = Object.assign(new Error('[internal] Credential failure'), {
+      code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE',
+      reason,
+    })
+
+    expect(isCredentialsKeyUnavailableError(error)).toBe(false)
+  })
+
+  it.each([null, 'no-dek', { code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' }, new Error('no-dek')])(
+    'rejects values outside the typed credential error contract',
+    (error) => {
+      expect(isCredentialsKeyUnavailableError(error)).toBe(false)
+    },
+  )
+})
 
 describe('classifyOutboundError', () => {
   it('returns transient: false for unknown error inputs', () => {

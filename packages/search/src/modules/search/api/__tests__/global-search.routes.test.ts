@@ -34,6 +34,7 @@ import { registerModules, resolveTranslations } from '@open-mercato/shared/lib/i
 import { SearchService } from '../../../../service'
 import { createPresenterEnricher } from '../../../../lib/presenter-enricher'
 import { GET } from '../search/global/route'
+import { isReadReplicaEligible, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 
 const DEMO_ENTITY_ID = 'demo:thing' as EntityId
 
@@ -397,3 +398,39 @@ jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
     tenantGlobalEntityTypes: jest.requireActual('@open-mercato/core/modules/query_index/lib/tenant-global').listTenantGlobalEntityTypes(),
   }),
 }))
+
+describe('GET /api/search/search/global read-replica routing', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1', isSuperAdmin: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+      tenantId: 'tenant-1',
+    })
+  })
+
+  afterEach(() => {
+    registerReadReplicaRouter(undefined)
+  })
+
+  it('searches and hydrates results inside a replica-eligible api scope', async () => {
+    const routedModules: Array<string | undefined> = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
+    const { searchService, configMap } = buildDemoSearchService()
+    const observed: boolean[] = []
+    const search = searchService.search.bind(searchService)
+    jest.spyOn(searchService, 'search').mockImplementation(async (...args) => {
+      observed.push(isReadReplicaEligible())
+      return search(...args)
+    })
+    mockCreateRequestContainer.mockResolvedValue(
+      createContainer(searchService, configMap, { features: ['search.global', 'demo.view'] }),
+    )
+    const response = await GET(new Request('http://localhost/api/search/search/global?q=person'))
+    expect(response.status).toBe(200)
+    expect(observed).toEqual([true])
+    expect(new Set(routedModules)).toEqual(new Set(['search']))
+  })
+})
