@@ -13,6 +13,7 @@ import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { assertCartActiveUnderLock, assertCartNotLocked } from '../lib/lockGuard'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { assertCartBuyerIdentity } from '../lib/customerSession'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { emitCartEvent } from '../events'
@@ -63,7 +64,7 @@ async function loadMutableCart(
   em: EntityManager,
   scope: CartPromotionsScope,
   cartId: string,
-  options: { requireActive: boolean },
+  options: { requireActive: boolean; deferActivity: boolean },
 ): Promise<Cart> {
   const cart = await findOneWithDecryption(
     em,
@@ -74,8 +75,8 @@ async function loadMutableCart(
   )
   if (!cart) throw notFound('[internal] cart not found')
   assertCartNotLocked(cart)
-  await recordBasketMutationActivity(em, cart)
-  if (options.requireActive && cart.status !== 'active') {
+  if (!options.deferActivity) await recordBasketMutationActivity(em, cart)
+  if (options.requireActive && cart.status !== 'active' && !(options.deferActivity && cart.status === 'abandoned')) {
     throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
   }
   return cart
@@ -204,7 +205,7 @@ export type CartPromotionsApplyInput = {
   tenantId: string
   organizationId: string
   /** The route-edge-resolved buyer context, forwarded to the trigger-6 reprice phases for
-   * the gift-line assortment check (§6a.1b) — never read for anything else here. */
+   * the gift-line assortment check (§6a.1b) and in-lock buyer authorization (§8.4). */
   routeContext?: ResolvedCartRouteContext
   codeString: string
 }
@@ -216,7 +217,7 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     const scope: CartPromotionsScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true, deferActivity: Boolean(input.routeContext) })
 
     // Step 7.1's own convention (`commands/cart.ts`'s `cart.reprice`): register BEFORE
     // resolving `promotionsService`, since `reserveCode()`/`extendReservation()` resolve
@@ -281,6 +282,10 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
           async () => {
             createdPromotionIds.length = 0
             await em.refresh(cart)
+            if (input.routeContext) {
+              assertCartBuyerIdentity(cart.customerUserId, input.routeContext.customerUserId)
+              await recordBasketMutationActivity(em, cart)
+            }
             assertCartActiveUnderLock(cart)
             // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
             // sync loop): the placeholder row is persisted (and flushed at this phase's
@@ -384,7 +389,7 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
     const scope: CartPromotionsScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true, deferActivity: Boolean(input.routeContext) })
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
@@ -401,6 +406,10 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
       [
         async () => {
           await em.refresh(cart)
+          if (input.routeContext) {
+            assertCartBuyerIdentity(cart.customerUserId, input.routeContext.customerUserId)
+            await recordBasketMutationActivity(em, cart)
+          }
           assertCartActiveUnderLock(cart)
           const applications = (await findWithDecryption(
             em,

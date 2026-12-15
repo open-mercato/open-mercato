@@ -51,6 +51,16 @@ export interface WebhookSourceConfig {
     body: Record<string, unknown>,
     headers: Record<string, string>,
   ) => string | undefined
+  /**
+   * Opt into a source replay window. Return signed Unix seconds, a timezone-qualified ISO timestamp,
+   * or a Date. The verifier must authenticate the value consumed by this extractor.
+   */
+  timestampExtractor?: (
+    body: Record<string, unknown>,
+    headers: Record<string, string>,
+  ) => number | string | Date | undefined
+  /** Replay window in whole seconds. Defaults to the receiver's existing tolerance. */
+  toleranceSeconds?: number
   /** Optionally derive tenant scope from the payload/headers. */
   scopeExtractor?: (
     body: Record<string, unknown>,
