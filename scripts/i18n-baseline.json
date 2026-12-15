@@ -2679,7 +2679,7 @@
         "empty": []
       },
       "customers": {
-        "count": 713,
+        "count": 711,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -3061,8 +3061,6 @@
           "customers.people.form.twitterUrl",
           "customers.people.list.bulkDelete.action",
           "customers.people.list.bulkDelete.description",
-          "customers.people.list.bulkDelete.success",
-          "customers.people.list.bulkDelete.title",
           "customers.personTags.activeCount",
           "customers.personTags.cancel",
           "customers.personTags.category.activity-types",
@@ -6902,7 +6900,7 @@
         "empty": []
       },
       "customers": {
-        "count": 775,
+        "count": 773,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -7333,8 +7331,6 @@
           "customers.people.form.twitterUrl",
           "customers.people.list.bulkDelete.action",
           "customers.people.list.bulkDelete.description",
-          "customers.people.list.bulkDelete.success",
-          "customers.people.list.bulkDelete.title",
           "customers.people.list.columns.status",
           "customers.people.list.filters.status",
           "customers.people.mobile.zoneSwitcher.details",

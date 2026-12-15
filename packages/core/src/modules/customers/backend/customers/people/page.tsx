@@ -19,7 +19,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
@@ -64,6 +64,7 @@ import {
 } from '../listSorting'
 import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
 import { USER_TIMEZONE } from '../../../lib/localDay'
+import { pluralCategory } from '../../../lib/calendar/labels'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
@@ -143,6 +144,20 @@ type DictionaryKindKey = CustomerDictionaryKind
 type DictionaryMap = CustomerDictionaryMap
 
 const NO_MATCH_TAG_SENTINEL = '__no_match__'
+
+function translateCount(
+  t: ReturnType<typeof useT>,
+  locale: string,
+  baseKey: string,
+  fallback: string,
+  count: number,
+  params: Record<string, string | number> = {},
+): string {
+  const values = { count, ...params }
+  const key = `${baseKey}.${pluralCategory(locale, count)}`
+  const resolved = t(key, values)
+  return resolved === key ? t(`${baseKey}.other`, fallback, values) : resolved
+}
 
 function formatDate(value: string | null | undefined, fallback: string): string {
   if (!value) return fallback
@@ -274,6 +289,7 @@ export default function CustomersPeoplePage() {
   const queryClient = useQueryClient()
   const dictionaryMaps = usePeopleDictionaryMaps(queryClient, scopeVersion, reloadToken)
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const handlePageSizeChange = React.useCallback((newSize: number) => {
     setPageSize(newSize)
@@ -518,7 +534,7 @@ export default function CustomersPeoplePage() {
 
   const handleBulkDelete = React.useCallback(async (selectedRows: PersonRow[]) => {
     const confirmed = await confirm({
-      title: t('customers.people.list.bulkDelete.title', 'Delete {count} people?', { count: selectedRows.length }),
+      title: translateCount(t, locale, 'customers.people.list.bulkDelete.title', 'Delete {count} people?', selectedRows.length),
       description: t('customers.people.list.bulkDelete.description', 'This action cannot be undone.'),
       variant: 'destructive',
     })
@@ -541,10 +557,12 @@ export default function CustomersPeoplePage() {
             progress: {
               jobType: 'customers.people.bulk_delete',
               name: t('customers.people.list.bulkDelete.progressName', 'Delete selected people'),
-              description: t(
+              description: translateCount(
+                t,
+                locale,
                 'customers.people.list.bulkDelete.progressDescription',
                 '{count} people selected for deletion',
-                { count: selectedRows.length },
+                selectedRows.length,
               ),
               meta: { source: 'customers.people.list' },
             },
@@ -565,13 +583,13 @@ export default function CustomersPeoplePage() {
       if (succeeded.length > 1) {
         coalesceLastOperations(succeeded.length, {
           commandId: 'customers.people.delete',
-          actionLabel: t('customers.people.list.bulkDelete.operationLabel', 'Delete {count} people', { count: succeeded.length }),
+          actionLabel: translateCount(t, locale, 'customers.people.list.bulkDelete.operationLabel', 'Delete {count} people', succeeded.length),
           resourceKind: 'customers.person',
         })
       }
       if (failures.length === 0) {
         flash(
-          t('customers.people.list.bulkDelete.success', '{count} people deleted', { count: succeeded.length }),
+          translateCount(t, locale, 'customers.people.list.bulkDelete.success', '{count} people deleted', succeeded.length),
           'success',
         )
       } else {
@@ -589,10 +607,13 @@ export default function CustomersPeoplePage() {
     for (const group of groupBulkDeleteFailures(failures)) {
       const message = group.count === 1
         ? group.sampleMessage
-        : t(
+        : translateCount(
+            t,
+            locale,
             'customers.people.list.bulkDelete.failedGroup',
             '{count} people could not be deleted: {message}',
-            { count: group.count, message: group.sampleMessage },
+            group.count,
+            { message: group.sampleMessage },
           )
       flash(message, 'error')
     }
@@ -608,7 +629,7 @@ export default function CustomersPeoplePage() {
       failures: failures.map((failure) => ({ id: failure.id, message: failure.message })),
       suppressFlash: true,
     }
-  }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t])
+  }, [bulkMutationContextId, confirm, locale, retryBulkMutation, runBulkMutation, t])
 
   const columns = React.useMemo<ColumnDef<PersonRow>[]>(() => {
     const noValue = <span className="text-muted-foreground text-sm">{t('customers.people.list.noValue')}</span>
