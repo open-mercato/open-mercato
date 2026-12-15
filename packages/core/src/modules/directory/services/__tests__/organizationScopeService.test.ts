@@ -49,7 +49,7 @@ function makeService(options: {
     rbacService: asValue(rbac),
   })
   const service = new DefaultOrganizationScopeService(em as never, rbac, container)
-  return { service, rbac }
+  return { service, rbac, container }
 }
 
 describe('DefaultOrganizationScopeService.authorizeFeatureRead', () => {
@@ -109,5 +109,28 @@ describe('DefaultOrganizationScopeService.authorizeFeatureRead', () => {
 
     expect(allowed).toBe(false)
     expect(rbac.userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it('shares the bound narrowed feature scope across separately bundled module instances', async () => {
+    const { service, container } = makeService({
+      grantsByOrganization: { [ORG_A]: ['example.records.view'] },
+    })
+    const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: null, isSuperAdmin: false }
+    const request = new Request('http://internal.local/api/example/records')
+
+    const allowed = await service.authorizeFeatureRead({
+      auth,
+      request,
+      requiredFeatures: ['example.records.view'],
+    })
+    expect(allowed).toBe(true)
+
+    let isolatedResolve: typeof import('../../utils/organizationScope').resolveOrganizationScopeForRequest
+    jest.isolateModules(() => {
+      isolatedResolve = require('../../utils/organizationScope').resolveOrganizationScopeForRequest
+    })
+    const scope = await isolatedResolve!({ container, auth, request })
+    expect(scope.filterIds).toEqual([ORG_A])
+    expect(scope.allowedIds).toEqual([ORG_A])
   })
 })
