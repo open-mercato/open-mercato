@@ -24,6 +24,8 @@ import {
 } from '@open-mercato/core/modules/catalog/data/entities'
 import type { PriceRow, PricingContext } from '@open-mercato/core/modules/catalog/lib/pricing'
 import type { CatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
+import { CustomerGroup, CustomerGroupMembership, CustomerGroupTerms } from '@open-mercato/core/modules/customer_groups/data/entities'
+import { createCustomerGroupsService } from '@open-mercato/core/modules/customer_groups/services/customerGroupsService'
 import {
   CustomEntity,
   CustomEntityStorage,
@@ -55,6 +57,9 @@ const STOREFRONT_ENTITIES = [
   AttachmentPartition,
   Attachment,
   EntityTranslation,
+  CustomerGroup,
+  CustomerGroupMembership,
+  CustomerGroupTerms,
   CustomEntity,
   CustomEntityStorage,
   CustomFieldDef,
@@ -108,6 +113,7 @@ describeWithPostgres('Storefront pricing routes with failing then recovering cat
       (container) => {
         container.register({
           cache: asValue(cache),
+          customerGroupsService: asFunction(() => createCustomerGroupsService(container.resolve('em'))).scoped(),
           eventBus: asValue({ emitEvent: async () => undefined }),
           domainMappingService: asValue({
             resolveByHostname: async (hostname: string) =>

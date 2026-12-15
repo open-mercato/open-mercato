@@ -61,6 +61,16 @@ describe('calculatePriceUnitAmounts', () => {
     ).rejects.toBe(failure)
   })
 
+  it('propagates a missing dependency of a registered tax service instead of calculating locally', async () => {
+    const container = createContainer().register('taxCalculationService', asFunction(
+      ({ missingTaxDependency }: { missingTaxDependency: unknown }) => missingTaxDependency,
+    ))
+
+    await expect(
+      calculatePriceUnitAmounts(container, { amount: 100, mode: 'net', taxRate: 23, ...scope }),
+    ).rejects.toThrow("Could not resolve 'missingTaxDependency'")
+  })
+
   it('calculates locally when the sales module is disabled', async () => {
     await expect(
       calculatePriceUnitAmounts(containerWithoutSales, { amount: 100, mode: 'net', taxRate: 23, taxRateId: null, ...scope }),
