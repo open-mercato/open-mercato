@@ -16,7 +16,8 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { E } from '#generated/entities.ids.generated'
 import { extensionPoints } from '../../../extension-points'
-import { dealFormSchema } from '../DealForm'
+import { dealExactFormSchema } from '../DealForm'
+import { DealTypeField } from '../DealTypeField'
 import { DictionarySelectField } from '../../formConfig'
 import { createDictionarySelectLabels } from '../utils'
 import { DealDetailsFields } from './DealDetailsFields'
@@ -28,6 +29,7 @@ import { DealSectionCard } from './DealSectionCard'
 import { DealCustomAttributes, type DealCustomAttributesLoadState } from './DealCustomAttributes'
 import { SuffixInput } from './SuffixInput'
 import { sanitizeProbability } from './dealNumericInput'
+import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { useDealPipelines, type PipelineOption, type PipelineStageOption } from './useDealPipelines'
 import { useDealCustomFields } from './useDealCustomFields'
 import { EMPTY_VALUES, type BaseValues } from './dealFormTypes'
@@ -39,7 +41,7 @@ const ASSOCIATION_FIELDS: ReadonlyArray<keyof BaseValues> = ['personIds', 'compa
 const NO_STAGES: PipelineStageOption[] = []
 // Fields that live under "More details"; an error on one of them (or on a custom field)
 // opens the disclosure so the message is never hidden behind a collapsed section.
-const MORE_DETAILS_FIELDS: ReadonlyArray<keyof BaseValues> = ['status', 'probability', 'description']
+const MORE_DETAILS_FIELDS: ReadonlyArray<keyof BaseValues> = ['status', 'dealType', 'probability', 'description']
 const DETAILS_FIELDS = (Object.keys(EMPTY_VALUES) as Array<keyof BaseValues>).filter(
   (id) => !ASSOCIATION_FIELDS.includes(id) && !MORE_DETAILS_FIELDS.includes(id),
 )
@@ -121,6 +123,42 @@ function PipelineDefaults({ pipelineId, pipelineStageId, pipelines, stages, stag
   return null
 }
 
+type StageProbabilityDefaultsProps = {
+  pipelineId: string
+  pipelineStageId: string
+  probability: string
+  pipelines: PipelineOption[]
+  stages: PipelineStageOption[]
+  autoFilledProbability: React.RefObject<string | null>
+  setValue: (id: string, value: unknown) => void
+}
+
+/**
+ * Copies the selected stage's default win probability into Probability whenever the stage
+ * changes, whether the user picked it or PipelineDefaults selected the first stage of a new
+ * pipeline. A value the user typed is kept. A value filled here earlier is replaced, or cleared
+ * when the new stage has no default, so a default left over from another stage is never
+ * submitted as an explicit override that would skip the server's own stage default.
+ */
+function StageProbabilityDefaults({ pipelineId, pipelineStageId, probability, pipelines, stages, autoFilledProbability, setValue }: StageProbabilityDefaultsProps) {
+  const appliedStageId = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (pipelineStageId === appliedStageId.current) return
+    const pipeline = pipelines.find((entry) => entry.id === pipelineId)
+    const stage = stages.find((entry) => entry.id === pipelineStageId)
+    if (pipelineStageId && (!pipeline || !stage)) return
+    appliedStageId.current = pipelineStageId
+    if (probability !== '' && probability !== autoFilledProbability.current) return
+    const stageDefault = pipeline?.stageProbabilitiesEnabled && typeof stage?.defaultProbability === 'number'
+      ? String(stage.defaultProbability)
+      : null
+    autoFilledProbability.current = stageDefault
+    const nextProbability = stageDefault ?? ''
+    if (nextProbability !== probability) setValue('probability', nextProbability)
+  }, [autoFilledProbability, pipelineId, pipelineStageId, pipelines, probability, setValue, stages])
+  return null
+}
+
 /**
  * Fields contributed by extensions (`crud-form:customers.deal:fields`) get a card of their
  * own after the section they target; CrudForm always hands over a grid wrapper, so the card
@@ -133,8 +171,28 @@ function InjectedFieldsCard({ children }: { children?: React.ReactNode }) {
 
 function RevealOnErrors({ errors, onReveal }: { errors: Record<string, string>; onReveal: () => void }) {
   const hasHiddenError = Object.keys(errors).some(isMoreDetailsField)
+  const firstErrorRef = React.useRef<string | undefined>(undefined)
+  firstErrorRef.current = Object.keys(errors)[0]
   React.useEffect(() => {
-    if (hasHiddenError) onReveal()
+    if (!hasHiddenError) return
+    onReveal()
+    const fieldId = firstErrorRef.current
+    if (!fieldId || !isMoreDetailsField(fieldId)) return
+    let innerFrame = 0
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => {
+        const form = document.getElementById(CONTEXT_ID)
+        const field = Array.from(form?.querySelectorAll<HTMLElement>('[data-crud-field-id]') ?? [])
+          .find((element) => element.dataset.crudFieldId === fieldId)
+        const control = field?.querySelector<HTMLElement>('[data-crud-focus-target], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex="0"]')
+        control?.focus({ preventScroll: true })
+        field?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(outerFrame)
+      cancelAnimationFrame(innerFrame)
+    }
   }, [hasHiddenError, onReveal])
   return null
 }
@@ -168,6 +226,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     return seeded.ownerUserId || !currentUserId ? seeded : { ...seeded, ownerUserId: currentUserId }
   }, [initialValues, currentUserId])
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const autoFilledProbability = React.useRef<string | null>(null)
   // Optional fields start collapsed like the quick-create forms in other CRMs; a seeded value
   // keeps them visible so the caller's prefill is never hidden.
   const [moreExpanded, setMoreExpanded] = React.useState(() =>
@@ -200,13 +259,15 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     if (stagesLoading) {
       throw createCrudFormError(tr('customers.deals.create.stagesLoading', 'Stages are still loading. Try again in a moment.'))
     }
-    const data = dealFormSchema.parse(values)
+    const data = dealExactFormSchema.parse(values)
     const payload: Record<string, unknown> = {
       title: data.title,
       status: data.status || undefined,
+      dealType: data.dealType ?? null,
       pipelineId: data.pipelineId || undefined,
       pipelineStageId: data.pipelineStageId || undefined,
-      valueAmount: typeof data.valueAmount === 'number' ? data.valueAmount : undefined,
+      valueAmount: typeof data.valueAmount === 'string' ? decimalToNumber(data.valueAmount) : undefined,
+      valueAmountExact: data.valueAmount,
       valueCurrency: data.valueCurrency || undefined,
       probability: typeof data.probability === 'number' ? data.probability : undefined,
       expectedCloseAt: data.expectedCloseAt ? new Date(data.expectedCloseAt).toISOString() : undefined,
@@ -240,10 +301,10 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
   }, [router, returnTo])
   const fields = React.useMemo<CrudField[]>(() => Object.keys(EMPTY_VALUES).map((id) => ({
     id,
-    label: tr(`customers.people.detail.deals.fields.${id}`, id),
+    label: id === 'dealType' ? t('customers.deals.fields.dealType') : tr(`customers.people.detail.deals.fields.${id}`, id),
     type: 'text',
     required: id === 'title',
-  })), [tr])
+  })), [t, tr])
   // Section cards like CrudForm's groups on the other CRM create pages, read top to bottom:
   // what the deal is, where it sits in the pipeline, the numbers, who it is with, then
   // everything optional behind one disclosure (#5109).
@@ -270,6 +331,15 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
               loadStages={loadStages}
               setValue={setValue}
             />
+            <StageProbabilityDefaults
+              pipelineId={current.pipelineId}
+              pipelineStageId={current.pipelineStageId}
+              probability={current.probability}
+              pipelines={pipelines}
+              stages={currentStages}
+              autoFilledProbability={autoFilledProbability}
+              setValue={setValue}
+            />
             <DealDetailsFields
               values={current}
               errors={errors}
@@ -279,6 +349,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
               pipelines={pipelines}
               stages={currentStages}
               stagesFailed={stagesFailed}
+              stagesLoading={stagesLoading}
               onRetryStages={retryStages}
               pipelineName={pipelineName(current.pipelineId)}
               ownerInitialOption={ownerInitialOption}
@@ -337,6 +408,14 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
                   showActiveAppearance={false}
                 />
               </DealFormField>
+              <DealFormField fieldId="dealType" label={t('customers.deals.fields.dealType')} error={errors.dealType}>
+                <DealTypeField
+                  mode="create"
+                  value={current.dealType}
+                  onChange={(next) => setValue('dealType', next ?? '')}
+                  disabled={isSubmitting}
+                />
+              </DealFormField>
               <DealFormField
                 fieldId="probability"
                 label={tr('customers.deals.create.fields.probability', 'Probability')}
@@ -346,7 +425,10 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
                   suffix="%"
                   inputMode="numeric"
                   value={current.probability}
-                  onChange={(event) => setValue('probability', sanitizeProbability(event.target.value))}
+                  onChange={(event) => {
+                    autoFilledProbability.current = null
+                    setValue('probability', sanitizeProbability(event.target.value))
+                  }}
                   placeholder="0"
                   aria-invalid={errors.probability ? true : undefined}
                   disabled={isSubmitting}
@@ -385,6 +467,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     },
   ], [
     stagesFailed,
+    stagesLoading,
     retryStages,
     isSubmitting,
     loadStages,
@@ -397,6 +480,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     stages,
     stagesPipelineId,
     statusLabels,
+    t,
     tr,
   ])
 
@@ -418,22 +502,24 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
         {/* The app breadcrumb already ends in "Create deal", so the bar repeats no title; the
             page still owns an h1 for assistive tech and the readiness checks. */}
         <h1 className="sr-only">{tr('customers.deals.create.title', 'Create deal')}</h1>
-        <FormHeader
-          mode="edit"
-          backHref={returnTo}
-          backLabel={tr('customers.deals.create.back', 'Back to deals')}
-          actions={{
-            cancelHref: returnTo,
-            cancelLabel,
-            submit: { formId: CONTEXT_ID, pending: isSubmitting, label: submitLabel, icon: Save, disabled: !customFieldsLoaded || stagesLoading || stagesFailed },
-          }}
-        />
+        <div title={stagesLoading ? tr('customers.deals.create.stagesLoading', 'Stages are still loading. Try again in a moment.') : undefined}>
+          <FormHeader
+            mode="edit"
+            backHref={returnTo}
+            backLabel={tr('customers.deals.create.back', 'Back to deals')}
+            actions={{
+              cancelHref: returnTo,
+              cancelLabel,
+              submit: { formId: CONTEXT_ID, pending: isSubmitting, label: submitLabel, icon: Save, disabled: !customFieldsLoaded || stagesLoading || stagesFailed },
+            }}
+          />
+        </div>
       </div>
       <div className="mt-6 max-w-5xl">
         <CrudForm<Record<string, unknown>> embedded hideFooterActions formId={CONTEXT_ID}
           entityId="customers.deal" resourceKind="customers.deal" entityIds={[E.customers.customer_deal]}
           injectionSpotId={extensionPoints.hosts.dealForm.spotId} fields={fields} groups={groups}
-          injectionGroupAliases={INJECTION_GROUP_ALIASES} initialValues={seedValues} schema={dealFormSchema}
+          injectionGroupAliases={INJECTION_GROUP_ALIASES} initialValues={seedValues} schema={dealExactFormSchema}
           onSubmit={handleSubmit} onSubmitSuccess={handleSubmitSuccess} />
       </div>
     </div>

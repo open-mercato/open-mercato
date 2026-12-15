@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
   chargeAdapterCalls,
   enforceWebSearchRateLimit,
+  getSearchAdapterCalls,
   resolveSpentAdapterBudgets,
 } from '../../../lib/webSearch/guardrails'
 import { applyAnswerDomainPolicy, hostnameOf, isHostAllowed, resolveWebSearchSettings } from '../../../lib/webSearch/policy'
@@ -99,9 +100,7 @@ export async function POST(req: Request) {
       container,
       tenantId,
       settings.policy.adapters,
-      result.diagnostics.adapters
-        .filter((entry) => entry.status !== 'skipped' && entry.status !== 'cancelled')
-        .map((entry) => entry.id),
+      getSearchAdapterCalls(result.diagnostics),
     )
 
     const blockedByGuardrails = (url: string): boolean => {

@@ -63,6 +63,27 @@ describe('generatedCacheRecovery', () => {
     expect(fs.existsSync(cleanPath)).toBe(true)
   })
 
+  it('skips a compiled chunk that another process deletes while the cache is scanned', () => {
+    const { appRoot, generatedDir } = createAppRoot(tempDir)
+    const chunkPath = path.join(generatedDir, 'chunks', 'chunk-PRUNED.mjs')
+    fs.mkdirSync(path.dirname(chunkPath), { recursive: true })
+    fs.writeFileSync(chunkPath, 'export {}\n')
+    fs.writeFileSync(path.join(generatedDir, 'entities.generated.mjs'), 'export const entities = []\n')
+    const readFileSync = fs.readFileSync
+    const readSpy = jest.spyOn(fs, 'readFileSync').mockImplementation(((filePath: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (filePath === chunkPath) {
+        throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+      }
+      return (readFileSync as (...args: unknown[]) => unknown)(filePath, ...rest)
+    }) as typeof fs.readFileSync)
+
+    try {
+      expect(ensureMikroOrmV7GeneratedCacheCompatibility(appRoot).applied).toBe(false)
+    } finally {
+      readSpy.mockRestore()
+    }
+  })
+
   it('retries recovery when the import error matches the MikroORM decorator export failure', () => {
     const { appRoot, generatedDir } = createAppRoot(tempDir)
     const stalePath = path.join(generatedDir, 'entities.generated.mjs')

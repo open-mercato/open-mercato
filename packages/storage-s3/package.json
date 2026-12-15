@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/storage-s3",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,15 @@
     "typecheck": "tsc --noEmit"
   },
   "exports": {
-    ".": "./dist/index.js",
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./driver": {
+      "types": "./src/driver.ts",
+      "default": "./dist/driver.js"
+    },
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"
@@ -105,5 +113,74 @@
     "type": "git",
     "url": "https://github.com/open-mercato/open-mercato",
     "directory": "packages/storage-s3"
+  },
+  "openMercato": {
+    "storageDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/s3",
+      "driverKey": "s3",
+      "mode": "remote",
+      "edition": "oss",
+      "labelKey": "attachments.storageProviders.s3.label",
+      "defaultLabel": "Amazon S3 / S3-compatible",
+      "credentialModes": [
+        "integration",
+        "env",
+        "workload_identity"
+      ],
+      "capabilities": {
+        "streamingUpload": true,
+        "streamingDownload": true,
+        "conditionalCreateOnly": true,
+        "signedUrls": true,
+        "listObjects": true,
+        "pendingUploadCleanup": true
+      },
+      "configFields": [
+        {
+          "key": "bucket",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.s3BucketLabel",
+          "defaultLabel": "Bucket",
+          "placeholderKey": "attachments.partitions.form.s3BucketOverridePlaceholder",
+          "defaultPlaceholder": "Leave empty to use integration bucket"
+        },
+        {
+          "key": "region",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.s3RegionLabel",
+          "defaultLabel": "Region",
+          "placeholderKey": "attachments.partitions.form.s3RegionOverridePlaceholder",
+          "defaultPlaceholder": "Leave empty to use integration region"
+        },
+        {
+          "key": "endpoint",
+          "type": "url",
+          "labelKey": "attachments.partitions.form.s3EndpointLabel",
+          "defaultLabel": "Custom Endpoint",
+          "placeholderKey": "attachments.partitions.form.s3EndpointOverridePlaceholder",
+          "defaultPlaceholder": "Leave empty to use integration endpoint",
+          "helpKey": "attachments.partitions.form.s3EndpointHelp",
+          "defaultHelp": "Leave empty for AWS S3. Required for MinIO, DigitalOcean Spaces, etc."
+        },
+        {
+          "key": "forcePathStyle",
+          "type": "boolean",
+          "labelKey": "attachments.partitions.form.s3ForcePathStyleLabel",
+          "defaultLabel": "Force Path Style (required for MinIO)"
+        },
+        {
+          "key": "credentialsEnvPrefix",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.s3CredsPrefixLabel",
+          "defaultLabel": "Credentials Env Prefix",
+          "helpKey": "attachments.partitions.form.s3CredsPrefixHelp",
+          "defaultHelp": "Reads {PREFIX}_ACCESS_KEY_ID and {PREFIX}_SECRET_ACCESS_KEY from environment variables.",
+          "credentialModes": [
+            "env"
+          ]
+        }
+      ]
+    }
   }
 }

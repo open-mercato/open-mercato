@@ -7,6 +7,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { buildPortalRootUrl } from './portalUrl'
 
 type DomainMappingService = {
   resolveActiveByOrg(orgId: string): Promise<{ hostname: string } | null>
@@ -20,9 +21,10 @@ type EntityManagerResolver = {
   resolve(name: 'em'): EntityManager
 }
 
-function platformBaseUrl(): string {
+function platformBaseUrl(allowRelative = false): string {
   const fromEnv = process.env.PLATFORM_PORTAL_BASE_URL?.trim()
   if (fromEnv && fromEnv.length > 0) return fromEnv.replace(/\/+$/, '')
+  if (allowRelative) return ''
   // Outbound emails (welcome, magic link, password reset) embed this URL —
   // localhost in production silently sends broken links to real customers.
   if (process.env.NODE_ENV === 'production') {
@@ -58,12 +60,10 @@ async function resolveOrgSlug(container: AppContainer, orgId: string): Promise<s
   }
 }
 
-export async function urlForCustomerOrg(
+export async function resolveCustomerPortalRoot(
   orgId: string,
-  path: string,
-  options?: { container?: AppContainer },
-): Promise<string> {
-  const safePath = path.startsWith('/') ? path : `/${path}`
+  options?: { container?: AppContainer; allowRelative?: boolean },
+): Promise<string | null> {
   const container = await resolveContainer(options?.container)
 
   let active: { hostname: string } | null = null
@@ -78,11 +78,19 @@ export async function urlForCustomerOrg(
   }
 
   if (active && active.hostname) {
-    return `https://${active.hostname}${safePath}`
+    return `https://${active.hostname}`
   }
 
-  const orgSlug = await resolveOrgSlug(container, orgId)
-  const base = platformBaseUrl()
-  if (orgSlug) return `${base}/${orgSlug}/portal${safePath}`
-  return `${base}${safePath}`
+  const orgSlug = (await resolveOrgSlug(container, orgId))?.trim()
+  return orgSlug ? buildPortalRootUrl(platformBaseUrl(options?.allowRelative), orgSlug) : null
+}
+
+export async function urlForCustomerOrg(
+  orgId: string,
+  path: string,
+  options?: { container?: AppContainer },
+): Promise<string> {
+  const safePath = path.startsWith('/') ? path : `/${path}`
+  const root = await resolveCustomerPortalRoot(orgId, { container: options?.container })
+  return `${root ?? platformBaseUrl()}${safePath}`
 }

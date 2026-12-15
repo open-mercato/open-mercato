@@ -43,6 +43,10 @@ export type EvalRunDetailView = EvalRunRow & {
   evalSetVersion: string | null
   /** Assertion keys that regressed against the baseline. Non-empty blocks a gate. */
   safetyRegressions: string[]
+  /** The suite run this one was compared against (the comparison page's base). */
+  baselineSuiteRunId: string | null
+  /** `file` when the run replayed an eval-set file: its case runs have no case rows. */
+  evalSetSource: 'db' | 'file' | null
   summary: unknown
 }
 
@@ -56,6 +60,7 @@ export type EvalCaseRunRow = {
   score: number | null
   latencyMs: number | null
   costMinor: number | null
+  currency: string | null
   errorMessage: string | null
   createdAt: string | null
 }
@@ -150,6 +155,14 @@ export function mapEvalRunRow(item: Record<string, unknown>): EvalRunRow | null 
   }
 }
 
+function readEvalSetSource(summary: unknown): EvalRunDetailView['evalSetSource'] {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null
+  const pointer = (summary as Record<string, unknown>).__evalSet
+  if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) return null
+  const source = (pointer as Record<string, unknown>).source
+  return source === 'db' || source === 'file' ? source : null
+}
+
 export function mapEvalRunDetail(item: Record<string, unknown>): EvalRunDetailView | null {
   const base = mapEvalRunRow(item)
   if (!base) return null
@@ -158,6 +171,8 @@ export function mapEvalRunDetail(item: Record<string, unknown>): EvalRunDetailVi
     releaseId: readString(item, 'release_id'),
     evalSetVersion: readString(item, 'eval_set_version'),
     safetyRegressions: readStringList(item.safety_regressions),
+    baselineSuiteRunId: readString(item, 'baseline_suite_run_id'),
+    evalSetSource: readEvalSetSource(item.summary),
     summary: item.summary ?? null,
   }
 }
@@ -176,6 +191,7 @@ export function mapEvalCaseRun(item: Record<string, unknown>): EvalCaseRunRow | 
     score: readNumber(item, 'score'),
     latencyMs: readNumber(item, 'latency_ms'),
     costMinor: readNumber(item, 'cost_minor'),
+    currency: readString(item, 'currency'),
     errorMessage: readString(item, 'error_message'),
     createdAt: readString(item, 'created_at'),
   }
@@ -324,13 +340,13 @@ export function formatPassScore(score: number | null): string | null {
 }
 
 /**
- * A case run records `cost_minor` but NOT a currency (unlike `AgentRun`), so the
- * amount is rendered without a code rather than asserting a currency the API
- * never returned.
+ * Formats a case run's `cost_minor`, appending its ISO currency code when the
+ * underlying `AgentRun` recorded one.
  */
-export function formatCaseRunCost(costMinor: number | null): string | null {
+export function formatCaseRunCost(costMinor: number | null, currency?: string | null): string | null {
   if (costMinor == null) return null
-  return (costMinor / 100).toFixed(2)
+  const amount = (costMinor / 100).toFixed(2)
+  return currency ? `${amount} ${currency}` : amount
 }
 
 export function formatScoreVariance(variance: number | null): string | null {

@@ -159,11 +159,11 @@ Events consumed by WMS (subscribers):
 | Event | Source Module | WMS Action |
 |-------|-------------|------------|
 | `sales.order.confirmed` | Sales | Create inventory reservation for order line items (`source_type = order`) |
-| `sales.order.cancelled` | Sales | Release all active reservations linked to the cancelled order |
+| `sales.order.cancelled` | Sales | Release active reservations that have no non-cancelled pick task, including an allocated reservation with no pick task. A reservation with a non-cancelled pick task follows the phase 3 order-cancel rules |
 
 Undo expectations:
 - CRUD-style configuration commands are undoable by reverting fields or soft-deleting the created row.
-- Primary warehouse reassignment captures `demotedPrimariesBefore` in warehouse create/update undo payloads and restores sibling `isPrimary` flags on undo.
+- Primary warehouse reassignment captures `demotedPrimariesBefore` in warehouse create/update undo payloads; undo re-promotes a demoted sibling only while it is live, active and no other warehouse is primary.
 - Inventory mutations must write inverse movement entries rather than mutating historical ledger rows.
 - Reconcile/adjust commands must preserve before/after bucket snapshots for reversal.
 
@@ -247,6 +247,7 @@ Indexes required:
 - `source_id`: UUID
 - `expires_at`: timestamp nullable
 - `status`: `active | released | fulfilled`
+- `order_cancelled_at`: timestamp nullable. Set only by the phase 3 `sales.order.cancelled` subscriber. Public reserve, allocate, and release do not accept or clear it.
 
 Indexes required:
 - `(organization_id, source_type, source_id)`
@@ -346,11 +347,14 @@ All list routes:
 - `POST /api/wms/inventory/release`
 - Request: `{ "reservationId": "uuid", "reason": "order_cancelled" }`
 - Response: `{ "ok": true }`
+- A reservation with no non-cancelled pick task releases as before. `allocationState = allocated` decrements `quantity_allocated`. Every other state decrements `quantity_reserved`. A non-cancelled pick task returns `409 release_blocked_by_wave` and writes nothing. The phase 3 order-cancel subscriber handles that reservation.
 
 #### Allocate reservation
 - `POST /api/wms/inventory/allocate`
-- Request: `{ "reservationId": "uuid" }`
+- Request: `{ "reservationId": "uuid", "buckets": [{ "balanceId": "uuid", "quantity": "2" }] }`
+- `buckets` is optional. Omitted, allocate moves every still-reserved bucket (the original behavior). When present, only those buckets move from `quantity_reserved` to `quantity_allocated`.
 - Response: `{ "ok": true, "allocationState": "allocated" }`
+- `allocationState` may also be `partial` when reserved and allocated buckets remain on the same reservation. Phase 3 release uses the filter so a second wave cannot allocate stock already sitting on the pack location. See `2026-04-15-wms-phase-3-picking-packing.md`.
 
 #### Adjust inventory
 - `POST /api/wms/inventory/adjust`
@@ -395,13 +399,20 @@ See [2026-06-13-wms-ledger-integrity.md](2026-06-13-wms-ledger-integrity.md) for
 
 All validators live in `data/validators.ts`:
 
-- `warehouseCreateSchema`: `name` required, `code` required and unique per organization, `isPrimary` optional with at-most-one enforcement per organization in commands (sibling primaries demoted org-wide via `enforcePrimaryWarehouse`; undo restores demoted siblings from `demotedPrimariesBefore`); rejects `isPrimary=true` when `isActive=false`; deactivating a primary warehouse auto-clears `isPrimary`
+- `warehouseCreateSchema`: `name` required, `code` required and unique per organization, `isPrimary` optional with at-most-one enforcement per organization in commands (sibling primaries demoted org-wide via `enforcePrimaryWarehouse`; undo re-promotes a sibling from `demotedPrimariesBefore` only while it is live, active and no other warehouse is primary); rejects `isPrimary=true` when `isActive=false`; deactivating a primary warehouse auto-clears `isPrimary`
 - `locationCreateSchema`: validate hierarchy (`parent_id` must belong to same warehouse), capacity constraints (`capacity_units` / `capacity_weight` non-negative when provided)
 - `inventoryAdjustSchema`: `reason` required, `delta` must be non-zero
 - `reservationCreateSchema`: `quantity` must be positive, must not exceed `quantity_available` in target buckets
 - `lotCreateSchema`: `expires_at >= best_before_at >= manufactured_at` when dates are provided
+- `wms.lots.update`: when any date is patched, checks the stored dates merged with the patched ones in the same order as create (`inventoryLotDateOrderingSchema`)
 - `movementCreateSchema`: enforce valid `type` and `reference_type` combinations
 - `cycleCountCreateSchema`: `countedQuantity` and `reason` required; used by `POST /api/wms/inventory/cycle-count` / `cycleCountReconcile`
+
+Command rules:
+
+- `wms.warehouses.delete` (and the undo of `wms.warehouses.create`): refused with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity
+- `wms.locations.create`, `wms.locations.update`, `wms.locations.delete` and their undos: run inside a transaction using deterministic warehouse-first (`PESSIMISTIC_WRITE` in ascending warehouse ID order) then location-row (`PESSIMISTIC_WRITE`, ascending location ID order) lock ordering so concurrent receipts, child creates, moves and archives serialize without deadlocking; return `409 location_moved` when a location changes warehouse before its lock is acquired
+- `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_children` while any non-deleted child location references it as `parent`
 
 ### Catalog Integration Contracts
 
@@ -490,6 +501,8 @@ UI patterns:
 - No existing `catalog` or `sales` route is removed or renamed.
 - All foreign-module enrichments remain additive under `_wms`.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
+- `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
+- `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -538,7 +551,13 @@ Other modules MUST NOT create or depend on tenant roles named `operator` or `sup
 - **Additive (default, unchecked):** `quantity` is the amount received into that warehouse/location bucket, added to whatever on-hand quantity already exists there (`delta = quantity`). Never reduces stock.
 - **Reconcile (opt-in, checked):** `quantity` is the absolute target on-hand balance for that bucket (`delta = quantity - currentOnHand`); this can reduce stock and surfaces an explicit "will change existing stock levels" warning banner on the Step 3 preview, listing the current → new quantity per affected row, before the user commits. Intended for full stocktakes / initial opening-balance loads.
 
-The apply endpoint recalculates the reconcile-mode delta against the live balance (not the client-submitted value) to guard against staleness between validate and apply.
+The apply endpoint recalculates the reconcile-mode delta against the live balance to guard against staleness between validate and apply. A revalidated retry must match the original absolute target. Apply checks for a committed movement within the scoped batch row lock before treating a zero delta as a new no-op.
+
+The import dialog stays open on a partial apply, shows the result, and keeps the original batch ID on retry and revalidation. The movement records the submitted row's normalized fingerprint and import identity in the same transaction as the stock change. Command interceptor rewrites can change the posted adjustment while the retry still matches the submitted inventory row.
+
+The import dialog, JSON CSV validation, and file upload accept comma and semicolon separators. The parser compares required inventory mappings and sampled row widths, with commas on a tie. Quoted cells retain separators and escaped quotes across line breaks.
+
+Apply requests with a repeated row number receive HTTP 400 before any adjustments. The route checks both the incoming payload and mutation-guard rewrites. An additive retry reuses committed movements when the batch row, target bucket, and movement quantity match. It reports `import_row_replay_mismatch` when the target or amount changed. Rows that did not commit can still apply on retry, and a new batch can import the same file again. Older movements are matched through their scoped batch and row metadata. Reconcile requests continue to validate the delta against live stock.
 
 **Alternative considered:** API-only bulk bootstrap — rejected for Month 1 because operations teams expect spreadsheet-based cutover for initial stock loads.
 
@@ -577,6 +596,9 @@ The apply endpoint recalculates the reconcile-mode delta against the live balanc
 | WMS-P1-INT-10 | API/Auth | Deny inventory mutation without WMS feature grant | request is rejected and no side effects are persisted |
 | WMS-P1-INT-11 | API | Primary warehouse create/update enforces at-most-one invariant | sibling primaries demoted org-wide; undo restores demoted siblings; enricher falls back to primary when unreserved |
 | WMS-P1-INT-12 | API | Reject inactive warehouse as primary | create/update return `422` with `isPrimary` field error; deactivating primary auto-clears `isPrimary` |
+| TC-WMS-025 | API | Validate and apply comma CSV, reject duplicate row numbers, and retry a batch | concurrent edited retries post one movement, a changed zero row conflicts, a fresh zero row skips, and a revalidated reconcile retry must match the original target |
+| TC-WMS-IMPORT-SEP-001 | API/UI | Validate quoted semicolon CSV and apply a UTF-8 upload through the Polish import dialog | six columns map, one row posts, and the balance reflects the imported quantity |
+| TC-WMS-IMPORT-RETRY-001 | UI/API | Download the import template, upload a comma file, and retry after a location moves during the batch | partial apply stays open, revalidation keeps the original batch ID, and each movement and balance change occurs once |
 
 ### Unit Coverage
 
@@ -675,8 +697,37 @@ None.
 
 ## Changelog
 
+### 2026-12-13
+- Inventory CSV imports reject repeated row numbers before writing stock and accept semicolon-delimited files with quoted values. Partial retries retain their batch identity across revalidation. Replay compares the submitted row, including its reconcile target, even when a command interceptor rewrites the adjustment. Coverage includes legacy movements, concurrent applies, the English partial-retry flow, and the Polish import dialog.
+
+### 2026-12-12
+- Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):
+  - `wms.locations.create`, `wms.locations.update`, `wms.locations.delete`, and their undos now run inside transactions taking `PESSIMISTIC_WRITE` locks in deterministic warehouse-first (ascending warehouse ID) then location-row (ascending location ID) order, serializing with inventory writes (`requireWarehouse`) and returning `409 location_moved` on concurrent warehouse relocation.
+  - `wms.locations.delete` and `wms.locations.create.undo` refuse archiving with `409 location_has_children` while non-deleted child locations reference the location.
+  - Inventory CSV import validation flags rows that would add stock (`delta > 0`) to an inactive location with `inactive_location`, rendered with a translated message in `ImportInventoryDialog`; zero-delta and reconcile reductions into inactive locations remain allowed.
+  - Incoming destination location pickers (Receive, Move destination, putaway target, staging/dock) filter to active locations (`isActive=true`), while source/bidirectional pickers (Move source, Adjust, Cycle count) continue listing inactive locations marked with `(Inactive)` so stock can still be drained.
+  - Coverage: `configuration.locationIntegrity.test.ts`, `inventoryImportService.test.ts`, `ImportInventoryDialog.skipDuplicates.test.tsx`, `inventoryMutationLoaders.test.ts`, `ReceiveInventoryDialog.test.tsx`, `MoveInventoryDialog.test.tsx`, `TC-WMS-LOCATION-INTEGRITY-001`, `TC-WMS-INACTIVE-LOCATION-UI-001`.
+
+### 2026-11-28
+- Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
+
+### 2026-11-22
+- A lot update that sent only one or two dates compared them with each other but not with the lot's stored dates, so `PUT /api/wms/lots` with just `expiresAt` could save an expiry earlier than the stored manufactured or best-before date. `wms.lots.update` now checks the stored dates merged with the patched ones before writing and answers with the same 400 validation error as create. Updates that don't touch a date are not re-checked, and existing lots are not repaired. Coverage: `configuration.lotDateOrdering.test.ts`, `TC-WMS-036`.
+
+### 2026-11-21
+- `409 release_blocked_by_wave` is only for a reservation that has a non-cancelled pick task. Allocate then release with no pick task still decrements `quantity_allocated` and restores availability. `InventoryReservation.order_cancelled_at` is the phase 3 cancellation stamp. The order-cancel row above matches that rule.
+
+### 2026-11-19
+- `POST /api/wms/inventory/release` returns `409 release_blocked_by_wave` when the reservation has a non-cancelled pick task or an allocated bucket. Fully reserved reservations with no pick task still release. Order cancel of in-flight phase 3 work is specified in `2026-04-15-wms-phase-3-picking-packing.md`.
+
 ### 2026-11-15
 - The CSV inventory import read a `quantity` that isn't a number (for example `1,000` with a comma thousands separator, a decimal comma like `1,5`, or other text) as 0, so the row was skipped in additive mode or set the bucket to 0 in reconcile mode. Validation now rejects it with the existing `quantity_invalid` row error, whose message now asks for a plain number with a dot for decimals. Coverage: `inventoryImportService.test.ts`, `TC-WMS-035`.
+
+### 2026-11-11
+- Documented an additive optional `buckets` filter on `POST /api/wms/inventory/allocate`, and reservation metadata `allocationState = partial`. Phase 3 wave release is the caller. Omitting `buckets` preserves full-reservation allocate.
+
+### 2026-10-29
+- Warehouse create and update undo no longer fail on `wms_warehouses_org_primary_unique_idx` when another warehouse became primary after the undone command. Update undo restores the warehouse's own `isPrimary` only when the undone update changed it, and then demotes the current primary first, as `execute()` does. Both undos re-promote a demoted sibling only while it is live, active and no other warehouse is primary, run in one `withAtomicFlush({ transaction: true })`, and map a lost race to the existing `409` (`wms.validation.warehouse.primaryConflict`). Delete undo is unchanged. Coverage: `configuration.primaryWarehouse.test.ts`, `TC-WMS-033`.
 
 ### 2026-10-09
 - Balance buckets without a serial number had no unique index, and `upsertBalanceBucket` read the bucket `FOR UPDATE` (locking nothing when no row exists) before inserting it, so concurrent receipts, adjustments, cycle counts or moves into an empty bucket each inserted their own row. Cycle counts and moves then read one of those rows, and `verify-balances --repair` set every row to the bucket total. Creating a bucket now takes a transaction-scoped advisory lock on the bucket identity (warehouse, location, variant, lot, serial) and re-reads it before inserting; writes to existing buckets are unchanged. `move` no longer creates an empty source bucket before answering `409 insufficient_stock`. Existing duplicate rows are not merged. Coverage: `inventory-actions.balanceBucket.test.ts`, `TC-WMS-030`.

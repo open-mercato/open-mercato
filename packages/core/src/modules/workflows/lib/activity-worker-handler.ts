@@ -5,6 +5,7 @@
  * Executes activities with timeout, logs events, and triggers workflow resume.
  */
 
+import type { InvokeAgentCallSettings } from '../data/activity-config-schemas'
 import { JobHandler } from '@open-mercato/queue'
 import {
   WorkflowActivityJob,
@@ -31,12 +32,21 @@ import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
 import './activity-registry-bootstrap'
-import type { ActivityContext } from './activity-executor'
-import { SUB_WORKFLOW_SIGNAL_NAME } from './activity-executor'
+import { createInvokeAgentTriggerGrantError, CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { reportErrorSafely } from './report-error-safely'
+import {
+  ExternalRuntimeNotDeferrableError,
+  canRecordDeferredEnvelope,
+  markEnvelopePending,
+  removeEnvelope,
+  stripDeferredEnvelope,
+  writeInvokingEnvelope,
+} from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows').child({ component: 'activity-worker' })
 const INVOKE_AGENT_QUEUE_MAX_ATTEMPTS = 3
@@ -218,6 +228,7 @@ export function createActivityWorkerHandler(
         workflowContext: payload.workflowContext,
         stepContext: payload.stepContext,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         userId: payload.userId,
       }
 
@@ -255,6 +266,7 @@ export function createActivityWorkerHandler(
       await logWorkflowEvent(em, {
         workflowInstanceId: payload.workflowInstanceId,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         eventType: 'ACTIVITY_COMPLETED',
         eventData: {
           activityId: payload.activityId,
@@ -273,7 +285,7 @@ export function createActivityWorkerHandler(
       logger.debug('Activity completed', { activityId: payload.activityId, executionTimeMs })
 
       // Trigger workflow resume check (via event or direct call)
-      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId)
+      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
     } catch (error: any) {
       const executionTimeMs = Date.now() - startTime
 
@@ -283,6 +295,7 @@ export function createActivityWorkerHandler(
       await logWorkflowEvent(em, {
         workflowInstanceId: payload.workflowInstanceId,
         stepInstanceId: payload.stepInstanceId,
+        branchInstanceId: payload.branchInstanceId,
         eventType: 'ACTIVITY_FAILED',
         eventData: {
           activityId: payload.activityId,
@@ -298,10 +311,16 @@ export function createActivityWorkerHandler(
         organizationId: payload.organizationId,
       })
 
+      if (error instanceof CallApiRefusalError) {
+        reportCallApiRefusal(error)
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+        return
+      }
+
       // Check if this was final attempt (BullMQ handles retries automatically)
       if (ctx.attemptNumber >= (payload.retryPolicy?.maxAttempts || 1)) {
         // Final failure - fail workflow
-        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId)
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
       }
 
       // Re-throw to let BullMQ handle retry
@@ -346,6 +365,12 @@ type AgentWorkflowBridgeLike = {
       // Optional already-resolved Review section (spec 7.5); see the identical
       // declaration in `lib/activity-executor.ts`.
       review?: AgentDispositionReview
+      callSettings?: InvokeAgentCallSettings
+      /**
+       * Set only when this caller can wait for a deferred outcome. A runtime
+       * that would answer `pending` must refuse when it is absent.
+       */
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -357,6 +382,9 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run and reports back later through the
+    // deferred completion service; the step stays parked until then.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -492,8 +520,23 @@ export async function handleInvokeAgentJob(
     throw new Error('[internal] agent_orchestrator not installed (agentWorkflowBridge unavailable)')
   }
 
-  let outcome: Awaited<ReturnType<AgentWorkflowBridgeLike['invokeAgentForWorkflow']>>
+  const triggerPrincipal = payload.userId?.startsWith('trigger:') === true
+  const deferrable = !triggerPrincipal && canRecordDeferredEnvelope(em)
+  if (deferrable) {
+    const recorded = await writeInvokingEnvelope(em, payload)
+    if (!recorded) {
+      logger.info('invoke_agent job skipped — this step attempt resolved before the agent started', {
+        workflowInstanceId: payload.workflowInstanceId,
+        stepInstanceId: payload.stepInstanceId,
+        stepId: payload.stepId,
+      })
+      return
+    }
+  }
+
+  let outcome: InvokeAgentBridgeOutcome
   try {
+    if (triggerPrincipal) throw await createInvokeAgentTriggerGrantError()
     outcome = await bridge.invokeAgentForWorkflow({
       agentId: payload.agentId,
       input: payload.input,
@@ -509,6 +552,8 @@ export async function handleInvokeAgentJob(
         invocationId: payload.stepInstanceId,
         ...(payload.subject ? { subject: payload.subject } : {}),
         ...(payload.review ? { review: payload.review } : {}),
+        ...(payload.callSettings ? { callSettings: payload.callSettings } : {}),
+        ...(deferrable ? { deferrable: true } : {}),
       },
     })
   } catch (agentError: unknown) {
@@ -523,8 +568,130 @@ export async function handleInvokeAgentJob(
         workflowInstanceId: payload.workflowInstanceId,
         error: agentError instanceof Error ? agentError.message : String(agentError),
       })
+      if (deferrable) await clearEnvelopeAfterOutcome(em, payload)
       throw agentError
     }
+    if (deferrable && (await clearEnvelopeAfterOutcome(em, payload)) === 'absent') return
+    await applyInvokeAgentOutcome(em, container, instance, payload, { ok: false, error: agentError })
+    return
+  }
+
+  if (outcome.kind === 'pending') {
+    if (!deferrable) {
+      await applyInvokeAgentOutcome(em, container, instance, payload, {
+        ok: false,
+        error: new ExternalRuntimeNotDeferrableError(),
+      })
+      return
+    }
+    await recordPendingOutcome(em, payload, outcome)
+    return
+  }
+
+  if (deferrable && (await clearEnvelopeAfterOutcome(em, payload)) === 'absent') return
+  await applyInvokeAgentOutcome(em, container, instance, payload, { ok: true, outcome })
+}
+
+/**
+ * The external run has started, so nothing past this point may make the queue
+ * retry the job: a failed write is logged and reported, never rethrown. A
+ * conditional update that matches nothing means a completion already resolved
+ * the attempt while the bridge call was still returning.
+ */
+async function recordPendingOutcome(
+  em: EntityManager,
+  payload: WorkflowActivityJobInvokeAgent,
+  outcome: { runId: string; expiresAt?: string },
+): Promise<void> {
+  try {
+    const marked = await markEnvelopePending(
+      em,
+      { stepInstanceId: payload.stepInstanceId, tenantId: payload.tenantId, organizationId: payload.organizationId },
+      { runId: outcome.runId, ...(outcome.expiresAt ? { expiresAt: outcome.expiresAt } : {}) },
+    )
+    logger.info(
+      marked
+        ? 'invoke_agent deferred to an external runtime; leaving instance parked'
+        : 'invoke_agent deferred outcome already completed; pending update skipped',
+      {
+        agentId: payload.agentId,
+        runId: outcome.runId,
+        workflowInstanceId: payload.workflowInstanceId,
+        stepInstanceId: payload.stepInstanceId,
+      },
+    )
+  } catch (error: unknown) {
+    logger.error('invoke_agent could not record the pending outcome; left parked', {
+      agentId: payload.agentId,
+      runId: outcome.runId,
+      workflowInstanceId: payload.workflowInstanceId,
+      err: error,
+    })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.invoke_agent_pending_record_failed' })
+  }
+}
+
+/**
+ * Whoever removes the envelope owns the outcome. `absent` means a deferred
+ * completion already claimed this attempt, so the worker must not apply a
+ * second outcome to it; a failed clear keeps the worker's pre-deferral
+ * behaviour and applies the outcome.
+ */
+async function clearEnvelopeAfterOutcome(
+  em: EntityManager,
+  payload: WorkflowActivityJobInvokeAgent,
+): Promise<'removed' | 'absent' | 'unknown'> {
+  try {
+    const removed = await removeEnvelope(em, {
+      stepInstanceId: payload.stepInstanceId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    })
+    if (!removed) {
+      logger.info('invoke_agent outcome dropped — a deferred completion already resolved this attempt', {
+        agentId: payload.agentId,
+        workflowInstanceId: payload.workflowInstanceId,
+        stepInstanceId: payload.stepInstanceId,
+      })
+      return 'absent'
+    }
+    return 'removed'
+  } catch (error: unknown) {
+    logger.error('invoke_agent could not clear the deferred envelope', {
+      agentId: payload.agentId,
+      workflowInstanceId: payload.workflowInstanceId,
+      err: error,
+    })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.invoke_agent_envelope_clear_failed' })
+    return 'unknown'
+  }
+}
+
+export type InvokeAgentBridgeOutcome = Awaited<ReturnType<AgentWorkflowBridgeLike['invokeAgentForWorkflow']>>
+
+export type InvokeAgentTerminalOutcome = Exclude<InvokeAgentBridgeOutcome, { kind: 'pending' }>
+
+export type InvokeAgentOutcomeOrError =
+  | { ok: true; outcome: InvokeAgentTerminalOutcome }
+  | { ok: false; error: unknown }
+
+export type InvokeAgentOutcomeApplication = 'resumed' | 'parked' | 'failed'
+
+/**
+ * Everything an INVOKE_AGENT resolution does once the agent's outcome is known:
+ * outcome routing, fail-stop, `user_task` parking and the mapped resume. Shared
+ * by the activity worker and by any later completion of the same step attempt,
+ * so both resolve a step through one code path.
+ */
+export async function applyInvokeAgentOutcome(
+  em: EntityManager,
+  container: AwilixContainer,
+  instance: WorkflowInstance,
+  payload: WorkflowActivityJobInvokeAgent,
+  outcomeOrError: InvokeAgentOutcomeOrError,
+): Promise<InvokeAgentOutcomeApplication> {
+  if (!outcomeOrError.ok) {
+    const agentError = outcomeOrError.error
     // Guardrail escalation (spec 7.3). A guardrail `block` is a GOVERNANCE
     // outcome, not an infra failure: when the step wired the `guardrailBlocked`
     // handle, resume it down that route (typically → a review task carrying the
@@ -533,10 +700,10 @@ export async function handleInvokeAgentJob(
     // fail-stop below byte-for-byte, so nothing changes until an author opts in.
     if (isGuardrailBlockedError(agentError)) {
       const routed = await resumeInvokeAgentWithGuardrailBlock(em, container, instance, payload, agentError)
-      if (routed) return
+      if (routed) return 'resumed'
     } else {
       const routed = await resumeInvokeAgentWithError(em, container, instance, payload, agentError)
-      if (routed) return
+      if (routed) return 'resumed'
     }
 
     // Fail-stop: an INVOKE_AGENT step whose agent cannot produce an outcome
@@ -548,8 +715,10 @@ export async function handleInvokeAgentJob(
     // agent work. (A genuine human-review pause is the `user_task` branch below,
     // which is unaffected.)
     await failInvokeAgentStep(em, container, instance, payload, agentError)
-    return
+    return 'failed'
   }
+
+  const { outcome } = outcomeOrError
 
   // user_task: leave the step parked — agent_orchestrator's human dispose path
   // fires the same proposal-ready signal to resume it (unchanged behavior).
@@ -559,7 +728,7 @@ export async function handleInvokeAgentJob(
       proposalId: outcome.proposalId,
       workflowInstanceId: payload.workflowInstanceId,
     })
-    return
+    return 'parked'
   }
 
   // research / auto_approved: resume the parked step by firing the signal. The
@@ -618,6 +787,7 @@ export async function handleInvokeAgentJob(
       tenantId: payload.tenantId,
       organizationId: payload.organizationId,
     })
+    return 'resumed'
   } catch (resumeError: unknown) {
     // The agent already ran (and, for auto_approved, its effector already
     // executed). Re-running on retry would double-execute, so do NOT rethrow:
@@ -627,6 +797,7 @@ export async function handleInvokeAgentJob(
       workflowInstanceId: payload.workflowInstanceId,
       error: resumeError instanceof Error ? resumeError.message : String(resumeError),
     })
+    return 'parked'
   }
 }
 
@@ -855,11 +1026,53 @@ async function resumeInvokeAgentWithError(
   payload: WorkflowActivityJobInvokeAgent,
   agentError: unknown,
 ): Promise<boolean> {
-  const message = agentError instanceof Error ? agentError.message : String(agentError)
+  const message = describeInvokeAgentError(agentError)
   return resumeInvokeAgentWithOutcome(em, container, instance, payload, 'error', {
     agentId: payload.agentId,
     [WORKFLOW_ERROR_CONTEXT_KEY]: buildErrorContextEntry(payload.stepId, message),
   })
+}
+
+const ATTACHMENT_STORAGE_ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
+const ATTACHMENT_STORAGE_ERROR_CODE = 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID'
+const attachmentStorageErrorReasons = new Set([
+  'invalid_policy',
+  'partition_missing',
+  'driver_missing',
+  'unknown_driver',
+  'invalid_config',
+  'invalid_scope',
+  'validator_missing',
+  'validator_rejected',
+  'enhancement_failed',
+])
+
+function isBrandedAttachmentStorageError(error: unknown): error is { code?: unknown; reason?: unknown } {
+  // The optional agent runtime can relay this branded error without workflows loading attachments.
+  return typeof error === 'object' && error !== null && ATTACHMENT_STORAGE_ERROR_MARKER in error
+    && error[ATTACHMENT_STORAGE_ERROR_MARKER] === true
+}
+
+function describeInvokeAgentError(error: unknown): string {
+  if (isBrandedAttachmentStorageError(error)) {
+    const { code, reason } = error
+    return code === ATTACHMENT_STORAGE_ERROR_CODE && typeof reason === 'string' && attachmentStorageErrorReasons.has(reason)
+      ? `${code}: ${reason}`
+      : ATTACHMENT_STORAGE_ERROR_CODE
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * The typed reason an agent failure carries (e.g. `agent_invoke_denied`), read
+ * structurally because the agent runtime is an optional peer this module never
+ * imports.
+ */
+function readAgentErrorCode(agentError: unknown): string | null {
+  if (isBrandedAttachmentStorageError(agentError)) return ATTACHMENT_STORAGE_ERROR_CODE
+  if (typeof agentError !== 'object' || agentError === null) return null
+  const code = (agentError as { code?: unknown }).code
+  return typeof code === 'string' && code.length > 0 ? code : null
 }
 
 async function failInvokeAgentStep(
@@ -869,11 +1082,13 @@ async function failInvokeAgentStep(
   payload: WorkflowActivityJobInvokeAgent,
   agentError: unknown,
 ): Promise<void> {
-  const message = agentError instanceof Error ? agentError.message : String(agentError)
+  const message = describeInvokeAgentError(agentError)
+  const code = readAgentErrorCode(agentError)
   logger.error('invoke_agent failed; failing instance', {
     agentId: payload.agentId,
     workflowInstanceId: payload.workflowInstanceId,
     error: message,
+    ...(code ? { code } : {}),
   })
   try {
     const { StepInstance } = await import('../data/entities')
@@ -884,15 +1099,16 @@ async function failInvokeAgentStep(
     })
     if (stepInstance && stepInstance.status === 'ACTIVE') {
       stepInstance.status = 'FAILED'
-      stepInstance.errorData = { agentId: payload.agentId, error: message }
+      stepInstance.errorData = { agentId: payload.agentId, error: message, ...(code ? { code } : {}) }
       stepInstance.exitedAt = new Date()
+      stepInstance.outputData = stripDeferredEnvelope(stepInstance.outputData)
       await em.flush()
     }
 
     const { completeWorkflow } = await import('./workflow-executor')
     await completeWorkflow(em, container, payload.workflowInstanceId, 'FAILED', {
       error: `INVOKE_AGENT step ${payload.stepId} failed: ${message}`,
-      details: { agentId: payload.agentId, stepId: payload.stepId },
+      details: { agentId: payload.agentId, stepId: payload.stepId, ...(code ? { code } : {}) },
     })
   } catch (failError: any) {
     logger.error('invoke_agent: could not mark instance FAILED', {
@@ -906,17 +1122,29 @@ async function failInvokeAgentStep(
 /**
  * Helper to check if workflow can resume after activities complete/fail
  */
+export function reportCallApiRefusal(error: CallApiRefusalError): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'workflows',
+      code: 'workflows.call_api_refused',
+    })
+  } catch (reportingError) {
+    logger.warn('Failed to report CALL_API refusal', { err: reportingError })
+  }
+}
+
 async function checkAndResumeWorkflow(
   em: EntityManager,
   container: AwilixContainer,
-  workflowInstanceId: string
+  workflowInstanceId: string,
+  branchInstanceId?: string | null,
 ): Promise<void> {
   // Import here to avoid circular dependency
   const { resumeWorkflowAfterActivities } = await import('./workflow-executor')
 
 
   try {
-    await resumeWorkflowAfterActivities(em, container, workflowInstanceId)
+    await resumeWorkflowAfterActivities(em, container, workflowInstanceId, branchInstanceId)
   } catch (error: any) {
     // Ignore error if workflow not ready to resume yet
     if (!error.message?.includes('Activities still pending')) {

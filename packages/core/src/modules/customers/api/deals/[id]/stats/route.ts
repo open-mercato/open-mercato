@@ -1,15 +1,27 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { runWithCacheTenant } from '@open-mercato/cache'
+import { buildCollectionTags, debugCrudCache, isCrudCacheEnabled, resolveCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerDeal, CustomerPipeline } from '../../../../data/entities'
 import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
+import { decimalToString, decimalToNumber, parseDecimal } from '@open-mercato/shared/lib/decimal'
+
+const DEAL_STATS_CACHE_NAMESPACE = 'customers:deal-stats:v1'
+const DEAL_STATS_CACHE_TTL_MS = 60_000
+const DEAL_STATS_COLLECTIONS = ['customers.deal', 'customers.pipeline', 'dictionaries.entry']
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
@@ -47,6 +59,10 @@ function calculateSalesCycleDays(createdAt: Date, closedAt: Date): number {
   const diffMs = closedAt.getTime() - createdAt.getTime()
   if (diffMs <= 0) return 0
   return Math.floor(diffMs / 86400000)
+}
+
+function compareScopeIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 export async function GET(request: Request, context: { params?: Record<string, unknown> }) {
@@ -87,13 +103,53 @@ export async function GET(request: Request, context: { params?: Record<string, u
     return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
   }
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
   if (!deal.closureOutcome) {
     return badRequest(translate('customers.errors.deal_not_closed', 'Deal is not closed'), 'DEAL_NOT_CLOSED')
   }
 
+  const pipelineScope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
+  const canViewPipeline = deal.pipelineId && auth.sub && pipelineScope.tenantId && pipelineScope.organizationId
+    ? await container.resolve<RbacService>('rbacService').userHasAllFeatures(auth.sub, ['customers.pipelines.view'], pipelineScope)
+    : false
   const now = new Date()
   const weekStart = startOfIsoWeek(now)
   const quarterStart = startOfQuarter(now)
+  const cache = isCrudCacheEnabled() && deal.tenantId ? resolveCrudCache(container) : null
+  const cacheKey = cache
+    ? `${DEAL_STATS_CACHE_NAMESPACE}:${createHash('sha256').update(JSON.stringify({
+      tenantId: deal.tenantId,
+      organizationId: deal.organizationId,
+      dealId: deal.id,
+      canViewPipeline,
+      weekStart,
+      quarterStart,
+      scope: {
+        isSuperAdmin: auth.isSuperAdmin === true,
+        homeOrganizationId: auth.orgId,
+        tenantId: scope?.tenantId,
+        selectedId: scope?.selectedId,
+        allowedIds: scope?.allowedIds ? [...scope.allowedIds].sort(compareScopeIds) : scope?.allowedIds,
+        filterIds: scope?.filterIds ? [...scope.filterIds].sort(compareScopeIds) : scope?.filterIds,
+      },
+    })).digest('hex')}`
+    : null
+
+  if (cache && cacheKey) {
+    try {
+      const cached = await runWithCacheTenant(deal.tenantId, () => cache.get(cacheKey))
+      const parsed = dealStatsResponseSchema.safeParse(cached)
+      if (parsed.success) return NextResponse.json(parsed.data)
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.deal_stats_cache_read_failed' })
+      debugCrudCache('get-failed', { resource: DEAL_STATS_CACHE_NAMESPACE })
+    }
+  }
+
   const dealsClosedThisPeriod = await em.count(CustomerDeal, {
     organizationId: deal.organizationId,
     tenantId: deal.tenantId,
@@ -115,13 +171,13 @@ export async function GET(request: Request, context: { params?: Record<string, u
     dealRankInQuarter = higherValueDeals + 1
   }
 
-  const pipeline = deal.pipelineId
+  const pipeline = canViewPipeline && deal.pipelineId
     ? await findOneWithDecryption(
       em,
       CustomerPipeline,
-      { id: deal.pipelineId, tenantId: deal.tenantId, organizationId: deal.organizationId },
+      { id: deal.pipelineId, ...pipelineScope },
       {},
-      { tenantId: deal.tenantId, organizationId: deal.organizationId },
+      pipelineScope,
     )
     : null
 
@@ -148,8 +204,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  return NextResponse.json({
-    dealValue: deal.valueAmount !== null ? Number(deal.valueAmount) : null,
+  const dealValue = parseDecimal(deal.valueAmount)
+
+  const payload = {
+    dealValue: dealValue ? decimalToNumber(dealValue) : null,
+    dealValueExact: dealValue ? decimalToString(dealValue) : null,
     dealCurrency: deal.valueCurrency ?? null,
     closureOutcome: deal.closureOutcome,
     closedAt: deal.updatedAt.toISOString(),
@@ -158,11 +217,28 @@ export async function GET(request: Request, context: { params?: Record<string, u
     salesCycleDays: calculateSalesCycleDays(deal.createdAt, deal.updatedAt),
     dealRankInQuarter,
     lossReason: lossReasonLabel,
-  })
+  }
+
+  if (cache && cacheKey) {
+    const tags = DEAL_STATS_COLLECTIONS.flatMap((resource) =>
+      buildCollectionTags(resource, deal.tenantId, [deal.organizationId]),
+    )
+    try {
+      await runWithCacheTenant(deal.tenantId, () =>
+        cache.set(cacheKey, payload, { tags, ttl: DEAL_STATS_CACHE_TTL_MS }),
+      )
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.deal_stats_cache_write_failed' })
+      debugCrudCache('set-failed', { resource: DEAL_STATS_CACHE_NAMESPACE })
+    }
+  }
+
+  return NextResponse.json(payload)
 }
 
 const dealStatsResponseSchema = z.object({
   dealValue: z.number().nullable(),
+  dealValueExact: z.string().nullable(),
   dealCurrency: z.string().nullable(),
   closureOutcome: z.enum(['won', 'lost']),
   closedAt: z.string(),

@@ -28,6 +28,10 @@ import type {
   AiAssistantEventId,
 } from '../events'
 import type { AiPendingActionExecutionResult } from './pending-action-types'
+import {
+  clearPendingActionNotifications,
+  isPendingActionNotifiable,
+} from './pending-action-notify'
 
 const logger = createLogger('ai_assistant')
 
@@ -85,6 +89,17 @@ async function emitEventSafe(
   }
 }
 
+async function clearNotificationsForResolvedRow(
+  ctx: PendingActionCancelContext,
+  row: AiPendingAction,
+): Promise<void> {
+  if (!isPendingActionNotifiable(row)) return
+  await clearPendingActionNotifications(ctx.container, row.id, {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId ?? null,
+  })
+}
+
 /**
  * Atomic `pending → cancelled` transition with TTL-race safety.
  *
@@ -125,7 +140,10 @@ export async function executePendingActionCancel(
   const expiresAt =
     action.expiresAt instanceof Date ? action.expiresAt : new Date(action.expiresAt)
   if (expiresAt.getTime() <= clock.getTime()) {
-    const expiredRow = await repo.setStatus(action.id, 'expired', scope, { now: clock })
+    const expiredRow = await repo.setStatus(action.id, 'expired', scope, {
+      expectedStatus: 'pending',
+      now: clock,
+    })
     const resolvedAtIso =
       (expiredRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString()
     const expiresAtIso =
@@ -144,6 +162,7 @@ export async function executePendingActionCancel(
       expiredAt: resolvedAtIso,
     }
     await emitEventSafe(emitter, EXPIRED_EVENT_ID, expiredPayload)
+    await clearNotificationsForResolvedRow(ctx, expiredRow)
     return { row: expiredRow, status: 'expired' }
   }
 
@@ -178,6 +197,7 @@ export async function executePendingActionCancel(
     ...(trimmedReason.length > 0 ? { reason: trimmedReason } : {}),
   }
   await emitEventSafe(emitter, CANCELLED_EVENT_ID, cancelledPayload)
+  await clearNotificationsForResolvedRow(ctx, cancelledRow)
 
   return { row: cancelledRow, status: 'cancelled' }
 }

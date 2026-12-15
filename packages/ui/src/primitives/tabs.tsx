@@ -31,6 +31,12 @@ type TabsContextValue = {
   variant: TabsVariant
   baseId?: string
   orientation: 'horizontal' | 'vertical'
+  /** Values whose `TabsContent` is currently mounted. A trigger only sets
+   * `aria-controls` for a panel listed here, because the attribute must
+   * reference an element that exists. Optional so a provider built outside
+   * `Tabs` keeps the previous behaviour. */
+  panels?: ReadonlySet<string>
+  registerPanel?: (value: string) => () => void
 }
 
 export const TabsContext = createContext<TabsContextValue | undefined>(undefined)
@@ -88,9 +94,22 @@ export function Tabs({
     [isControlled, onValueChange],
   )
 
+  const [panels, setPanels] = React.useState<ReadonlySet<string>>(() => new Set())
+  const registerPanel = React.useCallback((panelValue: string) => {
+    setPanels((current) => (current.has(panelValue) ? current : new Set(current).add(panelValue)))
+    return () => {
+      setPanels((current) => {
+        if (!current.has(panelValue)) return current
+        const next = new Set(current)
+        next.delete(panelValue)
+        return next
+      })
+    }
+  }, [])
+
   const contextValue = React.useMemo<TabsContextValue>(
-    () => ({ value, onValueChange: handleValueChange, variant, orientation, baseId }),
-    [value, handleValueChange, variant, orientation, baseId],
+    () => ({ value, onValueChange: handleValueChange, variant, orientation, baseId, panels, registerPanel }),
+    [value, handleValueChange, variant, orientation, baseId, panels, registerPanel],
   )
 
   return (
@@ -121,7 +140,7 @@ export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsL
 
   const baseClasses =
     variant === 'card' || variant === 'list'
-      ? cn('inline-flex items-stretch gap-2 text-muted-foreground', orientation === 'vertical' ? 'flex-col' : 'flex-row', variant === 'card' && 'rounded-xl border border-border bg-background p-2.5 shadow-xs')
+      ? cn('inline-flex items-stretch gap-2 text-muted-foreground', orientation === 'vertical' ? 'flex-col' : 'flex-row', variant === 'card' && 'rounded-xl border border-border bg-background p-2 shadow-xs')
       : variant === 'underline'
       ? // Underline strip — flat, full-width border-bottom for the rail,
         // selected trigger gets its own border-b-2 accent below.
@@ -181,10 +200,11 @@ export function TabsTrigger({
   leading,
   count,
 }: TabsTriggerProps) {
-  const { value: selectedValue, onValueChange, variant, orientation, baseId } = useTabsContext()
+  const { value: selectedValue, onValueChange, variant, orientation, baseId, panels } = useTabsContext()
   const isSelected = selectedValue === value
   const tabId = baseId ? `${baseId}-tab-${encodeURIComponent(value)}` : undefined
   const panelId = baseId ? `${baseId}-panel-${encodeURIComponent(value)}` : undefined
+  const controlledPanelId = isSelected && (!panels || panels.has(value)) ? panelId : undefined
   const tabIndex = isSelected || !selectedValue ? 0 : -1
 
   if (variant === 'card' || variant === 'list') {
@@ -193,7 +213,7 @@ export function TabsTrigger({
       variant="ghost"
       role="tab"
       id={tabId}
-      aria-controls={isSelected ? panelId : undefined}
+      aria-controls={controlledPanelId}
       aria-selected={isSelected}
       tabIndex={tabIndex}
       disabled={disabled}
@@ -201,11 +221,11 @@ export function TabsTrigger({
       data-slot="tabs-trigger"
       data-state={isSelected ? 'active' : 'inactive'}
       data-variant={variant}
-      className={cn('h-9 justify-start gap-1.5 rounded-md p-2 text-sm font-medium shadow-none', isSelected ? 'bg-muted text-foreground' : 'bg-background text-muted-foreground hover:bg-muted', className)}
+      className={cn('h-9 justify-start gap-2 rounded-md px-3 text-sm font-medium shadow-none', isSelected ? 'bg-muted text-foreground' : 'bg-background text-muted-foreground hover:bg-muted', className)}
     >
       {leading && <span data-slot="tabs-trigger-leading" aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center [&>svg]:size-5">{leading}</span>}
       <span className="min-w-0 flex-1 truncate text-left">{children}</span>
-      {count !== undefined && <span data-slot="tabs-trigger-count" className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-xs">{count}</span>}
+      {count !== undefined && <span data-slot="tabs-trigger-count" className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-2 text-xs">{count}</span>}
     </Button>
   }
 
@@ -216,7 +236,7 @@ export function TabsTrigger({
         role="tab"
         aria-selected={isSelected}
         id={tabId}
-        aria-controls={isSelected ? panelId : undefined}
+        aria-controls={controlledPanelId}
         tabIndex={tabIndex}
         disabled={disabled}
         onClick={() => onValueChange(value)}
@@ -261,7 +281,7 @@ export function TabsTrigger({
           <span
             data-slot="tabs-trigger-count"
             className={cn(
-              'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-medium',
+              'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-2 text-xs font-medium',
               isSelected
                 ? 'bg-accent-indigo/10 text-accent-indigo'
                 : 'bg-muted text-muted-foreground',
@@ -284,7 +304,7 @@ export function TabsTrigger({
       role="tab"
       aria-selected={isSelected}
       id={tabId}
-      aria-controls={isSelected ? panelId : undefined}
+      aria-controls={controlledPanelId}
       tabIndex={tabIndex}
       disabled={disabled}
       onClick={() => onValueChange(value)}
@@ -313,7 +333,7 @@ export function TabsTrigger({
         <span
           data-slot="tabs-trigger-count"
           className={cn(
-            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs font-medium',
+            'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-2 text-xs font-medium',
             isSelected
               ? 'bg-accent-indigo/10 text-accent-indigo'
               : 'bg-background/60 text-muted-foreground',
@@ -333,9 +353,15 @@ export type TabsContentProps = {
 }
 
 export function TabsContent({ value, children, className }: TabsContentProps) {
-  const { value: selectedValue, orientation, baseId } = useTabsContext()
+  const { value: selectedValue, orientation, baseId, registerPanel } = useTabsContext()
+  const isSelected = selectedValue === value
 
-  if (selectedValue !== value) {
+  React.useEffect(() => {
+    if (!isSelected || !registerPanel) return
+    return registerPanel(value)
+  }, [isSelected, registerPanel, value])
+
+  if (!isSelected) {
     return null
   }
 

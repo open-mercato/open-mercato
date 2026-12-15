@@ -9,7 +9,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
   getCustomerAuthFromRequest: (...args: unknown[]) => getCustomerAuthFromRequest(...(args as [])),
 }))
 
-import { FormInvitation, FormSubmission, FormSubmissionActor } from '../data/entities'
+import { Form, FormInvitation, FormSubmission, FormSubmissionActor, type FormDistribution } from '../data/entities'
 import { resolveRuntimePrincipal } from '../lib/runtime-principal'
 import { DistributionService, DistributionServiceError } from '../services/distribution-service'
 import { signAccessToken } from '../services/distribution-token'
@@ -140,6 +140,28 @@ describe('resolveRuntimePrincipal — token branch honours the invitation and ac
     await expect(resolveFor(fixture)).resolves.toBeNull()
   })
 
+  it('honors the current invitation deadline even while the signed token remains valid', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(SUBMITTED_AT.getTime())
+    const expiresAt = new Date(SUBMITTED_AT.getTime() + 5000)
+    const fixture = buildFixture({ expiresAt })
+    const em = createFakeEm(fixture.tables)
+    const req = bearerRequest(fixture.submissionId, fixture.invitationId)
+    const resolvePrincipal = () => resolveRuntimePrincipal({ req, submissionId: fixture.submissionId, em: em as never })
+
+    try {
+      await expect(resolvePrincipal()).resolves.toMatchObject({ invitationExpiresAt: expiresAt })
+      clock.mockReturnValue(expiresAt.getTime())
+      await expect(resolvePrincipal()).resolves.toBeNull()
+      expect(getCustomerAuthFromRequest).not.toHaveBeenCalled()
+
+      const extendedExpiry = new Date(expiresAt.getTime() + 5000)
+      fixture.invitation.expiresAt = extendedExpiry
+      await expect(resolvePrincipal()).resolves.toMatchObject({ invitationExpiresAt: extendedExpiry })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('rejects a token whose invitation was deleted', async () => {
     const fixture = buildFixture({ deletedAt: new Date() })
     await expect(resolveFor(fixture)).resolves.toBeNull()
@@ -224,6 +246,33 @@ describe('resolveRuntimePrincipal — customer session branch is unchanged', () 
       tenantId: TENANT_ID,
       submissionId: fixture.submissionId,
     })
+  })
+})
+
+describe('DistributionService — invitation token lifetime', () => {
+  it('caps issued and refreshed access tokens at the invitation deadline', async () => {
+    const expiresAt = new Date(SUBMITTED_AT.getTime() + 5000)
+    const fixture = buildFixture({ expiresAt, role: 'participant' })
+    const formId = randomUUID()
+    fixture.tables.set(Form, [{ id: formId, key: 'test-form', organizationId: ORG_ID, tenantId: TENANT_ID }])
+    const em = createFakeEm(fixture.tables)
+    const service = new DistributionService({
+      emFactory: () => em as never,
+      submissionService: {
+        getCurrent: async () => ({ submission: { id: fixture.submissionId }, actors: [fixture.actor] }),
+      } as never,
+      emitEvent: async () => undefined,
+      now: () => SUBMITTED_AT,
+    })
+
+    const issued = await service.beginAnonymous({
+      distribution: { formId, status: 'active', organizationId: ORG_ID, tenantId: TENANT_ID } as FormDistribution,
+      invitation: fixture.invitation as unknown as FormInvitation,
+    })
+    const refreshed = service.refreshAccessToken(fixture.submissionId, fixture.invitationId, 'participant', expiresAt)
+
+    expect(issued.expiresAt).toBe(expiresAt.toISOString())
+    expect(refreshed).toBe(issued.accessToken)
   })
 })
 

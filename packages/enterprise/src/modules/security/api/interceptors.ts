@@ -1,51 +1,50 @@
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
-import { signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
-import { emitMfaEmergencyBypassActiveWarning, readSecurityModuleConfig, requestMfaEmergencyBypassNotification } from '../lib/security-config'
+import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveMfaEnrollmentRedirect } from '../lib/enforcement-redirect'
+import { readSignInActivityConfig } from '../lib/sign-in-activity-config'
+import { persistSignInMfaReceipt, reportSignInMfaFailure, type SignInMfaIdentity } from '../lib/sign-in-mfa-receipt'
+import type { StaffSessionIdentity } from '../../../lib/staffSessionToken'
+import { resolveLoginMfaAdmission } from '../lib/login-mfa-admission'
 
-type JwtClaims = {
-  sub: string
-  sid?: string | null
-  tenantId?: string | null
-  orgId?: string | null
-  email?: string | null
-  roles?: string[]
-}
-
-type MfaVerificationServiceLike = {
-  createChallenge: (userId: string) => Promise<{
-    challengeId: string
-    availableMethods: Array<{ type: string; label: string; icon: string }>
-  }>
-}
-
-function readClaims(token: string): JwtClaims | null {
+function readStaffLoginIdentity(token: string): StaffSessionIdentity | null {
   const payload = verifyJwt(token)
-  if (!payload || typeof payload !== 'object') return null
-  const sub = typeof payload.sub === 'string' ? payload.sub : null
-  if (!sub) return null
+  if (typeof payload?.sub !== 'string' || !payload.sub) return null
+
+  const stringClaim = (claim: unknown) => typeof claim === 'string' ? claim : null
   return {
-    sub,
-    sid: typeof payload.sid === 'string' ? payload.sid : null,
-    tenantId: typeof payload.tenantId === 'string' ? payload.tenantId : null,
-    orgId: typeof payload.orgId === 'string' ? payload.orgId : null,
-    email: typeof payload.email === 'string' ? payload.email : null,
+    subject: payload.sub,
+    sessionId: stringClaim(payload.sid),
+    tenantId: stringClaim(payload.tenantId),
+    organizationId: stringClaim(payload.orgId),
+    email: stringClaim(payload.email),
     roles: Array.isArray(payload.roles) ? payload.roles.filter((value: unknown): value is string => typeof value === 'string') : [],
   }
 }
 
-function resolveMfaVerificationService(container: { resolve: (name: string) => unknown }): MfaVerificationServiceLike | null {
+const signInIdentitySchema = z.object({ tenantId: z.string().uuid(), userId: z.string().uuid(), attemptId: z.string().uuid() })
+
+function readSignInIdentity(identity: StaffSessionIdentity): SignInMfaIdentity | undefined {
+  if (!readSignInActivityConfig().enabled) return undefined
+  const parsed = signInIdentitySchema.safeParse({
+    tenantId: identity.tenantId, userId: identity.subject, attemptId: identity.sessionId,
+  })
+  if (parsed.success) return parsed.data
+  reportSignInMfaFailure('security.sign_in_mfa_claims_invalid')
+}
+
+async function recordNoChallenge(
+  em: EntityManager,
+  identity: SignInMfaIdentity | undefined,
+  status: 'not_required' | 'enrollment_required' | 'bypassed',
+) {
+  if (!identity) return
   try {
-    const resolved = container.resolve('mfaVerificationService')
-    if (
-      !resolved
-      || typeof resolved !== 'object'
-      || typeof (resolved as { createChallenge?: unknown }).createChallenge !== 'function'
-    ) {
-      return null
-    }
-    return resolved as MfaVerificationServiceLike
+    await em.transactional(async (transaction) => persistSignInMfaReceipt(transaction, identity, { status }))
   } catch {
-    return null
+    reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
   }
 }
 
@@ -60,46 +59,63 @@ export const interceptors: ApiInterceptor[] = [
       if (response.body.ok !== true || response.body.mfa_required === true) return {}
       if (typeof response.body.token !== 'string' || response.body.token.length === 0) return {}
 
-      const claims = readClaims(response.body.token)
-      if (!claims) return {}
-
-      const mfaVerificationService = resolveMfaVerificationService(context.container as { resolve: (name: string) => unknown })
-      if (!mfaVerificationService) return {}
-
-      if (readSecurityModuleConfig().mfa.emergencyBypass) {
-        emitMfaEmergencyBypassActiveWarning('login MFA challenge bypassed', { userId: claims.sub })
-        await requestMfaEmergencyBypassNotification({ tenantId: claims.tenantId, organizationId: claims.orgId })
+      const identity = readStaffLoginIdentity(response.body.token)
+      if (!identity) {
+        if (readSignInActivityConfig().enabled) reportSignInMfaFailure('security.sign_in_mfa_claims_invalid')
         return {}
       }
+      const signIn = readSignInIdentity(identity)
 
-      try {
-        const challenge = await mfaVerificationService.createChallenge(claims.sub)
-        const pendingToken = signJwt(
-          {
-            sub: claims.sub,
-            sid: claims.sid ?? undefined,
-            tenantId: claims.tenantId ?? null,
-            orgId: claims.orgId ?? null,
-            email: claims.email ?? null,
-            roles: claims.roles ?? [],
-            mfa_pending: true,
-            mfa_verified: false,
-          },
-          undefined,
-          60 * 10,
-        )
-        return {
-          replace: {
-            ok: true,
-            mfa_required: true,
-            challenge_id: challenge.challengeId,
-            available_methods: challenge.availableMethods,
-            token: pendingToken,
-          },
-        }
-      } catch {
+      const admission = await resolveLoginMfaAdmission(
+        context.container as { resolve: (name: string) => unknown },
+        identity,
+        { source: 'auth/login', signIn },
+      )
+      if (admission.status !== 'challenge') {
+        await recordNoChallenge(context.em, signIn, admission.status)
         return {}
       }
+      return {
+        replace: {
+          ok: true,
+          mfa_required: true,
+          challenge_id: admission.challengeId,
+          available_methods: admission.availableMethods,
+          token: admission.pendingToken,
+        },
+      }
+    },
+  },
+  {
+    id: 'security.mfa.enrollment.api',
+    targetRoute: '*',
+    scope: 'request',
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    priority: 100,
+    async before(_request, context) {
+      const auth = context.auth
+      if (!auth || auth.isApiKey || auth.mfa_pending) return { ok: true }
+      const routePattern = context.routePattern?.replace(/^\/+|\/+$/g, '').replace(/^api\//, '') ?? ''
+      if (
+        routePattern === 'auth/login'
+        || routePattern === 'auth/logout'
+        || routePattern === 'auth/profile'
+        || routePattern === 'auth/session/refresh'
+        || routePattern === 'security/profile'
+        || routePattern === 'security/profile/password'
+        || routePattern === 'security/mfa'
+        || routePattern.startsWith('security/mfa/')
+      ) return { ok: true }
+
+      const enrollmentRedirect = await resolveMfaEnrollmentRedirect({
+        auth,
+        pathname: `/api/${routePattern}`,
+        container: context.container,
+        failClosed: true,
+      })
+      if (!enrollmentRedirect) return { ok: true }
+      const { t } = await resolveTranslations()
+      return { ok: false, statusCode: 403, message: t('security.profile.mfa.enforcement.notice.text') }
     },
   },
 ]

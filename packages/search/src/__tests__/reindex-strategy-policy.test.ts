@@ -49,7 +49,9 @@ function fixture(moduleConfigs: SearchModuleConfig[]) {
   registerSearchModuleConfigs(moduleConfigs)
   const fulltext = strategy('fulltext')
   const vector = strategy('vector')
-  const searchService = new SearchService({ strategies: [fulltext, vector] })
+  const tokens = strategy('tokens')
+  const strategies = [fulltext, vector, tokens]
+  const searchService = new SearchService({ strategies })
   const query = jest.fn().mockResolvedValue({ items: [{ id: 'record-1', name: 'Example' }], total: 1 })
   const queryEngine: QueryEngine = { query }
   const fulltextEnqueue = jest.fn().mockResolvedValue(undefined)
@@ -59,7 +61,22 @@ function fixture(moduleConfigs: SearchModuleConfig[]) {
     fulltextQueue: { enqueue: fulltextEnqueue } as unknown as Queue<FulltextIndexJobPayload>,
     vectorQueue: { enqueue: vectorEnqueue } as unknown as Queue<VectorIndexJobPayload>,
   })
-  return { indexer, fulltext, vector, query, fulltextEnqueue, vectorEnqueue }
+  const context = {
+    resolve<T>(name: string): T {
+      if (name === 'searchIndexer') return indexer as T
+      if (name === 'searchStrategies') return strategies as T
+      throw new Error('[internal] Service unavailable in worker fixture')
+    },
+  }
+  return { indexer, fulltext, vector, tokens, query, fulltextEnqueue, vectorEnqueue, context }
+}
+
+async function consumeFulltextPayload(
+  payload: FulltextIndexJobPayload,
+  context: ReturnType<typeof fixture>['context'],
+): Promise<void> {
+  const job = { id: 'job-1', payload, createdAt: new Date().toISOString() }
+  await handleFulltextIndexJob(job, { jobId: job.id, attemptNumber: 1, queueName: 'fulltext-indexing' }, context)
 }
 
 afterEach(() => registerSearchModuleConfigs([]))
@@ -97,13 +114,6 @@ describe.each(excludedPolicies)('%s', (_name, moduleConfigs) => {
   it.each(['index', 'batch-index'] as const)('enforces policy through real queue handlers (%s)', async (jobType) => {
     const state = fixture(moduleConfigs)
     const consumeRecord = jest.spyOn(state.indexer, 'indexRecordById')
-    const context = {
-      resolve<T>(name: string): T {
-        if (name === 'searchIndexer') return state.indexer as T
-        if (name === 'searchStrategies') return [state.fulltext, state.vector] as T
-        throw new Error('[internal] Service unavailable in worker fixture')
-      },
-    }
     const payload = jobType === 'index'
       ? { jobType, entityType: entityId, recordId: 'record-1', tenantId, organizationId }
       : { jobType, records: [{ entityId, recordId: 'record-1' }], tenantId, organizationId }
@@ -111,8 +121,8 @@ describe.each(excludedPolicies)('%s', (_name, moduleConfigs) => {
       id: 'job-1', payload, createdAt: new Date().toISOString(),
     }
     const jobContext = { jobId: job.id, attemptNumber: 1, queueName: 'test-queue' }
-    await handleFulltextIndexJob(job, jobContext, context)
-    await handleVectorIndexJob(job, jobContext, context)
+    await handleFulltextIndexJob(job, jobContext, state.context)
+    await handleVectorIndexJob(job, jobContext, state.context)
     expect(consumeRecord).toHaveBeenCalled()
     expect(state.fulltext.index).not.toHaveBeenCalled()
     expect(state.fulltext.bulkIndex).not.toHaveBeenCalled()
@@ -179,10 +189,62 @@ it('applies updated policy when previously queued references are consumed', asyn
   const state = fixture(configs)
   await state.indexer.reindexEntityToFulltext({ entityId, tenantId, organizationId, useQueue: true })
   const payload = state.fulltextEnqueue.mock.calls[0][0] as FulltextIndexJobPayload
-  registerSearchModuleConfigs([{ entities: [{ entityId, strategies: [] }] }])
-  await state.indexer.indexRecordsById({ items: payload.records ?? [], tenantId, organizationId })
+  registerSearchModuleConfigs([{ entities: [{ entityId, strategies: ['vector'] }] }])
+  await consumeFulltextPayload(payload, state.context)
   expect(state.fulltext.bulkIndex).not.toHaveBeenCalled()
   expect(state.vector.bulkIndex).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('writes identical documents inline and through the queue (vector throws=%s)', async (vectorThrows) => {
+  const state = fixture([{ entities: [{ entityId, strategies: ['fulltext', 'vector', 'tokens'] }] }])
+  if (vectorThrows) state.vector.bulkIndex.mockRejectedValue(new Error('[internal] Vector write failed'))
+  const params = { entityId, tenantId, organizationId, recreateIndex: false }
+
+  await expect(state.indexer.reindexEntityToFulltext(params)).resolves.toMatchObject({
+    success: true, recordsIndexed: 1, errors: [],
+  })
+  expect(state.fulltext.bulkIndex).toHaveBeenCalledTimes(1)
+  const [inlineRecords] = state.fulltext.bulkIndex.mock.calls[0]
+  expect(inlineRecords).toEqual([expect.objectContaining({ entityId, tenantId, organizationId, recordId: 'record-1' })])
+  state.fulltext.bulkIndex.mockClear()
+
+  await expect(state.indexer.reindexEntityToFulltext({ ...params, useQueue: true })).resolves.toMatchObject({
+    success: true, jobsEnqueued: 1, errors: [],
+  })
+  expect(state.fulltext.bulkIndex).not.toHaveBeenCalled()
+  const payload = state.fulltextEnqueue.mock.calls[0][0] as FulltextIndexJobPayload
+  await consumeFulltextPayload(payload, state.context)
+
+  expect(state.fulltext.bulkIndex).toHaveBeenCalledTimes(1)
+  expect(state.fulltext.bulkIndex).toHaveBeenCalledWith(inlineRecords)
+  expect(state.vector.isAvailable).not.toHaveBeenCalled()
+  expect(state.vector.index).not.toHaveBeenCalled()
+  expect(state.vector.bulkIndex).not.toHaveBeenCalled()
+  expect(state.tokens.isAvailable).not.toHaveBeenCalled()
+  expect(state.tokens.bulkIndex).not.toHaveBeenCalled()
+})
+
+it('routes a serialized batch without a destination field to fulltext', async () => {
+  const state = fixture([{ entities: [{ entityId }] }])
+  const payload: FulltextIndexJobPayload = JSON.parse(
+    '{"jobType":"batch-index","tenantId":"tenant-1","organizationId":"org-1","records":[{"entityId":"test:entity","recordId":"record-1"}]}',
+  )
+  await consumeFulltextPayload(payload, state.context)
+
+  expect(state.fulltext.bulkIndex).toHaveBeenCalledTimes(1)
+  expect(state.vector.bulkIndex).not.toHaveBeenCalled()
+  expect(state.tokens.bulkIndex).not.toHaveBeenCalled()
+})
+
+it('writes to every eligible strategy during general reindexing', async () => {
+  const state = fixture([{ entities: [{ entityId, strategies: ['fulltext', 'vector'] }] }])
+  await expect(state.indexer.reindexEntity({ entityId, tenantId, organizationId })).resolves.toMatchObject({
+    success: true, recordsIndexed: 1, errors: [],
+  })
+
+  expect(state.fulltext.bulkIndex).toHaveBeenCalledTimes(1)
+  expect(state.vector.bulkIndex).toHaveBeenCalledTimes(1)
+  expect(state.tokens.bulkIndex).not.toHaveBeenCalled()
 })
 
 it.each(['single', 'reindex'])('blocks legacy vector writes before source callbacks or embedding (%s)', async (mode) => {

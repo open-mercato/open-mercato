@@ -2,18 +2,22 @@ import { createHmac } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { clearPaymentGatewayDescriptors, registerPaymentGatewayDescriptor } from '@open-mercato/shared/modules/payment_gateways/types'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { CheckoutLink, CheckoutTransaction } from '../../data/entities'
+import { CheckoutLink, CheckoutLinkSlugOwner, CheckoutTransaction } from '../../data/entities'
+import { createLinkSchema } from '../../data/validators'
 import {
   applyTerminalTransactionState,
   buildConsentProof,
   ensureUniqueSlug,
   getCheckoutCustomerFieldSemanticType,
+  isIdempotentCheckoutTransactionStatusConflict,
+  parseCheckoutInput,
   pickExplicitParsedOverrides,
   resolveLoadedCheckoutCustomFields,
   resolveSubmittedAmount,
   serializeTemplateOrLink,
   serializeTransaction,
   signCheckoutAccessToken,
+  toTemplateOrLinkMutationInput,
   validateCheckoutCustomerData,
   validateDescriptorCurrencies,
   verifyCheckoutAccessToken,
@@ -80,33 +84,103 @@ describe('checkout utils', () => {
       amount: 99.99,
     })).toEqual({
       amount: 99.99,
+      amountExact: '99.99',
       currencyCode: 'USD',
       selectedPriceItemId: null,
     })
   })
 
   it('ensures slug uniqueness globally even when another tenant already uses the requested slug', async () => {
-    const findOne = jest
-      .fn()
-      .mockResolvedValueOnce({ id: 'other-tenant-link', slug: 'shared-slug' })
-      .mockResolvedValueOnce(null)
+    const find = jest.fn()
+      .mockResolvedValueOnce([{ id: 'other-tenant-link', slug: 'shared-slug' }])
+      .mockResolvedValueOnce([])
 
-    const slug = await ensureUniqueSlug(
-      { findOne } as unknown as EntityManager,
+    await expect(ensureUniqueSlug(
+      { find } as unknown as EntityManager,
       { tenantId: 'tenant_2', organizationId: 'org_2' },
       'shared-slug',
       'Shared slug',
-    )
+    )).resolves.toBe('shared-slug-2')
+    expect(find).toHaveBeenCalledTimes(2)
+    expect(find).toHaveBeenNthCalledWith(1, CheckoutLink, {
+      slug: { $in: expect.arrayContaining(['shared-slug', 'shared-slug-2']) },
+      deletedAt: null,
+    }, { fields: ['id', 'slug', 'tenantId', 'organizationId'] })
+    expect(find).toHaveBeenNthCalledWith(2, CheckoutLinkSlugOwner, {
+      slug: { $in: expect.not.arrayContaining(['shared-slug']) },
+    }, { fields: ['slug', 'tenantId', 'organizationId'] })
+  })
 
-    expect(slug).toBe('shared-slug-2')
-    expect(findOne).toHaveBeenNthCalledWith(1, CheckoutLink, {
-      slug: 'shared-slug',
-      deletedAt: null,
-    })
-    expect(findOne).toHaveBeenNthCalledWith(2, CheckoutLink, {
-      slug: 'shared-slug-2',
-      deletedAt: null,
-    })
+  it.each([
+    ['the same organization', 'tenant_2', 'org_2', 'retired-slug'],
+    ['another organization in the same tenant', 'tenant_2', 'org_1', 'retired-slug-2'],
+    ['another tenant', 'tenant_1', 'org_1', 'retired-slug-2'],
+    ['multiple historical scopes', null, null, 'retired-slug-2'],
+  ])('allocates a retired slug previously used by %s', async (_description, tenantId, organizationId, expected) => {
+    const find = jest.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ slug: 'retired-slug', tenantId, organizationId }])
+
+    await expect(ensureUniqueSlug(
+      { find } as unknown as EntityManager,
+      { tenantId: 'tenant_2', organizationId: 'org_2' },
+      'retired-slug',
+      'Pay link',
+    )).resolves.toBe(expected)
+  })
+
+  it('keeps the slug of a live link when editing that link', async () => {
+    const find = jest.fn()
+      .mockResolvedValueOnce([{ id: 'editing-link', slug: 'current-slug', tenantId: 'tenant_2', organizationId: 'org_2' }])
+      .mockResolvedValueOnce([])
+
+    await expect(ensureUniqueSlug(
+      { find } as unknown as EntityManager,
+      { tenantId: 'tenant_2', organizationId: 'org_2' },
+      'current-slug',
+      'Pay link',
+      'editing-link',
+    )).resolves.toBe('current-slug')
+  })
+
+  it('requires the live link being edited to belong to the same organization', async () => {
+    const find = jest.fn()
+      .mockResolvedValueOnce([{ id: 'editing-link', slug: 'current-slug', tenantId: 'tenant_2', organizationId: 'org_1' }])
+      .mockResolvedValueOnce([])
+
+    await expect(ensureUniqueSlug(
+      { find } as unknown as EntityManager,
+      { tenantId: 'tenant_2', organizationId: 'org_2' },
+      'current-slug',
+      'Pay link',
+      'editing-link',
+    )).resolves.toBe('current-slug-2')
+  })
+
+  it('checks consecutive retired slugs in bounded batches and preserves suffix order', async () => {
+    const retired = Array.from({ length: 36 }, (_, index) => ({
+      slug: index === 0 ? 'retired-slug' : `retired-slug-${index + 1}`,
+      tenantId: 'tenant_1',
+      organizationId: 'org_1',
+    }))
+    const find = jest.fn(async (entity: unknown, where: { slug: { $in: string[] } }) => (
+      entity === CheckoutLinkSlugOwner ? retired.filter(({ slug }) => where.slug.$in.includes(slug)) : []
+    ))
+
+    await expect(ensureUniqueSlug(
+      { find } as unknown as EntityManager,
+      { tenantId: 'tenant_2', organizationId: 'org_2' },
+      'retired-slug',
+      'Pay link',
+    )).resolves.toBe('retired-slug-37')
+
+    expect(find).toHaveBeenCalledTimes(4)
+    expect(find.mock.calls.map(([entity, where]) => [entity, where.slug.$in.length, where.slug.$in[0]])).toEqual([
+      [CheckoutLink, 32, 'retired-slug'],
+      [CheckoutLinkSlugOwner, 32, 'retired-slug'],
+      [CheckoutLink, 32, 'retired-slug-33'],
+      [CheckoutLinkSlugOwner, 32, 'retired-slug-33'],
+    ])
   })
 
   it('rejects fixed pricing when the submitted amount does not match', () => {
@@ -136,9 +210,40 @@ describe('checkout utils', () => {
       selectedPriceItemId: 'vip',
     })).toEqual({
       amount: 149.5,
+      amountExact: '149.5',
       currencyCode: 'EUR',
       selectedPriceItemId: 'vip',
     })
+  })
+
+  it('compares submitted amounts exactly beyond float precision', () => {
+    const link = createLink({ pricingMode: 'custom_amount', fixedPriceAmount: null, customAmountMin: '0.000000000000000001', customAmountMax: '1', customAmountCurrencyCode: 'ETH' })
+    expect(resolveSubmittedAmount(link, {
+      customerData: {},
+      acceptedLegalConsents: {},
+      amount: Number('0.000000000000000002'),
+      amountExact: '0.000000000000000002',
+    }).amountExact).toBe('0.000000000000000002')
+    expect(() => resolveSubmittedAmount(link, {
+      customerData: {},
+      acceptedLegalConsents: {},
+      amount: 0,
+      amountExact: '0',
+    })).toThrow()
+  })
+
+  it('checks custom amounts against the stored, currency-rounded bounds', () => {
+    const link = createLink({ pricingMode: 'custom_amount', fixedPriceAmount: null, customAmountMin: '10', customAmountMax: '10.01', customAmountCurrencyCode: 'USD' })
+    const submit = (amountExact: string) => resolveSubmittedAmount(link, {
+      customerData: {},
+      acceptedLegalConsents: {},
+      amount: Number(amountExact),
+      amountExact,
+    })
+    expect(submit('10').amountExact).toBe('10')
+    expect(submit('10.01').amountExact).toBe('10.01')
+    expect(() => submit('9.999')).toThrow(CrudHttpError)
+    expect(() => submit('10.011')).toThrow(CrudHttpError)
   })
 
   it('stores consent proof only for accepted legal documents with markdown', () => {
@@ -415,6 +520,43 @@ describe('checkout utils', () => {
     })
   })
 
+  it('keeps the exact digits of a money field a template-based link overrides', () => {
+    const template = createLink({
+      fixedPriceAmount: '1.123456789012345678',
+      fixedPriceOriginalAmount: '2.987654321098765432',
+    })
+    const rawInput = {
+      templateId: '7a1f6c1e-2c55-4d8e-9a43-3d1f0b6a9c11',
+      name: 'Precision link',
+      pricingMode: 'fixed',
+      fixedPriceAmount: '3.000000000000000007',
+      fixedPriceCurrencyCode: 'USD',
+      gatewayProviderKey: 'mock',
+    }
+    const { parsed } = parseCheckoutInput(rawInput, createLinkSchema.parse)
+    const merged = toTemplateOrLinkMutationInput(template, pickExplicitParsedOverrides(rawInput, parsed))
+
+    expect(merged.fixedPriceAmountExact).toBe('3.000000000000000007')
+    expect(merged.fixedPriceOriginalAmountExact).toBe('2.987654321098765432')
+  })
+
+  it('rejects custom amount bounds whose exact min exceeds max beyond float precision', () => {
+    const rawInput = {
+      name: 'Precision range',
+      pricingMode: 'custom_amount',
+      customAmountMin: '1.000000000000000002',
+      customAmountMax: '1.000000000000000001',
+      customAmountCurrencyCode: 'USD',
+      gatewayProviderKey: 'mock',
+    }
+
+    expect(() => parseCheckoutInput(rawInput, createLinkSchema.parse)).toThrow('checkout.validation.customAmount.range')
+    expect(() => parseCheckoutInput(
+      { ...rawInput, customAmountMin: '1.000000000000000001', customAmountMax: '1.000000000000000002' },
+      createLinkSchema.parse,
+    )).not.toThrow()
+  })
+
   it('normalizes loaded checkout custom fields back to bare keys', () => {
     expect(resolveLoadedCheckoutCustomFields({
       cf_support_contact: 'team@example.com',
@@ -484,5 +626,36 @@ describe('checkout utils', () => {
         email: 'buyer@example.com',
       },
     })
+  })
+})
+
+describe('isIdempotentCheckoutTransactionStatusConflict', () => {
+  it('accepts a 409 invalid_status_transition whose currentStatus is terminal', () => {
+    const err = new CrudHttpError(409, { code: 'invalid_status_transition', currentStatus: 'failed' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(true)
+  })
+
+  it('accepts a 409 concurrent_status_update whose currentStatus is terminal', () => {
+    const err = new CrudHttpError(409, { code: 'concurrent_status_update', currentStatus: 'completed' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(true)
+  })
+
+  it('rejects a 409 whose currentStatus is not terminal, because a retry can still apply it', () => {
+    const err = new CrudHttpError(409, { code: 'concurrent_status_update', currentStatus: 'processing' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(false)
+  })
+
+  it('rejects a 409 with an unrelated code', () => {
+    const err = new CrudHttpError(409, { code: 'something_else', currentStatus: 'completed' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(false)
+  })
+
+  it('rejects a 404', () => {
+    const err = new CrudHttpError(404, { error: 'Transaction not found', code: 'checkout_transaction_not_found' })
+    expect(isIdempotentCheckoutTransactionStatusConflict(err)).toBe(false)
+  })
+
+  it('rejects a generic Error', () => {
+    expect(isIdempotentCheckoutTransactionStatusConflict(new Error('boom'))).toBe(false)
   })
 })

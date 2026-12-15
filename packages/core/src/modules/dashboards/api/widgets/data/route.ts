@@ -1,23 +1,27 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
+  buildWidgetDataCachePartitionKey,
   createWidgetDataService,
-  type WidgetDataRequest,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
 } from '../../../services/widgetDataService'
 import type { AnalyticsRegistry } from '../../../services/analyticsRegistry'
-import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
+import { runWidgetDataBeforeInterceptors } from '../../../lib/widgetDataInterceptors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 import { widgetDataRequestSchema, widgetDataResponseSchema } from './schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data' })
@@ -58,22 +62,18 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-  const entityFeatures = analyticsRegistry.getRequiredFeatures(parsed.data.entityType)
-  if (entityFeatures && entityFeatures.length > 0) {
-    const rbacService = container.resolve<{
-      userHasAllFeatures: (
-        userId: string,
-        features: string[],
-        scope: { tenantId: string; organizationId?: string | null },
-      ) => Promise<boolean>
-    }>('rbacService')
-    const hasAccess = await rbacService.userHasAllFeatures(auth.sub, entityFeatures, {
-      tenantId,
-      organizationId: rbacOrganizationId,
-    })
-    if (!hasAccess) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+  const rbacService = container.resolve<RbacService>('rbacService')
+  const canReadEntity = async (entityType: string): Promise<boolean> => {
+    const entityFeatures = analyticsRegistry.getRequiredFeatures(entityType)
+    if (!entityFeatures?.length) return true
+    return checkFeatureSetsWithLegacy(
+      entityFeatures,
+      analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
+      (features) => rbacService.userHasAllFeatures(auth.sub, features, { tenantId, organizationId: rbacOrganizationId }),
+    )
+  }
+  if (!await canReadEntity(parsed.data.entityType)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
   const em = (container.resolve('em') as EntityManager).fork({
@@ -82,50 +82,43 @@ export async function POST(req: Request) {
     useContext: true,
   })
 
-  const userFeatures = Array.isArray(auth.features)
-    ? auth.features.filter((value): value is string => typeof value === 'string')
-    : []
-
-  const headers: Record<string, string> = {}
-  req.headers.forEach((value, key) => {
-    headers[key] = value
+  const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
+    tenantId,
+    organizationId: rbacOrganizationId,
   })
 
-  const interceptorResult = await runApiInterceptorsBefore({
-    routePath: 'dashboards/widgets/data',
-    method: 'POST',
-    request: {
-      method: 'POST',
-      url: req.url,
-      headers,
-      body: parsed.data as unknown as Record<string, unknown>,
-    },
-    context: {
-      em,
-      container,
-      userId: auth.sub ?? '',
-      tenantId,
-      organizationId: rbacOrganizationId ?? '',
-      userFeatures,
-    },
+  const interceptorResult = await runWidgetDataBeforeInterceptors(req, parsed.data, {
+    em,
+    container,
+    userId: auth.sub,
+    tenantId,
+    organizationId: rbacOrganizationId ?? '',
+    organizationIds: organizationIds ?? null,
+    auth,
+    userFeatures,
   })
-
   if (!interceptorResult.ok) {
     return NextResponse.json(interceptorResult.body, { status: interceptorResult.statusCode })
   }
 
-  const requestData = (interceptorResult.request.body ?? parsed.data) as WidgetDataRequest
+  const requestData = interceptorResult.request
 
   try {
     const cache = container.resolve<CacheStrategy>('cache')
+    const cachePartitionKey = buildWidgetDataCachePartitionKey({
+      actorUserId: auth.sub,
+      userFeatures,
+      isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
+    })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds },
+      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),
+      resolveRouteRecordReadGuard(container, { request: req, auth }),
     )
-    const result = await service.fetchWidgetData(requestData)
+    const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })

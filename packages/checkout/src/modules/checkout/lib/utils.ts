@@ -1,19 +1,29 @@
 import { createHmac, timingSafeEqual } from 'crypto'
 import bcrypt from 'bcryptjs'
 import { slugify } from '@open-mercato/shared/lib/slugify'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  decimalToNumber,
+  decimalToString,
+  parseDecimal,
+  resolveExactDecimal,
+  withExactAmounts,
+  type WithExactAmounts,
+} from '@open-mercato/shared/lib/decimal'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getPaymentGatewayDescriptor } from '@open-mercato/shared/modules/payment_gateways/types'
-import { CheckoutLink, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
+import { CheckoutLink, CheckoutLinkSlugOwner, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
 import { buildCheckoutAttachmentPreviewUrl, normalizeOptionalString } from './client-utils'
-import type {
-  CreateLinkInput,
-  CreateTemplateInput,
-  PublicSubmitInput,
-  UpdateLinkInput,
-  UpdateTemplateInput,
+import {
+  assertExactCustomAmountRange,
+  type CreateLinkInput,
+  type CreateTemplateInput,
+  type PublicSubmitInput,
+  type UpdateLinkInput,
+  type UpdateTemplateInput,
 } from '../data/validators'
 import { CHECKOUT_TERMINAL_STATUSES } from './constants'
 export {
@@ -30,8 +40,18 @@ export type CheckoutScope = {
 
 export type CheckoutLinkStatus = 'draft' | 'active' | 'inactive'
 
+export const CHECKOUT_MONEY_FIELDS = [
+  'fixedPriceAmount',
+  'fixedPriceOriginalAmount',
+  'customAmountMin',
+  'customAmountMax',
+  'amount',
+] as const
+
+export type CheckoutMoneyField = (typeof CHECKOUT_MONEY_FIELDS)[number]
+
 export type CheckoutPayloadWithCustomFields<TInput> = {
-  parsed: TInput
+  parsed: WithExactAmounts<TInput, CheckoutMoneyField>
   customFields: Record<string, unknown>
 }
 
@@ -43,6 +63,10 @@ type TemplateOrLinkInput =
 
 type TemplateOrLinkMutationInput = Omit<CreateLinkInput, 'password'> & {
   password?: string | null
+  fixedPriceAmountExact?: string | null
+  fixedPriceOriginalAmountExact?: string | null
+  customAmountMinExact?: string | null
+  customAmountMaxExact?: string | null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,8 +92,9 @@ export function pickExplicitParsedOverrides<TInput extends Record<string, unknow
   if (!isRecord(rawInput)) return {}
 
   const overrides: Partial<TInput> = {}
-  for (const key of Object.keys(parsed) as Array<keyof TInput>) {
-    if (!Object.prototype.hasOwnProperty.call(rawInput, key)) continue
+  for (const key of Object.keys(parsed) as Array<keyof TInput & string>) {
+    const sourceKey = key.endsWith('Exact') ? key.slice(0, -'Exact'.length) : key
+    if (!Object.prototype.hasOwnProperty.call(rawInput, key) && !Object.prototype.hasOwnProperty.call(rawInput, sourceKey)) continue
     overrides[key] = parsed[key]
   }
 
@@ -89,10 +114,16 @@ export function parseCheckoutInput<TInput>(raw: unknown, parser: (value: unknown
   const source = isRecord(raw) ? { ...raw } : {}
   const customFields = isRecord(source.customFields) ? source.customFields : {}
   delete source.customFields
-  return {
-    parsed: parser(source),
-    customFields,
+  const parsed = withExactAmounts(parser(source) as TInput & object, source, CHECKOUT_MONEY_FIELDS)
+  const items = (parsed as { priceListItems?: unknown }).priceListItems
+  if (Array.isArray(items)) {
+    const rawItems = Array.isArray(source.priceListItems) ? source.priceListItems : []
+    ;(parsed as { priceListItems?: unknown }).priceListItems = items.map((item, index) =>
+      isRecord(item) ? withExactAmounts(item, rawItems[index], ['amount'] as const) : item,
+    )
   }
+  assertExactCustomAmountRange(parsed)
+  return { parsed, customFields }
 }
 
 export function resolveLoadedCheckoutCustomFields(
@@ -114,12 +145,13 @@ export function toMoneyNumber(value: string | number | null | undefined): number
   return Number.isFinite(numeric) ? numeric : null
 }
 
+/** Exact decimal string for a money column (no rounding, no padding), or `null`. */
 export function toMoneyString(value: string | number | null | undefined): string | null {
-  const numeric = toMoneyNumber(value)
-  return numeric == null ? null : numeric.toFixed(2)
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : null
 }
 
-export { normalizeOptionalString, buildCheckoutAttachmentPreviewUrl } from './client-utils'
+export { normalizeOptionalString, buildCheckoutAttachmentPreviewUrl, buildCheckoutPublicLogoUrl } from './client-utils'
 
 function normalizeJsonRecord(value: unknown): Record<string, unknown> {
   if (!value) return {}
@@ -162,11 +194,15 @@ export function toTemplateOrLinkMutationInput(
     themeMode: record.themeMode,
     pricingMode: record.pricingMode,
     fixedPriceAmount: toMoneyNumber(record.fixedPriceAmount),
+    fixedPriceAmountExact: toMoneyString(record.fixedPriceAmount),
     fixedPriceCurrencyCode: record.fixedPriceCurrencyCode ?? null,
     fixedPriceIncludesTax: record.fixedPriceIncludesTax,
     fixedPriceOriginalAmount: toMoneyNumber(record.fixedPriceOriginalAmount),
+    fixedPriceOriginalAmountExact: toMoneyString(record.fixedPriceOriginalAmount),
     customAmountMin: toMoneyNumber(record.customAmountMin),
+    customAmountMinExact: toMoneyString(record.customAmountMin),
     customAmountMax: toMoneyNumber(record.customAmountMax),
+    customAmountMaxExact: toMoneyString(record.customAmountMax),
     customAmountCurrencyCode: record.customAmountCurrencyCode ?? null,
     priceListItems: record.priceListItems ?? null,
     gatewayProviderKey: record.gatewayProviderKey ?? '',
@@ -216,37 +252,47 @@ export function validateDescriptorCurrencies(providerKey: string | null | undefi
 /**
  * Generates a unique checkout link slug.
  *
- * NOTE: The slug uniqueness check runs GLOBALLY against all checkout links, and the
- * `scope` parameter is intentionally ignored. This is required because the public-facing
- * checkout routes (e.g., `/pay/[slug]`) do not have any tenant/organization discriminator
- * in their URL path, resolving links solely by the slug. Consequently, duplicate slugs
- * cannot exist across different tenants.
- *
- * @param em MikroORM EntityManager
- * @param _scope Tenant and organization scope (ignored in database query)
- * @param requestedSlug The slug requested by the user
- * @param fallbackText The title/name used to generate the slug if requestedSlug is empty
- * @param excludeId Optional ID of the checkout link to exclude from the duplicate check
+ * Public checkout routes resolve slugs globally. A retired slug can be reused by its
+ * owning organization, and an existing live link can keep its slug when edited.
  */
 export async function ensureUniqueSlug(
   em: EntityManager,
-  _scope: CheckoutScope,
+  scope: CheckoutScope,
   requestedSlug: string | null | undefined,
   fallbackText: string,
   excludeId?: string | null,
 ): Promise<string> {
   const base = slugify(requestedSlug || fallbackText || 'pay-link') || 'pay-link'
-  let candidate = base
-  let counter = 1
-  while (true) {
-    const existing = await em.findOne(CheckoutLink, {
-      slug: candidate,
-      deletedAt: null,
-      ...(excludeId ? { id: { $ne: excludeId } } : {}),
+  const batchSize = 32
+  for (let firstSuffix = 1; ; firstSuffix += batchSize) {
+    const candidates = Array.from({ length: batchSize }, (_, offset) => {
+      const suffix = firstSuffix + offset
+      return suffix === 1 ? base : `${base}-${suffix}`
     })
-    if (!existing) return candidate
-    counter += 1
-    candidate = `${base}-${counter}`
+    const liveLinks = await findWithDecryption(em, CheckoutLink, {
+      slug: { $in: candidates },
+      deletedAt: null,
+    }, { fields: ['id', 'slug', 'tenantId', 'organizationId'] }, scope)
+    const liveBySlug = new Map(liveLinks.map((link) => [link.slug, link]))
+    const retiredCandidates = candidates.filter((slug) => !liveBySlug.has(slug))
+    const owners = retiredCandidates.length === 0 ? [] : await findWithDecryption(em, CheckoutLinkSlugOwner, {
+      slug: { $in: retiredCandidates },
+    }, { fields: ['slug', 'tenantId', 'organizationId'] }, scope)
+    const ownerBySlug = new Map(owners.map((owner) => [owner.slug, owner]))
+
+    for (const candidate of candidates) {
+      const liveLink = liveBySlug.get(candidate)
+      if (liveLink) {
+        if (liveLink.id === excludeId && liveLink.tenantId === scope.tenantId && liveLink.organizationId === scope.organizationId) {
+          return candidate
+        }
+        continue
+      }
+      const owner = ownerBySlug.get(candidate)
+      if (!owner || (owner.tenantId === scope.tenantId && owner.organizationId === scope.organizationId)) {
+        return candidate
+      }
+    }
   }
 }
 
@@ -345,6 +391,14 @@ export function isTerminalCheckoutStatus(status: string | null | undefined): boo
   return typeof status === 'string' && CHECKOUT_TERMINAL_STATUSES.has(status)
 }
 
+export function isIdempotentCheckoutTransactionStatusConflict(err: unknown): boolean {
+  if (!isCrudHttpError(err) || err.status !== 409) return false
+  const code = err.body?.code
+  if (code !== 'invalid_status_transition' && code !== 'concurrent_status_update') return false
+  const currentStatus = err.body?.currentStatus
+  return isTerminalCheckoutStatus(typeof currentStatus === 'string' ? currentStatus : null)
+}
+
 export function isCheckoutLinkPublic(status: CheckoutLinkStatus | string | null | undefined): boolean {
   return status === 'active'
 }
@@ -396,34 +450,41 @@ export function buildConsentProof(link: CheckoutLink, acceptedLegalConsents: Pub
   return proof
 }
 
-export function resolveSubmittedAmount(link: CheckoutLink, input: PublicSubmitInput): { amount: number; currencyCode: string; selectedPriceItemId: string | null } {
+/**
+ * The amount a payer is charged, compared exactly against the link configuration.
+ * `input.amountExact` (raw request digits) wins over the coerced float when present.
+ */
+export function resolveSubmittedAmount(
+  link: CheckoutLink,
+  input: PublicSubmitInput & { amountExact?: string | null },
+): { amount: number; amountExact: string; currencyCode: string; selectedPriceItemId: string | null } {
+  const submitted = input.amount == null ? null : parseDecimal(resolveExactDecimal(input.amountExact, input.amount))
   if (link.pricingMode === 'fixed') {
-    const expected = toMoneyNumber(link.fixedPriceAmount)
+    const expected = parseDecimal(link.fixedPriceAmount)
     if (expected == null || !link.fixedPriceCurrencyCode) {
       throw new CrudHttpError(422, { error: 'checkout.payPage.errors.submit' })
     }
-    if (input.amount != null && Number(input.amount) !== expected) {
+    if (input.amount != null && (!submitted || !submitted.eq(expected))) {
       throw new CrudHttpError(422, { error: 'checkout.payPage.errors.submit' })
     }
-    return { amount: expected, currencyCode: link.fixedPriceCurrencyCode, selectedPriceItemId: null }
+    return withAmount(expected, link.fixedPriceCurrencyCode, null)
   }
   if (link.pricingMode === 'custom_amount') {
-    if (input.amount == null || !link.customAmountCurrencyCode) {
+    if (input.amount == null || !submitted || !link.customAmountCurrencyCode) {
       throw new CrudHttpError(422, {
         error: 'checkout.payPage.validation.fixErrors',
         fieldErrors: { amount: 'checkout.payPage.validation.amountRequired' },
       })
     }
-    const min = toMoneyNumber(link.customAmountMin) ?? 0
-    const max = toMoneyNumber(link.customAmountMax)
-    const amount = Number(input.amount)
-    if (amount < min || (max != null && amount > max)) {
+    const min = parseDecimal(link.customAmountMin)
+    const max = parseDecimal(link.customAmountMax)
+    if ((min && submitted.lt(min)) || (!min && submitted.lt(0)) || (max && submitted.gt(max))) {
       throw new CrudHttpError(422, {
         error: 'checkout.payPage.validation.fixErrors',
         fieldErrors: { amount: 'checkout.payPage.errors.submit' },
       })
     }
-    return { amount, currencyCode: link.customAmountCurrencyCode, selectedPriceItemId: null }
+    return withAmount(submitted, link.customAmountCurrencyCode, null)
   }
   const selectedPriceItem = (link.priceListItems ?? []).find((item) => item.id === input.selectedPriceItemId)
   if (!selectedPriceItem) {
@@ -432,13 +493,19 @@ export function resolveSubmittedAmount(link: CheckoutLink, input: PublicSubmitIn
       fieldErrors: { selectedPriceItemId: 'checkout.payPage.validation.priceSelectionRequired' },
     })
   }
-  if (input.amount != null && Number(input.amount) !== Number(selectedPriceItem.amount)) {
+  const itemAmount = parseDecimal(resolveExactDecimal(selectedPriceItem.amountExact, selectedPriceItem.amount))
+  if (!itemAmount || (input.amount != null && (!submitted || !submitted.eq(itemAmount)))) {
     throw new CrudHttpError(422, { error: 'checkout.payPage.errors.submit' })
   }
+  return withAmount(itemAmount, selectedPriceItem.currencyCode, selectedPriceItem.id)
+}
+
+function withAmount(amount: NonNullable<ReturnType<typeof parseDecimal>>, currencyCode: string, selectedPriceItemId: string | null) {
   return {
-    amount: Number(selectedPriceItem.amount),
-    currencyCode: selectedPriceItem.currencyCode,
-    selectedPriceItemId: selectedPriceItem.id,
+    amount: decimalToNumber(amount),
+    amountExact: decimalToString(amount),
+    currencyCode,
+    selectedPriceItemId,
   }
 }
 
@@ -459,11 +526,15 @@ export function serializeTemplateOrLink(record: CheckoutLinkTemplate | CheckoutL
     themeMode: record.themeMode,
     pricingMode: record.pricingMode,
     fixedPriceAmount: toMoneyNumber(record.fixedPriceAmount),
+    fixedPriceAmountExact: toMoneyString(record.fixedPriceAmount),
     fixedPriceCurrencyCode: record.fixedPriceCurrencyCode ?? null,
     fixedPriceIncludesTax: record.fixedPriceIncludesTax,
     fixedPriceOriginalAmount: toMoneyNumber(record.fixedPriceOriginalAmount),
+    fixedPriceOriginalAmountExact: toMoneyString(record.fixedPriceOriginalAmount),
     customAmountMin: toMoneyNumber(record.customAmountMin),
+    customAmountMinExact: toMoneyString(record.customAmountMin),
     customAmountMax: toMoneyNumber(record.customAmountMax),
+    customAmountMaxExact: toMoneyString(record.customAmountMax),
     customAmountCurrencyCode: record.customAmountCurrencyCode ?? null,
     priceListItems: record.priceListItems ?? [],
     gatewayProviderKey: record.gatewayProviderKey ?? null,
@@ -519,11 +590,15 @@ export function serializePublicPayLink(record: CheckoutLink) {
     themeMode: record.themeMode,
     pricingMode: record.pricingMode,
     fixedPriceAmount: toMoneyNumber(record.fixedPriceAmount),
+    fixedPriceAmountExact: toMoneyString(record.fixedPriceAmount),
     fixedPriceCurrencyCode: record.fixedPriceCurrencyCode ?? null,
     fixedPriceIncludesTax: record.fixedPriceIncludesTax,
     fixedPriceOriginalAmount: toMoneyNumber(record.fixedPriceOriginalAmount),
+    fixedPriceOriginalAmountExact: toMoneyString(record.fixedPriceOriginalAmount),
     customAmountMin: toMoneyNumber(record.customAmountMin),
+    customAmountMinExact: toMoneyString(record.customAmountMin),
     customAmountMax: toMoneyNumber(record.customAmountMax),
+    customAmountMaxExact: toMoneyString(record.customAmountMax),
     customAmountCurrencyCode: record.customAmountCurrencyCode ?? null,
     priceListItems: record.priceListItems ?? [],
     gatewayProviderKey: record.gatewayProviderKey ?? null,
@@ -549,6 +624,7 @@ export function serializeTransaction(record: CheckoutTransaction, link?: Checkou
     linkName: link?.name ?? null,
     linkSlug: link?.slug ?? null,
     amount: toMoneyNumber(record.amount),
+    amountExact: toMoneyString(record.amount),
     currencyCode: record.currencyCode,
     status: record.status,
     paymentStatus: record.paymentStatus ?? null,

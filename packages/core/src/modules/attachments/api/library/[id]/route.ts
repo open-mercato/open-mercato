@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveAttachmentPartition } from '../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { getAttachmentStoragePolicy } from '../../../lib/drivers/storageValidation'
 import { LockMode } from '@mikro-orm/core'
@@ -13,8 +15,9 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Attachment, AttachmentPartition } from '../../../data/entities'
+import { Attachment } from '../../../data/entities'
 import {
   mergeAttachmentMetadata,
   normalizeAttachmentAssignments,
@@ -23,6 +26,7 @@ import {
 } from '../../../lib/metadata'
 import type { StorageDriverFactory } from '../../../lib/drivers'
 import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../../../lib/storageReferences'
+import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../../../lib/documentStructure/purge'
 import { splitCustomFieldPayload, loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { emitCrudSideEffects, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
@@ -83,6 +87,17 @@ async function getAttachment(req: NextRequest, ctx: RouteContext) {
     return NextResponse.json({ error: 'Attachment id is required' }, { status: 400 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  if (!organizationId && !auth.isSuperAdmin) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
   const em = resolve('em') as EntityManager
   let queryEngine: QueryEngine | null = null
@@ -95,32 +110,33 @@ async function getAttachment(req: NextRequest, ctx: RouteContext) {
     id: attachmentId,
     tenantId: auth.tenantId,
   }
-  if (auth.orgId) {
-    findFilter.organizationId = auth.orgId
+  if (organizationId) {
+    findFilter.organizationId = organizationId
   }
   const record = await em.findOne(Attachment, findFilter)
   if (!record) {
     return NextResponse.json({ error: 'Attachment not found' }, { status: 404 })
   }
-  await assertAttachmentOwnerAccess({ em, context: createAttachmentAccessContext(container), auth, attachment: record, action: 'metadata' })
+  await assertAttachmentOwnerAccess({ em, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'metadata' })
   const metadata = readAttachmentMetadata(record.storageMetadata)
   const partition = record.partitionCode
-    ? await em.findOne(AttachmentPartition, { code: record.partitionCode })
+    ? await resolveAttachmentPartition(em, record.partitionCode, record)
     : null
   const customFieldValues = await loadCustomFieldValues({
     em,
     entityId: E.attachments.attachment,
     recordIds: [record.id],
     tenantIdByRecord: { [record.id]: record.tenantId ?? auth.tenantId ?? null },
-    organizationIdByRecord: { [record.id]: record.organizationId ?? auth.orgId ?? null },
+    organizationIdByRecord: { [record.id]: record.organizationId ?? organizationId },
     tenantFallbacks: [auth.tenantId ?? null].filter((value): value is string => !!value),
   })
   const customFields = normalizeCustomFieldResponse(customFieldValues[record.id])
   const assignments = metadata.assignments ?? []
   const enrichments = await resolveAssignmentEnrichments(assignments, {
     queryEngine,
+    authorization: { auth: scopedAuth, container },
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
   })
   const enrichedAssignments = applyAssignmentEnrichments(assignments, enrichments)
   return NextResponse.json({
@@ -157,6 +173,12 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
   const em = resolve('em') as EntityManager
   let queryEngine: QueryEngine | null = null
@@ -169,16 +191,16 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
   const patchFilter: Record<string, unknown> = {
     id: attachmentId,
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
   }
   const accessContext = createAttachmentAccessContext(container)
   const outcome = await em.transactional(async (tx) => {
     const record = await findOneWithDecryption(tx, Attachment, patchFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
-    }, { tenantId: auth.tenantId, organizationId: auth.orgId })
+    }, { tenantId: auth.tenantId, organizationId })
     if (!record) return throwAttachmentAccessError(404)
     const guard = await prepareAttachmentMutation({
-      container, req, auth, recordId: record.id, operation: 'update',
+      container, req, auth, organizationId, recordId: record.id, operation: 'update',
       payload: { ...parsed.data, customFields: custom },
     })
     const effective = splitCustomFieldPayload(guard.modifiedPayload ?? { ...parsed.data, customFields: custom })
@@ -188,14 +210,14 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
     if (effectiveParsed.data.tags) patch.tags = normalizeAttachmentTags(effectiveParsed.data.tags)
     if (effectiveParsed.data.assignments) patch.assignments = normalizeAttachmentAssignments(effectiveParsed.data.assignments)
     const nextMetadata = mergeAttachmentMetadata(record.storageMetadata, patch)
-    await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: record, action: 'reassign', persistProtection: true })
-    await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: { ...record, storageMetadata: nextMetadata }, action: 'reassign' })
-    await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: { ...record, storageMetadata: nextMetadata }, action: 'metadata' })
+    await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: record, action: 'reassign', persistProtection: true })
+    await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, storageMetadata: nextMetadata }, action: 'reassign' })
+    await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, storageMetadata: nextMetadata }, action: 'metadata' })
     record.storageMetadata = nextMetadata
     await tx.flush()
     if (dataEngine && Object.keys(effective.custom).length) {
       await setCustomFieldsIfAny({ dataEngine, entityId: E.attachments.attachment, recordId: record.id,
-        tenantId: record.tenantId ?? auth.tenantId, organizationId: record.organizationId ?? auth.orgId,
+        tenantId: record.tenantId ?? auth.tenantId, organizationId: record.organizationId ?? organizationId,
         values: effective.custom,
       })
     }
@@ -211,7 +233,7 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
       entity: record,
       identifiers: {
         id: record.id,
-        organizationId: record.organizationId ?? auth.orgId ?? null,
+        organizationId: record.organizationId ?? organizationId,
         tenantId: record.tenantId ?? auth.tenantId ?? null,
       },
       events: attachmentCrudEvents,
@@ -224,8 +246,9 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
   const assignments = metadata.assignments ?? []
   const enrichments = await resolveAssignmentEnrichments(assignments, {
     queryEngine,
+    authorization: { auth: scopedAuth, container },
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
   })
   const enrichedAssignments = applyAssignmentEnrichments(assignments, enrichments)
   return NextResponse.json({
@@ -249,6 +272,12 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
     return NextResponse.json({ error: 'Attachment id is required' }, { status: 400 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
   const em = resolve('em') as EntityManager
   const dataEngine = resolve('dataEngine') as DataEngine
@@ -256,21 +285,30 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
   const deleteFilter: Record<string, unknown> = {
     id: attachmentId,
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
   }
   if (getAttachmentStoragePolicy() === 'strict') {
     const preflightRecord = await findOneWithDecryption(em, Attachment, deleteFilter, undefined, {
-      tenantId: auth.tenantId, organizationId: auth.orgId,
+      tenantId: auth.tenantId, organizationId,
     })
     if (!preflightRecord) return throwAttachmentAccessError(404)
-    await assertAttachmentOwnerAccess({ em, context: createAttachmentAccessContext(container), auth, attachment: preflightRecord, action: 'delete' })
-    await storageDriverFactory.resolveForPartition(preflightRecord.partitionCode, {
-      tenantId: preflightRecord.tenantId ?? auth.tenantId, organizationId: preflightRecord.organizationId ?? auth.orgId,
-    })
+    await assertAttachmentOwnerAccess({ em, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: preflightRecord, action: 'delete' })
+    const preflightScope = {
+      tenantId: preflightRecord.tenantId ?? auth.tenantId,
+      organizationId: preflightRecord.organizationId ?? organizationId,
+    }
+    if (typeof storageDriverFactory.resolveForAttachmentRecord === 'function') {
+      await storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: preflightRecord.partitionCode, storageDriver: preflightRecord.storageDriver },
+        preflightScope,
+      )
+    } else {
+      await storageDriverFactory.resolveForPartition(preflightRecord.partitionCode, preflightScope)
+    }
   }
   const outcome = await em.transactional(async (tx) => {
     const candidate = await findOneWithDecryption(tx, Attachment, deleteFilter, undefined, {
-      tenantId: auth.tenantId, organizationId: auth.orgId,
+      tenantId: auth.tenantId, organizationId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
     const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
@@ -278,18 +316,30 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
-    }, { tenantId: auth.tenantId, organizationId: auth.orgId })
+    }, { tenantId: auth.tenantId, organizationId })
     if (!record) return throwAttachmentAccessError(404)
-    const guard = await prepareAttachmentMutation({ container, req, auth, recordId: record.id, operation: 'delete' })
-    await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth, attachment: record, action: 'delete' })
-    const driver = await storageDriverFactory.resolveForPartition(record.partitionCode, {
-      tenantId: record.tenantId ?? auth.tenantId!, organizationId: record.organizationId ?? auth.orgId!,
-    })
+    const guard = await prepareAttachmentMutation({ container, req, auth, organizationId, recordId: record.id, operation: 'delete' })
+    await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'delete' })
+    const recordScope = {
+      tenantId: record.tenantId ?? auth.tenantId!,
+      organizationId: record.organizationId ?? organizationId,
+    }
+    const driver = typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+      ? await storageDriverFactory.resolveForAttachmentRecord(
+          { partitionCode: record.partitionCode, storageDriver: record.storageDriver },
+          recordScope,
+        )
+      : await storageDriverFactory.resolveForPartition(record.partitionCode, recordScope)
+    const purgeScope = { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null }
+    const purge = await purgeDocumentStructure(tx, { attachmentId: record.id, ...purgeScope }, { flush: false })
     tx.remove(record)
     await tx.flush()
-    return { record, driver, guard, releaseStorage: removal.releaseStorage }
+    return { record, driver, guard, releaseStorage: removal.releaseStorage, purgeScope, indexedSectionIds: purge.indexedSectionIds }
   })
   const { record } = outcome
+  if (outcome.indexedSectionIds.length > 0) {
+    await enqueuePurgedSectionSearchDelete(outcome.purgeScope, outcome.indexedSectionIds)
+  }
   if (outcome.releaseStorage) await outcome.driver.delete(record.partitionCode, record.storagePath)
   await outcome.guard.runAfterSuccess()
 
@@ -300,7 +350,7 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
       entity: record,
       identifiers: {
         id: record.id,
-        organizationId: record.organizationId ?? auth.orgId ?? null,
+        organizationId: record.organizationId ?? organizationId,
         tenantId: record.tenantId ?? auth.tenantId ?? null,
       },
       events: attachmentCrudEvents,

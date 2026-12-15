@@ -2,9 +2,9 @@
  * @jest-environment node
  *
  * Regression tests for resolveCallApiRoleIds — the CALL_API role resolver
- * must resolve roles from the workflow instance's triggering user
- * (metadata.initiatedBy) when available, and only fall back to the
- * definition author for instances with no human initiator. This prevents
+ * must honor definition grants and otherwise use a manual initiator's roles.
+ * Legacy instances with no initiator may fall back to the author. Trigger
+ * markers require a definition grant. This prevents
  * privilege escalation where any user with `workflows.instances.create`
  * could run an admin-authored workflow's CALL_API step with admin roles.
  */
@@ -207,10 +207,11 @@ describe('resolveCallApiRoleIds', () => {
     })
 
     expect(result).toEqual(grantedFeatures ? ['role-granted'] : [])
-    expect(findOneCalls().some((call) => call.entity === 'User' && call.filter.id === AUTHOR_ID)).toBe(false)
+    const userLookups = findOneCalls().filter((call) => call.entity === 'User')
+    expect(userLookups.map((call) => call.filter.id)).toEqual(grantedFeatures ? [PRINCIPAL_ID] : [])
   })
 
-  test('falls back to the definition author for event-triggered instances with no initiator', async () => {
+  test('falls back to the definition author for legacy instances with no initiator', async () => {
     setupCommonStubs({ authorRoleIds: ['role-admin'] })
 
     const result = await resolveCallApiRoleIds({}, {
@@ -320,6 +321,22 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
     })
 
     expect(userId).toBe(PRINCIPAL_ID)
+  })
+
+  test('an event-triggered INVOKE_AGENT requires a provisioned workflow grant', async () => {
+    const instance = {
+      id: 'inst-event',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: 'trigger:deal-created', labels: { trigger_id: 'deal-created' } },
+    }
+
+    setupCommonStubs()
+    await expect(resolveWorkflowPrincipalUserId({}, instance)).resolves.toBeNull()
+
+    setupCommonStubs({ grantedFeatures: ['customers.deals.view'] })
+    await expect(resolveWorkflowPrincipalUserId({}, instance)).resolves.toBe(PRINCIPAL_ID)
   })
 
   test('REGRESSION: without a grant, INVOKE_AGENT keeps the initiator → author chain', async () => {

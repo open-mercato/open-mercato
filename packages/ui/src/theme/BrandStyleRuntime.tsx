@@ -13,7 +13,7 @@ export function BrandStyleRuntime() {
     const element = document.createElement('style')
     if (nonce) element.nonce = nonce
     element.id = BRAND_STYLE_ELEMENT_ID
-    element.textContent = brandStyleCss(style)
+    element.textContent = brandStyleCss(style, { selectorPrefix: 'html' })
     document.head.appendChild(element)
     return () => element.remove()
   }, [style, nonce])

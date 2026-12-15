@@ -1,4 +1,5 @@
 {
+  "sync_excel.import.errors.missingSubject": "Uruchom ten import CSV po zalogowaniu.",
   "sync_excel.integration.description": "Przesyłaj pliki CSV, podglądaj mapowanie i uruchamiaj importy plikowe przez Data Sync.",
   "sync_excel.integration.title": "Import Excel / CSV",
   "sync_excel.mapping.targets.addressCompanyName": "Firma adresowa",

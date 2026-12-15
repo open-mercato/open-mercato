@@ -4,12 +4,14 @@ import {
   chargeAdapterCalls,
   chargeWebFetchBudget,
   enforceWebSearchRateLimit,
+  getSearchAdapterCalls,
   resolveRunId,
   resolveSpentAdapterBudgets,
 } from './guardrails'
 import { applyAnswerDomainPolicy, hostnameOf, isHostAllowed, resolveWebSearchSettings } from './policy'
 import { buildWebSearchEngine } from './registry'
 import { createStepEmitter } from './steps'
+import { resolveActiveAgentId } from '../runtime/activeAgent'
 
 export const WEB_SEARCH_TOOL_ID = 'agent_orchestrator.web_search'
 export const WEB_FETCH_TOOL_ID = 'agent_orchestrator.web_fetch'
@@ -102,15 +104,7 @@ async function disposeQuietly(engine: { dispose(): Promise<void> }): Promise<voi
 }
 
 async function resolveAgentId(ctx: McpToolContext): Promise<string | null> {
-  if (!ctx.sessionId) return null
-  try {
-    const store = ctx.container.resolve('agentRunSessionStore') as {
-      resolveActiveAgentId(token: string): Promise<string | null>
-    }
-    return await store.resolveActiveAgentId(ctx.sessionId)
-  } catch {
-    return null
-  }
+  return resolveActiveAgentId(ctx.container, ctx.sessionId)
 }
 
 /**
@@ -152,16 +146,11 @@ export const webSearchTool: AiToolDefinition = {
       // description recommends.
       await chargeWebFetchBudget(ctx.container, runId, settings.guardrails, result.diagnostics.pagesRead)
 
-      // Charged from what actually ran, not from what was planned: quorum often
-      // settles before the expensive adapter is ever reached, and billing for a
-      // call that never happened would exhaust a ceiling that cost nothing.
       await chargeAdapterCalls(
         ctx.container,
         ctx.tenantId ?? null,
         settings.policy.adapters,
-        result.diagnostics.adapters
-          .filter((entry) => entry.status !== 'skipped' && entry.status !== 'cancelled')
-          .map((entry) => entry.id),
+        getSearchAdapterCalls(result.diagnostics),
       )
 
       const allowed = result.results.filter((hit) => {

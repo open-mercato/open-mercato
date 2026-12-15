@@ -49,8 +49,10 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['MFA challenge already verified', { key: 'security.api.errors.mfaChallengeAlreadyVerified', fallback: 'MFA challenge was already verified.' }],
   ['MFA challenge expired', { key: 'security.api.errors.mfaChallengeExpired', fallback: 'MFA challenge expired.' }],
   ['Enforcement policy not found', { key: 'security.api.errors.enforcementPolicyNotFound', fallback: 'Enforcement policy not found.' }],
+  ['Tenant-wide security settings require access to all organizations.', { key: 'security.api.errors.tenantWideAuthorityRequired', fallback: 'Tenant-wide security settings require access to all organizations.' }],
   ['Insufficient scope for enforcement policy', { key: 'security.api.errors.enforcementInsufficientScope', fallback: 'Insufficient scope for enforcement policy.' }],
   ['Enforcement policy already exists for this scope', { key: 'security.api.errors.enforcementPolicyAlreadyExistsForScope', fallback: 'An enforcement policy already exists for this scope.' }],
+  ['The audience of an existing enforcement policy cannot be changed', { key: 'security.api.errors.enforcementAudienceImmutable', fallback: 'The audience of an existing enforcement policy cannot be changed.' }],
   ['scopeId is required for tenant and organisation scopes', { key: 'security.api.errors.enforcementScopeIdRequired', fallback: 'scopeId is required for tenant and organisation scopes.' }],
   ["organisation scopeId must use '<tenantId>:<organizationId>' format", { key: 'security.api.errors.enforcementOrganizationScopeFormat', fallback: "Organisation scopeId must use '<tenantId>:<organizationId>' format." }],
   ['tenantId is required for tenant scope', { key: 'security.api.errors.enforcementTenantIdRequired', fallback: 'tenantId is required for tenant scope.' }],
@@ -63,6 +65,11 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['This sudo target requires MFA, but no MFA methods are configured', { key: 'security.api.errors.sudoMfaRequiredButUnavailable', fallback: 'This sudo target requires MFA, but no MFA methods are configured.' }],
   ['Sudo challenge session not found', { key: 'security.api.errors.sudoSessionNotFound', fallback: 'Sudo challenge session not found.' }],
   ['Sudo challenge session expired', { key: 'security.api.errors.sudoSessionExpired', fallback: 'Sudo challenge session expired.' }],
+  ['Current password is invalid', { key: 'security.api.errors.currentPasswordInvalid', fallback: 'Current password is incorrect.' }],
+  ['Password does not meet the requirements', { key: 'security.profile.password.form.errors.passwordPolicy', fallback: 'Password does not meet the requirements.' }],
+  ['Password does not meet the requirements.', { key: 'security.profile.password.form.errors.passwordPolicy', fallback: 'Password does not meet the requirements.' }],
+  ['New password must be different from current password', { key: 'security.api.errors.newPasswordSameAsCurrent', fallback: 'New password must be different from the current password.' }],
+  ['Password authentication is not available for this user', { key: 'security.api.errors.passwordAuthenticationUnavailable', fallback: 'Password authentication is not available for this user.' }],
   ['Password is required', { key: 'security.api.errors.passwordRequired', fallback: 'Password is required.' }],
   ['TOTP setup session not found', { key: 'security.api.errors.totpSetupSessionNotFound', fallback: 'TOTP setup session not found.' }],
   ['TOTP setup session expired', { key: 'security.api.errors.totpSetupSessionExpired', fallback: 'TOTP setup session expired.' }],
@@ -79,6 +86,16 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Passkey registration did not return credential data', { key: 'security.api.errors.passkeyRegistrationCredentialMissing', fallback: 'Passkey registration did not return credential data.' }],
   ['Invalid passkey setup challenge', { key: 'security.api.errors.invalidPasskeySetupChallenge', fallback: 'Invalid passkey setup challenge.' }],
   ['Passkey credential is not configured', { key: 'security.api.errors.passkeyCredentialNotConfigured', fallback: 'The passkey credential is not configured.' }],
+  ['Portal MFA is not available.', { key: 'security.api.errors.portalMfaUnavailable', fallback: 'Portal MFA is not available.' }],
+  ['Re-authentication is required.', { key: 'security.api.errors.reauthRequired', fallback: 'Re-authentication is required.' }],
+  ['Re-authentication failed.', { key: 'security.api.errors.reauthFailed', fallback: 'Re-authentication failed.' }],
+  ['Set a password for your account before adding a sign-in method.', { key: 'security.api.errors.reauthPasswordRequired', fallback: 'Set a password for your account before adding a sign-in method.' }],
+  ['Too many failed attempts. Try again later.', { key: 'security.api.errors.portalMfaTooManyFailures', fallback: 'Too many failed attempts. Try again later.' }],
+  ['Your sign-in has expired. Please sign in again.', { key: 'security.api.errors.portalMfaSignInExpired', fallback: 'Your sign-in has expired. Please sign in again.' }],
+  ['This sign-in attempt is no longer valid. Please sign in again.', { key: 'security.api.errors.portalMfaChallengeGone', fallback: 'This sign-in attempt is no longer valid. Please sign in again.' }],
+  ['This MFA method is not allowed by the portal policy.', { key: 'security.api.errors.portalMfaMethodNotAllowed', fallback: 'This MFA method is not allowed by the portal policy.' }],
+  ['Cannot remove the last MFA method while MFA is enforced.', { key: 'security.api.errors.lastMfaMethodEnforced', fallback: 'Cannot remove the last MFA method while MFA is enforced.' }],
+  ['At least one active MFA method is required to generate recovery codes.', { key: 'security.api.errors.activeMfaMethodRequiredForRecoveryCodes', fallback: 'At least one active MFA method is required to generate recovery codes.' }],
 ])
 
 const patternMessageMap: Array<{
@@ -117,6 +134,14 @@ const patternMessageMap: Array<{
       params: { method: match[1] ?? '' },
     }),
   },
+  {
+    pattern: /^Unsupported MFA method\(s\) for audience '(.+)': (.+)$/,
+    resolve: (match) => ({
+      key: 'security.api.errors.unsupportedAllowedMethodsForAudience',
+      fallback: 'Unsupported MFA method(s) for audience "{audience}": {methods}.',
+      params: { audience: match[1] ?? '', methods: match[2] ?? '' },
+    }),
+  },
 ]
 
 function resolveMessageDescriptor(message: string): MessageDescriptor | null {
@@ -150,14 +175,30 @@ export async function localizeSecurityApiBody<T extends Record<string, unknown>>
     nextBody.message = await translateSecurityApiMessage(nextBody.message)
   }
 
+  if (Array.isArray(nextBody.issues)) {
+    nextBody.issues = await Promise.all(
+      nextBody.issues.map(async (issue: unknown) => {
+        if (!issue || typeof issue !== 'object') return issue
+        const message = (issue as { message?: unknown }).message
+        if (typeof message !== 'string') return issue
+        return { ...issue, message: await translateSecurityApiMessage(message) }
+      }),
+    )
+  }
+
   return nextBody as T
 }
 
 export async function securityApiError(
   status: number,
-  message: string,
+  message: string | MessageDescriptor,
   extra?: Record<string, unknown>,
 ): Promise<NextResponse> {
+  if (typeof message !== 'string') {
+    const { translate } = await resolveTranslations()
+    const error = translate(message.key, message.fallback, message.params)
+    return NextResponse.json({ error, ...extra }, { status })
+  }
   const body = await localizeSecurityApiBody({
     error: message,
     ...(extra ?? {}),

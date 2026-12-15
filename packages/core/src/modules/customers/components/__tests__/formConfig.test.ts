@@ -23,7 +23,10 @@ import {
   createCompanyDaneFiremyGroups,
   createCompanyEditSchema,
   createCompanyFormFields,
+  createCompanyFormGroups,
+  type CompanyOverview,
   createCompanyFormSchema,
+  createDisplayNameSection,
   createPersonEditSchema,
   createPersonFormFields,
   createPersonPersonalDataGroups,
@@ -307,6 +310,29 @@ describe('clearing v2 company plain-text & revenue edit fields (#3050)', () => {
     expect(payload.description).toBe('B2B widgets')
   })
 
+  it('keeps an exact revenue with more than two decimals so an unrelated edit still saves', () => {
+    const parsed = createCompanyEditSchema().safeParse({
+      id: COMPANY_ID,
+      displayName: 'Acme',
+      websiteUrl: 'https://acme.example',
+      annualRevenue: '2500000.125',
+    })
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+
+    const payload = buildCompanyEditPayload(parsed.data as any)
+    expect(payload.annualRevenue).toBe('2500000.125')
+  })
+
+  it('still rejects a negative or non-numeric revenue', () => {
+    for (const annualRevenue of ['-5', 'abc', '1.2.3']) {
+      const parsed = createCompanyEditSchema().safeParse({ id: COMPANY_ID, displayName: 'Acme', annualRevenue })
+      expect(parsed.success).toBe(true)
+      if (!parsed.success) continue
+      expect(() => buildCompanyEditPayload(parsed.data as any)).toThrow('ANNUAL_REVENUE_INVALID')
+    }
+  })
+
   it('leaves create-mode blanks as omitted (no clear semantics on create)', () => {
     const parsed = createCompanyFormSchema().safeParse({
       displayName: 'Acme',
@@ -324,6 +350,57 @@ describe('clearing v2 company plain-text & revenue edit fields (#3050)', () => {
     expect('sizeBucket' in payload).toBe(false)
     expect('annualRevenue' in payload).toBe(false)
     expect('description' in payload).toBe(false)
+  })
+})
+
+describe('annual revenue comma-decimal parsing (#8642)', () => {
+  it('locale-parses a comma-decimal amount instead of stripping the comma as a thousands separator', () => {
+    const payload = buildCompanyPayload(
+      { displayName: 'Acme', annualRevenue: '1 234,50' } as any,
+      undefined,
+      'pl-PL',
+    )
+    expect(payload.annualRevenue).toBe('1234.5')
+  })
+
+  it('still reads a plain-locale thousands-grouped amount correctly', () => {
+    const payload = buildCompanyPayload(
+      { displayName: 'Acme', annualRevenue: '1,500,000' } as any,
+      undefined,
+      'en-US',
+    )
+    expect(payload.annualRevenue).toBe('1500000')
+  })
+
+  it('rejects unparseable annual revenue input instead of silently corrupting it', () => {
+    expect(() =>
+      buildCompanyPayload({ displayName: 'Acme', annualRevenue: 'abc' } as any, undefined, 'pl-PL'),
+    ).toThrow('ANNUAL_REVENUE_INVALID')
+  })
+
+  it('threads the locale through buildCompanyEditPayload', () => {
+    const payload = buildCompanyEditPayload(
+      { id: COMPANY_ID, displayName: 'Acme', annualRevenue: '1 234,50' } as any,
+      undefined,
+      'pl-PL',
+    )
+    expect(payload.annualRevenue).toBe('1234.5')
+  })
+})
+
+describe('display name preview overflow (#8642)', () => {
+  it('wraps a long unbroken display name instead of overflowing the page', () => {
+    const DisplayNameSection = createDisplayNameSection(t)
+    const longWord = 'a'.repeat(300)
+    const html = renderToStaticMarkup(
+      React.createElement(DisplayNameSection, {
+        values: { displayName: longWord, firstName: '', lastName: '' },
+        setValue: () => {},
+        errors: {},
+      }),
+    )
+    expect(html).toContain('min-w-0')
+    expect(html).toContain('break-words')
   })
 })
 
@@ -453,5 +530,156 @@ describe('company VAT / tax ID (required company field)', () => {
     expect(parsed.success).toBe(true)
     if (!parsed.success) return
     expect(buildCompanyPayload(parsed.data as any)).not.toHaveProperty('taxId')
+  })
+})
+
+describe('company annual revenue redisplay', () => {
+  const overview: CompanyOverview = {
+    company: { id: COMPANY_ID, displayName: 'Acme', relationshipType: ['partner'] },
+    profile: { annualRevenue: '2345.67' },
+    customFields: {}, tags: [], comments: [], activities: [], interactions: [], deals: [], todos: [], people: [],
+  }
+
+  it.each(['pl', 'de', 'es'])('redisplays a saved decimal using the %s separator', (locale) => {
+    const values = mapCompanyOverviewToFormValues(overview, locale)
+
+    expect(values.annualRevenue).toBe('2345,67')
+    expect(buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme', relationshipType: ['supplier'] }, undefined, locale, { includeRelationshipTypes: true }))
+      .toMatchObject({ annualRevenue: '2345.67', relationshipType: ['supplier'] })
+  })
+
+  it.each([undefined, 'en', 'ko'])('keeps decimal-dot display for %s', (locale) => {
+    expect(mapCompanyOverviewToFormValues(overview, locale).annualRevenue).toBe('2345.67')
+  })
+
+  it('preserves every digit when an untouched localized amount is submitted', () => {
+    const exact = '9007199254740993.123456'
+    const values = mapCompanyOverviewToFormValues({ ...overview, profile: { annualRevenue: exact } }, 'pl')
+
+    expect(values.annualRevenue).toBe('9007199254740993,123456')
+    expect(buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme' }, undefined, 'pl').annualRevenue).toBe(exact)
+  })
+
+  it.each([null, '', '0'])('keeps blank and zero amounts distinct for %s', (annualRevenue) => {
+    const values = mapCompanyOverviewToFormValues({ ...overview, profile: { annualRevenue } }, 'pl')
+
+    expect(values.annualRevenue).toBe(annualRevenue ?? '')
+    expect(buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme' }, undefined, 'pl').annualRevenue)
+      .toBe(annualRevenue === '0' ? '0' : null)
+  })
+
+  it('keeps missing revenue blank and invalid input available for validation', () => {
+    expect(mapCompanyOverviewToFormValues({ ...overview, profile: null }, 'pl').annualRevenue).toBe('')
+    const values = mapCompanyOverviewToFormValues({ ...overview, profile: { annualRevenue: 'invalid' } }, 'pl')
+    expect(values.annualRevenue).toBe('invalid')
+    expect(() => buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme' }, undefined, 'pl'))
+      .toThrow('ANNUAL_REVENUE_INVALID')
+  })
+})
+
+describe('company hierarchy forms', () => {
+  const parentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const parentCompany = { id: parentId, displayName: 'Parent', isActive: true, updatedAt: '2026-11-01T00:00:00.000Z' }
+  const overview: CompanyOverview = {
+    company: { id: COMPANY_ID, displayName: 'Child' }, profile: null, customFields: {}, tags: [], comments: [],
+    activities: [], interactions: [], deals: [], todos: [], people: [], parentCompanyId: parentId, parentCompany,
+  }
+
+  it('places the picker in the existing create and edit profile groups', () => {
+    expect(createCompanyFormGroups(t, { includeParentCompany: true }).find((group) => group.id === 'profile')?.fields).toContain('parentCompanyId')
+    expect(createCompanyFormFields(t, { includeParentCompany: true }).map((field) => field.id)).toContain('parentCompanyId')
+    expect(createCompanyDaneFiremyGroups(t, { includeParentCompany: true }).find((group) => group.id === 'businessProfile')?.fields).toContain('parentCompanyId')
+    expect(createCompanyEditFields(t, { includeParentCompany: true }).map((field) => field.id)).toContain('parentCompanyId')
+  })
+
+  it('leaves the picker out of reused company forms that do not opt in', () => {
+    expect(createCompanyFormGroups(t).find((group) => group.id === 'profile')?.fields).not.toContain('parentCompanyId')
+    expect(createCompanyFormFields(t).map((field) => field.id)).not.toContain('parentCompanyId')
+    expect(createCompanyDaneFiremyGroups(t).find((group) => group.id === 'businessProfile')?.fields).not.toContain('parentCompanyId')
+    expect(createCompanyEditFields(t).map((field) => field.id)).not.toContain('parentCompanyId')
+  })
+
+  it('preserves the stored id when the detail API cannot hydrate the label and handles older responses', () => {
+    expect(mapCompanyOverviewToFormValues(overview)).toMatchObject({ parentCompanyId: parentId, parentCompanyName: 'Parent' })
+    expect(mapCompanyOverviewToFormValues({ ...overview, parentCompany: null })).toMatchObject({ parentCompanyId: parentId, parentCompanyName: '' })
+    expect(mapCompanyOverviewToFormValues({ ...overview, parentCompanyId: undefined, parentCompany: undefined }).parentCompanyId).toBe('')
+  })
+
+  it('creates with a selected parent and omits a blank selection', () => {
+    expect(buildCompanyPayload({ displayName: 'Child', parentCompanyId: parentId })).toEqual({ displayName: 'Child', parentCompanyId: parentId })
+    expect(buildCompanyPayload({ displayName: 'Child', parentCompanyId: '' })).not.toHaveProperty('parentCompanyId')
+  })
+
+  it('sends only intentional changes from the initial parent, including explicit clears', () => {
+    const values = { ...mapCompanyOverviewToFormValues(overview), id: COMPANY_ID, displayName: 'Renamed' }
+    const options = { initialParentCompanyId: parentId.toUpperCase() }
+    expect(buildCompanyEditPayload(values, undefined, undefined, options)).not.toHaveProperty('parentCompanyId')
+    expect(buildCompanyEditPayload({ ...values, parentCompanyId: PERSON_ID }, undefined, undefined, options).parentCompanyId).toBe(PERSON_ID)
+    expect(buildCompanyEditPayload({ ...values, parentCompanyId: '' }, undefined, undefined, options).parentCompanyId).toBeNull()
+    expect(buildCompanyEditPayload({ ...values, parentCompanyId: null }, undefined, undefined, options).parentCompanyId).toBeNull()
+    expect(buildCompanyEditPayload({ ...values, parentCompanyId: '' }, undefined, undefined, { initialParentCompanyId: null })).not.toHaveProperty('parentCompanyId')
+    expect(buildCompanyEditPayload(values)).not.toHaveProperty('parentCompanyId')
+  })
+})
+
+describe('company relationship types', () => {
+  const options = { includeParentCompany: true, includeRelationshipTypes: true }
+  const company = { id: COMPANY_ID, displayName: 'Acme' }
+  const overview: CompanyOverview = {
+    company, profile: null, customFields: {}, tags: [], comments: [],
+    activities: [], interactions: [], deals: [], todos: [], people: [],
+  }
+
+  it.each([
+    [createCompanyFormFields, createCompanyFormGroups, 'profile'],
+    [createCompanyEditFields, createCompanyDaneFiremyGroups, 'businessProfile'],
+  ] as const)('adds the opt-in field next to the parent in its existing group', (fields, groups, groupId) => {
+    expect(fields(t, options).find((field) => field.id === 'relationshipType')).toMatchObject({
+      type: 'custom',
+      label: 'customers.companies.relationshipTypes.label',
+    })
+    const groupFields = groups(t, options).find((group) => group.id === groupId)?.fields ?? []
+    expect(groupFields.slice(-2)).toEqual(['parentCompanyId', 'relationshipType'])
+    expect(fields(t, { includeParentCompany: true }).map((field) => field.id)).not.toContain('relationshipType')
+    expect(groups(t, { includeParentCompany: true }).find((group) => group.id === groupId)?.fields).not.toContain('relationshipType')
+  })
+
+  it('hydrates detail tokens from the company and handles older responses', () => {
+    const relationshipType = ['retired', 'supplier']
+    expect(mapCompanyOverviewToFormValues({ ...overview, company: { ...company, relationshipType } }).relationshipType).toEqual(relationshipType)
+    expect(mapCompanyOverviewToFormValues(overview)).not.toHaveProperty('relationshipType')
+    expect(mapCompanyOverviewToFormValues({ ...overview, company: { ...company, relationshipType: [] } }).relationshipType).toEqual([])
+  })
+
+  it('uses the company type validation rules only on opted-in forms', () => {
+    const invalid = { ...company, relationshipType: null }
+    for (const schema of [createCompanyFormSchema, createCompanyEditSchema]) {
+      expect(schema(options).safeParse(invalid).success).toBe(false)
+      expect(schema().safeParse(invalid).success).toBe(true)
+      expect(schema(options).parse({ ...company, relationshipType: [' Partner ', 'PARTNER'] }).relationshipType).toEqual(['partner'])
+    }
+  })
+
+  it('submits only a nonempty selection from an enabled create form in code-point order', () => {
+    const values = { ...company, relationshipType: [' Supplier ', '𐀀', 'Ｐ', 'partner', 'SUPPLIER'] }
+    expect(buildCompanyPayload(values)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyPayload({ ...values, relationshipType: [] }, undefined, undefined, options)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyPayload(values, undefined, undefined, options).relationshipType).toEqual(['partner', 'supplier', 'ｐ', '𐀀'])
+  })
+
+  it('compares the normalized edit selection with its baseline and distinguishes omission from clearing', () => {
+    const relationshipType = [' Supplier ', 'PARTNER', 'supplier']
+    const initial = { includeRelationshipTypes: true, initialRelationshipType: ['PARTNER', 'supplier'] }
+    expect(buildCompanyEditPayload({ ...company, relationshipType })).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload({ ...company, relationshipType }, undefined, undefined, initial)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload(company, undefined, undefined, initial)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload({ ...company, relationshipType: [] }, undefined, undefined, {
+      ...initial, includeRelationshipTypes: false,
+    })).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload({ ...company, relationshipType: [] }, undefined, undefined, initial).relationshipType).toEqual([])
+    expect(buildCompanyEditPayload({ ...company, parentCompanyId: PERSON_ID, relationshipType }, undefined, undefined, {
+      includeRelationshipTypes: true, initialRelationshipType: [],
+    })).toMatchObject({ relationshipType: ['partner', 'supplier'] })
+    expect(buildCompanyEditPayload({ ...company, parentCompanyId: PERSON_ID }, undefined, undefined, initial)).not.toHaveProperty('parentCompanyId')
   })
 })

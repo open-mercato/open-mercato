@@ -121,6 +121,14 @@ class BullMQSchedulerService {
 - Redis
 - Separate worker processes
 
+#### Execution history
+
+The schedule details page shows runs from the past 30 days, newest first. The scheduler records these runs in PostgreSQL independently of queue cleanup. A **Dispatched** run confirms that the target queue accepted the work. The target queue tracks completion. **Completed** on a new command run means the command returned successfully. The **Next Run** field shows future scheduling separately.
+
+New records are available after the execution-history migration and worker upgrade. Older BullMQ jobs have no durable history to backfill. Existing PostgreSQL occurrence evidence remains visible while retained. Expired execution records are removed in bounded batches as the schedule runs again. Detailed broker logs remain subject to queue retention.
+
+The schedule details page requests `view=durable` from the executions endpoint. Existing BullMQ and custom-provider integrations can omit it to inspect records still available through their provider. An unfinished BullMQ run shows **Running** while the broker reports it active. If the broker cannot confirm that state, history shows **Needs attention** so an operator can reconcile the outcome before replay.
+
 ### Core Services
 
 #### SchedulerService (Public API)
@@ -168,8 +176,11 @@ interface SchedulerService {
   // Remove a schedule
   unregister(scheduleId: string): Promise<void>
   
-  // Check if schedule exists
+  // Check if schedule exists (counts disabled and soft-deleted rows too)
   exists(scheduleId: string): Promise<boolean>
+
+  // Check if schedule exists, is enabled and is not soft-deleted — i.e. will run
+  isActive(scheduleId: string): Promise<boolean>
   
   // Update schedule fields
   update(scheduleId: string, changes: Partial<ScheduleRegistration>): Promise<void>

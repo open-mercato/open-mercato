@@ -55,6 +55,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
   list: {
     schema: processExecutionListQuerySchema,
     entityId: ENTITY_TYPE,
+    // Definition history tracks writes from commands and workflow events outside this CRUD route.
+    cacheScope: (query) => query.processDefinitionId ? null : undefined,
     fields: [
       'id',
       'workflow_instance_id',
@@ -70,6 +72,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       'subject_label',
       'subject_title',
       'subject_value_minor',
+      'subject_currency',
       'subject_fraud',
       'subject_facets',
       'status',
@@ -77,6 +80,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       'milestones_reached',
       'agent_ids',
       'cost_minor',
+      'cost_amount',
+      'cost_currency_code',
       'currency',
       'run_count',
       'pending_proposal_count',
@@ -170,6 +175,7 @@ const executionListItemSchema = z.object({
   subject_label: z.string().nullable().optional(),
   subject_title: z.string().nullable().optional(),
   subject_value_minor: z.number().nullable().optional(),
+  subject_currency: z.string().nullable().optional(),
   subject_fraud: z.boolean().nullable().optional(),
   subject_facets: z.unknown().nullable().optional(),
   status: z.string(),
@@ -177,6 +183,8 @@ const executionListItemSchema = z.object({
   milestones_reached: z.array(processMilestoneReachedSchema).nullable().optional(),
   agent_ids: z.array(z.string()).nullable().optional(),
   cost_minor: z.number().nullable().optional(),
+  cost_amount: z.string().nullable().optional(),
+  cost_currency_code: z.string().nullable().optional(),
   currency: z.string().nullable().optional(),
   run_count: z.number().nullable().optional(),
   pending_proposal_count: z.number().nullable().optional(),

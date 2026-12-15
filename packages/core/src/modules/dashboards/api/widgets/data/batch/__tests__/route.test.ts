@@ -6,10 +6,15 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 
 const fetchWidgetData = jest.fn()
+const mockBeforeInterceptors = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
+  runApiInterceptorsBefore: (input: unknown) => mockBeforeInterceptors(input),
+}))
 
 const em = { fork: jest.fn(() => em) }
 const analyticsRegistry = { getRequiredFeatures: jest.fn(() => null) }
-const rbacService = { userHasAllFeatures: jest.fn(async () => true) }
+const rbacService = { userHasAllFeatures: jest.fn(async () => true), getGrantedFeatures: jest.fn(async () => []) }
 const cache = {}
 
 const container = {
@@ -40,7 +45,9 @@ jest.mock('../../../../../services/widgetDataService', () => ({
 }))
 
 import { POST } from '../route'
+import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import {
+  buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
@@ -72,6 +79,7 @@ async function readResults(response: Response): Promise<BatchResult[]> {
 describe('widget data batch route error mapping', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockBeforeInterceptors.mockImplementation(async ({ request }) => ({ ok: true, request }))
     analyticsRegistry.getRequiredFeatures.mockReturnValue(null)
     rbacService.userHasAllFeatures.mockResolvedValue(true)
   })
@@ -89,6 +97,34 @@ describe('widget data batch route error mapping', () => {
     expect(response.status).toBe(200)
     expect(results).toHaveLength(1)
     expect(results[0]).toEqual(expect.objectContaining({ id: 'region', ok: true }))
+  })
+
+  test('applies the single-widget before-interceptors to every batch item', async () => {
+    const scopedFilters = [{ field: 'ownerId', operator: 'eq', value: userId }]
+    mockBeforeInterceptors.mockImplementationOnce(async ({ request }) => ({
+      ok: true, request: { ...request, body: { ...request.body, filters: scopedFilters } },
+    }))
+    mockBeforeInterceptors.mockResolvedValueOnce({ ok: false, statusCode: 403, body: { error: 'Forbidden' } })
+    fetchWidgetData.mockResolvedValue({ value: 0, data: [] })
+
+    const results = await readResults(await POST(buildRequest()))
+    expect(mockBeforeInterceptors).toHaveBeenCalledWith(expect.objectContaining({
+      routePath: 'dashboards/widgets/data',
+      context: expect.objectContaining({ userId, tenantId }),
+    }))
+    expect(fetchWidgetData).toHaveBeenCalledTimes(1)
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({ filters: scopedFilters }))
+    expect(results[1]).toEqual({ id: 'status', ok: false, error: 'Forbidden' })
+  })
+
+  test('refuses an interceptor result that changes the authorized analytics entity', async () => {
+    mockBeforeInterceptors.mockImplementationOnce(async ({ request }) => ({
+      ok: true, request: { ...request, body: { ...request.body, entityType: 'staff:staff_time_entries' } },
+    }))
+    const results = await readResults(await POST(buildRequest(['region'])))
+
+    expect(results).toEqual([{ id: 'region', ok: false, error: 'Invalid widget data request' }])
+    expect(fetchWidgetData).not.toHaveBeenCalled()
   })
 
   test('surfaces the encrypted-scan limit reason instead of a masked message', async () => {
@@ -176,10 +212,73 @@ describe('widget data batch route error mapping', () => {
     expect(response.status).toBe(200)
     expect(createWidgetDataService).toHaveBeenCalledWith(
       em,
-      { tenantId, organizationIds: [] },
+      {
+        tenantId,
+        organizationIds: [],
+        actorUserId: userId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: userId,
+          userFeatures: [],
+          isSuperAdmin: undefined,
+        }),
+      },
       analyticsRegistry,
       cache,
       undefined,
+      expect.objectContaining({ isActive: false }),
     )
+  })
+
+  test('passes actor identity and policy partition key into batch WidgetDataService and isolates mixed interceptor outcomes (#10337)', async () => {
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view', 'sales.orders.view'])
+    const permittedPredicate = { sql: 'owner_id = ?', params: [userId] }
+    mockBeforeInterceptors
+      .mockImplementationOnce(async ({ request }) => ({
+        ok: true,
+        request,
+        metadataByInterceptor: { scope: { [ANALYTICS_WIDGET_SCOPE_FILTER]: permittedPredicate } },
+      }))
+      .mockResolvedValueOnce({ ok: false, statusCode: 403, body: {} })
+      .mockImplementationOnce(async ({ request }) => ({
+        ok: true,
+        request,
+      }))
+    fetchWidgetData
+      .mockResolvedValueOnce({ value: 42, data: [], metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 } })
+      .mockResolvedValueOnce({ value: 99, data: [], metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 } })
+
+    const response = await POST(buildRequest(['scoped-ok', 'denied', 'open-ok']))
+    const results = await readResults(response)
+
+    expect(response.status).toBe(200)
+    expect(createWidgetDataService).toHaveBeenCalledWith(
+      em,
+      expect.objectContaining({
+        tenantId,
+        organizationIds: [organizationId],
+        actorUserId: userId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: userId,
+          userFeatures: ['analytics.view', 'sales.orders.view'],
+          isSuperAdmin: undefined,
+        }),
+      }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.objectContaining({ isActive: false }),
+    )
+    expect(fetchWidgetData).toHaveBeenCalledTimes(2)
+    expect(fetchWidgetData).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      authorizationPredicate: { sql: '(owner_id = ?)', params: [userId] },
+    }))
+    expect(results).toEqual([
+      expect.objectContaining({ id: 'scoped-ok', ok: true, data: expect.objectContaining({ value: 42 }) }),
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      expect.objectContaining({ id: 'open-ok', ok: true, data: expect.objectContaining({ value: 99 }) }),
+    ])
   })
 })

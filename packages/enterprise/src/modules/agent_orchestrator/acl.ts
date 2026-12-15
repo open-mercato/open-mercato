@@ -19,6 +19,14 @@ export const features = [
     module: 'agent_orchestrator',
     dependsOn: ['agent_orchestrator.agents.view'],
   },
+  {
+    // Tenant price overrides decide what every run and process is reported to
+    // cost, so editing them is separate from managing agent presentation.
+    id: 'agent_orchestrator.pricing.manage',
+    title: 'Manage model prices',
+    module: 'agent_orchestrator',
+    dependsOn: ['agent_orchestrator.agents.view'],
+  },
   { id: 'agent_orchestrator.proposals.view', title: 'View proposals', module: 'agent_orchestrator' },
   {
     id: 'agent_orchestrator.proposals.dispose',
@@ -31,6 +39,15 @@ export const features = [
   {
     id: 'agent_orchestrator.trace.correct',
     title: 'Record agent corrections',
+    module: 'agent_orchestrator',
+    dependsOn: ['agent_orchestrator.trace.view'],
+  },
+  {
+    // Gates reading captured prompt and response content in traces and changing
+    // the trace capture policy. Default-OFF: held by admin/superadmin through
+    // the module wildcard, deliberately NOT in any narrower defaultRoleFeatures.
+    id: 'agent_orchestrator.trace.view_content',
+    title: 'View captured agent trace content and manage trace capture',
     module: 'agent_orchestrator',
     dependsOn: ['agent_orchestrator.trace.view'],
   },

@@ -1,4 +1,11 @@
-import { InMemoryAgentRunSessionStore } from '../lib/runtime/agentRunSessionStore'
+import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { AgentRunSession } from '../data/entities'
+import { DbAgentRunSessionStore, InMemoryAgentRunSessionStore } from '../lib/runtime/agentRunSessionStore'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn(),
+}))
 
 // The shared run-session store is the cross-process correlation seam (runner vs.
 // the separate mcp:serve-http process). The DB impl mirrors these exact semantics.
@@ -37,5 +44,44 @@ describe('InMemoryAgentRunSessionStore', () => {
     await store.dispose('sess_d')
     expect(await store.resolveActiveAgentId('sess_d')).toBeNull()
     expect(await store.readOutcome('sess_d')).toEqual({ done: false })
+  })
+})
+
+describe('DbAgentRunSessionStore encrypted outcome reads', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('decrypts outcome via findOneWithDecryption and parses JSON-encoded encrypted jsonb strings', async () => {
+    const forkedEm = { flush: jest.fn(async () => {}) }
+    const container = {
+      resolve: jest.fn(() => ({ fork: () => forkedEm })),
+    } as unknown as AwilixContainer
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({
+      sessionToken: 'sess_enc',
+      status: 'completed',
+      outcome: JSON.stringify({ kind: 'proposal', customer: 'Alice' }),
+    })
+
+    const store = new DbAgentRunSessionStore(container)
+    const result = await store.readOutcome('sess_enc')
+
+    expect(findOneWithDecryption).toHaveBeenCalledWith(forkedEm, AgentRunSession, { sessionToken: 'sess_enc' })
+    expect(result).toEqual({ done: true, outcome: { kind: 'proposal', customer: 'Alice' } })
+  })
+
+  it('returns done:false when session is pending or absent', async () => {
+    const forkedEm = { flush: jest.fn(async () => {}) }
+    const container = {
+      resolve: jest.fn(() => ({ fork: () => forkedEm })),
+    } as unknown as AwilixContainer
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      sessionToken: 'sess_pending',
+      status: 'pending',
+      outcome: null,
+    })
+
+    const store = new DbAgentRunSessionStore(container)
+    expect(await store.readOutcome('sess_pending')).toEqual({ done: false })
   })
 })

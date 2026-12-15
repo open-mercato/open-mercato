@@ -78,4 +78,33 @@ describe('checkRateLimit', () => {
     expect((await checkRateLimit(cache, 'tenant-a', undefined, config)).allowed).toBe(false)
     expect((await checkRateLimit(cache, 'tenant-b', undefined, config)).allowed).toBe(true)
   })
+
+  it('bounds fallback keys while preserving existing quotas and recovering expired capacity', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-14T00:00:00Z') })
+
+    try {
+      for (let bucketIndex = 0; bucketIndex < 10000; bucketIndex += 1) {
+        expect((await checkRateLimit(null, `bucket-${bucketIndex}`, undefined, config)).allowed).toBe(true)
+      }
+
+      expect(await checkRateLimit(null, 'overflow', undefined, config)).toEqual({
+        allowed: false,
+        retryAfterSeconds: 60,
+      })
+      expect((await checkRateLimit(null, 'bucket-0', undefined, config)).allowed).toBe(true)
+      expect((await checkRateLimit(null, 'bucket-0', undefined, config)).allowed).toBe(true)
+      expect((await checkRateLimit(null, 'bucket-0', undefined, config)).allowed).toBe(false)
+
+      jest.advanceTimersByTime(30000)
+      expect(await checkRateLimit(null, 'overflow', undefined, config)).toEqual({
+        allowed: false,
+        retryAfterSeconds: 30,
+      })
+
+      jest.advanceTimersByTime(24 * 60 * 60 * 1000)
+      expect((await checkRateLimit(null, 'overflow', undefined, config)).allowed).toBe(true)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

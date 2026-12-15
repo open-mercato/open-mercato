@@ -8,6 +8,7 @@ import { normalizeAgentTags } from '../data/agentTags'
 import { proposalPayloadSource, deriveEnvelopeConfidence, normalizeProposalEnvelope } from '../data/proposalEnvelope'
 import type { AgentType } from '../data/validators'
 import type { AgentTokenUsage, TokenizedFile } from '../lib/tokens/types'
+import { readGuardEvidence, type RawOutputStatus } from './guardrailEvidence'
 
 export type ProposalView = {
   id: string
@@ -23,6 +24,8 @@ export type ProposalView = {
   guardResults: GuardCheckView[]
   disposition: string
   dispositionBy: string | null
+  /** Server-resolved display name of the `dispositionBy` user; null for a rule marker or when unresolved. */
+  dispositionByName: string | null
   dispositionReason: string | null
   /** Which envelope option the verdict ran; null while pending or on a reject. */
   selectedOptionId: string | null
@@ -39,6 +42,10 @@ export type ProposalView = {
 export type GuardCheckView = {
   kind: string
   result: string
+  /** The integrity rule id from the check evidence; null for non-integrity checks. */
+  ruleId: string | null
+  /** True when this (warn) check holds the proposal back from auto-approval. */
+  holdsAutoApproval: boolean
 }
 
 /** Windowed traces KPI block on GET /metrics/overview (data-honesty pass). */
@@ -73,7 +80,8 @@ export type AgentWindowMetricsView = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency?: Record<string, number>
   disposedProposals: number
   currency: string | null
   source: 'rollup' | 'live'
@@ -82,6 +90,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
+  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
+  source?: 'runtime' | 'eval' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -104,8 +114,16 @@ export type RunView = {
   goldenPassed: boolean | null
   latencyMs: number | null
   costMinor: number | null
+  /** Sub-cent precise cost (micros); null on runs priced before the cost-accounting spec. */
+  costMicros?: number | null
+  /** Price schedule version the cost was computed with. */
+  pricingVersionId?: string | null
+  /** Per-meter cost lines (`CostBreakdown`), when priced. */
+  costBreakdown?: RunCostBreakdownView | null
   inputTokens: number | null
   outputTokens: number | null
+  /** Run-level reasoning ("thinking") tokens from `usage_detail.reasoning`; null when absent. */
+  reasoningTokens?: number | null
   currency: string | null
   agentVersion: string | null
   humanConfirmedAt: string | null
@@ -116,6 +134,8 @@ export type RunView = {
   contextRouting: unknown
   /** FK id → workflows process instance (drives "Open process"). */
   workflowInstanceId: string | null
+  /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
+  rerunOfRunId?: string | null
 }
 
 export type SpanView = {
@@ -129,6 +149,7 @@ export type SpanView = {
   endedAt: string | null
   durationMs: number | null
   status: string | null
+  attributes: unknown
 }
 
 export type ToolCallView = {
@@ -191,12 +212,26 @@ export type GuardrailCheckView = {
   capability: string
   guardrailSetVersion: string | null
   evidence: unknown
+  /** Integrity rule id (API `ruleId`, else evidence `ruleId`); null for non-integrity checks. */
+  ruleId: string | null
+  holdsAutoApproval: boolean
+  dropped: number
+  repaired: number
+  /** Whether the pre-repair raw output was stored for this check's change; null when it changed nothing. */
+  rawOutputStatus: RawOutputStatus | null
 }
+
+export type IntegrityOutcomeView = 'clean' | 'repaired' | 'flagged' | 'not_applicable' | 'needs_review'
 
 export type GoldenCaseView = {
   id: string
   /** The golden case's expected output (decrypted) — powers the actual-vs-expected diff. */
   expected: unknown
+}
+
+export type RunOtelLinkView = {
+  traceId: string
+  url: string
 }
 
 export type RunDetailView = {
@@ -206,13 +241,23 @@ export type RunDetailView = {
   evalResults: EvalResultView[]
   contextBundle: ContextBundleView | null
   guardrailChecks: GuardrailCheckView[]
+  /** The output-integrity outcome derived from the checks; null when the run recorded no integrity rule check. */
+  integrityOutcome: IntegrityOutcomeView | null
+  /** Artifact key of the pre-repair model output (`GET /runs/:id/artifact?kind=raw_output`); null when unchanged. */
+  rawOutputKey: string | null
   /** The run's proposals (oldest first) — carry the persisted `payload.rationale`. */
   proposals: ProposalView[]
+  /** Server-resolved display names keyed by the user ids recorded in the run.manifest span. */
+  manifestUserNames: Record<string, string>
   /** The approved golden case this run's input matched (online golden-match plane), or null. */
   goldenCase: GoldenCaseView | null
+  /** The exported OTel trace and its tracing-backend link; null when export or the link is not configured. */
+  otel: RunOtelLinkView | null
 }
 
 export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
+
+export type AgentDefinitionSource = 'code' | 'file'
 
 export type AgentView = {
   id: string
@@ -232,16 +277,38 @@ export type AgentView = {
    */
   allowedActions: string[] | null
   runtime: AgentRuntime
+  /**
+   * Where the agent is authored: `file` for an agents/<id>/ directory, `code` for
+   * `defineAgent`. Independent of `runtime` — file agents run natively by default.
+   */
+  source: AgentDefinitionSource
   /** Tenant-configured presentation icon (lucide name), or null for the fallback glyph. */
   icon: AgentIconName | null
   /** Tenant-configured operator tags, normalized; empty when untagged. */
   tags: string[]
   tools: string[]
   skills: string[]
+  requiredFeatures: string[]
+  /**
+   * The agent's principal summary. Undefined when the caller may not see it
+   * (non-managers); null when the agent has no principal.
+   */
+  principal?: AgentPrincipalView | null
+  invocable: boolean
   /** Optional example input for the Playground "Insert sample" button. */
   sampleInput?: unknown
   /** Optional declared Caseload facts (from the agent's FACTS.json / defineAgent). */
   facts?: AgentFactView[]
+}
+
+export type AgentPrincipalView = {
+  declared: boolean
+  provisioned: boolean
+  enabled: boolean
+  toolAcl: 'caller' | 'intersect'
+  required: boolean
+  /** Declared role features; undefined when the principal is not declared. */
+  roleFeatures?: string[]
 }
 
 export type AgentFactView = {
@@ -271,10 +338,72 @@ export type AgentDetailView = AgentView & {
   subAgents: string[]
   /** Baked token-usage estimate for file-defined agents; null for native agents. */
   tokenUsage: AgentTokenUsage | null
+  /** Declared output-integrity rules, in pipeline order; empty when the agent declares none. */
+  integrityRules: IntegrityRuleView[]
+  /** Content-hash version of the agent's integrity set; null when it declares none. */
+  integritySetVersion: string | null
+}
+
+export type IntegrityRuleView = {
+  id: string
+  label: string | null
+  description: string | null
+  kind: string
+  /** What the rule is bound to: a registered checker, a reference resolver, or the consulted tools. */
+  checker: string | null
+  resolver: string | null
+  tools: string[]
+  /** What a violation does (`drop`/`repair`/`flag`/`block`); null for `abstain_or_review`. */
+  onViolation: string | null
+  /** `abstain_or_review` needs-review route (`flag`/`review`); null otherwise. */
+  reviewRoute: string | null
+}
+
+function mapIntegrityRules(raw: unknown): IntegrityRuleView[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((entry): IntegrityRuleView | null => {
+      if (!entry || typeof entry !== 'object') return null
+      const rule = entry as Record<string, unknown>
+      const id = asString(rule.id)
+      const kind = asString(rule.kind)
+      if (!id || !kind) return null
+      return {
+        id,
+        label: asString(rule.label),
+        description: asString(rule.description),
+        kind,
+        checker: asString(rule.checker),
+        resolver: asString(rule.resolver),
+        tools: Array.isArray(rule.tools) ? rule.tools.filter((tool): tool is string => typeof tool === 'string') : [],
+        onViolation: asString(rule.onViolation),
+        reviewRoute: asString(rule.reviewRoute),
+      }
+    })
+    .filter((rule): rule is IntegrityRuleView => !!rule)
 }
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
+}
+
+/** Display micros of an exact decimal cost amount (`"0.012345"` → 12345). */
+function amountToMicros(value: unknown): number | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? Math.round(parsed * 1_000_000) : null
+}
+
+/**
+ * The exact cost amount of a run payload: list routes return the flat
+ * `cost_amount` column, detail routes the serialized entity's embedded
+ * `cost: { amount, currencyCode, currencyDecimalPlaces }`.
+ */
+function runCostAmount(item: Record<string, unknown>): unknown {
+  if (item.cost_amount != null) return item.cost_amount
+  const embedded = item.cost
+  if (!embedded || typeof embedded !== 'object' || Array.isArray(embedded)) return null
+  return (embedded as { amount?: unknown }).amount ?? null
 }
 
 function asNumber(value: unknown): number | null {
@@ -288,7 +417,7 @@ function asNumber(value: unknown): number | null {
   return null
 }
 
-function extractRationale(payload: unknown): string | null {
+export function extractRationale(payload: unknown): string | null {
   // Goes through the shared resolver rather than a bare typeof check: an
   // encrypted jsonb payload arrives decrypted-but-unparsed (a JSON string), and
   // the bare check silently dropped the rationale for exactly the proposals
@@ -308,7 +437,8 @@ function mapGuardResults(raw: unknown): GuardCheckView[] {
       const kind = asString(check.kind)
       const result = asString(check.result)
       if (!kind || !result) return null
-      return { kind, result }
+      const flags = readGuardEvidence(check.evidence)
+      return { kind, result, ruleId: flags.ruleId, holdsAutoApproval: flags.holdsAutoApproval }
     })
     .filter((check): check is GuardCheckView => !!check)
 }
@@ -364,7 +494,15 @@ export function mapAgentWindowMetrics(item: Record<string, unknown>): AgentWindo
     evalPassRate: asNumber(item.evalPassRate),
     avgLatencyMs: asNumber(item.avgLatencyMs),
     avgCostMinor: asNumber(item.avgCostMinor),
-    costMinorTotal: asNumber(item.costMinorTotal) ?? 0,
+    costMinorTotal: asNumber(item.costMinorTotal),
+    costMinorByCurrency:
+      item.costMinorByCurrency && typeof item.costMinorByCurrency === 'object' && !Array.isArray(item.costMinorByCurrency)
+        ? Object.fromEntries(
+            Object.entries(item.costMinorByCurrency as Record<string, unknown>).filter(
+              ([, v]) => typeof v === 'number' && Number.isFinite(v),
+            ),
+          ) as Record<string, number>
+        : undefined,
     disposedProposals: asNumber(item.disposedProposals) ?? 0,
     currency: asString(item.currency),
     source,
@@ -388,6 +526,7 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     guardResults: mapGuardResults(item.guard_results ?? item.guardResults),
     disposition: asString(item.disposition) ?? 'pending',
     dispositionBy: asString(item.disposition_by) ?? asString(item.dispositionBy),
+    dispositionByName: asString(item.disposition_by_name) ?? asString(item.dispositionByName),
     dispositionReason: asString(item.disposition_reason) ?? asString(item.dispositionReason),
     selectedOptionId: asString(item.selected_option_id) ?? asString(item.selectedOptionId),
     autoDispositionBlock: asString(item.auto_disposition_block) ?? asString(item.autoDispositionBlock),
@@ -436,6 +575,16 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
+function asRunSource(value: unknown): 'runtime' | 'eval' | null {
+  return value === 'runtime' || value === 'eval' ? value : null
+}
+
+function mapUsageReasoningTokens(raw: unknown): number | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = asNumber((raw as Record<string, unknown>).reasoning)
+  return value !== null && value >= 0 ? value : null
+}
+
 export function mapRun(item: Record<string, unknown>): RunView | null {
   const id = asString(item.id)
   const agentId = asString(item.agent_id) ?? asString(item.agentId)
@@ -443,6 +592,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
   return {
     id,
     agentId,
+    source: asRunSource(item.source),
     status: asString(item.status),
     resultKind: asString(item.result_kind) ?? asString(item.resultKind),
     errorMessage: asString(item.error_message) ?? asString(item.errorMessage),
@@ -461,8 +611,12 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     goldenPassed: asBoolean(item.golden_passed) ?? asBoolean(item.goldenPassed),
     latencyMs: asNumber(item.latency_ms) ?? asNumber(item.latencyMs),
     costMinor: asNumber(item.cost_minor) ?? asNumber(item.costMinor),
+    costMicros: amountToMicros(runCostAmount(item)) ?? asNumber(item.costMicros),
+    pricingVersionId: asString(item.pricing_version_id) ?? asString(item.pricingVersionId),
+    costBreakdown: mapCostBreakdown(item.cost_breakdown ?? item.costBreakdown),
     inputTokens: asNumber(item.input_tokens) ?? asNumber(item.inputTokens),
     outputTokens: asNumber(item.output_tokens) ?? asNumber(item.outputTokens),
+    reasoningTokens: mapUsageReasoningTokens(item.usage_detail) ?? mapUsageReasoningTokens(item.usageDetail),
     currency: asString(item.currency),
     agentVersion: asString(item.agent_version) ?? asString(item.agentVersion),
     humanConfirmedAt: asString(item.human_confirmed_at) ?? asString(item.humanConfirmedAt),
@@ -470,6 +624,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     flaggedAt: asString(item.flagged_at) ?? asString(item.flaggedAt),
     contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
+    rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
   }
 }
 
@@ -487,6 +642,7 @@ export function mapSpan(item: Record<string, unknown>): SpanView | null {
     endedAt: asString(item.ended_at) ?? asString(item.endedAt),
     durationMs: asNumber(item.duration_ms) ?? asNumber(item.durationMs),
     status: asString(item.status),
+    attributes: item.attributes ?? null,
   }
 }
 
@@ -569,6 +725,8 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
   if (!id) return null
   const rawResult = asString(item.result)
   const result = rawResult === 'block' || rawResult === 'warn' ? rawResult : 'pass'
+  const evidence = item.evidence ?? null
+  const flags = readGuardEvidence(evidence)
   return {
     id,
     phase: asString(item.phase) ?? 'output',
@@ -576,8 +734,21 @@ export function mapGuardrailCheck(item: Record<string, unknown>): GuardrailCheck
     result,
     capability: asString(item.capability) ?? '',
     guardrailSetVersion: asString(item.guardrail_set_version) ?? asString(item.guardrailSetVersion),
-    evidence: item.evidence ?? null,
+    evidence,
+    ruleId: asString(item.ruleId) || flags.ruleId,
+    holdsAutoApproval: flags.holdsAutoApproval,
+    dropped: flags.dropped,
+    repaired: flags.repaired,
+    rawOutputStatus: flags.rawOutputStatus,
   }
+}
+
+const INTEGRITY_OUTCOMES: readonly IntegrityOutcomeView[] = ['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review']
+
+export function mapIntegrityOutcome(value: unknown): IntegrityOutcomeView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const outcome = (value as Record<string, unknown>).outcome
+  return INTEGRITY_OUTCOMES.find((candidate) => candidate === outcome) ?? null
 }
 
 export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | null {
@@ -606,7 +777,36 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
     const goldenId = asString((goldenCaseRaw as Record<string, unknown>).id)
     if (goldenId) goldenCase = { id: goldenId, expected: (goldenCaseRaw as Record<string, unknown>).expected ?? null }
   }
-  return { run, spans, toolCalls, evalResults, contextBundle, guardrailChecks, proposals, goldenCase }
+  return {
+    run,
+    spans,
+    toolCalls,
+    evalResults,
+    contextBundle,
+    guardrailChecks,
+    integrityOutcome: mapIntegrityOutcome(payload.integrity),
+    rawOutputKey: asString(payload.rawOutputKey) || null,
+    proposals,
+    manifestUserNames: mapUserNames(payload.manifestUserNames),
+    goldenCase,
+    otel: mapRunOtelLink(payload.otel),
+  }
+}
+
+function mapUserNames(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0),
+  )
+}
+
+export function mapRunOtelLink(value: unknown): RunOtelLinkView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const traceId = asString(record.traceId)
+  const url = asString(record.url)
+  if (!traceId || !url || !/^https?:\/\//i.test(url)) return null
+  return { traceId, url }
 }
 
 export function mapAgent(item: Record<string, unknown>): AgentView | null {
@@ -631,12 +831,33 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
       ? item.allowedActions.filter((action): action is string => typeof action === 'string')
       : null,
     runtime,
+    source: item.source === 'file' || (item.source === undefined && runtime === 'opencode') ? 'file' : 'code',
     icon: isAgentIconName(item.icon) ? item.icon : null,
     tags: normalizeAgentTags(item.tags),
     tools: Array.isArray(item.tools) ? item.tools.filter((tool): tool is string => typeof tool === 'string') : [],
     skills: Array.isArray(item.skills) ? item.skills.filter((skill): skill is string => typeof skill === 'string') : [],
+    requiredFeatures: Array.isArray(item.requiredFeatures)
+      ? item.requiredFeatures.filter((feature): feature is string => typeof feature === 'string')
+      : [],
+    ...(item.principal !== undefined ? { principal: mapAgentPrincipal(item.principal) } : {}),
+    invocable: item.invocable !== false,
     sampleInput: item.sampleInput,
     facts: mapAgentFacts(item.facts),
+  }
+}
+
+export function mapAgentPrincipal(raw: unknown): AgentPrincipalView | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  return {
+    declared: record.declared === true,
+    provisioned: record.provisioned === true,
+    enabled: record.enabled === true,
+    toolAcl: record.toolAcl === 'intersect' ? 'intersect' : 'caller',
+    required: record.required === true,
+    ...(Array.isArray(record.roleFeatures)
+      ? { roleFeatures: record.roleFeatures.filter((feature): feature is string => typeof feature === 'string') }
+      : {}),
   }
 }
 
@@ -748,6 +969,8 @@ export function mapAgentDetail(item: Record<string, unknown>): AgentDetailView |
       ? item.subAgents.filter((sub): sub is string => typeof sub === 'string')
       : [],
     tokenUsage: mapTokenUsage(item.tokenUsage),
+    integrityRules: mapIntegrityRules(item.integrityRules),
+    integritySetVersion: asString(item.integritySetVersion),
   }
 }
 
@@ -773,6 +996,56 @@ export function formatCostMinor(costMinor: number | null, currency: string | nul
   if (costMinor == null) return null
   const code = currency ?? 'USD'
   return `${(costMinor / 100).toFixed(2)} ${code}`
+}
+
+/**
+ * A cost estimate with the precision it deserves: sub-cent amounts keep four
+ * decimals (`0.0093 USD`), cents-range amounts three, larger amounts two.
+ * Prefers micros; falls back to the legacy minor value; null renders `—`.
+ */
+export function formatCost(
+  costMicros: number | null | undefined,
+  costMinor: number | null | undefined,
+  currency: string | null | undefined,
+  locale?: string,
+): string | null {
+  const micros = costMicros ?? (costMinor != null ? costMinor * 10_000 : null)
+  if (micros == null) return null
+  const major = micros / 1_000_000
+  const abs = Math.abs(major)
+  const maximumFractionDigits = abs === 0 ? 2 : abs < 0.01 ? 4 : abs < 1 ? 3 : 2
+  const formatter = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits })
+  return `${formatter.format(major)} ${currency ?? 'USD'}`
+}
+
+export type RunCostLineView = { meter: string; units: number; usdPerMillion: string; costPico: string }
+export type RunCostBreakdownView = {
+  pricingVersionId: string
+  source: string
+  currency: string
+  lines: RunCostLineView[]
+  totalMicros: number
+}
+
+export function mapCostBreakdown(value: unknown): RunCostBreakdownView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const lines = Array.isArray(record.lines)
+    ? record.lines.flatMap((line) => {
+        const entry = line as Record<string, unknown>
+        return typeof entry?.meter === 'string' && typeof entry.units === 'number' && typeof entry.usdPerMillion === 'string'
+          ? [{ meter: entry.meter, units: entry.units, usdPerMillion: entry.usdPerMillion, costPico: String(entry.costPico ?? '0') }]
+          : []
+      })
+    : []
+  if (typeof record.totalMicros !== 'number') return null
+  return {
+    pricingVersionId: typeof record.pricingVersionId === 'string' ? record.pricingVersionId : '',
+    source: typeof record.source === 'string' ? record.source : '',
+    currency: typeof record.currency === 'string' ? record.currency : 'USD',
+    lines,
+    totalMicros: record.totalMicros,
+  }
 }
 
 /**
