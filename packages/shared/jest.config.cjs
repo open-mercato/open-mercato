@@ -27,6 +27,8 @@ module.exports = {
   moduleNameMapper: {
     '^@open-mercato/cache$': '<rootDir>/../cache/src/index.ts',
     '^@open-mercato/cache/(.*)$': '<rootDir>/../cache/src/$1',
+    '^@open-mercato/rate-limit-provider-memory$': '<rootDir>/../rate-limit-provider-memory/src/index.ts',
+    '^@open-mercato/rate-limit-provider-redis$': '<rootDir>/../rate-limit-provider-redis/src/index.ts',
     '^@open-mercato/shared/(.*)$': '<rootDir>/src/$1',
     '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1',
   },

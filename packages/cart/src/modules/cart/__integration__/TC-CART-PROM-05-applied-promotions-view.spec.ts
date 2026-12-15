@@ -190,7 +190,7 @@ test.describe('TC-CART-PROM-05 (QA F10): cart.promotions lists applied promotion
     });
     expect(addLine.status, addLine.text).toBe(201);
 
-    // Applying the code dispatches `cart.reprice` internally, which evaluates BOTH the
+    // Applying the code re-prices the cart inside the same locked write, which evaluates BOTH the
     // automatic promotion (already active, matches by order value) and the newly-applied
     // code together — exactly the live QA F10 repro's shape.
     const applyCodeResponse = await cartStorefrontRequest(store.hostname, CART_PROMOTIONS_PATH, {

@@ -11,6 +11,9 @@ import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
+import { applyRecordReadOrmScope, filterRowsForRecordReadOrmScope } from '../../../../lib/recordAccess'
 
 const logger = createLogger('customers')
 
@@ -37,7 +40,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('customers.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
@@ -47,6 +50,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     em,
     tenantId,
     organizationIds,
+    auth,
     limit: parsed.data.limit,
   }
 }
@@ -54,7 +58,8 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const { em, tenantId, organizationIds, limit } = await resolveContext(req, translate)
+    const { container, em, tenantId, organizationIds, auth, limit } = await resolveContext(req, translate)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
 
     const where: FilterQuery<CustomerDeal> = {
       tenantId,
@@ -64,13 +69,22 @@ export async function GET(req: Request) {
       where.organizationId = organizationIds.length === 1 ? organizationIds[0] : { $in: Array.from(new Set(organizationIds)) }
     }
 
-    const deals = await runWithSealedReadsKept(() => findWithDecryption(em, CustomerDeal, where, {
-      limit,
-      orderBy: { createdAt: 'desc' as const },
-    }, { tenantId }))
+    const dealAccessScope = await recordAccess.ormScope(E.customers.customer_deal, em, CustomerDeal)
+    const deals = applyRecordReadOrmScope(where as Record<string, unknown>, dealAccessScope)
+      ? await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          dealAccessScope,
+          E.customers.customer_deal,
+          await runWithSealedReadsKept(() => findWithDecryption(em, CustomerDeal, where, {
+            limit,
+            orderBy: { createdAt: 'desc' as const },
+          }, { tenantId })),
+          (deal) => deal.id,
+        )
+      : []
 
     const presentation = createDashboardReadPresentation()
-    const items = deals.map((deal) => ({
+    const items = await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
       id: deal.id,
       title: presentation.text(deal.title),
       status: deal.status,
@@ -79,7 +93,7 @@ export async function GET(req: Request) {
       ownerUserId: deal.ownerUserId ?? null,
       valueAmount: deal.valueAmount ?? null,
       valueCurrency: deal.valueCurrency ?? null,
-    }))
+    })))
 
     return NextResponse.json({ items, ...(presentation.meta.degraded ? { meta: presentation.meta } : {}) })
   } catch (err) {

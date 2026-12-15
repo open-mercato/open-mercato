@@ -15,6 +15,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerComment, CustomerDeal, CustomerEntity } from '../../data/entities'
 import '../comments'
 
@@ -53,6 +54,7 @@ function harness(options: { commentExists?: boolean; dealLive?: boolean } = {}):
         steps.push('read:comment')
         return state.comment
       }
+      if (type === Organization) return { id: organizationId }
       if (type === CustomerEntity) return entity
       if (type === CustomerDeal) {
         steps.push('read:deal')

@@ -33,8 +33,9 @@ jest.mock('../../../../../../events/src/bus', () => ({
   CROSS_PROCESS_EVENT_INSTANCE_ID: 'directory-sse-integration',
 }))
 
-import { GET } from '../../../../../../events/src/modules/events/api/stream/route'
 import { useEventBridge } from '../../../../../../ui/src/backend/injection/eventBridge'
+
+let GET: typeof import('../../../../../../events/src/modules/events/api/stream/route').GET
 
 createModuleEvents({
   moduleId: 'directory_sse_integration',
@@ -243,11 +244,13 @@ describe('SSE organization scope through production Directory and UI seams', () 
   const originalScopeCacheTtl = process.env.OM_ORG_SCOPE_CACHE_TTL_MS
   let harness: ReturnType<typeof buildRealDirectoryHarness>
 
-  beforeAll(() => {
+  beforeAll(async () => {
     globalThis.Request = TestRequest as unknown as typeof Request
     globalThis.Response = TestResponse as unknown as typeof Response
     globalThis.TextEncoder = NodeTextEncoder as unknown as typeof TextEncoder
     globalThis.TextDecoder = NodeTextDecoder as unknown as typeof TextDecoder
+    const streamRoute = await import('../../../../../../events/src/modules/events/api/stream/route')
+    GET = streamRoute.GET
   })
 
   beforeEach(() => {

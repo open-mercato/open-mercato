@@ -75,6 +75,9 @@ export class CustomerUser {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
 }
 
 @Entity({ tableName: 'customer_roles' })

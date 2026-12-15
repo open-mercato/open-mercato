@@ -3628,6 +3628,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@cloudflare/workers-types@npm:^4.20260401.0":
+  version: 4.20260702.1
+  resolution: "@cloudflare/workers-types@npm:4.20260702.1"
+  checksum: 10/258949551e8edc6763fa0a3dc5e2ac8a14c7036f66005e4f693ae31d98c67238f53889d75ee8649fb074c0419bcc73eddddf64248b05836fe2869d3b8de6dc83
+  languageName: node
+  linkType: hard
+
 "@cloudflare/workers-utils@npm:0.57.0":
   version: 0.57.0
   resolution: "@cloudflare/workers-utils@npm:0.57.0"
@@ -10103,6 +10110,145 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@node-rs/crc32-android-arm-eabi@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-android-arm-eabi@npm:1.10.8"
+  conditions: os=android & cpu=arm
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-android-arm64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-android-arm64@npm:1.10.8"
+  conditions: os=android & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-darwin-arm64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-darwin-arm64@npm:1.10.8"
+  conditions: os=darwin & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-darwin-x64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-darwin-x64@npm:1.10.8"
+  conditions: os=darwin & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-freebsd-x64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-freebsd-x64@npm:1.10.8"
+  conditions: os=freebsd & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-arm-gnueabihf@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-arm-gnueabihf@npm:1.10.8"
+  conditions: os=linux & cpu=arm
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-arm64-gnu@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-arm64-gnu@npm:1.10.8"
+  conditions: os=linux & cpu=arm64 & libc=glibc
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-arm64-musl@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-arm64-musl@npm:1.10.8"
+  conditions: os=linux & cpu=arm64 & libc=musl
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-x64-gnu@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-x64-gnu@npm:1.10.8"
+  conditions: os=linux & cpu=x64 & libc=glibc
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-x64-musl@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-x64-musl@npm:1.10.8"
+  conditions: os=linux & cpu=x64 & libc=musl
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-win32-arm64-msvc@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-win32-arm64-msvc@npm:1.10.8"
+  conditions: os=win32 & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-win32-ia32-msvc@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-win32-ia32-msvc@npm:1.10.8"
+  conditions: os=win32 & cpu=ia32
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-win32-x64-msvc@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-win32-x64-msvc@npm:1.10.8"
+  conditions: os=win32 & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32@npm:^1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32@npm:1.10.8"
+  dependencies:
+    "@node-rs/crc32-android-arm-eabi": "npm:1.10.8"
+    "@node-rs/crc32-android-arm64": "npm:1.10.8"
+    "@node-rs/crc32-darwin-arm64": "npm:1.10.8"
+    "@node-rs/crc32-darwin-x64": "npm:1.10.8"
+    "@node-rs/crc32-freebsd-x64": "npm:1.10.8"
+    "@node-rs/crc32-linux-arm-gnueabihf": "npm:1.10.8"
+    "@node-rs/crc32-linux-arm64-gnu": "npm:1.10.8"
+    "@node-rs/crc32-linux-arm64-musl": "npm:1.10.8"
+    "@node-rs/crc32-linux-x64-gnu": "npm:1.10.8"
+    "@node-rs/crc32-linux-x64-musl": "npm:1.10.8"
+    "@node-rs/crc32-win32-arm64-msvc": "npm:1.10.8"
+    "@node-rs/crc32-win32-ia32-msvc": "npm:1.10.8"
+    "@node-rs/crc32-win32-x64-msvc": "npm:1.10.8"
+  dependenciesMeta:
+    "@node-rs/crc32-android-arm-eabi":
+      optional: true
+    "@node-rs/crc32-android-arm64":
+      optional: true
+    "@node-rs/crc32-darwin-arm64":
+      optional: true
+    "@node-rs/crc32-darwin-x64":
+      optional: true
+    "@node-rs/crc32-freebsd-x64":
+      optional: true
+    "@node-rs/crc32-linux-arm-gnueabihf":
+      optional: true
+    "@node-rs/crc32-linux-arm64-gnu":
+      optional: true
+    "@node-rs/crc32-linux-arm64-musl":
+      optional: true
+    "@node-rs/crc32-linux-x64-gnu":
+      optional: true
+    "@node-rs/crc32-linux-x64-musl":
+      optional: true
+    "@node-rs/crc32-win32-arm64-msvc":
+      optional: true
+    "@node-rs/crc32-win32-ia32-msvc":
+      optional: true
+    "@node-rs/crc32-win32-x64-msvc":
+      optional: true
+  checksum: 10/1eaf7312ba17922b9c78044e99698c91fb974bfe5efd9ae9b3074d93a35bbe91f456ce6efcef643465625c7812ff0537b01c9765ceac8a29e4dbf3f55e8503b0
+  languageName: node
+  linkType: hard
+
 "@node-rs/jieba-android-arm-eabi@npm:1.10.4":
   version: 1.10.4
   resolution: "@node-rs/jieba-android-arm-eabi@npm:1.10.4"
@@ -10390,6 +10536,7 @@ __metadata:
     "@open-mercato/gateway-autopay": "workspace:*"
     "@open-mercato/gateway-stripe": "workspace:*"
     "@open-mercato/gateway-tpay": "workspace:*"
+    "@open-mercato/guided-tours": "workspace:*"
     "@open-mercato/gus-regon": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
     "@open-mercato/marketing-automation": "workspace:*"
@@ -10399,7 +10546,12 @@ __metadata:
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/queue-provider-bullmq": "workspace:*"
     "@open-mercato/queue-provider-local": "workspace:*"
+    "@open-mercato/rate-limit-provider-memory": "workspace:*"
+    "@open-mercato/rate-limit-provider-redis": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/scheduler-provider-bullmq": "workspace:*"
+    "@open-mercato/scheduler-provider-local": "workspace:*"
+    "@open-mercato/scheduler-provider-postgres": "workspace:*"
     "@open-mercato/search": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
@@ -11175,6 +11327,7 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@open-mercato/events": "workspace:*"
     "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/telemetry": "workspace:*"
     "@types/jest": "npm:^30.0.0"
@@ -11189,6 +11342,7 @@ __metadata:
     tsx: "npm:^4.23.12"
     typescript: "npm:7.0.2"
     typescript-js: "npm:typescript@6.0.3"
+    zod: "npm:^4.1.11"
   peerDependencies:
     "@open-mercato/shared": "workspace:*"
   bin:
@@ -11206,7 +11360,10 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
   peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
     "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
   languageName: unknown
   linkType: soft
 
@@ -11242,6 +11399,7 @@ __metadata:
     cross-env: "npm:^10.1.0"
     date-fns: "npm:4.4.0"
     date-fns-tz: "npm:^3.2.0"
+    eslint: "npm:^9.39.4"
     hucre: "npm:1.2.0"
     jest: "npm:^30.4.2"
     jest-environment-jsdom: "npm:^30.4.1"
@@ -11324,6 +11482,33 @@ __metadata:
     react: ^19.0.0
     react-dom: ^19.0.0
     react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/design@workspace:apps/design":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/design@workspace:apps/design"
+  dependencies:
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@tailwindcss/postcss": "npm:^4.3.2"
+    "@tanstack/react-query": "npm:^5.102.8"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    lucide-react: "npm:^1.34.0"
+    next: "npm:16.4.5"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    tailwindcss: "npm:^4.3.2"
+    ts-jest: "npm:^29.4.12"
+    tw-animate-css: "npm:^1.4.0"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 
@@ -11605,6 +11790,46 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-event-transport-kafka@workspace:packages/enterprise-event-transport-kafka":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-event-transport-kafka@workspace:packages/enterprise-event-transport-kafka"
+  dependencies:
+    "@open-mercato/enterprise-kafka-kit": "workspace:*"
+    "@open-mercato/events": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    pg: "npm:8.23.0"
+    testcontainers: "npm:^12.0.4"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/events": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-kafka-kit@workspace:*, @open-mercato/enterprise-kafka-kit@workspace:packages/enterprise-kafka-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kafka-kit@workspace:packages/enterprise-kafka-kit"
+  dependencies:
+    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@platformatic/kafka": "npm:2.20.0"
+    "@smithy/signature-v4": "npm:^5.6.12"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/queue": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws"
@@ -11796,6 +12021,25 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-queue-kafka@workspace:packages/enterprise-queue-kafka":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-queue-kafka@workspace:packages/enterprise-queue-kafka"
+  dependencies:
+    "@open-mercato/enterprise-kafka-kit": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.4"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/queue": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-queue-kit@workspace:*, @open-mercato/enterprise-queue-kit@workspace:packages/enterprise-queue-kit":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-queue-kit@workspace:packages/enterprise-queue-kit"
@@ -11846,6 +12090,143 @@ __metadata:
     zod: "npm:^4.6.6"
   peerDependencies:
     "@open-mercato/queue": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-aws-elasticache@workspace:packages/enterprise-rate-limit-aws-elasticache":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-aws-elasticache@workspace:packages/enterprise-rate-limit-aws-elasticache"
+  dependencies:
+    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
+    "@open-mercato/enterprise-rate-limit-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@smithy/signature-v4": "npm:^5.6.12"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/shared": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-azure-managed-redis@workspace:packages/enterprise-rate-limit-azure-managed-redis":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-azure-managed-redis@workspace:packages/enterprise-rate-limit-azure-managed-redis"
+  dependencies:
+    "@azure/identity": "npm:^4.14.1"
+    "@open-mercato/enterprise-rate-limit-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/shared": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-cloudflare-durable-objects@workspace:packages/enterprise-rate-limit-cloudflare-durable-objects":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-cloudflare-durable-objects@workspace:packages/enterprise-rate-limit-cloudflare-durable-objects"
+  dependencies:
+    "@cloudflare/workers-types": "npm:^4.20260401.0"
+    "@open-mercato/enterprise-rate-limit-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/shared": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-google-memorystore@workspace:packages/enterprise-rate-limit-google-memorystore":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-google-memorystore@workspace:packages/enterprise-rate-limit-google-memorystore"
+  dependencies:
+    "@open-mercato/enterprise-rate-limit-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    google-auth-library: "npm:^10.6.1"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/shared": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-kit@workspace:*, @open-mercato/enterprise-rate-limit-kit@workspace:packages/enterprise-rate-limit-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-kit@workspace:packages/enterprise-rate-limit-kit"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/shared": ">=0.11.0"
+    ioredis: ">=6.0.0"
+  peerDependenciesMeta:
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-vercel-firewall@workspace:packages/enterprise-rate-limit-vercel-firewall":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-vercel-firewall@workspace:packages/enterprise-rate-limit-vercel-firewall"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    "@vercel/firewall": "npm:1.2.6"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-rate-limit-vercel-upstash@workspace:packages/enterprise-rate-limit-vercel-upstash":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-vercel-upstash@workspace:packages/enterprise-rate-limit-vercel-upstash"
+  dependencies:
+    "@open-mercato/enterprise-rate-limit-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    "@upstash/redis": "npm:^1.41.1"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/shared": ">=0.11.0"
   languageName: unknown
   linkType: soft
 
@@ -11922,6 +12303,7 @@ __metadata:
     pg: "npm:8.23.0"
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 
@@ -12005,6 +12387,35 @@ __metadata:
     "@open-mercato/ui": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/guided-tours@workspace:*, @open-mercato/guided-tours@workspace:packages/guided-tours":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/guided-tours@workspace:packages/guided-tours"
+  dependencies:
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
 
@@ -12225,6 +12636,133 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/rate-limit-provider-memory@workspace:*, @open-mercato/rate-limit-provider-memory@workspace:packages/rate-limit-provider-memory":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/rate-limit-provider-memory@workspace:packages/rate-limit-provider-memory"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    rate-limiter-flexible: "npm:^11.2.0"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/rate-limit-provider-redis@workspace:*, @open-mercato/rate-limit-provider-redis@workspace:packages/rate-limit-provider-redis":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/rate-limit-provider-redis@workspace:packages/rate-limit-provider-redis"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    esbuild: "npm:^0.28.2"
+    ioredis: "npm:^6.0.0"
+    jest: "npm:^30.4.2"
+    rate-limiter-flexible: "npm:^11.2.0"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    ioredis: ^5.0.0 || ^6.0.0
+  peerDependenciesMeta:
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-provider-bullmq@workspace:*, @open-mercato/scheduler-provider-bullmq@workspace:packages/scheduler-provider-bullmq":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-provider-bullmq@workspace:packages/scheduler-provider-bullmq"
+  dependencies:
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+    bullmq: ^5.0.0 || ^6.0.0
+    ioredis: ^5.0.0 || ^6.0.0
+    zod: ">=3.23.0"
+  peerDependenciesMeta:
+    bullmq:
+      optional: true
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-provider-local@workspace:*, @open-mercato/scheduler-provider-local@workspace:packages/scheduler-provider-local":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-provider-local@workspace:packages/scheduler-provider-local"
+  dependencies:
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-provider-postgres@workspace:*, @open-mercato/scheduler-provider-postgres@workspace:packages/scheduler-provider-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-provider-postgres@workspace:packages/scheduler-provider-postgres"
+  dependencies:
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
+  dependencies:
+    "@open-mercato/scheduler-provider-bullmq": "workspace:*"
+    "@types/node": "npm:^26.4.0"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+    bullmq: ^5.0.0 || ^6.0.0
+    ioredis: ^5.0.0 || ^6.0.0
+    zod: ">=3.23.0"
+  peerDependenciesMeta:
+    bullmq:
+      optional: true
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres"
+  dependencies:
+    "@open-mercato/scheduler-provider-postgres": "workspace:*"
+    "@types/node": "npm:^26.4.0"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/scheduler@workspace:*, @open-mercato/scheduler@workspace:packages/scheduler":
   version: 0.0.0-use.local
   resolution: "@open-mercato/scheduler@workspace:packages/scheduler"
@@ -12303,6 +12841,8 @@ __metadata:
     "@node-rs/argon2": "npm:^2.2.2"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
+    "@open-mercato/rate-limit-provider-memory": "workspace:*"
+    "@open-mercato/rate-limit-provider-redis": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@types/big.js": "npm:^7.0.0"
     "@types/html-to-text": "npm:^9.0.4"
@@ -12545,6 +13085,7 @@ __metadata:
     "@open-mercato/shared": "workspace:*"
     "@radix-ui/react-accordion": "npm:^1.2.20"
     "@radix-ui/react-dialog": "npm:^1.1.23"
+    "@radix-ui/react-dropdown-menu": "npm:^2.2.1"
     "@radix-ui/react-popover": "npm:^1.1.23"
     "@radix-ui/react-radio-group": "npm:^1.4.7"
     "@radix-ui/react-scroll-area": "npm:^1.2.18"
@@ -12561,6 +13102,7 @@ __metadata:
     cmdk: "npm:^1.0.0"
     date-fns: "npm:4.4.0"
     esbuild: "npm:^0.28.2"
+    eslint: "npm:^9.39.4"
     glob: "npm:^14.0.6"
     jest: "npm:^30.4.2"
     jest-environment-jsdom: "npm:^30.4.1"
@@ -14224,6 +14766,48 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@platformatic/dynamic-buffer@npm:^0.6.0":
+  version: 0.6.0
+  resolution: "@platformatic/dynamic-buffer@npm:0.6.0"
+  dependencies:
+    buffer: "npm:^6.0.3"
+  checksum: 10/085be192e51060f61f57c53be74e80a6a3d29c3386c003602dceb82cb0be8c03a172df0ee3c05ac58286ab999203c65b127c32a03c88801b5d3d4459e14f2cd0
+  languageName: node
+  linkType: hard
+
+"@platformatic/kafka@npm:2.20.0":
+  version: 2.20.0
+  resolution: "@platformatic/kafka@npm:2.20.0"
+  dependencies:
+    "@node-rs/crc32": "npm:^1.10.8"
+    "@platformatic/dynamic-buffer": "npm:^0.6.0"
+    "@platformatic/wasm-utils": "npm:^0.5.0"
+    ajv: "npm:^8.20.0"
+    ajv-draft-04: "npm:^1.0.0"
+    avsc: "npm:^5.7.9"
+    debug: "npm:^4.4.3"
+    fastq: "npm:^1.20.3"
+    mnemonist: "npm:^0.40.5"
+    protobufjs: "npm:^8.8.0"
+    scule: "npm:^1.3.0"
+  dependenciesMeta:
+    "@node-rs/crc32":
+      optional: true
+    protobufjs:
+      optional: true
+  checksum: 10/035c7341d6faafdad5e9edd188e2d5151d3ddcae3daa7c9c62a8d2d22c974c39d95b03dca624d09b691cf2eae194816415300bd184e864d4ab9641bbef195459
+  languageName: node
+  linkType: hard
+
+"@platformatic/wasm-utils@npm:^0.5.0":
+  version: 0.5.0
+  resolution: "@platformatic/wasm-utils@npm:0.5.0"
+  dependencies:
+    "@platformatic/dynamic-buffer": "npm:^0.6.0"
+  checksum: 10/ad733710a5aa34414bdd57d58b01d8c24d84699da28eb7863b9a57f194bcbfb5b4fc46b4668d7d1254fb95304f4d35b210fe2cb9fdf4f5f8ae4c55c6b780469a
+  languageName: node
+  linkType: hard
+
 "@playwright/test@npm:^1.62.0":
   version: 1.62.1
   resolution: "@playwright/test@npm:1.62.1"
@@ -14423,6 +15007,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/primitive@npm:1.2.0":
+  version: 1.2.0
+  resolution: "@radix-ui/primitive@npm:1.2.0"
+  checksum: 10/8d9f1a881af4bf537042900a8c4b06a763c65ce5d9e0313f8cca7a6e30243680dadef002aa02b56c513ad43864deeda4c69226f8c55f0a5fc2c48c22c859ee86
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-accordion@npm:^1.2.20":
   version: 1.2.20
   resolution: "@radix-ui/react-accordion@npm:1.2.20"
@@ -14466,6 +15057,25 @@ __metadata:
     "@types/react-dom":
       optional: true
   checksum: 10/23fb2a15d56619da797da1c808f386592a166060b6da4f7981682b38fb70aa356dc25872c82a05c995f9e5dcc9221a4c967af1b48162292963daced6945e2330
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-arrow@npm:1.1.17":
+  version: 1.1.17
+  resolution: "@radix-ui/react-arrow@npm:1.1.17"
+  dependencies:
+    "@radix-ui/react-primitive": "npm:2.2.0"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/a2eace5afbb755b95883c17394e2cd824ccc18aefb027479540706e8d3130ee085d94d9d0a281106b7ff245bb1f4061f1a20817eb37216dde9cd4158b86d3441
   languageName: node
   linkType: hard
 
@@ -14583,6 +15193,29 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-collection@npm:1.2.0":
+  version: 1.2.0
+  resolution: "@radix-ui/react-collection@npm:1.2.0"
+  dependencies:
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-context": "npm:1.3.0"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-slot": "npm:1.5.0"
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/2bc2f7584744a1aed826f5db46fdd046cc3cf6dd72740eaf054ebad28895313cc17504ab8011c397d513f61cd669f7b5a2e6664f6cceec40f4780edb2fc427e7
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-compose-refs@npm:1.1.2, @radix-ui/react-compose-refs@npm:^1.1.1":
   version: 1.1.2
   resolution: "@radix-ui/react-compose-refs@npm:1.1.2"
@@ -14648,6 +15281,19 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-context@npm:1.3.0":
+  version: 1.3.0
+  resolution: "@radix-ui/react-context@npm:1.3.0"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/17a35ee202a767a6d6aacfbf94bc3571a04e6e38f988311b8a75dd83f33d9df2e2d3429a4a54f8752d41b22ab7e61173c0f560440a533a0266a7e2bd70000dbb
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-dialog@npm:^1.1.11, @radix-ui/react-dialog@npm:^1.1.23, @radix-ui/react-dialog@npm:^1.1.6":
   version: 1.1.23
   resolution: "@radix-ui/react-dialog@npm:1.1.23"
@@ -14707,6 +15353,19 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-direction@npm:1.2.0":
+  version: 1.2.0
+  resolution: "@radix-ui/react-direction@npm:1.2.0"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/b6b8fd6c9762c2b91b2425a9968f382745c5d21395336767785a5017244fefb8dd89203e65a39a9e317866d9acb8feb0f73062cf4221551f1570befc0ac6562f
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-dismissable-layer@npm:1.1.19":
   version: 1.1.19
   resolution: "@radix-ui/react-dismissable-layer@npm:1.1.19"
@@ -14730,6 +15389,54 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-dismissable-layer@npm:1.2.1":
+  version: 1.2.1
+  resolution: "@radix-ui/react-dismissable-layer@npm:1.2.1"
+  dependencies:
+    "@radix-ui/primitive": "npm:1.2.0"
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-use-callback-ref": "npm:1.1.5"
+    "@radix-ui/react-use-effect-event": "npm:0.0.5"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/2dbdbc0cac56d24861cf93fd86b320e639868f702cf8a754a6b669c3791bf27cb47ac2f39f3766aabbd89177e7252b2810ebd1fa9e987ad6d3e1ec5fb34b2346
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-dropdown-menu@npm:^2.2.1":
+  version: 2.2.1
+  resolution: "@radix-ui/react-dropdown-menu@npm:2.2.1"
+  dependencies:
+    "@radix-ui/primitive": "npm:1.2.0"
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-context": "npm:1.3.0"
+    "@radix-ui/react-id": "npm:1.1.4"
+    "@radix-ui/react-menu": "npm:2.2.1"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-use-controllable-state": "npm:1.3.0"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/693d4ba2e1dd175377e124699e9390e9f85ffbc5bdfde4c1b7a14cc04f259a26e622795f66f8d4420a34daba26ffddba0165e96136c93bfa7149ec2580183c01
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-focus-guards@npm:1.1.6":
   version: 1.1.6
   resolution: "@radix-ui/react-focus-guards@npm:1.1.6"
@@ -14740,6 +15447,19 @@ __metadata:
     "@types/react":
       optional: true
   checksum: 10/bd25b5f7e896dcdf0e7c2a50d7b1d50fc33bb5b03e635855f4aba352cad4a22188727406c23b3b97326d8f1582e1f3ccecadbe30790de7dda72b22036a2ac809
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-focus-guards@npm:1.2.0":
+  version: 1.2.0
+  resolution: "@radix-ui/react-focus-guards@npm:1.2.0"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/abe74fcd05891a0ced0574bcf6ee8533bd1b70d128cd2e704c5d7983497622de049e24c9e860c3e10aad3ff05757353e4ffdbc8c4eb5d8576a9a9c233c096a68
   languageName: node
   linkType: hard
 
@@ -14761,6 +15481,27 @@ __metadata:
     "@types/react-dom":
       optional: true
   checksum: 10/da79c2b83c568b78a81cd8310f66860c4a4855e9c4670cedee884e60ede7467af8a759dc890d8367173154d9a3708325dea149baa9810728dc001a3028177d6a
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-focus-scope@npm:1.3.1":
+  version: 1.3.1
+  resolution: "@radix-ui/react-focus-scope@npm:1.3.1"
+  dependencies:
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-use-callback-ref": "npm:1.1.5"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/d5d5a8deee90a7f2d6a18c6e776e685f50b97cb212760f62c4685f41dc31acc63d0356a6a6b1eb2499f359da5f452e4428824f36307eb01a9d964dc1e6be7e2b
   languageName: node
   linkType: hard
 
@@ -14837,6 +15578,42 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-menu@npm:2.2.1":
+  version: 2.2.1
+  resolution: "@radix-ui/react-menu@npm:2.2.1"
+  dependencies:
+    "@radix-ui/primitive": "npm:1.2.0"
+    "@radix-ui/react-collection": "npm:1.2.0"
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-context": "npm:1.3.0"
+    "@radix-ui/react-direction": "npm:1.2.0"
+    "@radix-ui/react-dismissable-layer": "npm:1.2.1"
+    "@radix-ui/react-focus-guards": "npm:1.2.0"
+    "@radix-ui/react-focus-scope": "npm:1.3.1"
+    "@radix-ui/react-id": "npm:1.1.4"
+    "@radix-ui/react-popper": "npm:1.4.0"
+    "@radix-ui/react-portal": "npm:1.2.0"
+    "@radix-ui/react-presence": "npm:1.1.11"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-roving-focus": "npm:1.2.1"
+    "@radix-ui/react-slot": "npm:1.5.0"
+    "@radix-ui/react-use-callback-ref": "npm:1.1.5"
+    aria-hidden: "npm:^1.2.4"
+    react-remove-scroll: "npm:^2.7.2"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/375c3414288ae4d78707f6d6cbfe61f010fe6a28b66378c59129cdd64ff82fde6f1dcecf12f6f246a0d9dd3e75e2ab0733f7a1821c44dc514483b4054976940a
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-popover@npm:^1.1.11, @radix-ui/react-popover@npm:^1.1.23":
   version: 1.1.23
   resolution: "@radix-ui/react-popover@npm:1.1.23"
@@ -14898,6 +15675,34 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-popper@npm:1.4.0":
+  version: 1.4.0
+  resolution: "@radix-ui/react-popper@npm:1.4.0"
+  dependencies:
+    "@floating-ui/react-dom": "npm:^2.0.0"
+    "@radix-ui/react-arrow": "npm:1.1.17"
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-context": "npm:1.3.0"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-use-callback-ref": "npm:1.1.5"
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+    "@radix-ui/react-use-rect": "npm:1.1.4"
+    "@radix-ui/react-use-size": "npm:1.1.5"
+    "@radix-ui/rect": "npm:1.1.3"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/47cc4fb1652b741563675e3a00023132c5ca93e7c70bac9b1da3b71e42a5eeaaaf94e8f2e914d6fdf6a65ce89f511e840d6a84c0987b21f105fc3102cffeec5b
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-popper@npm:^1.2.4":
   version: 1.3.0
   resolution: "@radix-ui/react-popper@npm:1.3.0"
@@ -14946,6 +15751,26 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-portal@npm:1.2.0":
+  version: 1.2.0
+  resolution: "@radix-ui/react-portal@npm:1.2.0"
+  dependencies:
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/774eb24d0824c483b414266ab7dcc8ce291cad271ab971e0642ef2eb5c55e76a89c16d6c871e2a21bd65f7a6737ac4a9be70eb37c9b1c72195b8450411c1249f
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-presence@npm:1.1.10":
   version: 1.1.10
   resolution: "@radix-ui/react-presence@npm:1.1.10"
@@ -14962,6 +15787,25 @@ __metadata:
     "@types/react-dom":
       optional: true
   checksum: 10/1d04c4c76f6e28dac602c4d7c3b44cd0ca24f29d31a701080fb8e374d2e6114a4b141f4a092e2fae33d2a986d8e3e6f2fae25196c638bc8ac7a0616efc895562
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-presence@npm:1.1.11":
+  version: 1.1.11
+  resolution: "@radix-ui/react-presence@npm:1.1.11"
+  dependencies:
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/9533a959f40ce626c2817eb0378dbdbfbb4ff4ac9ce6d99c37b8c3950b678a23ca4d526525e97dd35e5d6f380d8bfacdeef1ee0f7d4fbc936463af4a07b08575
   languageName: node
   linkType: hard
 
@@ -15000,6 +15844,25 @@ __metadata:
     "@types/react-dom":
       optional: true
   checksum: 10/65e3f08f7ecc64508f598944f035ed0c0f1d10842d333370bd7fcd512085526b89217508ee1c396519ab0c31960a53298c07b4d43ec157154481fb1a12a7326b
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-primitive@npm:2.2.0":
+  version: 2.2.0
+  resolution: "@radix-ui/react-primitive@npm:2.2.0"
+  dependencies:
+    "@radix-ui/react-slot": "npm:1.5.0"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/447adf47113120b3f7d9a6707742cf38eca1a426d6ebd2a18f6813600c52773bb5a284fa2c90c374ffde33603442d5322eab66d43558f8d825316acc51b4c3fa
   languageName: node
   linkType: hard
 
@@ -15102,6 +15965,35 @@ __metadata:
     "@types/react-dom":
       optional: true
   checksum: 10/c825b2e1f2193ec01e040daae55e57ef54463e9a611ba2960d2714d9862842c6734ca277d280f2e90538541d3d2817c59448e53c1199b36a188f25996fb7ba33
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-roving-focus@npm:1.2.1":
+  version: 1.2.1
+  resolution: "@radix-ui/react-roving-focus@npm:1.2.1"
+  dependencies:
+    "@radix-ui/primitive": "npm:1.2.0"
+    "@radix-ui/react-collection": "npm:1.2.0"
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+    "@radix-ui/react-context": "npm:1.3.0"
+    "@radix-ui/react-direction": "npm:1.2.0"
+    "@radix-ui/react-id": "npm:1.1.4"
+    "@radix-ui/react-primitive": "npm:2.2.0"
+    "@radix-ui/react-use-callback-ref": "npm:1.1.5"
+    "@radix-ui/react-use-controllable-state": "npm:1.3.0"
+    "@radix-ui/react-use-is-hydrated": "npm:0.1.3"
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    "@types/react-dom": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+    react-dom: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+    "@types/react-dom":
+      optional: true
+  checksum: 10/de28af06b7f77e7b2860f1ed9bd983a7fad81255aa8086cc14a8d3ce077fa77c455796aefd85ac36105c148874130bee19a965f389164bfb8d4d49bfd37ef135
   languageName: node
   linkType: hard
 
@@ -15265,6 +16157,21 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-slot@npm:1.5.0":
+  version: 1.5.0
+  resolution: "@radix-ui/react-slot@npm:1.5.0"
+  dependencies:
+    "@radix-ui/react-compose-refs": "npm:1.1.5"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/1798212d0852181c49ca5a2c614d9624f0ca116f058c291b7b4b7d4c8551ed3241500fa5c9cd094e769e5d473c2b13617ff002135d7840f06798769d1bf21d4d
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-toggle-group@npm:1.1.12, @radix-ui/react-toggle-group@npm:^1.1.7":
   version: 1.1.12
   resolution: "@radix-ui/react-toggle-group@npm:1.1.12"
@@ -15393,6 +16300,21 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@radix-ui/react-use-callback-ref@npm:1.1.5":
+  version: 1.1.5
+  resolution: "@radix-ui/react-use-callback-ref@npm:1.1.5"
+  dependencies:
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/20fe6ee9d99b362996cfb22727ac99287601b2b89d24a6a40465fb3d81e91d2e1669417d15b82c4154f5c03ae4f8d517ca13915722fd082770114bde3902bc2c
+  languageName: node
+  linkType: hard
+
 "@radix-ui/react-use-controllable-state@npm:1.2.3":
   version: 1.2.3
   resolution: "@radix-ui/react-use-controllable-state@npm:1.2.3"
@@ -15423,6 +16345,23 @@ __metadata:
     "@types/react":
       optional: true
   checksum: 10/b77985626e9782e399e04a4c136df7fa2905397f624f88ab0c1704e454f5ea4e53e3a21df68e61406ca7089cfdc95e5ae93c7872fb7bd333aedcb8cfde0a8439
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-use-controllable-state@npm:1.3.0":
+  version: 1.3.0
+  resolution: "@radix-ui/react-use-controllable-state@npm:1.3.0"
+  dependencies:
+    "@radix-ui/primitive": "npm:1.2.0"
+    "@radix-ui/react-use-effect-event": "npm:0.0.5"
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/d67d45db566fb694778041610312c8235d52a0a88414cede6d0196c20562b8a167211916bc9e866dbd0d2ed072fe78a427a5107fa3e5819a41f6907142d6cd23
   languageName: node
   linkType: hard
 
@@ -15578,6 +16517,21 @@ __metadata:
     "@types/react":
       optional: true
   checksum: 10/d62b8e1471fba0da76f7c54146365b21e98aa5107f18a2509d37e7829b67551e657f544e135853f4411e9be6f5708234ee688f78c50eae50f932487c2ca42042
+  languageName: node
+  linkType: hard
+
+"@radix-ui/react-use-size@npm:1.1.5":
+  version: 1.1.5
+  resolution: "@radix-ui/react-use-size@npm:1.1.5"
+  dependencies:
+    "@radix-ui/react-use-layout-effect": "npm:1.1.4"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10/abeeceb01a4afc6abe803be30da49b84f3e54262174f0f23516c09d51f43ada4a91cbaa38ea0949d39a751edb34556e7412d056c5172f735a87ee68700ec0e60
   languageName: node
   linkType: hard
 
@@ -19878,6 +20832,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@upstash/redis@npm:^1.41.1":
+  version: 1.41.1
+  resolution: "@upstash/redis@npm:1.41.1"
+  dependencies:
+    uncrypto: "npm:^0.1.3"
+  checksum: 10/dba1417d3e4072dd969108ded5c936dd7c0f2bbb1623c59284aa5dff76d5fec3b2c0f984f87314e6a88c294cad8a2ba53652c399731940954708e2d4724cb87b
+  languageName: node
+  linkType: hard
+
+"@vercel/firewall@npm:1.2.6":
+  version: 1.2.6
+  resolution: "@vercel/firewall@npm:1.2.6"
+  checksum: 10/5b7cfd00ab855c267550ac43ea6b20d6cfe1a4bf66bf67f53aed12d0c826b4fd2b582a9f80bc2446efa28a520801ab0f4ea361bd9bbd8ca9bb4f0666ced485aa
+  languageName: node
+  linkType: hard
+
 "@vercel/oidc@npm:3.2.0":
   version: 3.2.0
   resolution: "@vercel/oidc@npm:3.2.0"
@@ -20339,6 +21309,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"ajv-draft-04@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "ajv-draft-04@npm:1.0.0"
+  peerDependencies:
+    ajv: ^8.5.0
+  peerDependenciesMeta:
+    ajv:
+      optional: true
+  checksum: 10/3f11fa0e7f7359bef6608657f02ab78e9cc62b1fb7bdd860db0d00351b3863a1189c1a23b72466d2d82726cab4eb20725c76f5e7c134a89865e2bfd0e6828137
+  languageName: node
+  linkType: hard
+
 "ajv-formats@npm:^2.1.1":
   version: 2.1.1
   resolution: "ajv-formats@npm:2.1.1"
@@ -20408,6 +21390,18 @@ __metadata:
     json-schema-traverse: "npm:^0.4.1"
     uri-js: "npm:^4.2.2"
   checksum: 10/c71f14dd2b6f2535d043f74019c8169f7aeb1106bafbb741af96f34fdbf932255c919ddd46344043d03b62ea0ccb319f83667ec5eedf612393f29054fe5ce4a5
+  languageName: node
+  linkType: hard
+
+"ajv@npm:^8.20.0":
+  version: 8.20.0
+  resolution: "ajv@npm:8.20.0"
+  dependencies:
+    fast-deep-equal: "npm:^3.1.3"
+    fast-uri: "npm:^3.0.1"
+    json-schema-traverse: "npm:^1.0.0"
+    require-from-string: "npm:^2.0.2"
+  checksum: 10/5ce59c0537f4c2aca9a758b412659ec70acb4d5dde971c10ecf21d2e3d799f99acdb4a08e1f5fb2e067c8542930398aae793bb996bb07d3feb81dae22fe2ada9
   languageName: node
   linkType: hard
 
@@ -20960,6 +21954,13 @@ __metadata:
   dependencies:
     possible-typed-array-names: "npm:^1.0.0"
   checksum: 10/6c9da3a66caddd83c875010a1ca8ef11eac02ba15fb592dc9418b2b5e7b77b645fa7729380a92d9835c2f05f2ca1b6251f39b993e0feb3f1517c74fa1af02cab
+  languageName: node
+  linkType: hard
+
+"avsc@npm:^5.7.9":
+  version: 5.7.9
+  resolution: "avsc@npm:5.7.9"
+  checksum: 10/7fc964f4f2ce017af9da004aaeab38464cf3a73ab17f68d5997e79544b2f1282e33763776203429efd8110268a78e7832833479dfa4d358c05e945c9ef8be0b2
   languageName: node
   linkType: hard
 
@@ -24430,15 +25431,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"dompurify@npm:3.4.17":
-  version: 3.4.17
-  resolution: "dompurify@npm:3.4.17"
+"dompurify@npm:3.5.1":
+  version: 3.5.1
+  resolution: "dompurify@npm:3.5.1"
   dependencies:
     "@types/trusted-types": "npm:^2.0.7"
   dependenciesMeta:
     "@types/trusted-types":
       optional: true
-  checksum: 10/ae03c068bd351d1201a24a9667cb302c65939f45a0c357edec8b84133108e19ac74f355c2d8b0f30baadadd7f0be2db300d269aa80d3ee15872712ca9ff4e1a8
+  checksum: 10/c992394444b553fcfbb85adeca336503d62e822d64c8b5231206367b21cd8c0679fef03fa7dea3e611fb0552ccaf4d7eb3744464107f5394ce42deaa862d4f4f
   languageName: node
   linkType: hard
 
@@ -26130,6 +27131,15 @@ __metadata:
   dependencies:
     strictdom: "npm:^1.0.1"
   checksum: 10/e87d67aaed413de24680c9ec735231b6568b62e2b7740f320c3c9f0bc57ed8079ed16aaf8c83a1c27e14948f1a87a7dab98d83a375b85bf77f8bffc2ae55777f
+  languageName: node
+  linkType: hard
+
+"fastq@npm:^1.20.3":
+  version: 1.20.3
+  resolution: "fastq@npm:1.20.3"
+  dependencies:
+    reusify: "npm:^1.0.4"
+  checksum: 10/952dfa14c62d6a6825baad9c836de6550ece1de4d5d6836203b0851f2c6432ce0aa8cf5fc53dda4560b3b62ce12ef53eeef3d7b9d66efc9a8ea78e5dfc78baf4
   languageName: node
   linkType: hard
 
@@ -33200,6 +34210,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"mnemonist@npm:^0.40.5":
+  version: 0.40.8
+  resolution: "mnemonist@npm:0.40.8"
+  dependencies:
+    obliterator: "npm:^2.0.4"
+  checksum: 10/d7d6c0e2355d8fbae0a76ead3765c2d2aa4cf3da62ede1995ded2aa2443ee7bbd0bc99d8d30e0f0bffc87eb940aaa59afa4bb6c4e3f7610f12ba9d870166472e
+  languageName: node
+  linkType: hard
+
 "modern-tar@npm:^0.8.0":
   version: 0.8.4
   resolution: "modern-tar@npm:0.8.4"
@@ -33986,6 +35005,13 @@ __metadata:
     define-properties: "npm:^1.2.1"
     es-object-atoms: "npm:^1.0.0"
   checksum: 10/f5ec9eccdefeaaa834b089c525663436812a65ff13de7964a1c3a9110f32054f2d58aa476a645bb14f75a79f3fe1154fb3e7bfdae7ac1e80affe171b2ef74bce
+  languageName: node
+  linkType: hard
+
+"obliterator@npm:^2.0.4":
+  version: 2.0.5
+  resolution: "obliterator@npm:2.0.5"
+  checksum: 10/3f10254a97bc30702ed9cef19cd338efb5859e3f653d619265086d62f0af86b8894c67faf57e69deb3de18d52c1c08c5f9c753a4125762dbe148478c5560c59e
   languageName: node
   linkType: hard
 
@@ -38460,6 +39486,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"scule@npm:^1.3.0":
+  version: 1.3.0
+  resolution: "scule@npm:1.3.0"
+  checksum: 10/f2968b292e33c0eddca4a68b5c70f08dfc8479e492461c248f72873deaf77ae87c9f27dde7a342b3cb6394d2fae9665890b07a2243f79cff5cba65c9525ccf7e
+  languageName: node
+  linkType: hard
+
 "section-matter@npm:^1.0.0":
   version: 1.0.0
   resolution: "section-matter@npm:1.0.0"
@@ -41192,6 +42225,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"uncrypto@npm:^0.1.3":
+  version: 0.1.3
+  resolution: "uncrypto@npm:0.1.3"
+  checksum: 10/0020f74b0ce34723196d8982a73bb7f40cff455a41b8f88ae146b86885f4e66e41a1241fe80a887505c3bd2c7f07ed362b6ed041968370073c40a98496e6a737
+  languageName: node
+  linkType: hard
+
 "underscore@npm:^1.13.1, underscore@npm:^1.13.3, underscore@npm:^1.13.8":
   version: 1.13.8
   resolution: "underscore@npm:1.13.8"
@@ -42368,14 +43408,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"websocket-driver@npm:0.8.1":
-  version: 0.8.1
-  resolution: "websocket-driver@npm:0.8.1"
+"websocket-driver@npm:0.8.3":
+  version: 0.8.3
+  resolution: "websocket-driver@npm:0.8.3"
   dependencies:
     http-parser-js: "npm:>=0.5.1"
     safe-buffer: "npm:>=5.1.0"
     websocket-extensions: "npm:>=0.2.0"
-  checksum: 10/50a0e42c2adae25e8ff0f33f0502fdec09ca68d927bdae01a32e094d452217749f28ff56c87120fcf08b05bbc927135f118fe26d01bb934cbcf7016e453251fb
+  checksum: 10/af557768267425c4b89283cf4447bf6da44d4ca4a4210021c1e1373a50db53245e5e2599b82768d9a9a45f36ad0909693b3c39d7ad4b726d987bfc760f7ab597
   languageName: node
   linkType: hard
 

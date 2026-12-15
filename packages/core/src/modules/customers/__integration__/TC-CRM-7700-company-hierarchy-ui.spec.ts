@@ -16,7 +16,7 @@ type Fixtures = {
 }
 
 const test = base.extend<{ companies: Fixtures }>({
-  page: async ({ page }, use) => {
+  page: async ({ page }, provideFixture) => {
     const hydrationErrors: string[] = []
     const check = (message: string) => {
       if (/hydrat(?:ion|ing|ed)|did not match|server rendered HTML didn't match|Minified React error #(418|419|42[1-5])\b/i.test(message)) {
@@ -26,14 +26,14 @@ const test = base.extend<{ companies: Fixtures }>({
     page.on('console', (entry) => { if (entry.type() === 'error' || entry.type() === 'warning') check(entry.text()) })
     page.on('pageerror', (error) => check(error.message))
     await login(page, 'admin')
-    await use(page)
+    await provideFixture(page)
     expect(hydrationErrors).toEqual([])
   },
-  companies: async ({ request }, use) => {
+  companies: async ({ request }, provideFixture) => {
     const token = await getAuthToken(request, 'admin')
     const created: string[] = []
     try {
-      await use({
+      await provideFixture({
         create: async (label, parent) => {
           const name = `${label} ${randomUUID()}`
           const response = await apiRequest(request, 'POST', companiesApi, {
@@ -78,6 +78,7 @@ async function chooseParent(page: Page, company: Company) {
   await page.getByRole('combobox', { name: 'Parent company' }).fill(company.name)
   await page.getByRole('option', { name: company.name, exact: true }).click()
   await expect(parentTrigger(page)).toHaveText(company.name)
+  await expect(parentTrigger(page)).toBeFocused()
 }
 
 async function saveWithShortcut(page: Page, companyId: string, status = 200) {

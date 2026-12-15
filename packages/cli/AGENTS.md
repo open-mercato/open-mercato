@@ -46,6 +46,7 @@ The CLI auto-discovers module files across all packages and `apps/mercato/src/mo
 
 - `index.ts` (metadata), `cli.ts`, `di.ts`, `acl.ts`, `setup.ts`, `runtime.ts`, `encryption.ts`, `ce.ts`
 - `search.ts`, `events.ts`, `notifications.ts`, `ai-tools.ts`
+- `tour-anchors.ts` (`tourAnchors` via `defineTourAnchors`, `default` fallback), `guided-tours.ts` (`guidedTours` via `defineGuidedTours`, `default` fallback)
 - `form-sections.ts` (`crudFormSections`) — paired server facts and lazy browser runtimes
 - `generators.ts` — module-level generator plugin declarations (see below)
 - `data/entities.ts`, `data/extensions.ts`
@@ -65,6 +66,7 @@ Generated output goes to `apps/mercato/.mercato/generated/`.
 - `search.generated.ts` — search configurations
 - `dashboard-widgets.generated.ts`, `injection-widgets.generated.ts`, `injection-tables.generated.ts`
 - `ai-tools.generated.ts` — AI tool definitions
+- `tour-anchors.generated.ts` (`tourAnchorEntries`), `guided-tours.generated.ts` (`guidedTourEntries`) — standalone `{ moduleId, anchors|tours }[]` registries; import lazily, never from bootstrap registries
 - `crud-form-section-facts.generated.ts`, `crud-form-section-runtime.generated.ts` — paired registries from one enabled-module graph. Only server output imports `form-sections.ts`. Commit each authored module's `form-sections.runtime-revisions.json` after generation. See the [section policy recipe](../../.ai/docs/module-development.md#crudform-section-policies).
 
 ### Running Generators
@@ -121,6 +123,14 @@ yarn build:packages   # Rebuild with generated files
 
 Each module has an optional `cli.ts` with a default export for module-specific CLI commands. These are auto-discovered and registered in `modules.cli.generated.ts`.
 
+## UI Block Copies (`mercato ui`)
+
+`mercato ui list | add <block> --module <id> | diff [<block>] --module <id>` copies a block from the installed `@open-mercato/ui` (`src/blocks/<block>/`) into `src/modules/<id>/components/blocks/<block>/` and tracks it in the module's `blocks.lock.json`. Code: `src/lib/ui-blocks-source.ts` (file list, import rewrite, hashes; also used by the `apps/design` registry export, so both always agree), `src/lib/ui-blocks.ts` (add, lock, diff), `src/lib/ui-blocks-command.ts` (argument parsing and output).
+
+- MUST keep `ui-blocks-source.ts` free of resolver and app imports: the showcase build bundles it.
+- MUST NOT write outside an existing `src/modules/<id>/` folder, and MUST NOT overwrite local edits without `--force`.
+- The lock format carries `version`; change it additively and bump the version for anything else (`BACKWARD_COMPATIBILITY.md`).
+
 ## Generator Plugins (`generators.ts`)
 
 Modules can declare additional aggregated output files by exporting `generatorPlugins: GeneratorPlugin[]` from a `generators.ts` file at the module root. The CLI discovers these at generation time via dynamic import and drives the extra output files without any hardcoded knowledge in the CLI package.
@@ -153,6 +163,7 @@ Rules:
 - MUST only use `import type` (no runtime imports) so the file is safe to execute at generation time
 - The `id` is deduped across modules; the first registered definition wins
 - If a module is disabled, its `generators.ts` is never loaded, so its output files are not written
+- Optional `validate({ pluginId, entries })` runs before plugin outputs are written; entries carry `moduleId`, `sourceFile`, `importPath`, `importName`, `readSource()` (never imported). A throw fails `yarn generate` for `required: true` plugins and only warns otherwise
 
 ## Testing Generator Changes
 

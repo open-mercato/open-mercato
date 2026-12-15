@@ -1,4 +1,4 @@
-import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
@@ -50,6 +50,7 @@ import {
 } from './lib/time-tracking/projectCode'
 import type { ScopedResolverContext } from './lib/time-tracking/registries/scope'
 import { registerStaffDealMergeParticipant } from './lib/deal-merge-participant'
+import { createStaffPrivacyHandler } from './lib/privacy'
 
 registerStaffDealMergeParticipant()
 
@@ -159,6 +160,9 @@ export function register(container: AppContainer) {
     timeCapacityResolver: asValue(timeCapacityResolver),
     timeOverlapPolicyResolver: asValue(timeOverlapPolicyResolver),
     timeProjectCodeResolver: asValue(timeProjectCodeResolver),
+    staffPrivacyHandler: asScopedService((scope) =>
+      createStaffPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

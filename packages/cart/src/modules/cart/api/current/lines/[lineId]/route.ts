@@ -257,10 +257,10 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid request body or cart_quantity_invalid for an unsupported quantity' },
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the line does not exist' },
-        { status: 409, description: 'Optimistic-lock conflict, or the line is a promotion (gift) line (`promotion_line_immutable`)' },
+        { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry), or the line is a promotion (gift) line (`promotion_line_immutable`)' },
         { status: 422, description: 'Quantity rule violation, or an unpriceable product' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'No store context resolvable for this request (§6a.1a), or cart_busy after 15 seconds waiting for the cart lock. The locked line update phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
+        { status: 503, description: 'No store context resolvable for this request (§6a.1a), or cart_busy after 15 seconds waiting for the cart lock. The locked line update phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
     },
     DELETE: {
@@ -268,9 +268,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Line removed' }],
       errors: [
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the line does not exist' },
-        { status: 409, description: 'Optimistic-lock conflict, or the line is a promotion (gift) line (`promotion_line_immutable`)' },
+        { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry), or the line is a promotion (gift) line (`promotion_line_immutable`)' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'No store context resolvable for this request (§6a.1a), or cart_busy after 15 seconds waiting for the cart lock. The locked line removal phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
+        { status: 503, description: 'No store context resolvable for this request (§6a.1a), or cart_busy after 15 seconds waiting for the cart lock. The locked line removal phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
     },
   },

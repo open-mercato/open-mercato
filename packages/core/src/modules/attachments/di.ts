@@ -25,6 +25,7 @@ import {
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
 import { registerAttachmentDealMergeParticipant } from './lib/deal-merge-participant'
+import type { DocumentSectionSearchEventBus } from './lib/documentStructure/sectionSearchSync'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import {
   createDocumentSectionReferenceResolver,
@@ -128,6 +129,7 @@ export function register(container: AppContainer) {
       () => cradle.attachmentScopedUploadService ?? null,
       () => createAttachmentAccessContext(container),
       () => cradle.dataEngine ?? null,
+      () => container.resolve<DocumentSectionSearchEventBus>('eventBus'),
     ))
       .scoped()
       .proxy()).resolve(container)),
