@@ -50,14 +50,47 @@ describe('portal upload stream probe', () => {
 
   test.each(['POST', 'PUT'] as const)('%s diagnoses a higher server ceiling within the existing idle bound', async (method) => {
     await withUploadServer(RUNNER_LIMIT_BYTES * 2, async (baseUrl, receivedBytes) => {
-      await expect(sendChunkedUpload(method, '', randomUUID(), {
-        baseUrl,
-        bodyBytes: RUNNER_LIMIT_BYTES + 1,
-        finish: false,
-        maxBytes: RUNNER_LIMIT_BYTES,
-        idleTimeoutMs: 250,
-      })).rejects.toThrow('runner/server attachment-limit mismatch')
+      let caughtError: unknown
+      try {
+        await sendChunkedUpload(method, '', randomUUID(), {
+          baseUrl,
+          bodyBytes: RUNNER_LIMIT_BYTES + 1,
+          finish: false,
+          maxBytes: RUNNER_LIMIT_BYTES,
+          idleTimeoutMs: 250,
+        })
+      } catch (error) {
+        caughtError = error
+      }
+      expect(caughtError).toBeInstanceOf(Error)
+      const message = (caughtError as Error).message
+      expect(message).toContain(`no response within 250 ms after ${RUNNER_LIMIT_BYTES + 1} body bytes`)
+      expect(message).toContain('runner/server attachment-limit mismatch')
+      expect(message).toContain(`${RUNNER_LIMIT_BYTES} bytes`)
+      expect(message).toContain('OM_ATTACHMENT_MAX_UPLOAD_MB')
+      expect(message).toContain('OPENMERCATO_ATTACHMENT_MAX_UPLOAD_MB')
       expect(receivedBytes()).toBe(RUNNER_LIMIT_BYTES + 1)
+    })
+  })
+
+  test('does not emit a limit-mismatch hint when a finished upload stalls', async () => {
+    await withUploadServer(RUNNER_LIMIT_BYTES * 4, async (baseUrl) => {
+      let caughtError: unknown
+      try {
+        await sendChunkedUpload('POST', '', randomUUID(), {
+          baseUrl,
+          bodyBytes: RUNNER_LIMIT_BYTES + 1,
+          finish: true,
+          maxBytes: RUNNER_LIMIT_BYTES,
+          idleTimeoutMs: 250,
+        })
+      } catch (error) {
+        caughtError = error
+      }
+      expect(caughtError).toBeInstanceOf(Error)
+      const message = (caughtError as Error).message
+      expect(message).toContain(`no response within 250 ms after ${RUNNER_LIMIT_BYTES + 1} body bytes`)
+      expect(message).not.toContain('runner/server attachment-limit mismatch')
     })
   })
 })

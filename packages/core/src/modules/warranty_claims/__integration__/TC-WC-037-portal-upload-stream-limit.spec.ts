@@ -73,12 +73,13 @@ async function withPortalSession(
  */
 test.describe('TC-WC-037: portal attachment upload stream limit', () => {
   test('rejects a chunked upload one byte over the limit with 413 before resolving the claim', async ({ request }) => {
+    const maxBytes = resolveAttachmentMultipartMaxBytes()
     await withPortalSession(request, 'tc-wc-037', async (cookieHeader) => {
       for (const method of ['POST', 'PUT'] as const) {
         const result = await sendChunkedUpload(method, cookieHeader, randomUUID(), {
           baseUrl: BASE_URL,
-          maxBytes: resolveAttachmentMultipartMaxBytes(),
-          bodyBytes: resolveAttachmentMultipartMaxBytes() + 1,
+          maxBytes,
+          bodyBytes: maxBytes + 1,
           finish: false,
         })
         expect(result.kind, `${method} upload one byte over the limit should get a response, not a reset`).toBe('response')
@@ -88,12 +89,14 @@ test.describe('TC-WC-037: portal attachment upload stream limit', () => {
   })
 
   test('ends a fully streamed oversized upload with 413 or a reset past the limit, never another response', async ({ request }) => {
+    const maxBytes = resolveAttachmentMultipartMaxBytes()
+    const oversizedBodyBytes = Math.max(OVERSIZED_BODY_BYTES, maxBytes + 14 * 1024 * 1024)
     await withPortalSession(request, 'tc-wc-037-stream', async (cookieHeader) => {
       for (const method of ['POST', 'PUT'] as const) {
         const result = await sendChunkedUpload(method, cookieHeader, randomUUID(), {
           baseUrl: BASE_URL,
-          maxBytes: resolveAttachmentMultipartMaxBytes(),
-          bodyBytes: OVERSIZED_BODY_BYTES,
+          maxBytes,
+          bodyBytes: oversizedBodyBytes,
           finish: true,
         })
         if (result.kind === 'response') {
@@ -104,8 +107,8 @@ test.describe('TC-WC-037: portal attachment upload stream limit', () => {
           expect(result.status, `${method} upload was reset mid-response after a status other than 413`).toBe(413)
           continue
         }
-        expect(result.bytesSent, `${method} upload was reset before it passed the upload limit`).toBeGreaterThan(resolveAttachmentMultipartMaxBytes())
-        expect(result.bytesSent, `${method} upload was reset only after the whole body was sent`).toBeLessThan(OVERSIZED_BODY_BYTES)
+        expect(result.bytesSent, `${method} upload was reset before it passed the upload limit`).toBeGreaterThan(maxBytes)
+        expect(result.bytesSent, `${method} upload was reset only after the whole body was sent`).toBeLessThan(oversizedBodyBytes)
       }
     })
   })
