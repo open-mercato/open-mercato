@@ -56,8 +56,8 @@ Add an optional per-hook `deadlineMs` timeout to `registerDeferredShutdownHook` 
 
 ### Phase 1: Bounded per-hook deadlines in shared deferred-shutdown registry
 
-- [ ] 1.1 Extend `registerDeferredShutdownHook` with optional `{ deadlineMs?: number }` and enforce per-hook deadlines in `drainHooks`
-- [ ] 1.2 Add unit tests for bounded and unbounded deferred shutdown hooks
+- [x] 1.1 Extend `registerDeferredShutdownHook` with optional `{ deadlineMs?: number }` and enforce per-hook deadlines in `drainHooks` — 0865f85092c
+- [x] 1.2 Add unit tests for bounded and unbounded deferred shutdown hooks — 0865f85092c
 
 ### Phase 2: Run deferred shutdown hooks on CLI natural exit
 
