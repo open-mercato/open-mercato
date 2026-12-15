@@ -21,10 +21,11 @@ Specify provider discovery, authorization, return, recovery and account manageme
 The unmerged implementation may move. Pin the reviewed revision and recheck before implementation. Simulated authorization cannot prove live OAuth behavior.
 
 ## Progress
+PR: #12669
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Design
 
-- [ ] 1.1 Specify provider setup and acceptance coverage
-- [ ] 1.2 Build and verify the offline mockup
+- [x] 1.1 Specify provider setup and acceptance coverage — 8326fa2ed3
+- [x] 1.2 Build and verify the offline mockup — 3e372bd62a
