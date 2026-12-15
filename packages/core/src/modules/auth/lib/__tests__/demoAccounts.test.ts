@@ -39,6 +39,31 @@ describe('isExplicitLocalDevelopment', () => {
     expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', APP_URL: 'https://qa1.openmercato.com' })).toBe(false)
     expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { host: 'qa1.openmercato.com' })).toBe(false)
     expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { host: 'localhost:3000', forwardedHost: 'preview.openmercato.com' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { host: 'localhost:3000', forwardedHost: 'localhost:3000, preview.openmercato.com' })).toBe(false)
+  })
+
+  it('allows loopback client-IP and RFC 7239 Forwarded headers and rejects non-loopback values', () => {
+    expect(isExplicitLocalDevelopment(
+      { NODE_ENV: 'development' },
+      {
+        host: 'localhost:3000',
+        forwardedFor: '127.0.0.1, ::1, ::ffff:127.0.0.1',
+        realIp: '127.0.0.1',
+        cfConnectingIp: '::1',
+        forwarded: 'for="[::1]:4711";host="localhost:3000";proto=http, for=127.0.0.1;host=127.0.0.1:3000',
+      },
+    )).toBe(true)
+
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwardedFor: '203.0.113.10' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwardedFor: '127.0.0.1, 203.0.113.10' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { realIp: '10.0.0.5' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { cfConnectingIp: '198.51.100.7' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwarded: 'for=203.0.113.10;host=localhost:3000' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwarded: 'for=127.0.0.1;host=qa1.openmercato.com' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwarded: 'for=unknown;host=localhost:3000' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwarded: 'for="[2001:db8::1]:443"' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwarded: 'for="[::1]' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { forwardedFor: 'localhost' })).toBe(false)
   })
 })
 

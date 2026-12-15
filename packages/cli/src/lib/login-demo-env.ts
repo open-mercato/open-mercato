@@ -16,6 +16,18 @@ const ENV_KEYS = {
 } as const
 
 const ALLOWED_LOCAL_DEPLOY_ENVS = new Set(['local', 'development'])
+const HOSTED_PLATFORM_ENV_KEYS = [
+  'RAILWAY_ENVIRONMENT',
+  'RAILWAY_PROJECT_ID',
+  'VERCEL',
+  'VERCEL_ENV',
+  'FLY_APP_NAME',
+  'RENDER',
+  'HEROKU_APP_NAME',
+  'KUBERNETES_SERVICE_HOST',
+  'DOKPLOY_PROJECT_ID',
+  'DOKPLOY_ENVIRONMENT',
+] as const
 
 function isLoopbackUrl(rawUrl: string): boolean {
   if (!rawUrl) return true
@@ -42,8 +54,12 @@ export function shouldEnableLoginDemoAccounts({ env, skipDemoUsers }: LoginDemoE
   if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') return false
   if (parseBooleanToken((env.OM_PREVIEW_DEPLOYMENT ?? '').trim()) === true) return false
   if (parseBooleanToken((env.OM_TEST_MODE ?? '').trim()) === true) return false
+  if (parseBooleanToken((env.OM_INTEGRATION_TEST ?? '').trim()) === true) return false
   const deployEnv = (env.DEPLOY_ENV ?? '').trim().toLowerCase()
   if (deployEnv && !ALLOWED_LOCAL_DEPLOY_ENVS.has(deployEnv)) return false
+  for (const key of HOSTED_PLATFORM_ENV_KEYS) {
+    if ((env[key] ?? '').trim().length > 0) return false
+  }
   if (!isLoopbackUrl((env.APP_URL ?? '').trim())) return false
   if (!isLoopbackUrl((env.NEXT_PUBLIC_APP_URL ?? '').trim())) return false
   if (parseBooleanToken((env.SELF_SERVICE_ONBOARDING_ENABLED ?? '').trim()) === true) return false

@@ -4,6 +4,7 @@ import {
   RATE_LIMIT_NAMESPACE_ENV,
   RATE_LIMIT_PROVIDER_ENV,
   RateLimitProviderError,
+  assertRateLimitStoreContract,
   closePreparedRateLimitProvider,
   defineRateLimitProvider,
   defineRateLimitProviderRegistration,
@@ -415,5 +416,160 @@ describe('rate-limit provider contract v1', () => {
     expect(store.closed).toBe(false)
     await closePreparedRateLimitProvider()
     expect(store.closed).toBe(true)
+  })
+
+  it('validates all 8 RateLimitStore methods via assertRateLimitStoreContract and during preparation', async () => {
+    const requiredMethods = ['consume', 'get', 'delete', 'penalty', 'reward', 'block', 'healthcheck', 'close'] as const
+    expect(() => assertRateLimitStoreContract(null, 'acme/null-store')).toThrow(RateLimitProviderError)
+
+    for (const missingMethod of requiredMethods) {
+      const partialStore: Record<string, unknown> = { ...createInMemoryReferenceStore() }
+      delete partialStore[missingMethod]
+      expect(() => assertRateLimitStoreContract(partialStore, 'acme/partial')).toThrow(RateLimitProviderError)
+      try {
+        assertRateLimitStoreContract(partialStore, 'acme/partial')
+      } catch (err) {
+        expect(err).toMatchObject({
+          code: 'invalid_registration',
+          providerId: 'acme/partial',
+        })
+      }
+    }
+
+    const closeSpy = jest.fn(async () => {})
+    const brokenStore = { ...createInMemoryReferenceStore(), close: closeSpy } as Record<string, unknown>
+    delete brokenStore.healthcheck
+    const def = defineRateLimitProvider({
+      id: 'acme/incomplete-store',
+      settings: z.object({}).strict(),
+      capability: () => ({ placement: 'shared' }),
+      create: () => brokenStore as unknown as RateLimitStore,
+    })
+    const reg = defineRateLimitProviderRegistration({
+      id: 'acme/incomplete-store',
+      load: async () => def,
+      settings: () => ({}),
+    })
+    const env = {
+      RATE_LIMIT_ENABLED: 'true',
+      [RATE_LIMIT_PROVIDER_ENV]: 'acme/incomplete-store',
+      [RATE_LIMIT_NAMESPACE_ENV]: 'prod',
+    }
+
+    await expect(prepareRateLimitProviderSelection({ env, registrations: [reg] }))
+      .rejects.toMatchObject({ code: 'invalid_registration', providerId: 'acme/incomplete-store' })
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(() => getPreparedRateLimitProvider(env)).toThrow(RateLimitProviderError)
+  })
+
+  it('fails closed, closes the store, and scrubs secrets when startup healthcheck returns unhealthy or rejects', async () => {
+    const baseStore = createInMemoryReferenceStore()
+    const closeSpy = jest.fn(async () => { await baseStore.close() })
+    const unhealthyStore: RateLimitStore = {
+      ...baseStore,
+      healthcheck: async () => ({ ok: false, detail: 'redis://admin:supersecret@10.0.0.9:6379 refused' }),
+      close: closeSpy,
+    }
+    const unhealthyDef = defineRateLimitProvider({
+      id: 'acme/unhealthy',
+      settings: z.object({}).strict(),
+      capability: () => ({ placement: 'shared' }),
+      create: () => unhealthyStore,
+    })
+    const unhealthyReg = defineRateLimitProviderRegistration({
+      id: 'acme/unhealthy',
+      load: async () => unhealthyDef,
+      settings: () => ({}),
+    })
+    const unhealthyEnv = {
+      RATE_LIMIT_ENABLED: 'true',
+      [RATE_LIMIT_PROVIDER_ENV]: 'acme/unhealthy',
+      [RATE_LIMIT_NAMESPACE_ENV]: 'prod',
+    }
+
+    let caught: unknown
+    try {
+      await prepareRateLimitProviderSelection({ env: unhealthyEnv, registrations: [unhealthyReg] })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(RateLimitProviderError)
+    expect(caught).toMatchObject({ code: 'unavailable', providerId: 'acme/unhealthy' })
+    expect((caught as Error).message).not.toContain('supersecret')
+    expect((caught as Error).message).toContain('[redacted]')
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(() => getPreparedRateLimitProvider(unhealthyEnv)).toThrow(RateLimitProviderError)
+
+    // Rejecting healthcheck with close() also rejecting still surfaces the scrubbed unavailable error
+    const rejectingClose = jest.fn(async () => { throw new Error('close failed') })
+    const rejectingCause = new Error('Bearer secret-jwt-token-123 connection reset')
+    const rejectingStore: RateLimitStore = {
+      ...createInMemoryReferenceStore(),
+      healthcheck: async () => { throw rejectingCause },
+      close: rejectingClose,
+    }
+    const rejectingDef = defineRateLimitProvider({
+      id: 'acme/rejecting',
+      settings: z.object({}).strict(),
+      capability: () => ({ placement: 'shared' }),
+      create: () => rejectingStore,
+    })
+    const rejectingReg = defineRateLimitProviderRegistration({
+      id: 'acme/rejecting',
+      load: async () => rejectingDef,
+      settings: () => ({}),
+    })
+    const rejectingEnv = {
+      RATE_LIMIT_ENABLED: 'true',
+      [RATE_LIMIT_PROVIDER_ENV]: 'acme/rejecting',
+      [RATE_LIMIT_NAMESPACE_ENV]: 'prod',
+    }
+
+    caught = undefined
+    try {
+      await prepareRateLimitProviderSelection({ env: rejectingEnv, registrations: [rejectingReg] })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(RateLimitProviderError)
+    expect(caught).toMatchObject({ code: 'unavailable', providerId: 'acme/rejecting' })
+    expect((caught as RateLimitProviderError).originalError).toBe(rejectingCause)
+    expect((caught as Error).message).not.toContain('secret-jwt-token-123')
+    expect((caught as Error).message).toContain('[redacted]')
+    expect(rejectingClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds startup healthcheck with a timeout and closes the store on timeout', async () => {
+    const closeSpy = jest.fn(async () => {})
+    const hangingStore: RateLimitStore = {
+      ...createInMemoryReferenceStore(),
+      healthcheck: () => new Promise(() => {}),
+      close: closeSpy,
+    }
+    const def = defineRateLimitProvider({
+      id: 'acme/slow-store',
+      settings: z.object({}).strict(),
+      capability: () => ({ placement: 'shared' }),
+      create: () => hangingStore,
+    })
+    const reg = defineRateLimitProviderRegistration({
+      id: 'acme/slow-store',
+      load: async () => def,
+      settings: () => ({}),
+    })
+    const env = {
+      RATE_LIMIT_ENABLED: 'true',
+      [RATE_LIMIT_PROVIDER_ENV]: 'acme/slow-store',
+      [RATE_LIMIT_NAMESPACE_ENV]: 'prod',
+    }
+
+    await expect(
+      prepareRateLimitProviderSelection({ env, registrations: [reg], startupTimeoutMs: 25 }),
+    ).rejects.toMatchObject({
+      code: 'timeout',
+      providerId: 'acme/slow-store',
+    })
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(() => getPreparedRateLimitProvider(env)).toThrow(RateLimitProviderError)
   })
 })

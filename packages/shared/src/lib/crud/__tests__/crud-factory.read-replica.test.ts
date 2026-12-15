@@ -9,6 +9,7 @@ jest.mock('@open-mercato/cache', () => ({
 import { makeCrudRoute, resolveCrudRouteModuleId } from '@open-mercato/shared/lib/crud/factory'
 import { isReadReplicaEligible, noteRoutedRead, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import { z } from 'zod'
 
 const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -46,17 +47,20 @@ const cache = {
   }),
 }
 
-const container = {
+let activeAccessQueryHook: AccessScopeQueryHook | undefined
+
+const buildContainer = () => ({
   resolve: (name: string) => ({
     em: {},
     queryEngine,
     cache,
     accessLogService: { log: jest.fn(async () => {}) },
+    ...(activeAccessQueryHook ? { [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: activeAccessQueryHook } : {}),
   } as Record<string, unknown>)[name],
-}
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => container,
+  createRequestContainer: async () => buildContainer(),
 }))
 
 const authEligibility: boolean[] = []
@@ -131,6 +135,7 @@ describe('CRUD Factory — read-replica routing', () => {
     rows = [{ id: 'group-1', name: 'Wholesale' }]
     observedEligibility.length = 0
     authEligibility.length = 0
+    activeAccessQueryHook = undefined
     registerApiInterceptors([])
   })
 
@@ -186,6 +191,62 @@ describe('CRUD Factory — read-replica routing', () => {
     await route.GET(new Request(url))
     expect(observedEligibility).toEqual([false])
     expect(cache.set).toHaveBeenCalledTimes(1)
+  })
+
+  it('pins before-interceptors, beforeList hooks, and row-access resolution to the primary while keeping list reads replica-eligible', async () => {
+    const interceptorEligibility: boolean[] = []
+    const beforeListEligibility: boolean[] = []
+    const rowAccessEligibility: boolean[] = []
+
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: () => 'available' })
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.read-routing-check',
+            targetRoute: 'example/tenant-groups',
+            methods: ['GET'],
+            before: async () => {
+              interceptorEligibility.push(isReadReplicaEligible())
+              return { ok: true }
+            },
+          },
+        ],
+      },
+    ])
+    activeAccessQueryHook = {
+      governs: () => true,
+      decide: async () => {
+        rowAccessEligibility.push(isReadReplicaEligible())
+        return { kind: 'unrestricted' }
+      },
+    }
+
+    const hookedRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: TenantGroup, idField: 'id', orgField: null, tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      events: { module: 'example', entity: 'tenant_group' },
+      indexer: { entityType: 'example:tenant_group' },
+      hooks: {
+        beforeList: async () => {
+          beforeListEligibility.push(isReadReplicaEligible())
+        },
+      },
+      list: {
+        schema: querySchema,
+        entityId: 'example:tenant_group',
+        fields: ['id', 'name'],
+        transformItem: (item: { id: string; name: string }) => ({ id: item.id, name: item.name }),
+      },
+    })
+
+    const response = await hookedRoute.GET(new Request(url))
+    expect(response.status).toBe(200)
+    expect(interceptorEligibility).toEqual([false])
+    expect(beforeListEligibility).toEqual([false])
+    expect(rowAccessEligibility).toEqual([false])
+    expect(observedEligibility).toEqual([true])
   })
 })
 
