@@ -1500,6 +1500,15 @@ jobs:
         with:
           name: build-artifacts
 
+      - name: Seed Playwright cache on GitHub-hosted runners
+        # Preset boot runs on GitHub-hosted runners, which cannot read Blacksmith's cache.
+        if: github.event_name == 'push' && env.IN_SCOPE == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/setup-playwright
+        with:
+          install-deps: 'false'
+          save-cache: 'true'
+
       - name: Run core suite at TZ=Pacific/Auckland
         # Full core suite on push and whenever the job scope matched every suite (root test
         # infrastructure, full level, or an old base resolver). Otherwise only the core tests
@@ -1993,7 +2002,7 @@ jobs:
       - name: Setup Playwright Chromium
         uses: ./.github/actions/setup-playwright
         with:
-          save-cache: ${{ steps.shard-meta.outputs.shard_index == '1' }}
+          save-cache: ${{ runner.environment == 'self-hosted' && steps.shard-meta.outputs.shard_index == '1' }}
 
       - name: Run ephemeral integration tests with code coverage
         env:

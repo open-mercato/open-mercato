@@ -137,7 +137,16 @@ test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare jo
   assert.ok(match, 'FULL_SUITE_PATTERN not found in the frozen pre-resolver script')
   const legacyPatterns = match[1].split('|^').map((pattern, index) => (index === 0 ? pattern : `^${pattern}`))
   assert.deepEqual(config.fullSuitePatterns.slice(0, legacyPatterns.length), legacyPatterns)
-  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), ['^scripts/ci/test-configs-omitted\\.sh$'])
+  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), [
+    '^scripts/ci/test-configs-omitted\\.sh$',
+    '^\\.github/actions/',
+  ])
+})
+
+test('composite Playwright setup changes exercise the full integration suite', () => {
+  const result = resolve({ changedFiles: ['.github/actions/setup-playwright/action.yml'] })
+  assert.equal(result.level, 'full')
+  assert.equal(result.skipIntegration, false)
 })
 
 test('the prepare job no longer carries inline scope rules', () => {

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/preset-boot.yml'
+      - '.github/actions/setup-playwright/action.yml'
       - 'packages/create-app/src/lib/starter-presets.ts'
       - 'packages/create-app/template/src/modules.ts'
       - 'packages/*/src/modules/*/index.ts'

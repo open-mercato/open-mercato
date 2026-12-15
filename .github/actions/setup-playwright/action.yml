@@ -4,6 +4,9 @@ inputs:
   save-cache:
     description: Seed the browser cache on push from this job.
     default: 'false'
+  install-deps:
+    description: Check and install system libraries when the job will run Chromium.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -19,13 +22,20 @@ runs:
         path: ~/.cache/ms-playwright
         key: playwright-chromium-${{ runner.os }}-${{ steps.version.outputs.version }}
 
-    - name: Install Playwright Chromium and dependencies
+    - name: Install Playwright Chromium
       if: steps.browser.outputs.cache-hit != 'true'
       shell: bash
-      run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+      env:
+        INSTALL_DEPS: ${{ inputs.install-deps }}
+      run: |
+        args=()
+        if [[ "$INSTALL_DEPS" == 'true' ]]; then
+          args+=(--with-deps)
+        fi
+        bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install "${args[@]}" chromium
 
     - name: Check shared libraries for cached Chromium
-      if: steps.browser.outputs.cache-hit == 'true'
+      if: steps.browser.outputs.cache-hit == 'true' && inputs.install-deps == 'true'
       shell: bash
       run: |
         chromium=$(node -p 'require("playwright").chromium.executablePath()')

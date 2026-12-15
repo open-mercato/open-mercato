@@ -205,8 +205,6 @@ jobs:
 
       - name: Setup Playwright Chromium
         uses: ./.github/actions/setup-playwright
-        with:
-          save-cache: 'true'
 
       - name: Run published standalone integration suite
         id: standalone
