@@ -61,14 +61,20 @@ type ReviewPostBody = {
   created?: boolean
 }
 
+// The run `id` keeps each read on its own CRUD list-cache key. Integration runs set
+// ENABLE_CRUD_API_CACHE=true, and the fixtures insert runs straight into Postgres,
+// which never invalidates the cache; without it this spec can be served the list
+// another spec (TC-AGENT-INT-007) cached for the same query seconds earlier.
 function queuePath(
   filter: 'needs-review' | 'not-applicable',
   agentId: string,
+  runId: string,
   includeReviewed?: boolean,
 ): string {
   const params = new URLSearchParams({
     filter,
     agentId,
+    id: runId,
     window: '24h',
     pageSize: '100',
     ...(includeReviewed ? { includeReviewed: 'true' } : {}),
@@ -81,9 +87,10 @@ async function listQueue(
   token: string,
   filter: 'needs-review' | 'not-applicable',
   agentId: string,
+  runId: string,
   includeReviewed?: boolean,
 ): Promise<RunListItem[]> {
-  const response = await apiRequest(request, 'GET', queuePath(filter, agentId, includeReviewed), { token })
+  const response = await apiRequest(request, 'GET', queuePath(filter, agentId, runId, includeReviewed), { token })
   expect(response.status(), await response.text()).toBe(200)
   const body = await readJsonSafe<RunListBody>(response)
   return body?.items ?? []
@@ -118,10 +125,10 @@ test.describe('TC-AGENT-INT-009: trace review acknowledgement', () => {
       seeds.push({ runId: runningRunId, checkIds: [] })
 
       // Before review: both runs appear in their default queues
-      expect((await listQueue(request, token, 'needs-review', POLICY_CHECK_AGENT_ID)).map((r) => r.id)).toContain(
+      expect((await listQueue(request, token, 'needs-review', POLICY_CHECK_AGENT_ID, held.runId)).map((r) => r.id)).toContain(
         held.runId,
       )
-      expect((await listQueue(request, token, 'not-applicable', POLICY_CHECK_AGENT_ID)).map((r) => r.id)).toContain(
+      expect((await listQueue(request, token, 'not-applicable', POLICY_CHECK_AGENT_ID, abstained.runId)).map((r) => r.id)).toContain(
         abstained.runId,
       )
 
@@ -194,10 +201,10 @@ test.describe('TC-AGENT-INT-009: trace review acknowledgement', () => {
       expect(conflictResp.status()).toBe(409)
 
       // Default needs-review queue hides reviewed run; includeReviewed=true returns it with non-PII summary
-      const defaultNeedsReview = await listQueue(request, token, 'needs-review', POLICY_CHECK_AGENT_ID)
+      const defaultNeedsReview = await listQueue(request, token, 'needs-review', POLICY_CHECK_AGENT_ID, held.runId)
       expect(defaultNeedsReview.map((r) => r.id)).not.toContain(held.runId)
 
-      const includedNeedsReview = await listQueue(request, token, 'needs-review', POLICY_CHECK_AGENT_ID, true)
+      const includedNeedsReview = await listQueue(request, token, 'needs-review', POLICY_CHECK_AGENT_ID, held.runId, true)
       const reviewedRow = includedNeedsReview.find((r) => r.id === held.runId)
       expect(reviewedRow).toBeTruthy()
       expect(reviewedRow?.review?.disposition).toBe('acknowledged')
@@ -218,10 +225,10 @@ test.describe('TC-AGENT-INT-009: trace review acknowledgement', () => {
         data: { disposition: 'false_positive' },
       })
       expect(naResp.status(), await naResp.text()).toBe(200)
-      expect((await listQueue(request, token, 'not-applicable', POLICY_CHECK_AGENT_ID)).map((r) => r.id)).not.toContain(
+      expect((await listQueue(request, token, 'not-applicable', POLICY_CHECK_AGENT_ID, abstained.runId)).map((r) => r.id)).not.toContain(
         abstained.runId,
       )
-      const includedNa = await listQueue(request, token, 'not-applicable', POLICY_CHECK_AGENT_ID, true)
+      const includedNa = await listQueue(request, token, 'not-applicable', POLICY_CHECK_AGENT_ID, abstained.runId, true)
       expect(includedNa.find((r) => r.id === abstained.runId)?.review?.disposition).toBe('false_positive')
     } finally {
       await deleteSeededIntegrityRuns(seeds).catch(() => undefined)
