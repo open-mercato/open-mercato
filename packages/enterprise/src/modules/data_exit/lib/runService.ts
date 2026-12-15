@@ -9,7 +9,9 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { DataExitRun, DataExitRunItem } from '../data/entities'
@@ -116,7 +118,14 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
         await ensureDataExitPartition(em)
         partitionReady = true
       }
-      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
+      try {
+        return await factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
+      } catch (error) {
+        if (isAttachmentStorageConfigurationError(error) || isStorageDriverError(error)) {
+          throw new DataExitError('storage_unavailable', '[internal] Data exit storage provider unavailable')
+        }
+        throw error
+      }
     },
   })
 }

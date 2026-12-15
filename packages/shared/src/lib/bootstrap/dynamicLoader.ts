@@ -5,7 +5,8 @@ import { defineProcessDiRegistrar } from '../di/process-registrar'
 import { findAppRoot, type AppRoot } from './appResolver'
 import { registerEntityIds } from '../encryption/entityIds'
 import { createLogger } from '../logger'
-import { getTelemetryRuntime } from '../telemetry/runtime'
+import { parseBooleanWithDefault } from '../boolean'
+import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
 import {
   CacheProviderError,
   readCacheProviderManifest,
@@ -53,6 +54,13 @@ import {
   type BackupStorageProviderRegistration,
 } from '../backups/storage-driver'
 import {
+  StorageDriverError,
+  registerStorageProviderManifest,
+  validateStorageProviderRegistrations,
+  type StorageProviderManifest,
+  type StorageProviderRegistration,
+} from '../storage/storage-driver'
+import {
   isSearchTokenProviderError,
   prepareSearchTokenProvider,
   SearchTokenProviderError,
@@ -91,6 +99,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
+const sharedBootstrapBuilds = new Map<string, Promise<Set<string> | null>>()
 let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
@@ -112,6 +121,7 @@ async function withEsbuildLifecycle<T>(load: () => Promise<T>): Promise<T> {
     return await load()
   } finally {
     activeBootstrapLoads -= 1
+    if (activeBootstrapLoads === 0) sharedBootstrapBuilds.clear()
     if (activeBootstrapLoads === 0 && esbuildRuntime) {
       // esbuild keeps a helper process alive after build(). Bootstrap compilation
       // is a bounded phase, so release it once every concurrent loader is done.
@@ -262,13 +272,16 @@ export function createCliBundlePlugins(
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
 }
 
-const DYNAMIC_LOADER_CACHE_VERSION = 5
+const DYNAMIC_LOADER_CACHE_VERSION = 6
 
 type DynamicLoaderCacheMetadata = {
   version: number
   inputHash: string
   outputHash: string
   dependencies: Record<string, string>
+  isolated?: boolean
+  buildId?: string
+  chunks?: string[]
 }
 
 function cacheMetadataPath(jsPath: string): string {
@@ -404,11 +417,20 @@ function cacheInputHash(tsPath: string, appRoot: string, tsconfigPaths: string[]
   return hash.digest('hex')
 }
 
-function dependenciesAreValid(appRoot: string, dependencies: Record<string, string>): boolean {
+function dependenciesAreValid(
+  appRoot: string,
+  dependencies: Record<string, string>,
+  knownHashes: Map<string, string | null> = new Map(),
+): boolean {
   return Object.entries(dependencies).every(([relativePath, expectedHash]) => {
     const dependencyPath = path.resolve(appRoot, relativePath)
-    return fs.existsSync(dependencyPath)
-      && contentHash(fs.readFileSync(dependencyPath)) === expectedHash
+    if (!knownHashes.has(dependencyPath)) {
+      knownHashes.set(
+        dependencyPath,
+        fs.existsSync(dependencyPath) ? contentHash(fs.readFileSync(dependencyPath)) : null,
+      )
+    }
+    return knownHashes.get(dependencyPath) === expectedHash
   })
 }
 
@@ -452,6 +474,13 @@ function readCacheMetadata(metadataPath: string): DynamicLoaderCacheMetadata | n
         inputHash: parsed.inputHash,
         outputHash: parsed.outputHash,
         dependencies: parsed.dependencies as Record<string, string>,
+        ...('isolated' in parsed && parsed.isolated === true ? { isolated: true } : {}),
+        ...('buildId' in parsed && typeof parsed.buildId === 'string' ? { buildId: parsed.buildId } : {}),
+        ...('chunks' in parsed
+          && Array.isArray(parsed.chunks)
+          && parsed.chunks.every((chunk: unknown) => typeof chunk === 'string')
+          ? { chunks: parsed.chunks as string[] }
+          : {}),
       }
     }
   } catch {
@@ -465,12 +494,19 @@ function cacheIsValid(
   jsPath: string,
   metadataPath: string,
   expectedInputHash: string,
+  options: {
+    requireShared?: boolean
+    requireIsolated?: boolean
+    knownHashes?: Map<string, string | null>
+  } = {},
 ): boolean {
   if (!fs.existsSync(jsPath)) return false
   const metadata = readCacheMetadata(metadataPath)
   if (!metadata || metadata.inputHash !== expectedInputHash) return false
+  if (options.requireShared && metadata.isolated) return false
+  if (options.requireIsolated && !metadata.isolated) return false
   return contentHash(fs.readFileSync(jsPath)) === metadata.outputHash
-    && dependenciesAreValid(appRoot, metadata.dependencies)
+    && dependenciesAreValid(appRoot, metadata.dependencies, options.knownHashes)
 }
 
 /**
@@ -480,12 +516,16 @@ function cacheIsValid(
  * compiled to a `.mjs` sibling). Sources that live elsewhere in the app — `src/di.ts` — MUST pass
  * both explicitly: the default app root is derived by walking three directories up from the source,
  * which only holds inside `.mercato/generated`.
+ *
+ * `bootstrapEntry` marks a member of the shared bootstrap build: it is imported from that build
+ * when it succeeded, and compiled on its own (and marked isolated) only when it did not.
  */
 type CompileAndImportOptions = {
   appRoot?: string
   outFile?: string
   allowRecovery?: boolean
   silent?: boolean
+  bootstrapEntry?: boolean
 }
 
 /**
@@ -533,6 +573,7 @@ export async function compileAppSourceFile(
 async function compileAppSourceFileWithActiveEsbuild(
   tsPath: string,
   options: CompileAppSourceOptions,
+  marker: { isolated?: boolean } = {},
 ): Promise<string> {
   const { appRoot, outFile } = options
   const format = options.format ?? 'esm'
@@ -552,7 +593,7 @@ async function compileAppSourceFileWithActiveEsbuild(
   const tsconfigPaths = collectTsconfigPaths(appTsconfig)
   const expectedInputHash = cacheInputHash(tsPath, appRoot, tsconfigPaths)
 
-  if (cacheIsValid(appRoot, outFile, metadataPath, expectedInputHash)) {
+  if (cacheIsValid(appRoot, outFile, metadataPath, expectedInputHash, { requireIsolated: marker.isolated })) {
     return outFile
   }
 
@@ -588,10 +629,220 @@ async function compileAppSourceFileWithActiveEsbuild(
       ...hashFilesRelativeTo(appRoot, tsconfigPaths),
       ...hashFilesRelativeTo(appRoot, [...rewrittenPackageManifests]),
     },
+    ...(marker.isolated ? { isolated: true } : {}),
   }
   fs.writeFileSync(metadataPath, JSON.stringify(metadata))
 
   return outFile
+}
+
+const BOOTSTRAP_GENERATED_ENTRIES = [
+  'entities.ids.generated',
+  'modules.cli.generated',
+  'di.generated',
+  'search.generated',
+  'command-loaders.generated',
+  'web-research-adapters.generated',
+  'command-interceptors.generated',
+  'workflows.generated',
+  'events.generated',
+  'crud-form-section-facts.generated',
+  'entities.generated',
+  'bootstrap-registrations.generated',
+] as const
+
+const SHARED_CHUNK_DIR = 'chunks'
+const STALE_CHUNK_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+type BootstrapEntry = { source: string; outFile: string }
+
+function appDiOutFile(generatedDir: string): string {
+  return path.join(generatedDir, 'app-di.compiled.mjs')
+}
+
+function appModulesOutFile(generatedDir: string): string {
+  return path.join(generatedDir, 'app-modules-overrides.compiled.mjs')
+}
+
+function sharedChunksEnabled(): boolean {
+  return parseBooleanWithDefault(process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS, true)
+}
+
+/**
+ * Every source the CLI/worker bootstrap imports, as one fixed set. It does not depend on the
+ * caller: two consumers that built different sets would get different chunk graphs and still
+ * evaluate a shared app module twice.
+ */
+function collectBootstrapEntries(appDir: string, generatedDir: string): BootstrapEntry[] {
+  return [
+    ...BOOTSTRAP_GENERATED_ENTRIES.map((baseName) => ({
+      source: path.join(generatedDir, `${baseName}.ts`),
+      outFile: path.join(generatedDir, `${baseName}.mjs`),
+    })),
+    { source: path.join(appDir, 'src', 'modules.ts'), outFile: appModulesOutFile(generatedDir) },
+    { source: path.join(appDir, 'src', 'di.ts'), outFile: appDiOutFile(generatedDir) },
+  ].filter((entry) => fs.existsSync(entry.source))
+}
+
+/**
+ * Mark the chunks of the build this process loads as in use. A process imports some chunks only
+ * on first use (lazy subscribers, workers, commands), long after bootstrap, so a chunk must
+ * outlive every process that loaded a build referencing it. Pruning keys off this mtime.
+ */
+function touchChunks(generatedDir: string, chunks: string[]): void {
+  const now = new Date()
+  for (const chunk of chunks) {
+    try {
+      fs.utimesSync(path.join(generatedDir, chunk), now, now)
+    } catch (err) {
+      logger.debug('Could not mark a bootstrap chunk as in use', { chunk, err })
+    }
+  }
+}
+
+/**
+ * Remove chunks that the current build does not reference and that no bootstrap has loaded for
+ * `STALE_CHUNK_MIN_AGE_MS`. A process running longer than that window without a restart, while
+ * another process rebuilds the app, can still miss a lazy chunk; restart long-lived workers
+ * after changing app code.
+ */
+function pruneStaleChunks(generatedDir: string, currentChunks: Set<string>): void {
+  const chunkDir = path.join(generatedDir, SHARED_CHUNK_DIR)
+  if (!fs.existsSync(chunkDir)) return
+  const cutoff = Date.now() - STALE_CHUNK_MIN_AGE_MS
+  for (const fileName of fs.readdirSync(chunkDir)) {
+    const chunkPath = path.resolve(chunkDir, fileName)
+    if (currentChunks.has(chunkPath)) continue
+    try {
+      if (fs.statSync(chunkPath).mtimeMs < cutoff) fs.rmSync(chunkPath, { force: true })
+    } catch (err) {
+      logger.debug('Could not prune a stale bootstrap chunk', { chunkPath, err })
+    }
+  }
+}
+
+/**
+ * Compile every bootstrap entry in one esbuild build with code splitting, so an app module
+ * reached from several registries lands in one shared chunk and is evaluated once per process
+ * (#8634). Each entry keeps its usual output path and `.cache.json` sidecar; the sidecar also
+ * lists the build's chunks, so a missing or changed chunk invalidates it.
+ *
+ * Every sidecar of one build carries the same `buildId`, so entries left over from an older build
+ * never pass as current. Resolves the absolute output paths the build covers, or `null` when the
+ * shared build is disabled or failed. The callers then compile each
+ * entry on its own, as before, which keeps a broken optional registry from taking the other
+ * registries down with it.
+ */
+async function buildSharedBootstrapEntries(
+  appDir: string,
+  generatedDir: string,
+): Promise<Set<string> | null> {
+  const appTsconfig = path.join(appDir, 'tsconfig.json')
+  if (!fs.existsSync(appTsconfig)) return null
+
+  ensureMikroOrmV7GeneratedCacheCompatibility(appDir)
+
+  const entries = collectBootstrapEntries(appDir, generatedDir)
+  if (entries.length === 0) return null
+  const builtOutputs = new Set(entries.map((entry) => path.resolve(entry.outFile)))
+
+  const tsconfigPaths = collectTsconfigPaths(appTsconfig)
+  const inputHashes = entries.map((entry) => cacheInputHash(entry.source, appDir, tsconfigPaths))
+  const knownHashes = new Map<string, string | null>()
+  const upToDate = entries.every((entry, index) => cacheIsValid(
+    appDir,
+    entry.outFile,
+    cacheMetadataPath(entry.outFile),
+    inputHashes[index],
+    { requireShared: true, knownHashes },
+  ))
+  const cachedMetadata = upToDate
+    ? entries.map((entry) => readCacheMetadata(cacheMetadataPath(entry.outFile)))
+    : []
+  const cachedBuildId = cachedMetadata[0]?.buildId
+  if (
+    upToDate
+    && cachedBuildId
+    && cachedMetadata.every((metadata) => metadata?.buildId === cachedBuildId)
+  ) {
+    touchChunks(generatedDir, cachedMetadata[0]?.chunks ?? [])
+    return builtOutputs
+  }
+
+  try {
+    const esbuild = await getEsbuildRuntime()
+    const rewrittenPackageManifests = new Set<string>()
+    const result = await esbuild.build({
+      entryPoints: entries.map((entry) => ({
+        in: entry.source,
+        out: path.relative(generatedDir, entry.outFile).replace(/\.mjs$/, ''),
+      })),
+      outdir: generatedDir,
+      outExtension: { '.js': '.mjs' },
+      chunkNames: `${SHARED_CHUNK_DIR}/[name]-[hash]`,
+      absWorkingDir: appDir,
+      bundle: true,
+      splitting: true,
+      metafile: true,
+      format: 'esm',
+      logLevel: 'silent',
+      platform: 'node',
+      target: 'node18',
+      tsconfig: appTsconfig,
+      plugins: createCliBundlePlugins(appDir, {
+        onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
+      }),
+      loader: { '.json': 'json' },
+    })
+
+    const chunkPaths = Object.keys(result.metafile.outputs)
+      .map((outputPath) => path.resolve(appDir, outputPath))
+      .filter((outputPath) => !builtOutputs.has(outputPath))
+    const buildId = crypto.randomUUID()
+    const chunks = chunkPaths.map((chunkPath) => path.relative(generatedDir, chunkPath))
+    const dependencies = {
+      ...collectDependencyHashes(appDir, result.metafile.inputs),
+      ...hashFilesRelativeTo(appDir, tsconfigPaths),
+      ...hashFilesRelativeTo(appDir, [...rewrittenPackageManifests]),
+      ...hashFilesRelativeTo(appDir, chunkPaths),
+    }
+    entries.forEach((entry, index) => {
+      const metadata: DynamicLoaderCacheMetadata = {
+        version: DYNAMIC_LOADER_CACHE_VERSION,
+        inputHash: inputHashes[index],
+        outputHash: contentHash(fs.readFileSync(entry.outFile)),
+        dependencies,
+        buildId,
+        chunks,
+      }
+      fs.writeFileSync(cacheMetadataPath(entry.outFile), JSON.stringify(metadata))
+    })
+    pruneStaleChunks(generatedDir, new Set(chunkPaths))
+    return builtOutputs
+  } catch (err) {
+    logger.warn(
+      'Shared bootstrap build failed; compiling bootstrap entries separately, so app module state may be duplicated across registries',
+      { err },
+    )
+    reportTelemetryError(err, { module: 'shared', code: 'shared.bootstrap_shared_build_failed' })
+    return null
+  }
+}
+
+/**
+ * Prepare the shared bootstrap build once per app root for the current esbuild lifecycle scope.
+ * Every loader of a bootstrap entry awaits the same promise, so concurrent loads never build
+ * twice and a later lifecycle scope re-validates the cache.
+ */
+function ensureSharedBootstrapBuild(appDir: string, generatedDir: string): Promise<Set<string> | null> {
+  if (!sharedChunksEnabled()) return Promise.resolve(null)
+  const key = path.resolve(appDir)
+  let pending = sharedBootstrapBuilds.get(key)
+  if (!pending) {
+    pending = buildSharedBootstrapEntries(appDir, generatedDir)
+    sharedBootstrapBuilds.set(key, pending)
+  }
+  return pending
 }
 
 /**
@@ -608,7 +859,17 @@ async function compileAndImport(
   const jsPath = options.outFile ?? tsPath.replace(/\.ts$/, '.mjs')
   const appRoot = options.appRoot ?? path.dirname(path.dirname(path.dirname(tsPath)))
 
-  await compileAppSourceFile(tsPath, { appRoot, outFile: jsPath, silent: options.silent })
+  const sharedOutputs = options.bootstrapEntry
+    ? await ensureSharedBootstrapBuild(appRoot, path.join(appRoot, '.mercato', 'generated'))
+    : null
+  if (!fs.existsSync(tsPath)) throw new GeneratedFileNotFoundError(tsPath)
+  if (!sharedOutputs?.has(path.resolve(jsPath)) || !fs.existsSync(jsPath)) {
+    await withEsbuildLifecycle(() => compileAppSourceFileWithActiveEsbuild(
+      tsPath,
+      { appRoot, outFile: jsPath, silent: options.silent },
+      { isolated: options.bootstrapEntry },
+    ))
+  }
 
   // Import the compiled JavaScript
   try {
@@ -625,6 +886,7 @@ async function compileAndImport(
       throw error
     }
 
+    sharedBootstrapBuilds.delete(path.resolve(appRoot))
     return compileAndImport(tsPath, { ...options, allowRecovery: false })
   }
 }
@@ -665,7 +927,7 @@ async function loadOptionalGeneratedModule(
   onMissing?: () => void,
 ): Promise<Record<string, unknown>> {
   try {
-    return await compileAndImport(tsPath)
+    return await compileAndImport(tsPath, { bootstrapEntry: true })
   } catch (error) {
     if (error instanceof GeneratedFileNotFoundError) {
       logger.debug('Optional generated registry not present, using empty fallback', {
@@ -698,11 +960,12 @@ function recordBootstrapRegistrationsMissing(): void {
 }
 
 function resolveAppRootOrThrow(appRoot?: string): AppRoot {
-  const resolved: AppRoot | null = appRoot
+  const normalizedAppRoot = appRoot ? path.resolve(appRoot) : null
+  const resolved: AppRoot | null = normalizedAppRoot
     ? {
-        generatedDir: path.join(appRoot, '.mercato', 'generated'),
-        appDir: appRoot,
-        mercatoDir: path.join(appRoot, '.mercato'),
+        generatedDir: path.join(normalizedAppRoot, '.mercato', 'generated'),
+        appDir: normalizedAppRoot,
+        mercatoDir: path.join(normalizedAppRoot, '.mercato'),
       }
     : findAppRoot()
 
@@ -741,7 +1004,8 @@ async function loadAppDiRegistrar(appDir: string): Promise<AppDiRegistrar | null
   try {
     const appDiModule = await compileAndImport(tsPath, {
       appRoot: appDir,
-      outFile: path.join(appDir, '.mercato', 'generated', 'app-di.compiled.mjs'),
+      outFile: appDiOutFile(path.join(appDir, '.mercato', 'generated')),
+      bootstrapEntry: true,
     })
     const register = appDiModule.register
     if (typeof register !== 'function') {
@@ -827,7 +1091,8 @@ async function loadAppModuleOverrides(appDir: string): Promise<void> {
   try {
     const appModulesModule = await compileAndImport(tsPath, {
       appRoot: appDir,
-      outFile: path.join(appDir, '.mercato', 'generated', 'app-modules-overrides.compiled.mjs'),
+      outFile: appModulesOutFile(path.join(appDir, '.mercato', 'generated')),
+      bootstrapEntry: true,
     })
     enabledModules = appModulesModule.enabledModules
   } catch (error) {
@@ -1031,6 +1296,59 @@ export async function loadBackupStorageProviderManifestFromAppRoot(
   const list = Array.isArray(loaded?.backupStorageProviders) ? loaded.backupStorageProviders : []
   const validated = validateBackupStorageProviderRegistrations(list)
   registerBackupStorageProviderManifest(validated)
+  return validated
+}
+
+const STORAGE_PROVIDERS_GENERATED_FILE = 'storage-providers.generated.ts'
+
+async function readNodeStorageProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<StorageProviderManifest> {
+  const manifestPath = path.join(generatedDir, STORAGE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    return { storageProviders: [], retiredStorageProviderKeys: [] }
+  }
+
+  const outFile = path.join(
+    generatedDir,
+    `storage-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as StorageProviderManifest
+  } catch (error) {
+    throw new StorageDriverError(
+      'incompatible_driver',
+      '[internal] The storage provider manifest could not be loaded. Check src/providers/storage.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated storage provider manifest from an app checkout. */
+export async function loadStorageProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<{
+  readonly storageProviders: readonly StorageProviderRegistration[]
+  readonly retiredStorageProviderKeys: readonly string[]
+}> {
+  const loaded = await readNodeStorageProviderManifest(appDir, options)
+  const list = Array.isArray(loaded?.storageProviders) ? loaded.storageProviders : []
+  const retired = Array.isArray(loaded?.retiredStorageProviderKeys) ? loaded.retiredStorageProviderKeys : []
+  const validated = validateStorageProviderRegistrations(list, retired)
+  registerStorageProviderManifest(validated.storageProviders, validated.retiredStorageProviderKeys)
   return validated
 }
 
@@ -1258,12 +1576,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
 
   const { generatedDir } = resolved
 
-  ensureMikroOrmV7GeneratedCacheCompatibility(resolved.appDir)
+  if (!(await ensureSharedBootstrapBuild(resolved.appDir, generatedDir))) {
+    ensureMikroOrmV7GeneratedCacheCompatibility(resolved.appDir)
+  }
 
   // IMPORTANT: Load entity IDs FIRST and register them before loading modules.
   // This is because modules (e.g., ce.ts files) use E.xxx.xxx at module scope,
   // and they need entity IDs to be available when they're imported.
-  const entityIdsModule = await compileAndImport(path.join(generatedDir, 'entities.ids.generated.ts'))
+  const entityIdsModule = await compileAndImport(path.join(generatedDir, 'entities.ids.generated.ts'), { bootstrapEntry: true })
   registerEntityIds(entityIdsModule.E as BootstrapData['entityIds'])
 
   // Now load the rest of the generated files.
@@ -1279,8 +1599,8 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     eventsModule,
     crudFormSectionModule,
   ] = await Promise.all([
-    compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts')),
-    compileAndImport(path.join(generatedDir, 'di.generated.ts')),
+    compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts'), { bootstrapEntry: true }),
+    compileAndImport(path.join(generatedDir, 'di.generated.ts'), { bootstrapEntry: true }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'search.generated.ts'), { searchModuleConfigs: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-loaders.generated.ts'), { commandLoaderEntries: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'web-research-adapters.generated.ts'), {
@@ -1297,7 +1617,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
   ])
   const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
     ? null
-    : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
+    : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'), { bootstrapEntry: true })
   const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
   const entityOwnershipEntries = (
     crudFormSectionModule.crudFormSectionOrmEntityOwnership
@@ -1385,6 +1705,9 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
         generatedDir: resolved.generatedDir,
       })
     }
+    await loadStorageProviderManifestFromAppRoot(resolved.appDir, {
+      generatedDir: resolved.generatedDir,
+    })
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),

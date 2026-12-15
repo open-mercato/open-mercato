@@ -74,6 +74,7 @@ import {
   runPrincipalSync,
 } from './lib/identity/principalSyncCommand'
 import { registerTraceContentRetentionSchedules } from './lib/trace/contentRetentionSchedule'
+import { buildDemoExternalRunId, cleanDemoSeedRows } from './lib/demo/demoSeedCleanup'
 
 function parseArgs(args: string[]): Record<string, string> {
   const result: Record<string, string> = {}
@@ -306,8 +307,9 @@ function randomBetween(min: number, max: number): number {
 
 /**
  * Seeds a realistic demo dataset for the cockpit (overview KPIs, caseload
- * queue, traces, processes, corrections). Rows are tagged with
- * `input.demoSeed = true` so `--clean true` can remove them again.
+ * queue, traces, processes, corrections). Rows are tagged via the plaintext
+ * `external_run_id` prefix (`demo:<runId>`) so `--clean true` removes them
+ * cleanly even when `agent_runs.input` is encrypted at rest.
  *
  *   yarn mercato agent_orchestrator seed-demo [--tenant <id> --org <id>] [--clean true]
  */
@@ -336,11 +338,7 @@ const seedDemo: ModuleCli = {
     console.log(`Seeding agent_orchestrator demo data into tenant=${tenantId} org=${organizationId}`)
 
     if (args.clean === 'true') {
-      await connection.execute(`delete from agent_corrections where tenant_id = ? and agent_run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_tool_calls where tenant_id = ? and agent_run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_spans where tenant_id = ? and agent_run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_proposals where tenant_id = ? and run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true')`, [tenantId])
+      await cleanDemoSeedRows(connection, { tenantId: tenantId!, organizationId: organizationId! })
       console.log('Previous demo rows removed.')
       if (!args.seed || args.seed === 'false') return
     }
@@ -387,14 +385,16 @@ const seedDemo: ModuleCli = {
           ? { stage: spec.stageByRationale[rationaleIndex], dealName: subject }
           : spec.buildActionPayload(subject)
 
+        const runId = randomUUID()
         const run = em.create(AgentRun, {
-          id: randomUUID(),
+          id: runId,
           tenantId: tenantId!,
           organizationId: organizationId!,
           agentId: spec.id,
           workflowInstanceId,
           stepId: workflowInstanceId ? 'assess' : null,
           runtime: spec.runtime,
+          externalRunId: buildDemoExternalRunId(runId),
           model: spec.model,
           agentVersion: 'v1',
           status: isRunning ? 'running' : isError ? 'error' : 'ok',

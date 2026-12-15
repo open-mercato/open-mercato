@@ -729,6 +729,7 @@ async function scoreCaseRun(
       : null,
     latencyMs: run.latencyMs ?? null,
     costMinor: run.costMinor ?? null,
+    currency: run.currency ?? null,
   })
 }
 
@@ -742,6 +743,7 @@ async function finishCaseRun(
     score?: number | null
     latencyMs?: number | null
     costMinor?: number | null
+    currency?: string | null
     errorMessage?: string | null
   },
 ): Promise<ReplayCaseOutcome> {
@@ -751,6 +753,7 @@ async function finishCaseRun(
   caseRun.score = patch.score ?? null
   caseRun.latencyMs = patch.latencyMs ?? null
   caseRun.costMinor = patch.costMinor ?? null
+  caseRun.currency = patch.currency ?? null
   caseRun.errorMessage = patch.errorMessage ?? null
   await em.flush()
   return { caseRunId: caseRun.id, status: caseRun.status, passed: caseRun.passed ?? null, score: caseRun.score ?? null }

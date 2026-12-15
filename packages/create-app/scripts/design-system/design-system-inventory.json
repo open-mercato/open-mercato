@@ -61,9 +61,9 @@
       "wms": "source-only",
       "wms-inventory": "source-only"
     },
-    "canonicalUiRowCount": 13,
-    "referenceCount": 28,
-    "directReferenceCount": 21,
+    "canonicalUiRowCount": 14,
+    "referenceCount": 35,
+    "directReferenceCount": 28,
     "compositeReferenceCount": 7,
     "rowsWithoutVisualCoverage": [
       "ui.frontend-page"
@@ -10943,6 +10943,224 @@
       ],
       "compositeImplementationSource": null,
       "implementationSource": "node_modules/@open-mercato/ui/src/backend/Page.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/backend/Page",
+      "exportNames": [
+        "Page",
+        "PageBody",
+        "PageHeader"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "scaffolding",
+          "entryId": "page",
+          "importPath": "@open-mercato/ui/backend/Page",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/scaffolding.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/backend/Page.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/primitives/alert",
+      "exportNames": [
+        "Alert",
+        "AlertDescription",
+        "AlertTitle"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/alert.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/primitives/badge",
+      "exportNames": [
+        "Badge"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "display",
+          "entryId": "badge",
+          "importPath": "@open-mercato/ui/primitives/badge",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/display.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/badge.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/primitives/button",
+      "exportNames": [
+        "Button"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "buttons",
+          "entryId": "button",
+          "importPath": "@open-mercato/ui/primitives/button",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/buttons.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/button.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/primitives/card",
+      "exportNames": [
+        "Card",
+        "CardContent",
+        "CardDescription",
+        "CardHeader",
+        "CardTitle"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "display",
+          "entryId": "card",
+          "importPath": "@open-mercato/ui/primitives/card",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/display.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/card.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/primitives/input",
+      "exportNames": [
+        "Input"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "inputs",
+          "entryId": "input",
+          "importPath": "@open-mercato/ui/primitives/input",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/input.tsx",
+      "availabilityByPreset": {
+        "classic": "source-only",
+        "crm": "source-only",
+        "empty": "source-only",
+        "wms": "source-only",
+        "wms-inventory": "source-only"
+      },
+      "featureId": "design_system.view",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "exampleSource": "src/modules/example/backend/storage-providers/page.tsx",
+      "publicImportPath": "@open-mercato/ui/primitives/spinner",
+      "exportNames": [
+        "Spinner"
+      ],
+      "galleryCoverage": "direct",
+      "galleryEntries": [
+        {
+          "familyId": "feedback",
+          "entryId": "spinner",
+          "importPath": "@open-mercato/ui/primitives/spinner",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        }
+      ],
+      "compositeImplementationSource": null,
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/spinner.tsx",
       "availabilityByPreset": {
         "classic": "source-only",
         "crm": "source-only",

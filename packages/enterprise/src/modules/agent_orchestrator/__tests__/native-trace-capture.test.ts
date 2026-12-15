@@ -31,6 +31,7 @@ function matchValue(actual: unknown, expected: unknown): boolean {
   if (expected && typeof expected === 'object' && '$in' in (expected as object)) {
     return ((expected as { $in: unknown[] }).$in ?? []).includes(actual)
   }
+  if (expected === null) return (actual ?? null) === null
   return actual === expected
 }
 
