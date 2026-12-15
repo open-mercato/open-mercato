@@ -22,12 +22,14 @@ Keep original data intact when the country or lookup key is unavailable. Authori
 
 ## Progress
 
+PR: #12656
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Storage and validation
 
-- [ ] 1.1 Resolve spec review findings and define normalization and validation
-- [ ] 1.2 Add the company identifier entity, migration, privacy rules and VAT upgrade
+- [x] 1.1 Resolve spec review findings and define normalization and validation — f7a13cedee
+- [x] 1.2 Add the company identifier entity, migration, privacy rules and VAT upgrade — 7c064ab423
 
 ### Phase 2: Commands and API
 
