@@ -66,4 +66,4 @@ Add an optional per-hook `deadlineMs` timeout to `registerDeferredShutdownHook` 
 
 ### Phase 3: Upgrade note and validation
 
-- [ ] 3.1 Add unreleased upgrade-notes fragment for CLI natural-exit behavior change
+- [x] 3.1 Add unreleased upgrade-notes fragment for CLI natural-exit behavior change — a8faf4732fa
