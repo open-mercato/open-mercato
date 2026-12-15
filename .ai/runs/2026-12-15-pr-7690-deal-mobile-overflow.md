@@ -65,6 +65,6 @@ PR: #12651
 ### Phase 3: Validation, review, UI QA evidence, and supersede PR #7690
 
 - [x] 3.1 Run validation gate checks — `build:packages`, `generate`, `build:packages`, `build:app` (ephemeral build), `eslint`, `i18n:check-sync`, `i18n:check-values --baseline`, `i18n:check-usage`, `template:sync`, `@open-mercato/core typecheck`, and 5 related Jest suites all passed
-- [ ] 3.2 Run om-auto-review-pr pass and apply any findings
-- [ ] 3.3 Run om-auto-qa-pr and attach inline screenshot evidence
-- [ ] 3.4 Finalize PR, mark ready, and supersede PR #7690 with original author credit
+- [x] 3.2 Run om-auto-review-pr pass and apply any findings — loop-index cleanup landed in `e282364997`; self-review APPROVE posted on PR #12651 (0 findings)
+- [x] 3.3 Run om-auto-qa-pr and attach inline screenshot evidence — 9/9 steps PASS across EN/PL 390×844 & 1440×900 + dark mode + person-v2 host + 503/Retry; 9 screenshots attached at https://github.com/open-mercato/open-mercato/pull/12651#issuecomment-7735015398
+- [x] 3.4 Finalize PR, mark ready, and supersede PR #7690 with original author credit — PR #12651 promoted to ready and PR #7690 closed in favor of #12651 with `@pgaluszk` credit preserved
