@@ -8,7 +8,7 @@ import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
-import { buildIntegritySummary, findRawOutputKey } from '../../../lib/guardrails/integrity/summary'
+import { buildIntegritySummary } from '../../../lib/guardrails/integrity/summary'
 import { findRunManifestView } from '../../../lib/trace/runManifestView'
 import { displayNameOf, loadUserDisplayNames } from '../../../lib/identity/userDisplayNames'
 
@@ -103,7 +103,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     contextBundle: contextBundles[0] ?? null,
     guardrailChecks,
     integrity: buildIntegritySummary(guardrailChecks),
-    rawOutputKey: findRawOutputKey(guardrailChecks),
+    rawOutputKey: run.rawOutputKey ?? null,
     proposals: proposals.map((proposal) => ({
       ...proposal,
       dispositionByName: displayNameOf(userNames, proposal.dispositionBy),

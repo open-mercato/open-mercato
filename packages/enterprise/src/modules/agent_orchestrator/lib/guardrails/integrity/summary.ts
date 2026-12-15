@@ -64,14 +64,6 @@ export function readCheckRuleId(evidence: unknown): string | null {
   return typeof ruleId === 'string' && ruleId.length > 0 ? ruleId : null
 }
 
-/** The pre-repair raw-output artifact key a check row's evidence points at, if any. */
-export function readRawOutputKey(evidence: unknown): string | null {
-  const rawOutput = evidenceRecord(evidence)?.rawOutput
-  if (!rawOutput || typeof rawOutput !== 'object') return null
-  const key = (rawOutput as Record<string, unknown>).key
-  return typeof key === 'string' && key.length > 0 ? key : null
-}
-
 /** Typed summary rows for in-memory checks (a verdict the runner has not read back from the table). */
 export function integrityCheckRowsFromChecks(
   checks: readonly Pick<GuardrailCheck, 'kind' | 'result' | 'evidence'>[],
@@ -132,15 +124,6 @@ export function buildIntegritySummary(rows: readonly IntegrityCheckRow[]): Integ
           ? 'repaired'
           : 'clean'
   return { outcome, checks }
-}
-
-/** The first raw-output artifact key any of the run's checks references (null when the output was not changed). */
-export function findRawOutputKey(rows: readonly { evidence?: unknown }[]): string | null {
-  for (const row of rows) {
-    const key = readRawOutputKey(row.evidence)
-    if (key) return key
-  }
-  return null
 }
 
 export type RunIntegrityScope = { tenantId: string; organizationId: string | null }

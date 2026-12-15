@@ -57,12 +57,12 @@ function setupEm(checks: unknown[]) {
   return { em, find }
 }
 
-async function setup(checks: unknown[]) {
+async function setup(checks: unknown[], run: Record<string, unknown> = {}) {
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user', tenantId: TENANT, orgId: ORG })
-  ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ id: RUN_ID, tenantId: TENANT, organizationId: ORG })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ id: RUN_ID, tenantId: TENANT, organizationId: ORG, ...run })
   const { em, find } = setupEm(checks)
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     resolve: (token: string) => (token === 'em' ? em : null),
@@ -125,7 +125,7 @@ describe('GET /api/agent_orchestrator/runs/:id — guardrail checks in run detai
           rawOutput: { key: 'raw-output-key', status: 'stored' },
         },
       },
-    ])
+    ], { rawOutputKey: 'raw-output-key' })
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
     expect(body.integrity).toEqual({

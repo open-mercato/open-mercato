@@ -1,11 +1,9 @@
 /** @jest-environment node */
 import {
   buildIntegritySummary,
-  findRawOutputKey,
   integrityCheckRowsFromChecks,
   loadRunIntegritySummary,
   readCheckRuleId,
-  readRawOutputKey,
 } from '../lib/guardrails/integrity/summary'
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
@@ -133,24 +131,11 @@ describe('buildIntegritySummary', () => {
 })
 
 describe('evidence readers', () => {
-  it('reads the rule id and the raw output key defensively', () => {
+  it('reads the in-memory rule id defensively', () => {
     expect(readCheckRuleId({ ruleId: 'quotes' })).toBe('quotes')
     expect(readCheckRuleId({ ruleId: '' })).toBeNull()
     expect(readCheckRuleId(null)).toBeNull()
     expect(readCheckRuleId(['quotes'])).toBeNull()
-    expect(readRawOutputKey({ rawOutput: { key: 'k1', status: 'stored' } })).toBe('k1')
-    expect(readRawOutputKey({ rawOutput: { status: 'storage_unavailable' } })).toBeNull()
-    expect(readRawOutputKey({})).toBeNull()
-  })
-
-  it('finds the first raw output key referenced by any check', () => {
-    expect(findRawOutputKey([])).toBeNull()
-    expect(
-      findRawOutputKey([
-        { evidence: { ruleId: 'quotes' } },
-        { evidence: { ruleId: 'refs', rawOutput: { key: 'k2', status: 'stored' } } },
-      ]),
-    ).toBe('k2')
   })
 })
 
