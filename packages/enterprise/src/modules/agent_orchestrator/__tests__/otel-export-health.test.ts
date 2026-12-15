@@ -1,121 +1,128 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 
+type LedgerRow = Record<string, unknown> & { createdAt: Date }
+
 const reportError = jest.fn()
+const mockLedger: LedgerRow[] = []
+const mockFindOne = jest.fn(
+  async (_em: unknown, _entity: unknown, where: Record<string, unknown>, options?: { orderBy?: Record<string, string> }) => {
+    const matches = mockLedger.filter((row) => Object.entries(where).every(([field, value]) => row[field] === value))
+    if (options?.orderBy?.createdAt === 'desc') matches.sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
+    return matches[0] ?? null
+  },
+)
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError }),
 }))
 
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: Parameters<typeof mockFindOne>) => mockFindOne(...args),
+}))
+
+import { AgentTraceExport } from '../data/entities'
 import {
   EMPTY_OTEL_EXPORT_HEALTH,
-  OTEL_EXPORT_HEALTH_CONFIG_NAME,
   readOtelExportHealth,
-  recordOtelExportHealth,
+  recordOtelExportOutcome,
 } from '../lib/trace/otel/exportHealth'
 
-const TENANT_ID = '11111111-1111-4111-8111-111111111111'
-const AT = new Date('2026-10-27T12:00:00.000Z')
+const SCOPE = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
+const OTHER_ORG = { ...SCOPE, organizationId: '33333333-3333-4333-8333-333333333333' }
+const RUN_ID = '44444444-4444-4444-8444-444444444444'
 
-function makeContainer(
-  record: unknown,
-  options: { withStore?: boolean; readRejects?: boolean; writeRejects?: boolean } = {},
-) {
-  const getRecord = jest.fn<(...args: unknown[]) => Promise<unknown>>()
-  const setValue = jest.fn<(...args: unknown[]) => Promise<unknown>>()
-  if (options.readRejects) getRecord.mockRejectedValue(new Error('store down'))
-  else getRecord.mockResolvedValue(record)
-  if (options.writeRejects) setValue.mockRejectedValue(new Error('write failed'))
-  else setValue.mockResolvedValue(null)
+function at(minute: number): Date {
+  return new Date(Date.UTC(2026, 9, 27, 12, minute, 0))
+}
+
+function makeContainer(options: { flushRejects?: boolean; withEm?: boolean } = {}) {
+  const forks: Array<{ pending: LedgerRow[] }> = []
+  const em = {
+    fork: () => {
+      const state = { pending: [] as LedgerRow[] }
+      forks.push(state)
+      return {
+        create: (_entity: unknown, data: LedgerRow) => ({ ...data }),
+        persist: (row: LedgerRow) => {
+          state.pending.push(row)
+        },
+        flush: async () => {
+          if (options.flushRejects) throw new Error('database down')
+          mockLedger.push(...state.pending)
+          state.pending = []
+        },
+      }
+    },
+  }
   return {
-    getRecord,
-    setValue,
+    forks,
     container: {
       resolve: (token: string) => {
-        if (token === 'moduleConfigService' && options.withStore !== false) return { getRecord, setValue }
+        if (token === 'em' && options.withEm !== false) return em
         throw new Error(`Unexpected DI token in test: ${token}`)
       },
-    },
+    } as never,
   }
 }
 
 beforeEach(() => {
   reportError.mockClear()
+  mockFindOne.mockClear()
+  mockLedger.length = 0
 })
 
-describe('readOtelExportHealth', () => {
-  test('reads the stored tenant record', async () => {
-    const stored = { lastSuccessAt: '2026-10-27T10:00:00.000Z', lastErrorAt: null, lastErrorCode: null }
-    const { container, getRecord } = makeContainer({ value: stored, source: 'tenant' })
-    expect(await readOtelExportHealth(container as never, TENANT_ID)).toEqual(stored)
-    expect(getRecord).toHaveBeenCalledWith('agent_orchestrator', OTEL_EXPORT_HEALTH_CONFIG_NAME, { tenantId: TENANT_ID })
+describe('recordOtelExportOutcome', () => {
+  test('appends a success row with the run, destination kind and attempt', async () => {
+    const { container } = makeContainer()
+    await recordOtelExportOutcome(container, {
+      outcome: 'success',
+      scope: SCOPE,
+      agentRunId: RUN_ID,
+      destinationId: 'deployment',
+      attempts: 2,
+      at: at(1),
+    })
+    expect(mockLedger).toEqual([
+      expect.objectContaining({
+        ...SCOPE,
+        agentRunId: RUN_ID,
+        destinationId: 'deployment',
+        status: 'ok',
+        errorCode: null,
+        attempts: 2,
+        exportedAt: at(1),
+        createdAt: at(1),
+      }),
+    ])
   })
 
-  test('never throws and yields the empty record on failure', async () => {
-    expect(await readOtelExportHealth(makeContainer(null).container as never, TENANT_ID)).toEqual(
-      EMPTY_OTEL_EXPORT_HEALTH,
-    )
-    expect(
-      await readOtelExportHealth(makeContainer(null, { withStore: false }).container as never, TENANT_ID),
-    ).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
-    expect(
-      await readOtelExportHealth(makeContainer(null, { readRejects: true }).container as never, TENANT_ID),
-    ).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
-    expect(
-      await readOtelExportHealth(
-        makeContainer({ value: { lastSuccessAt: 42 }, source: 'tenant' }).container as never,
-        TENANT_ID,
-      ),
-    ).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
-    expect(
-      await readOtelExportHealth(
-        makeContainer({ value: { lastSuccessAt: 'x' }, source: 'instance' }).container as never,
-        TENANT_ID,
-      ),
-    ).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
-  })
-})
-
-describe('recordOtelExportHealth', () => {
-  const previous = {
-    lastSuccessAt: '2026-10-26T10:00:00.000Z',
-    lastErrorAt: '2026-10-26T11:00:00.000Z',
-    lastErrorCode: 'http_503',
-  }
-
-  test('records a success and keeps the last error', async () => {
-    const { container, setValue } = makeContainer({ value: previous, source: 'tenant' })
-    await recordOtelExportHealth(container as never, TENANT_ID, { outcome: 'success', at: AT })
-    expect(setValue).toHaveBeenCalledWith(
-      'agent_orchestrator',
-      OTEL_EXPORT_HEALTH_CONFIG_NAME,
-      { ...previous, lastSuccessAt: AT.toISOString() },
-      { tenantId: TENANT_ID },
-    )
-  })
-
-  test('records an error with a sanitized code and keeps the last success', async () => {
-    const { container, setValue } = makeContainer({ value: previous, source: 'tenant' })
-    await recordOtelExportHealth(container as never, TENANT_ID, { outcome: 'error', errorCode: 'timeout', at: AT })
-    expect(setValue.mock.calls[0][2]).toEqual({ ...previous, lastErrorAt: AT.toISOString(), lastErrorCode: 'timeout' })
-
-    await recordOtelExportHealth(container as never, TENANT_ID, {
+  test('sanitizes the error code and the destination id', async () => {
+    const { container } = makeContainer()
+    await recordOtelExportOutcome(container, {
       outcome: 'error',
       errorCode: 'Bearer abc def',
-      at: AT,
+      scope: SCOPE,
+      agentRunId: null,
+      destinationId: 'https://collector.example.com/v1/traces?token=x y',
+      attempts: 0,
+      at: at(2),
     })
-    expect(setValue.mock.calls[1][2]).toMatchObject({ lastErrorCode: 'unknown' })
-  })
-
-  test('starts from an empty record when none is stored', async () => {
-    const { container, setValue } = makeContainer(null)
-    await recordOtelExportHealth(container as never, TENANT_ID, { outcome: 'success', at: AT })
-    expect(setValue.mock.calls[0][2]).toEqual({ ...EMPTY_OTEL_EXPORT_HEALTH, lastSuccessAt: AT.toISOString() })
+    expect(mockLedger[0]).toEqual(
+      expect.objectContaining({
+        status: 'error',
+        errorCode: 'unknown',
+        destinationId: null,
+        agentRunId: null,
+        attempts: 1,
+        exportedAt: null,
+      }),
+    )
   })
 
   test('swallows write failures and reports them', async () => {
-    const { container } = makeContainer(null, { writeRejects: true })
+    const { container } = makeContainer({ flushRejects: true })
     await expect(
-      recordOtelExportHealth(container as never, TENANT_ID, { outcome: 'success', at: AT }),
+      recordOtelExportOutcome(container, { outcome: 'success', scope: SCOPE, agentRunId: RUN_ID, destinationId: null }),
     ).resolves.toBeUndefined()
     expect(reportError).toHaveBeenCalledWith(
       expect.any(Error),
@@ -123,11 +130,55 @@ describe('recordOtelExportHealth', () => {
     )
   })
 
-  test('is a no-op without a config store', async () => {
-    const { container, setValue } = makeContainer(null, { withStore: false })
+  test('swallows a missing entity manager', async () => {
+    const { container } = makeContainer({ withEm: false })
     await expect(
-      recordOtelExportHealth(container as never, TENANT_ID, { outcome: 'success', at: AT }),
+      recordOtelExportOutcome(container, { outcome: 'success', scope: SCOPE, agentRunId: RUN_ID, destinationId: null }),
     ).resolves.toBeUndefined()
-    expect(setValue).not.toHaveBeenCalled()
+    expect(mockLedger).toHaveLength(0)
+  })
+})
+
+describe('readOtelExportHealth', () => {
+  test('reads the latest success and error for the organization', async () => {
+    const { container } = makeContainer()
+    await recordOtelExportOutcome(container, { outcome: 'success', scope: SCOPE, agentRunId: RUN_ID, destinationId: null, at: at(1) })
+    await recordOtelExportOutcome(container, { outcome: 'error', errorCode: 'http_503', scope: SCOPE, agentRunId: RUN_ID, destinationId: null, at: at(2) })
+    await recordOtelExportOutcome(container, { outcome: 'success', scope: SCOPE, agentRunId: RUN_ID, destinationId: null, at: at(3) })
+    await recordOtelExportOutcome(container, { outcome: 'error', errorCode: 'timeout', scope: OTHER_ORG, agentRunId: RUN_ID, destinationId: null, at: at(4) })
+
+    expect(await readOtelExportHealth(container, SCOPE)).toEqual({
+      lastSuccessAt: at(3).toISOString(),
+      lastErrorAt: at(2).toISOString(),
+      lastErrorCode: 'http_503',
+    })
+    expect(mockFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      AgentTraceExport,
+      { ...SCOPE, status: 'ok' },
+      { orderBy: { createdAt: 'desc' } },
+      SCOPE,
+    )
+  })
+
+  test('keeps both outcomes of concurrent jobs instead of the last writer', async () => {
+    const { container, forks } = makeContainer()
+    await Promise.all([
+      recordOtelExportOutcome(container, { outcome: 'success', scope: SCOPE, agentRunId: RUN_ID, destinationId: null, at: at(5) }),
+      recordOtelExportOutcome(container, { outcome: 'error', errorCode: 'http_429', scope: SCOPE, agentRunId: RUN_ID, destinationId: null, at: at(5) }),
+    ])
+    expect(forks).toHaveLength(2)
+    expect(await readOtelExportHealth(container, SCOPE)).toEqual({
+      lastSuccessAt: at(5).toISOString(),
+      lastErrorAt: at(5).toISOString(),
+      lastErrorCode: 'http_429',
+    })
+  })
+
+  test('never throws and yields the empty record on failure', async () => {
+    expect(await readOtelExportHealth(makeContainer().container, SCOPE)).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
+    expect(await readOtelExportHealth(makeContainer({ withEm: false }).container, SCOPE)).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
+    mockFindOne.mockRejectedValueOnce(new Error('query failed'))
+    expect(await readOtelExportHealth(makeContainer().container, SCOPE)).toEqual(EMPTY_OTEL_EXPORT_HEALTH)
   })
 })

@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 const reportError = jest.fn()
-const recordOtelExportHealth = jest.fn<(...args: unknown[]) => Promise<void>>()
+const recordOtelExportOutcome = jest.fn<(...args: unknown[]) => Promise<void>>()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError }),
 }))
 
 jest.mock('../lib/trace/otel/exportHealth', () => ({
-  recordOtelExportHealth: (...args: unknown[]) => recordOtelExportHealth(...args),
+  recordOtelExportOutcome: (...args: unknown[]) => recordOtelExportOutcome(...args),
 }))
 
 const loadRunExportContent = jest.fn<(...args: unknown[]) => Promise<unknown>>()
@@ -181,11 +181,19 @@ function makeJobDeps(options: {
   }
 }
 
+function exportOutcome(outcome: Record<string, unknown>) {
+  return expect.objectContaining({
+    ...outcome,
+    scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+    agentRunId: RUN_ID,
+  })
+}
+
 beforeEach(() => {
   loadRunExportContent.mockReset()
   reportError.mockReset()
-  recordOtelExportHealth.mockReset()
-  recordOtelExportHealth.mockResolvedValue(undefined)
+  recordOtelExportOutcome.mockReset()
+  recordOtelExportOutcome.mockResolvedValue(undefined)
 })
 
 describe('otel export wiring metadata', () => {
@@ -449,7 +457,7 @@ describe('processOtelExportJob', () => {
     const harness = makeJobDeps({ bundle: null })
     expect(await processOtelExportJob(payload, harness.deps)).toBe('missing_run')
     expect(harness.post).not.toHaveBeenCalled()
-    expect(recordOtelExportHealth).not.toHaveBeenCalled()
+    expect(recordOtelExportOutcome).not.toHaveBeenCalled()
   })
 
   test('re-checks the tenant settings from the run row and refuses a revoked opt-in', async () => {
@@ -489,7 +497,10 @@ describe('processOtelExportJob', () => {
         { key: 'deployment.environment.name', value: { stringValue: 'staging' } },
       ]),
     )
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, { outcome: 'success' })
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(
+      expect.anything(),
+      exportOutcome({ outcome: 'success', destinationId: 'deployment', attempts: 1 }),
+    )
     expect(harness.enqueue).not.toHaveBeenCalled()
     expect(reportError).not.toHaveBeenCalled()
   })
@@ -514,7 +525,7 @@ describe('processOtelExportJob', () => {
     const bytes = Buffer.from(input.body as Uint8Array)
     expect(bytes.includes(Buffer.from(TENANT_ID))).toBe(true)
     expect(() => JSON.parse(bytes.toString('utf8'))).toThrow()
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, { outcome: 'success' })
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({ outcome: 'success' }))
   })
 
   test('an unsupported protocol keeps the job disabled', async () => {
@@ -535,7 +546,7 @@ describe('processOtelExportJob', () => {
     expect(await processOtelExportJob({ runId: RUN_ID, attempt: 1 }, harness.deps)).toBe('retry_scheduled')
     expect(harness.enqueue).toHaveBeenCalledWith({ runId: RUN_ID, attempt: 2 }, { delayMs: 60_000 })
     expect(reportError).not.toHaveBeenCalled()
-    expect(recordOtelExportHealth).not.toHaveBeenCalled()
+    expect(recordOtelExportOutcome).not.toHaveBeenCalled()
   })
 
   test('uses exponential backoff when the backend gives no Retry-After', async () => {
@@ -552,10 +563,11 @@ describe('processOtelExportJob', () => {
       expect.any(Error),
       expect.objectContaining({ module: 'agent_orchestrator', code: OTEL_EXPORT_ERROR_CODES.failed }),
     )
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, {
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({
       outcome: 'error',
       errorCode: 'http_503',
-    })
+      attempts: 5,
+    }))
   })
 
   test('reports a rejected export without retrying', async () => {
@@ -566,10 +578,10 @@ describe('processOtelExportJob', () => {
       expect.any(Error),
       expect.objectContaining({ code: OTEL_EXPORT_ERROR_CODES.rejected }),
     )
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, {
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({
       outcome: 'error',
       errorCode: 'http_400',
-    })
+    }))
   })
 
   test('stops posting the remaining chunks after a failed chunk', async () => {
@@ -610,10 +622,10 @@ describe('processOtelExportJob', () => {
     }
     const outcome = await processOtelExportJob({ runId: RUN_ID, attempt: 4 }, { ...harness.deps, post })
     expect(outcome).toBe('error')
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, {
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({
       outcome: 'error',
       errorCode: 'unexpected',
-    })
+    }))
   })
 
   test('reports and gives up when re-enqueueing an unexpected failure throws', async () => {
@@ -1004,7 +1016,7 @@ describe('processOtelExportJob destination', () => {
     expect(input.pinnedAddresses).toEqual(['127.0.0.1'])
     expect(input.headers).toEqual({ 'x-tenant-key': 'tenant-secret' })
     expect(input.contentType).toBe('application/x-protobuf')
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, { outcome: 'success' })
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({ outcome: 'success' }))
   })
 
   test('the deployment destination is not pinned', async () => {
@@ -1026,7 +1038,7 @@ describe('processOtelExportJob destination', () => {
     expect(harness.post).not.toHaveBeenCalled()
     expect(harness.enqueue).not.toHaveBeenCalled()
     expect(loadRunExportContent).not.toHaveBeenCalled()
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, { outcome: 'error', errorCode: code })
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({ outcome: 'error', errorCode: code }))
     expect(reportError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
@@ -1045,10 +1057,10 @@ describe('processOtelExportJob destination', () => {
     const harness = makeJobDeps({ env, settings: { enabled: true } })
     expect(await processOtelExportJob(payload, harness.deps)).toBe('destination_unavailable')
     expect(harness.post).not.toHaveBeenCalled()
-    expect(recordOtelExportHealth).toHaveBeenCalledWith(expect.anything(), TENANT_ID, {
+    expect(recordOtelExportOutcome).toHaveBeenCalledWith(expect.anything(), exportOutcome({
       outcome: 'error',
       errorCode: 'deployment_unconfigured',
-    })
+    }))
   })
 
   test('uses an injected resolver with the run organization', async () => {

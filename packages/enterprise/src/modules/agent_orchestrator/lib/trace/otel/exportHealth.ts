@@ -1,23 +1,21 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { z } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { OTEL_EXPORT_CONFIG_MODULE } from './exportSettings'
+import { AgentTraceExport, type AgentTraceExportStatus } from '../../../data/entities'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'otel-export-health' })
 
-export const OTEL_EXPORT_HEALTH_CONFIG_NAME = 'otel_export_health'
-
 const ERROR_CODE_MAX_LENGTH = 100
 const ERROR_CODE_RE = /^[A-Za-z0-9_.:-]+$/
+const DESTINATION_ID_MAX_LENGTH = 200
 
-const otelExportHealthSchema = z.object({
-  lastSuccessAt: z.string().nullable().default(null),
-  lastErrorAt: z.string().nullable().default(null),
-  lastErrorCode: z.string().nullable().default(null),
-})
-
-export type OtelExportHealth = z.infer<typeof otelExportHealthSchema>
+export type OtelExportHealth = {
+  lastSuccessAt: string | null
+  lastErrorAt: string | null
+  lastErrorCode: string | null
+}
 
 export const EMPTY_OTEL_EXPORT_HEALTH: OtelExportHealth = {
   lastSuccessAt: null,
@@ -25,21 +23,21 @@ export const EMPTY_OTEL_EXPORT_HEALTH: OtelExportHealth = {
   lastErrorCode: null,
 }
 
-type ModuleConfigServiceLike = {
-  getRecord(
-    moduleId: string,
-    name: string,
-    scope?: { tenantId?: string | null },
-  ): Promise<{ value: unknown; source?: string } | null>
-  setValue(moduleId: string, name: string, value: unknown, scope?: { tenantId?: string | null }): Promise<unknown>
-}
+export type OtelExportScope = { tenantId: string; organizationId: string }
 
-function resolveModuleConfig(container: AwilixContainer): ModuleConfigServiceLike | null {
-  try {
-    return container.resolve('moduleConfigService') as ModuleConfigServiceLike
-  } catch {
-    return null
-  }
+export type OtelExportOutcome = {
+  scope: OtelExportScope
+  /** `null` for a settings test span, which belongs to no run. */
+  agentRunId: string | null
+  /** Destination kind (`deployment` / `integration`); never an endpoint URL or header. */
+  destinationId: string | null
+  /** 1-based attempt that produced this outcome. */
+  attempts?: number
+  at?: Date
+} & ({ outcome: 'success' } | { outcome: 'error'; errorCode: string })
+
+function forkEm(container: AwilixContainer): EntityManager {
+  return (container.resolve('em') as EntityManager).fork()
 }
 
 function sanitizeErrorCode(code: string): string {
@@ -47,68 +45,95 @@ function sanitizeErrorCode(code: string): string {
   return ERROR_CODE_RE.test(trimmed) ? trimmed : 'unknown'
 }
 
-async function readStoredHealth(service: ModuleConfigServiceLike, tenantId: string): Promise<OtelExportHealth> {
-  const record = await service.getRecord(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_HEALTH_CONFIG_NAME, { tenantId })
-  if (!record || record.source === 'instance' || record.value === null || record.value === undefined) {
-    return { ...EMPTY_OTEL_EXPORT_HEALTH }
-  }
-  const parsed = otelExportHealthSchema.safeParse(record.value)
-  return parsed.success ? parsed.data : { ...EMPTY_OTEL_EXPORT_HEALTH }
+function sanitizeDestinationId(destinationId: string | null): string | null {
+  if (destinationId === null) return null
+  const trimmed = destinationId.trim().slice(0, DESTINATION_ID_MAX_LENGTH)
+  return trimmed.length > 0 && ERROR_CODE_RE.test(trimmed) ? trimmed : null
+}
+
+function sanitizeAttempts(attempts: number | undefined): number {
+  return typeof attempts === 'number' && Number.isSafeInteger(attempts) && attempts >= 1 ? attempts : 1
 }
 
 /**
- * The tenant's last OTel export success/error. Never throws: any failure
- * yields the empty health record.
+ * Appends one OTel export outcome to `agent_trace_exports`. Every outcome is
+ * its own row, so concurrent export jobs never overwrite each other. Never
+ * throws: a write failure is logged and reported, and the export carries on.
  */
-export async function readOtelExportHealth(
-  container: AwilixContainer,
-  tenantId: string,
-): Promise<OtelExportHealth> {
-  const service = resolveModuleConfig(container)
-  if (!service) return { ...EMPTY_OTEL_EXPORT_HEALTH }
+export async function recordOtelExportOutcome(container: AwilixContainer, record: OtelExportOutcome): Promise<void> {
+  const { scope } = record
   try {
-    return await readStoredHealth(service, tenantId)
-  } catch (error) {
-    logger.warn('otel export health unreadable', {
-      tenantId,
-      error: error instanceof Error ? error.message : String(error),
+    const at = record.at ?? new Date()
+    const status: AgentTraceExportStatus = record.outcome === 'success' ? 'ok' : 'error'
+    const em = forkEm(container)
+    const row = em.create(AgentTraceExport, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      agentRunId: record.agentRunId,
+      destinationId: sanitizeDestinationId(record.destinationId),
+      status,
+      errorCode: record.outcome === 'error' ? sanitizeErrorCode(record.errorCode) : null,
+      attempts: sanitizeAttempts(record.attempts),
+      exportedAt: record.outcome === 'success' ? at : null,
+      createdAt: at,
+      updatedAt: at,
     })
-    return { ...EMPTY_OTEL_EXPORT_HEALTH }
-  }
-}
-
-export type OtelExportHealthUpdate =
-  | { outcome: 'success'; at?: Date }
-  | { outcome: 'error'; errorCode: string; at?: Date }
-
-/**
- * Records one export outcome for a tenant, keeping the other fields. Never
- * throws: a write failure is logged and reported, and export carries on.
- */
-export async function recordOtelExportHealth(
-  container: AwilixContainer,
-  tenantId: string,
-  update: OtelExportHealthUpdate,
-): Promise<void> {
-  const service = resolveModuleConfig(container)
-  if (!service) return
-  try {
-    const current = await readStoredHealth(service, tenantId)
-    const at = (update.at ?? new Date()).toISOString()
-    const next: OtelExportHealth =
-      update.outcome === 'success'
-        ? { ...current, lastSuccessAt: at }
-        : { ...current, lastErrorAt: at, lastErrorCode: sanitizeErrorCode(update.errorCode) }
-    await service.setValue(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_HEALTH_CONFIG_NAME, next, { tenantId })
+    em.persist(row)
+    await em.flush()
   } catch (error) {
-    logger.warn('otel export health write failed', {
-      tenantId,
+    logger.warn('otel export outcome write failed', {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       error: error instanceof Error ? error.message : String(error),
     })
     getTelemetryRuntime()?.reportError(error, {
       module: 'agent_orchestrator',
       code: 'otel_export_health_write_failed',
-      attributes: { tenantId },
+      attributes: { tenantId: scope.tenantId, organizationId: scope.organizationId },
     })
+  }
+}
+
+async function latestWithStatus(
+  em: EntityManager,
+  scope: OtelExportScope,
+  status: AgentTraceExportStatus,
+): Promise<AgentTraceExport | null> {
+  return findOneWithDecryption(
+    em,
+    AgentTraceExport,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId, status },
+    { orderBy: { createdAt: 'desc' } },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+}
+
+/**
+ * The organization's last OTel export success and error, read from the
+ * latest `agent_trace_exports` row per status. Never throws: any failure
+ * yields the empty health record.
+ */
+export async function readOtelExportHealth(
+  container: AwilixContainer,
+  scope: OtelExportScope,
+): Promise<OtelExportHealth> {
+  try {
+    const em = forkEm(container)
+    const [success, failure] = await Promise.all([
+      latestWithStatus(em, scope, 'ok'),
+      latestWithStatus(em, scope, 'error'),
+    ])
+    return {
+      lastSuccessAt: success ? (success.exportedAt ?? success.createdAt).toISOString() : null,
+      lastErrorAt: failure ? failure.createdAt.toISOString() : null,
+      lastErrorCode: failure?.errorCode ?? null,
+    }
+  } catch (error) {
+    logger.warn('otel export health unreadable', {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return { ...EMPTY_OTEL_EXPORT_HEALTH }
   }
 }
