@@ -50,6 +50,7 @@ type TasksResponse = {
     limit: number
     offset: number
     hasMore: boolean
+    totalIsCapped?: boolean
   }
 }
 
@@ -58,6 +59,7 @@ export default function UserTasksListPage() {
   const [pageSize] = React.useState(50)
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
+  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -91,6 +93,7 @@ export default function UserTasksListPage() {
         setTotal(response.pagination.total || 0)
         const calculatedPages = Math.ceil((response.pagination.total || 0) / pageSize)
         setTotalPages(calculatedPages || 1)
+        setTotalIsCapped(response.pagination?.totalIsCapped === true)
       }
 
       return response?.data || []
@@ -334,7 +337,8 @@ export default function UserTasksListPage() {
     <Page>
       <PageBody>
         <DataTable
-          title={t('workflows.tasks.list.title')}
+        title={t('workflows.tasks.list.title')}
+        titleHeadingLevel={1}
           columns={columns}
           data={data || []}
           filters={filters}
@@ -344,7 +348,7 @@ export default function UserTasksListPage() {
           perspective={{
             tableId: extensionPoints.hosts.tasksTable.tableId,
           }}
-          pagination={{ page, pageSize, total, totalPages, onPageChange: setPage }}
+          pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage }}
         />
       </PageBody>
       {ConfirmDialogElement}
