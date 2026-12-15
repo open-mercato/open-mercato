@@ -134,6 +134,8 @@ Configure these variables separately for Preview and Production. Give each envir
 | `REDIS_KEY_PREFIX` | A namespace unique to this app and environment |
 | `AUTO_SPAWN_WORKERS`, `OM_AUTO_SPAWN_WORKERS` | Set both to `false` so web processes leave consumption to the worker |
 
+The CLI release runner pulls these Preview settings to authenticate to the broker before migrating the database. With the Vercel CLI, select a readable Config binding (`vercel env add <name> --environment preview --no-sensitive`) and provide the value at the prompt or on stdin. Vercel masks Secret bindings when pulled, even though deployed functions can use them. Restrict project environment access to release operators.
+
 Leave `QUEUE_ROUTES` unset. If the project sets `NEXT_PUBLIC_QUEUE_STRATEGY`, use `async`. Keep the stock async provider pointed at the queue broker. Keep cache credentials and cache eviction policy independent.
 
 ```bash
