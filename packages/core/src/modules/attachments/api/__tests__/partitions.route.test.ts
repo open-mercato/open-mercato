@@ -20,6 +20,8 @@ jest.mock('@open-mercato/core/modules/attachments/lib/partitions', () => ({
     { code: 'productsMedia' },
   ],
   FORM_LOGO_PARTITION_CODE: 'formLogos',
+  DATA_EXIT_PARTITION_CODE: 'data_exit',
+  RESERVED_SYSTEM_PARTITION_CODES: new Set(['formLogos', 'data_exit']),
   ensureDefaultPartitions: jest.fn(async () => {}),
   sanitizePartitionCode: (input: unknown) =>
     typeof input === 'string' ? input.trim() : null,
@@ -681,6 +683,65 @@ describe('attachment partitions API — tenant scoping', () => {
       expect(res.status).toBe(200)
       const row = store.partitions.find((p) => p.id === '11111111-1111-4111-8111-111111111111')!
       expect(row.title).toBe('Operator-updated default')
+    })
+  })
+
+  describe('reserved system partitions (data_exit)', () => {
+    const dataExitId = '44444444-4444-4444-8444-444444444444'
+
+    beforeEach(() => {
+      store.partitions.push({
+        id: dataExitId,
+        code: 'data_exit',
+        title: 'Data exit archives',
+        storageDriver: 'local',
+        isPublic: false,
+        requiresOcr: false,
+        tenantId: null,
+        organizationId: null,
+        createdAt: new Date('2025-04-01'),
+        updatedAt: new Date('2025-04-01'),
+      })
+    })
+
+    it('POST rejects creating a scoped or global partition with reserved code data_exit (409)', async () => {
+      const { POST } = await loadHandlers()
+      const res = await POST(
+        buildRequest('POST', {
+          code: 'data_exit',
+          title: 'Shadow Data Exit',
+          storageDriver: 'local',
+          isPublic: true,
+        }),
+      )
+      expect(res.status).toBe(409)
+      expect(store.partitions.filter((p) => p.code === 'data_exit')).toHaveLength(1)
+    })
+
+    it('PUT rejects making the data_exit partition public even as superadmin (400)', async () => {
+      currentAuth = { sub: 'root', tenantId: 'tenantA', orgId: 'orgA', isSuperAdmin: true }
+      const { PUT } = await loadHandlers()
+      const res = await PUT(
+        buildRequest('PUT', {
+          id: dataExitId,
+          code: 'data_exit',
+          title: 'Data exit archives',
+          isPublic: true,
+        }),
+      )
+      expect(res.status).toBe(400)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      const row = store.partitions.find((p) => p.id === dataExitId)!
+      expect(row.isPublic).toBe(false)
+    })
+
+    it('DELETE blocks deleting reserved system partition data_exit even as superadmin (400)', async () => {
+      currentAuth = { sub: 'root', tenantId: 'tenantA', orgId: 'orgA', isSuperAdmin: true }
+      const { DELETE: del } = await loadHandlers()
+      const res = await del(buildRequest('DELETE', null, `?id=${dataExitId}`))
+      expect(res.status).toBe(400)
+      expect(mockEm.remove).not.toHaveBeenCalled()
+      expect(store.partitions.some((p) => p.id === dataExitId)).toBe(true)
     })
   })
 })

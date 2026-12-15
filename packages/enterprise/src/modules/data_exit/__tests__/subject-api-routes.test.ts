@@ -1,6 +1,7 @@
 import { GET as getIdentifierKinds } from '../api/subjects/identifier-kinds/route'
 import { POST as postResolve } from '../api/subjects/resolve/route'
 import { POST as postEstimate } from '../api/subjects/estimate/route'
+import { POST as postRuns } from '../api/runs/route'
 import * as apiContextMod from '../lib/apiContext'
 import * as registryMod from '../lib/subjectRegistry'
 import * as auditMod from '../lib/subjectAudit'
@@ -192,5 +193,45 @@ describe('data_exit subject API routes', () => {
       expect.anything(),
       expect.objectContaining({ action: 'estimate', subjectCount: 1, totalRecords: 2, totalFiles: 1 }),
     )
+  })
+
+  it('POST /subjects/estimate rejects malformed subject kind with 400 and unknown subject kind with 422', async () => {
+    const malformedRes = await postEstimate(
+      new Request('http://localhost/api/data_exit/subjects/estimate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          subjects: [{ kind: 'NotAValidKind', id: 'rec-1' }],
+        }),
+      }),
+    )
+    expect(malformedRes.status).toBe(400)
+
+    const unknownRes = await postEstimate(
+      new Request('http://localhost/api/data_exit/subjects/estimate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          subjects: [{ kind: 'sales:sales_order', id: 'order-1' }],
+        }),
+      }),
+    )
+    expect(unknownRes.status).toBe(422)
+    await expect(unknownRes.json()).resolves.toMatchObject({ code: 'unknown_subject_kind' })
+  })
+
+  it('POST /runs rejects unknown subject kind for subject runs with 422', async () => {
+    const res = await postRuns(
+      new Request('http://localhost/api/data_exit/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'subject',
+          subjects: [{ kind: 'sales:sales_order', id: 'order-1' }],
+        }),
+      }),
+    )
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({ code: 'unknown_subject_kind' })
   })
 })

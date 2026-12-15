@@ -106,6 +106,7 @@
   "privacy.errors.not_found": "No se encontró la solicitud de privacidad.",
   "privacy.errors.optimistic_lock_conflict": "Esta solicitud cambió desde que la cargó. Actualice y revise de nuevo.",
   "privacy.errors.origin_mismatch": "No se pudo verificar el origen de la solicitud.",
+  "privacy.errors.payload_too_large": "El cuerpo de la solicitud es demasiado grande.",
   "privacy.errors.plan_blocked": "Data Exit notificó bloqueos que impiden esta acción.",
   "privacy.errors.plan_expired": "La vista previa de Data Exit expiró. Ejecútela de nuevo.",
   "privacy.errors.plan_mismatch": "El titular o el ámbito cambiaron tras la vista previa.",

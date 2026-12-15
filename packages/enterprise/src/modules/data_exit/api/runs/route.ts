@@ -24,6 +24,7 @@ import { createRunRecord } from '../../lib/runStore'
 import { serializeRun } from '../../lib/serialize'
 import { recordSubjectDsrAction } from '../../lib/subjectAudit'
 import { maskEmail, maskGeneric } from '../../lib/subjectMasking'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry } from '../../lib/subjectRegistry'
 import { runDispatchSweep } from '../../lib/sweepService'
 import { DataExitError } from '../../lib/tableJsonExporter'
 import { hasDataExitScheduler } from '../../setup'
@@ -135,6 +136,16 @@ export async function POST(req: Request) {
     ? await authorizeSubjectScope(ctx, parsed.data)
     : await authorizeScope(ctx, parsed.data)
   if (!authorized.ok) return authorized.response
+  if (isSubjectRun) {
+    try {
+      assertKnownSubjectKinds(buildSubjectPrivacyRegistry(), parsed.data.subjects)
+    } catch (error) {
+      if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+        return apiError('unknown_subject_kind', 422)
+      }
+      throw error
+    }
+  }
   const archivePassword = parsed.data.archivePassword ?? null
   const archiveEncrypted = Boolean(archivePassword)
   const { archivePassword: _omittedArchivePassword, ...parsedWithoutPassword } = parsed.data

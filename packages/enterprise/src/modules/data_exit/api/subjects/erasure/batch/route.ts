@@ -83,6 +83,9 @@ export async function POST(req: Request) {
       if (error.code === 'confirmation_mismatch') {
         return apiError('confirmation_mismatch', 422, { errorCode: 'data_exit.erasure.blocked' })
       }
+      if (error.code === 'unknown_subject_kind') {
+        return apiError('unknown_subject_kind', 422)
+      }
     }
     throw error
   }

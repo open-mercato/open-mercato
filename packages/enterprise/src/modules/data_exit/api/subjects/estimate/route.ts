@@ -7,7 +7,8 @@ import { apiError, authorizeSubjectScope, resolveDataExitRequest } from '../../.
 import { dataExitErrorSchema } from '../../../lib/apiSchemas'
 import { recordSubjectDsrAction } from '../../../lib/subjectAudit'
 import { estimateSubjects } from '../../../lib/subjectEstimator'
-import { buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
+import { DataExitError } from '../../../lib/tableJsonExporter'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['data_exit.subject_export'] },
@@ -27,6 +28,14 @@ export async function POST(req: Request) {
   if (!authorized.ok) return authorized.response
 
   const registry = buildSubjectPrivacyRegistry()
+  try {
+    assertKnownSubjectKinds(registry, parsed.data.subjects)
+  } catch (error) {
+    if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+      return apiError('unknown_subject_kind', 422)
+    }
+    throw error
+  }
   const estimate = await estimateSubjects(
     { container: ctx.container, registry },
     {

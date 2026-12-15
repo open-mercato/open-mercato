@@ -13,6 +13,11 @@ export type AttachmentPartitionSeed = {
 }
 
 export const FORM_LOGO_PARTITION_CODE = 'formLogos'
+export const DATA_EXIT_PARTITION_CODE = 'data_exit'
+export const RESERVED_SYSTEM_PARTITION_CODES = new Set<string>([
+  FORM_LOGO_PARTITION_CODE,
+  DATA_EXIT_PARTITION_CODE,
+])
 
 export const DEFAULT_ATTACHMENT_PARTITIONS: AttachmentPartitionSeed[] = [
   {

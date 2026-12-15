@@ -4,7 +4,8 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
 import type { ExecutorCheckpoint } from '../lib/runExecutor'
-import { executeSubjectExport, type SubjectExportDocument } from '../lib/subjectExecutor'
+import { buildSubjectPlanItems, executeSubjectExport, type SubjectExportDocument } from '../lib/subjectExecutor'
+import { estimateSubjects } from '../lib/subjectEstimator'
 import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { readZip } from './helpers/zip-reader'
 
@@ -345,5 +346,45 @@ describe('executeSubjectExport', () => {
     expect(entryMap.get('modules/customers/person.jsonl')).toContain('anna@example.com')
     expect(entryMap.get('subject.json')).not.toContain(password)
     expect(entryMap.get('README.txt')).not.toContain(password)
+  })
+
+  it('skips unknown subject kinds in buildSubjectPlanItems and estimateSubjects even for wildcard dataClasses', async () => {
+    const registryWithWildcard = buildSubjectPrivacyRegistry([
+      ...modules,
+      {
+        id: 'attachments',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'attachments.files',
+              subjectKinds: [],
+              tables: ['attachments'],
+              handler: 'attachmentsPrivacyHandler',
+              eraseMode: 'delete' as const,
+              capabilities: ['export' as const],
+            },
+          ],
+        },
+      },
+    ])
+
+    const forgedSubject = { kind: 'sales:sales_order', id: '00000000-0000-4000-8000-000000000999' }
+    const planItems = buildSubjectPlanItems(registryWithWildcard, [forgedSubject])
+    expect(planItems).toEqual([])
+
+    const attachmentCountSpy = jest.fn(async () => ({ sections: [{ key: 'attachments', records: 5 }], files: 5 }))
+    const estimate = await estimateSubjects(
+      {
+        container: {} as any,
+        registry: registryWithWildcard,
+        resolveHandler: () => ({ countSubject: attachmentCountSpy, exportSubject: async () => ({ sections: [] }) }),
+      },
+      {
+        scope: { tenantId },
+        subjects: [forgedSubject],
+      },
+    )
+    expect(estimate.classes).toEqual([])
+    expect(attachmentCountSpy).not.toHaveBeenCalled()
   })
 })

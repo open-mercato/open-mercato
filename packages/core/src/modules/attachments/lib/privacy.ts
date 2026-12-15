@@ -10,11 +10,19 @@ import type {
 } from '@open-mercato/shared/modules/privacy'
 import type { AttachmentService } from './attachment-service'
 
+const ALLOWED_ATTACHMENT_SUBJECT_KINDS = new Set<string>([
+  'auth:user',
+  'customers:person',
+  'customer_accounts:user',
+  'staff:team_member',
+])
+
 export function createAttachmentsPrivacyHandler(
   attachmentService: AttachmentService,
 ): PrivacyHandler & PrivacyPostEraseHandler {
   const resolveDirectOwnerAttachments = async (request: PrivacyRequest) => {
     if (!request.subject || !attachmentService.listByRecordRefs) return []
+    if (!ALLOWED_ATTACHMENT_SUBJECT_KINDS.has(request.subject.kind)) return []
     return attachmentService.listByRecordRefs(request.scope, [
       { entityType: request.subject.kind, recordId: request.subject.id },
     ])

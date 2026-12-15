@@ -43,10 +43,36 @@ describe('privacy intake erasure delegate', () => {
     const container = createContainer().register({
       em: asValue(em),
       moduleConfigService: asValue({ getRecord: async () => ({ value: true }) }),
+      customersPrivacyHandler: asValue({
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
+      }),
     })
     const enqueue = jest.fn()
     const delegate = createDataExitSubjectErasureDelegate({
-      em, container, enqueue, now: () => now, secret: 'delegate-test-key', registry: buildSubjectPrivacyRegistry([]),
+      em,
+      container,
+      enqueue,
+      now: () => now,
+      secret: 'delegate-test-key',
+      registry: buildSubjectPrivacyRegistry([
+        {
+          id: 'customers',
+          privacy: {
+            dataClasses: [
+              {
+                id: 'customers.people',
+                subjectKinds: ['customers:person'],
+                tables: ['customer_entities'],
+                handler: 'customersPrivacyHandler',
+                eraseMode: 'anonymize',
+                erasePhase: 'root',
+                capabilities: ['export', 'erase'],
+              },
+            ],
+          },
+        },
+      ]),
     })
     container.register(DATA_EXIT_SUBJECT_ERASURE_DELEGATE_DI_KEY, asValue(delegate))
     const service = createDataExitSubjectService({ em, container })

@@ -150,4 +150,40 @@ describe('DefaultAttachmentService privacy seams', () => {
     expect(exported.files).toEqual([{ attachmentId: 'att-1', fileName: 'id.png' }])
     expect(exported.sections[0].records).toHaveLength(1)
   })
+
+  it('rejects non-allowlisted subject kinds in attachmentsPrivacyHandler without querying attachments', async () => {
+    const service = {
+      listByRecordRefs: jest.fn(async () => [
+        {
+          attachmentId: 'att-secret',
+          fileName: 'invoice.pdf',
+          mimeType: 'application/pdf',
+          fileSize: 1024,
+          entityId: 'sales:sales_order',
+          recordId: 'order-1',
+          partitionCode: 'privateAttachments',
+          createdAt: '2026-12-01T10:00:00.000Z',
+        },
+      ]),
+    } as any
+
+    const handler = createAttachmentsPrivacyHandler(service)
+    await expect(
+      handler.countSubject!({
+        scope: { tenantId },
+        subject: { kind: 'sales:sales_order', id: 'order-1' },
+        lookup: {},
+      }),
+    ).resolves.toEqual({ sections: [], files: 0, bytes: 0 })
+
+    await expect(
+      handler.exportSubject({
+        scope: { tenantId },
+        subject: { kind: 'sales:sales_order', id: 'order-1' },
+        lookup: {},
+      }),
+    ).resolves.toEqual({ sections: [], files: [] })
+
+    expect(service.listByRecordRefs).not.toHaveBeenCalled()
+  })
 })

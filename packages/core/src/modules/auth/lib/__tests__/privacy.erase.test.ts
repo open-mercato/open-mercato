@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Role, User, UserConsent, UserRole } from '../../data/entities'
+import { ConsentEvent, ConsentSubject, Role, User, UserConsent, UserRole } from '../../data/entities'
 import { createAuthPrivacyHandler } from '../privacy'
-import { verifyConsentIntegrityHash } from '../consentIntegrity'
+import { deriveConsentSubjectRef, verifyConsentIntegrityHash } from '../consentIntegrity'
 import { lockUserRoleWriterAuthorizationState } from '../authorizationStateLocks'
 
 jest.mock('../authorizationStateLocks', () => ({
@@ -16,6 +16,8 @@ function makeAuthEm(options: {
   kind?: 'human' | 'agent' | 'service'
   protectedRoleFloorHit?: boolean
   hasConsent?: boolean
+  hasConsentSubject?: boolean
+  consentEventCount?: number
 } = {}) {
   const user = {
     id: USER_ID,
@@ -41,9 +43,16 @@ function makeAuthEm(options: {
     source: 'web-signup',
     integrityHash: 'old-hmac',
   }
+  const consentSubject = {
+    id: 'consent-subject-1',
+    userId: USER_ID.toLowerCase(),
+    tenantId: TENANT_ID,
+    subjectSalt: 'dGVzdC1zYWx0LXZhbHVlLTAwMDAwMDAwMDAwMDAwMDA=',
+  }
   const nativeDelete = jest.fn(async () => 1)
   const nativeUpdate = jest.fn(async () => 1)
   const flush = jest.fn(async () => undefined)
+  const execute = jest.fn(async () => [])
 
   const find = jest.fn(async (entity: unknown) => {
     if (entity === Role) {
@@ -57,10 +66,18 @@ function makeAuthEm(options: {
     }
     return []
   })
-  const findOne = jest.fn(async (entity: unknown) => (entity === User ? user : null))
-  const count = jest.fn(async (entity: unknown) => (entity === UserConsent && options.hasConsent ? 1 : 0))
+  const findOne = jest.fn(async (entity: unknown) => {
+    if (entity === User) return user
+    if (entity === ConsentSubject && options.hasConsentSubject) return consentSubject
+    return null
+  })
+  const count = jest.fn(async (entity: unknown) => {
+    if (entity === UserConsent && options.hasConsent) return 1
+    if (entity === ConsentEvent && options.hasConsentSubject) return options.consentEventCount ?? 2
+    return 0
+  })
 
-  const tx = { find, findOne, count, nativeDelete, nativeUpdate, flush }
+  const tx = { find, findOne, count, nativeDelete, nativeUpdate, flush, execute }
   const em = {
     find,
     findOne,
@@ -68,11 +85,12 @@ function makeAuthEm(options: {
     nativeDelete,
     nativeUpdate,
     flush,
+    execute,
     fork: jest.fn(),
     transactional: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   }
   em.fork.mockReturnValue(em)
-  return { em: em as unknown as EntityManager, user, consent, nativeDelete, nativeUpdate, flush }
+  return { em: em as unknown as EntityManager, tx, user, consent, consentSubject, nativeDelete, nativeUpdate, flush }
 }
 
 describe('authPrivacyHandler.lockSubject & eraseSubject', () => {
@@ -169,5 +187,63 @@ describe('authPrivacyHandler.lockSubject & eraseSubject', () => {
     expect(result.blockers).toEqual([])
     expect(result.deletedRefs).toEqual([{ entityType: 'auth:user', recordId: USER_ID, organizationId: ORG_ID }])
     expect(nativeDelete).toHaveBeenCalledWith(User, expect.objectContaining({ id: USER_ID }))
+  })
+
+  it('destroys ConsentSubject and UserConsent projections and retains anonymized consent_events when ConsentSubject exists', async () => {
+    const { em, tx, consentSubject, nativeDelete, nativeUpdate } = makeAuthEm({
+      hasConsent: true,
+      hasConsentSubject: true,
+      consentEventCount: 3,
+    })
+    const eraseConsentSubject = jest.fn(async ({ userId, tenantId, tx: passedTx }) => {
+      expect(passedTx).toBe(tx)
+      expect(userId).toBe(USER_ID)
+      expect(tenantId).toBe(TENANT_ID)
+      return { found: true, eventsAnonymized: 3, projectionsDeleted: 1, subjectDeleted: true }
+    })
+    const handler = createAuthPrivacyHandler(em, null, { eraseConsentSubject })
+
+    const dryRun = await handler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { dryRun: true, mode: 'anonymize' },
+    )
+    expect(dryRun.retained).toEqual([
+      expect.objectContaining({
+        table: 'consent_events',
+        count: 3,
+        reason: 'legal_retention',
+        disposition: 'independent_evidence',
+      }),
+    ])
+    expect(dryRun.tableBreakdown).toEqual(
+      expect.arrayContaining([
+        { table: 'consent_subjects', action: 'delete', count: 1 },
+        { table: 'user_consents', action: 'delete', count: 1 },
+        { table: 'consent_events', action: 'retain', count: 3, reason: 'legal_retention' },
+      ]),
+    )
+    expect(eraseConsentSubject).not.toHaveBeenCalled()
+
+    const applied = await handler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { dryRun: false, mode: 'anonymize' },
+    )
+    expect(applied.blockers).toEqual([])
+    expect(eraseConsentSubject).toHaveBeenCalledTimes(1)
+
+    // Fallback when consentLogService is omitted runs createConsentLogService(tx) inside the transaction
+    const fallbackHandler = createAuthPrivacyHandler(em)
+    await fallbackHandler.eraseSubject!(
+      { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'auth:user', id: USER_ID }, lookup: {} },
+      { dryRun: false, mode: 'anonymize' },
+    )
+    const expectedSubjectRef = deriveConsentSubjectRef(consentSubject.subjectSalt, USER_ID.toLowerCase())
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      ConsentEvent,
+      { subjectRef: expectedSubjectRef, tenantId: TENANT_ID },
+      expect.objectContaining({ ipAddress: null, anonymizedAt: expect.any(Date) }),
+    )
+    expect(nativeDelete).toHaveBeenCalledWith(UserConsent, { userId: USER_ID.toLowerCase(), tenantId: TENANT_ID })
+    expect(nativeDelete).toHaveBeenCalledWith(ConsentSubject, { id: consentSubject.id })
   })
 })

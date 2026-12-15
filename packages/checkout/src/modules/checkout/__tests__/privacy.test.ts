@@ -421,13 +421,17 @@ describe('createCheckoutSessionPrivacyHandler', () => {
       .resolves.toEqual([{ kind: 'customers:person', id: PERSON_ID }])
   })
 
-  it('anonymizes e-mail, phone and both addresses through the ORM and keeps the session row', async () => {
+  it('anonymizes e-mail, phone, addresses, customer identifiers, and consent metadata through the ORM and keeps the session row', async () => {
+    const PORTAL_USER_ID = '55555555-5555-4555-8555-555555555555'
     const row = session({
       id: 'session-1',
       status: 'canceled',
       email: 'jan@example.com',
       phone: '+48123',
       customerId: PERSON_ID,
+      customerUserId: PORTAL_USER_ID,
+      consentFlags: { marketing: true },
+      termsAcceptedAt: new Date('2026-12-14T09:05:00Z'),
       shippingAddress: address,
       billingAddress: address,
     })
@@ -459,11 +463,57 @@ describe('createCheckoutSessionPrivacyHandler', () => {
       phone: null,
       shippingAddress: null,
       billingAddress: null,
-      customerId: PERSON_ID,
+      customerId: null,
+      customerUserId: null,
+      consentFlags: null,
+      termsAcceptedAt: null,
       status: 'canceled',
     }))
     expect(flush).toHaveBeenCalledTimes(1)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('matches, exports, resolves, and erases sessions by customer_accounts:user and portal_user_id', async () => {
+    const PORTAL_USER_ID = '55555555-5555-4555-8555-555555555555'
+    const row = session({
+      id: 'session-portal',
+      status: 'completed',
+      email: 'portal@example.com',
+      customerId: PERSON_ID,
+      customerUserId: PORTAL_USER_ID,
+      consentFlags: { terms: true },
+      termsAcceptedAt: new Date('2026-12-14T09:05:00Z'),
+    })
+    const { em, flush } = createSessionEm([row])
+    const handler = createCheckoutSessionPrivacyHandler({ em: em as never })
+
+    await expect(
+      handler.findSubjects!(scope, { identifiers: [{ kind: 'portal_user_id', value: PORTAL_USER_ID }] }, {}),
+    ).resolves.toEqual([
+      { kind: 'customers:person', id: PERSON_ID },
+      { kind: 'customer_accounts:user', id: PORTAL_USER_ID },
+    ])
+
+    const request = {
+      scope,
+      subject: { kind: 'customer_accounts:user', id: PORTAL_USER_ID },
+      lookup: {},
+    }
+    await expect(handler.countSubject!(request)).resolves.toEqual({
+      sections: [{ key: 'checkout_sessions', records: 1 }],
+      files: 0,
+    })
+    const exported = await handler.exportSubject(request)
+    expect(exported.sections[0].records.map((r) => r.id)).toEqual(['session-portal'])
+
+    const erased = await handler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })
+    expect(erased.anonymized).toBe(1)
+    expect(row.customerId).toBeNull()
+    expect(row.customerUserId).toBeNull()
+    expect(row.consentFlags).toBeNull()
+    expect(row.termsAcceptedAt).toBeNull()
+    expect(row.email).toBeNull()
+    expect(flush).toHaveBeenCalledTimes(1)
   })
 
   it('reports the anonymization on a dry run without writing', async () => {

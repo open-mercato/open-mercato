@@ -26,6 +26,7 @@ export type PrivacyErrorCode =
   | 'delivery_not_expired'
   | 'rate_limited'
   | 'origin_mismatch'
+  | 'payload_too_large'
   | 'approval_forbidden'
   | 'approval_invalid'
   | 'retry_unavailable'
@@ -68,6 +69,8 @@ function defaultStatus(code: PrivacyErrorCode): number {
       return 403
     case 'not_found':
       return 404
+    case 'payload_too_large':
+      return 413
     case 'optimistic_lock_conflict':
     case 'idempotency_conflict':
     case 'case_frozen':
@@ -128,6 +131,7 @@ export const PRIVACY_ERROR_MESSAGES: Record<PrivacyErrorCode, string> = {
   delivery_not_expired: 'An export replacement can only be opened after the completed archive expires without a recorded response.',
   rate_limited: 'Too many privacy requests. Wait a moment and try again.',
   origin_mismatch: 'Request origin verification failed.',
+  payload_too_large: 'Request body is too large.',
   approval_forbidden: 'You do not have permission to approve this Data Exit run.',
   approval_invalid: 'The approval proof or target run is invalid.',
   retry_unavailable: 'Only incomplete retryable runs can be retried.',
