@@ -47,8 +47,8 @@ Picking a lot in WMS → Inventory → Reserve submits that lot's UUID, so the r
 
 ### Phase 2: Bring the branch up to date with `main`
 
-- [ ] 2.1 Merge `main` and resolve the conflict in `inventoryMutationLoaders.test.ts`
-- [ ] 2.2 Adapt this PR's tests to the optional-lot dialog from #10866
+- [x] 2.1 Merge `main` and resolve the conflict in `inventoryMutationLoaders.test.ts` — b692b6f116
+- [x] 2.2 Adapt this PR's tests to the optional-lot dialog from #10866 — 9d760d4fec
 
 ### Phase 3: Verify
 
