@@ -42,6 +42,7 @@ import { setSchedulerTriggerProviderManifestLoader } from '@open-mercato/schedul
 import { setRateLimitAdmissionProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/admission'
 import { setRateLimitProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/provider'
 import { setEventTransportManifestLoader } from '@open-mercato/events/transport'
+import { setVectorStoreProviderManifestLoader } from '@open-mercato/search/vector/provider'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -67,6 +68,7 @@ setSchedulerTriggerProviderManifestLoader(() => import('@/.mercato/generated/sch
 setRateLimitAdmissionProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-admission-providers.generated'))
 setRateLimitProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-providers.generated'))
 setEventTransportManifestLoader(() => import('@/.mercato/generated/event-transport-providers.generated'))
+setVectorStoreProviderManifestLoader(() => import('@/.mercato/generated/vector-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

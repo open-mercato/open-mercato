@@ -111,6 +111,8 @@ COPY packages/enterprise-search-algolia/package.json ./packages/enterprise-searc
 COPY packages/enterprise-search-aws-opensearch/package.json ./packages/enterprise-search-aws-opensearch/
 COPY packages/enterprise-search-azure-ai-search/package.json ./packages/enterprise-search-azure-ai-search/
 COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/enterprise-search-gcp-vertex-ai-search/
+COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
+COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
 COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
@@ -326,6 +328,8 @@ COPY packages/enterprise-search-algolia/package.json ./packages/enterprise-searc
 COPY packages/enterprise-search-aws-opensearch/package.json ./packages/enterprise-search-aws-opensearch/
 COPY packages/enterprise-search-azure-ai-search/package.json ./packages/enterprise-search-azure-ai-search/
 COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/enterprise-search-gcp-vertex-ai-search/
+COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
+COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
 COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
@@ -505,6 +509,8 @@ COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
 COPY --from=dev-build /app/packages/fulltext-meilisearch/dist /opt/prebuilt/dist/fulltext-meilisearch
+COPY --from=dev-build /app/packages/vector-store-pgvector/dist /opt/prebuilt/dist/vector-store-pgvector
+COPY --from=dev-build /app/packages/vector-store-qdrant/dist /opt/prebuilt/dist/vector-store-qdrant
 COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq
 COPY --from=dev-build /app/packages/scheduler-trigger-bullmq/dist /opt/prebuilt/dist/scheduler-trigger-bullmq
 COPY --from=dev-build /app/packages/scheduler-provider-local/dist /opt/prebuilt/dist/scheduler-provider-local

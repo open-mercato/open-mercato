@@ -103,11 +103,52 @@ export const reindexLockSchema = z.object({
   totalCount: z.number().nullable().optional(),
 })
 
+export const vectorStoreCapabilitiesSchema = z.object({
+  indexDocFilter: z.boolean(),
+  accessTerms: z.boolean(),
+  list: z.boolean(),
+  count: z.boolean(),
+  purge: z.boolean(),
+  removeOrphans: z.boolean(),
+  tableDimension: z.boolean(),
+  deleteForPrivacy: z.boolean(),
+})
+
+export const vectorStoreConfigFieldSchema = z.object({
+  name: z.string(),
+  set: z.boolean(),
+  hint: z.string(),
+  required: z.boolean().optional(),
+})
+
+export const vectorStoreActiveDescriptorSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: z.enum(['checking', 'ready', 'unavailable']),
+  reasonCode: z.string().nullable(),
+  capabilities: vectorStoreCapabilitiesSchema,
+})
+
+export const vectorStoreRegisteredDescriptorSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  driverId: z.enum(['pgvector', 'qdrant', 'chromadb']),
+  packageName: z.string(),
+  configured: z.boolean(),
+  qualified: z.boolean(),
+  status: z.enum(['checking', 'ready', 'unavailable']),
+  reasonCode: z.string().nullable(),
+  capabilities: vectorStoreCapabilitiesSchema,
+  envVars: z.array(vectorStoreConfigFieldSchema),
+})
+
 export const searchSettingsSchema = z.object({
   strategies: z.array(strategyStatusSchema),
   fulltextConfigured: z.boolean(),
   fulltextStats: fulltextStatsSchema.nullable(),
   vectorConfigured: z.boolean(),
+  vectorAvailable: z.boolean().optional(),
+  vectorStoreStatus: vectorStoreActiveDescriptorSchema.nullable().optional(),
   tokensEnabled: z.boolean(),
   defaultStrategies: z.array(z.string()),
   reindexLock: reindexLockSchema.nullable().describe('Deprecated: Use fulltextReindexLock or vectorReindexLock'),
@@ -298,6 +339,8 @@ export const vectorStoreSettingsResponseSchema = z.object({
   currentDriver: z.enum(['pgvector', 'qdrant', 'chromadb']),
   configured: z.boolean(),
   drivers: z.array(vectorDriverStatusSchema),
+  activeStore: vectorStoreActiveDescriptorSchema.optional(),
+  registeredStores: z.array(vectorStoreRegisteredDescriptorSchema).optional(),
 })
 
 // ============================================================================
@@ -518,6 +561,7 @@ export const indexOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Index entries', schema: indexListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'Active vector store does not support listing index entries', schema: errorResponseSchema },
         { status: 500, description: 'Failed to fetch index', schema: errorResponseSchema },
         { status: 503, description: 'Search service or vector strategy unavailable', schema: errorResponseSchema },
       ],
@@ -531,6 +575,7 @@ export const indexOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Purge result', schema: indexPurgeResponseSchema },
         { status: 400, description: 'Missing confirmAll parameter', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'Active vector store does not support purging index entries', schema: errorResponseSchema },
         { status: 500, description: 'Purge failed', schema: errorResponseSchema },
         { status: 503, description: 'Search indexer unavailable', schema: errorResponseSchema },
       ],
