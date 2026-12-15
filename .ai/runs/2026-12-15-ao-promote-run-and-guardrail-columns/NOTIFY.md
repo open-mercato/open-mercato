@@ -13,3 +13,8 @@
 - Historic rows backfilled once in the migration (no runtime dual-read).
 - om.capture stays in run.manifest as a policy snapshot without `level`; level is agent_runs.capture_level.
 - No upgrade-notes fragment (user pre-approved Pre-GA exemption, overrides module AGENTS.md line).
+
+## 2026-12-15T19:31:05Z — checkpoint 1 (Steps 1.1–3.4)
+- Targeted validation green after fixing 4 stale test expectations (see checkpoint-1-checks.md).
+- UI browser check skipped: needs migrated DB (db:migrate is ask-first); deferred to final-gate ephemeral integration run.
+- Decision: Steps 4.2/4.3 run inline instead of dispatch (each touches ≤3 files; executor brief would cost more than the edit). Execution order 4.2 → 4.3 → 4.4 → 4.1 so readers move to run columns before the manifest writers drop the attributes; each commit stays green.
