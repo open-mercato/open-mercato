@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -77,17 +77,18 @@ async function loadDbSchedules(
   filter: Record<string, unknown> = {},
   organizationId: string | null = null,
 ): Promise<AgentModelPriceSchedule[]> {
+  const where = {
+    ...filter,
+    deletedAt: null,
+    $or: [
+      { tenantId: null },
+      ...(tenantId ? [buildOverrideScopeFilter(tenantId, organizationId)] : []),
+    ],
+  } as FilterQuery<AgentModelPriceSchedule>
   const rows = await findWithDecryption(
     em,
     AgentModelPriceSchedule,
-    {
-      ...filter,
-      deletedAt: null,
-      $or: [
-        { tenantId: null },
-        ...(tenantId ? [buildOverrideScopeFilter(tenantId, organizationId)] : []),
-      ],
-    },
+    where,
     { orderBy: { effectiveFrom: 'desc' }, limit: 20_000 },
     { tenantId, organizationId },
   )

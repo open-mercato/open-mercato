@@ -86,7 +86,14 @@ export async function resolveUserDisplayNameAccess(
 
   if (typeof rbac.userHasAllFeatures === 'function') {
     const invoker = invokerFromAuth(auth)
-    const principalId = invoker.kind === 'api_key' ? `api_key:${invoker.apiKeyId}` : invoker.userId
+    const principalId =
+      invoker.kind === 'api_key'
+        ? `api_key:${invoker.apiKeyId}`
+        : invoker.kind === 'user'
+          ? invoker.userId
+          : invoker.kind === 'workflow'
+            ? invoker.actingUserId
+            : invoker.agentUserId
     const rbacScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
     const [includeUsers, includeApiKeys] = await Promise.all([
       rbac

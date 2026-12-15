@@ -165,11 +165,7 @@ async function ensureTranscriptEncryptionMap(
     )
     await invalidateEncryptionMapScopes(encryptionService, materializedScopes)
   } catch (cause) {
-    throw new EncryptionUnavailableError({
-      tenantId: scope.tenantId,
-      context: PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID,
-      cause,
-    })
+    throw new EncryptionUnavailableError({ cause })
   }
 
   const verifiedFields = await encryptionService.getEncryptedFieldNames(
@@ -179,10 +175,7 @@ async function ensureTranscriptEncryptionMap(
     { ignoreRuntimeHealth: true, em },
   )
   if (!hasAllRequired(verifiedFields)) {
-    throw new EncryptionUnavailableError({
-      tenantId: scope.tenantId,
-      context: PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID,
-    })
+    throw new EncryptionUnavailableError()
   }
 }
 

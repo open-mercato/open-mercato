@@ -477,14 +477,14 @@ export function applyStatusToTask(task: StaffTimeTask, status: StaffTimeTaskStat
 async function assertTaskProjectWriteAccess(
   ctx: CommandRuntimeContext,
   timeProjectId: string,
-  scope: { tenantId: string; organizationId: string },
+  scope: { tenantId?: string | null; organizationId?: string | null },
   onDenied: () => Error,
 ): Promise<void> {
   if (!ctx.auth) return
   const access = await resolveListProjectAccess({
     container: ctx.container,
     auth: ctx.auth,
-    selectedOrganizationId: scope.organizationId,
+    selectedOrganizationId: scope.organizationId ?? ctx.selectedOrganizationId ?? null,
     request: ctx.request,
   })
   if (!assertProjectAccess(access, timeProjectId)) {

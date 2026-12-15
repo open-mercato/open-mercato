@@ -77,12 +77,12 @@ export async function fetchDealIdsMatchingListFilters(
   let lastId: string | null = null
 
   for (;;) {
-    const pageFilters = lastId === null
+    const pageFilters: Record<string, unknown> = lastId === null
       ? filters
       : hasBaseFilters
         ? { $and: [filters, { id: { $gt: lastId } }] }
         : { id: { $gt: lastId } }
-    const result = await queryExportContinuation(queryEngine, E.customers.customer_deal, {
+    const result = await queryExportContinuation<Record<string, unknown>>(queryEngine, E.customers.customer_deal, {
       fields: ['id'],
       filters: pageFilters,
       page: { page: 1, pageSize: DEAL_ID_PAGE_SIZE },

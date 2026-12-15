@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -175,7 +175,7 @@ export function pickSchedule(candidates: PriceSchedule[], lookup: PriceLookup): 
 export function buildOverrideScopeFilter(
   tenantId: string,
   organizationId?: string | null,
-): Record<string, unknown> {
+): FilterQuery<AgentModelPriceSchedule> {
   return organizationId
     ? { tenantId, source: 'override', $or: [{ organizationId }, { organizationId: null }] }
     : { tenantId, source: 'override', organizationId: null }
