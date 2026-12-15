@@ -1,0 +1,608 @@
+import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  CalendarConnection,
+  CalendarEventLink,
+  CalendarExternalEvent,
+  CalendarInteractionStatus,
+  CalendarSyncSettings,
+} from '../../data/entities'
+import { applyGoneCopyRule, applyNormalizedEvent, type ApplyEventDeps } from '../apply-normalized-event'
+import { extractMeetingUrlFromText, stripHtmlPreservingLinks } from '../content-hash'
+import {
+  demoteInteractionToExternal,
+  handleInteractionRestored,
+  handleUserDeletedInteraction,
+  mergeUidCollision,
+} from '../demotion'
+import { isEffectivelyPristine, recoverPendingWriteMarker } from '../interaction-status'
+import type { InteractionSnapshotRow } from '../interaction-status'
+import type { NormalizedCalendarEvent } from '../provider/types'
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const USER_A = '33333333-3333-4333-8333-333333333333'
+const USER_B = '44444444-4444-4444-8444-444444444444'
+const PERSON_1 = '55555555-5555-4555-8555-555555555555'
+
+type InMemoryStore = {
+  connections: CalendarConnection[]
+  links: CalendarEventLink[]
+  externals: CalendarExternalEvent[]
+  statuses: CalendarInteractionStatus[]
+  settings: CalendarSyncSettings[]
+  interactions: Map<string, InteractionSnapshotRow>
+}
+
+function matchesFilter(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  for (const [key, cond] of Object.entries(where)) {
+    if (key === '$or' && Array.isArray(cond)) {
+      if (!cond.some((sub) => matchesFilter(row, sub as Record<string, unknown>))) return false
+      continue
+    }
+    let val = row[key]
+    if (key === 'connection' && val && typeof val === 'object' && 'id' in (val as Record<string, unknown>)) {
+      val = (val as { id: string }).id
+    }
+    if (key === 'link' && val && typeof val === 'object' && 'id' in (val as Record<string, unknown>)) {
+      val = (val as { id: string }).id
+    }
+    if (cond === null) {
+      if (val !== null && val !== undefined) return false
+    } else if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
+      const ops = cond as Record<string, unknown>
+      if ('$in' in ops && Array.isArray(ops.$in)) {
+        if (!ops.$in.includes(val)) return false
+      }
+      if ('$nin' in ops && Array.isArray(ops.$nin)) {
+        if (ops.$nin.includes(val)) return false
+      }
+      if ('$ne' in ops) {
+        if (val === ops.$ne) return false
+      }
+    } else if (val !== cond) {
+      return false
+    }
+  }
+  return true
+}
+
+function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
+  const store: InMemoryStore = {
+    connections: [],
+    links: [],
+    externals: [],
+    statuses: [],
+    settings: [],
+    interactions: new Map(),
+  }
+
+  function collectionFor(entity: unknown): unknown[] {
+    if (entity === CalendarConnection) return store.connections
+    if (entity === CalendarEventLink) return store.links
+    if (entity === CalendarExternalEvent) return store.externals
+    if (entity === CalendarInteractionStatus) return store.statuses
+    if (entity === CalendarSyncSettings) return store.settings
+    return []
+  }
+
+  const em = {
+    find: jest.fn(async (entity: unknown, where: Record<string, unknown> = {}) => {
+      return collectionFor(entity).filter((r) => matchesFilter(r as Record<string, unknown>, where))
+    }),
+    findOne: jest.fn(async (entity: unknown, where: Record<string, unknown> = {}) => {
+      return collectionFor(entity).find((r) => matchesFilter(r as Record<string, unknown>, where)) ?? null
+    }),
+    create: jest.fn((entity: new () => Record<string, unknown>, data: Record<string, unknown>) => {
+      const obj = Object.assign(new entity(), data)
+      if (!obj.id) obj.id = randomUUID()
+      if (!obj.createdAt) obj.createdAt = new Date(nowDate)
+      if (!obj.updatedAt) obj.updatedAt = new Date(nowDate)
+      return obj
+    }),
+    persist: jest.fn((obj: unknown) => {
+      if (obj instanceof CalendarConnection && !store.connections.includes(obj)) store.connections.push(obj)
+      if (obj instanceof CalendarEventLink && !store.links.includes(obj)) store.links.push(obj)
+      if (obj instanceof CalendarExternalEvent && !store.externals.includes(obj)) store.externals.push(obj)
+      if (obj instanceof CalendarInteractionStatus && !store.statuses.includes(obj)) store.statuses.push(obj)
+      if (obj instanceof CalendarSyncSettings && !store.settings.includes(obj)) store.settings.push(obj)
+    }),
+    remove: jest.fn((obj: unknown) => {
+      const idx = store.statuses.indexOf(obj as CalendarInteractionStatus)
+      if (idx >= 0) store.statuses.splice(idx, 1)
+    }),
+    getReference: jest.fn((entity: unknown, id: string) => {
+      if (entity === CalendarConnection) {
+        return store.connections.find((c) => c.id === id) ?? Object.assign(new CalendarConnection(), { id })
+      }
+      return { id }
+    }),
+    flush: jest.fn(async () => {}),
+    fork: jest.fn(),
+    transactional: jest.fn(async (fn: (trx: unknown) => Promise<unknown>) => fn(em)),
+  }
+  em.fork.mockReturnValue(em)
+
+  let clock = new Date(nowDate)
+  const emittedEvents: Array<{ event: string; payload: Record<string, unknown> }> = []
+  const executedCommands: Array<{ commandId: string; input: Record<string, unknown> }> = []
+  const queuedOutbound: Array<Record<string, unknown>> = []
+  const queuedReplace: Array<Record<string, unknown>> = []
+  const matchedEmails = new Map<string, string>()
+
+  const toStoredSyncedFields = (row: Record<string, unknown>) => ({
+    title: typeof row.title === 'string' ? row.title.trim() : null,
+    body: row.body ?? null,
+    status: row.status ?? 'planned',
+    scheduledAt: row.scheduledAt ? new Date(String(row.scheduledAt)).toISOString() : null,
+    durationMinutes: row.durationMinutes ?? null,
+    allDay: Boolean(row.allDay),
+    location: row.location ?? null,
+    meetingUrl: row.meetingUrl ?? null,
+    participants: row.participants ?? [],
+    linkedEntities: row.linkedEntities ?? [],
+  })
+
+  const deps: ApplyEventDeps = {
+    em: em as unknown as EntityManager,
+    now: () => new Date(clock),
+    personMatcher: {
+      matchPeopleByEmails: jest.fn(async ({ emails }) => {
+        const res = new Map<string, string>()
+        for (const e of emails) {
+          const hit = matchedEmails.get(e.toLowerCase())
+          if (hit) res.set(e.toLowerCase(), hit)
+        }
+        return res
+      }),
+    },
+    interactions: {
+      findById: jest.fn(async ({ interactionId, includeDeleted }) => {
+        const row = store.interactions.get(interactionId) ?? null
+        if (!row) return null
+        if (!includeDeleted && row.deletedAt) return null
+        return { ...row }
+      }),
+      toStoredSyncedFields,
+    },
+    commands: {
+      execute: jest.fn(async (commandId, input, opts) => {
+        executedCommands.push({ commandId, input })
+        if (opts?.beforeTransactionalWrite) {
+          await opts.beforeTransactionalWrite(em as unknown as EntityManager)
+        }
+        const id = String(input.id ?? randomUUID())
+        if (commandId === 'customers.interactions.create') {
+          store.interactions.set(id, {
+            ...(input as Record<string, unknown>),
+            id,
+            updatedAt: new Date(clock),
+            deletedAt: null,
+          } as InteractionSnapshotRow)
+          return { interactionId: id }
+        }
+        if (commandId === 'customers.interactions.update') {
+          const cur = store.interactions.get(id)
+          if (cur) {
+            clock = new Date(clock.getTime() + 1000)
+            store.interactions.set(id, { ...cur, ...input, updatedAt: new Date(clock) })
+          }
+          return { interactionId: id }
+        }
+        if (commandId === 'customers.interactions.cancel') {
+          const cur = store.interactions.get(id)
+          if (cur) {
+            clock = new Date(clock.getTime() + 1000)
+            store.interactions.set(id, { ...cur, status: 'canceled', updatedAt: new Date(clock) })
+          }
+          return { interactionId: id }
+        }
+        if (commandId === 'customers.interactions.delete') {
+          const cur = store.interactions.get(id)
+          if (cur) {
+            clock = new Date(clock.getTime() + 1000)
+            store.interactions.set(id, { ...cur, deletedAt: new Date(clock), updatedAt: new Date(clock) })
+          }
+          return { interactionId: id }
+        }
+        return { id }
+      }),
+    },
+    events: {
+      emit: jest.fn(async (event, payload) => {
+        emittedEvents.push({ event, payload })
+      }),
+    },
+    queues: {
+      enqueueReplace: jest.fn(async (p) => {
+        queuedReplace.push(p)
+      }),
+      enqueueOutbound: jest.fn(async (p) => {
+        queuedOutbound.push(p)
+      }),
+      enqueueDemote: jest.fn(async () => {}),
+    },
+  }
+
+  function addConnection(userId: string, id = randomUUID()): CalendarConnection {
+    const conn = Object.assign(new CalendarConnection(), {
+      id,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'fake',
+      channelId: randomUUID(),
+      userId,
+      externalCalendarId: `${userId}@example.com`,
+      status: 'active',
+      importInteractionType: 'meeting',
+      shareEventDetails: true,
+    })
+    store.connections.push(conn)
+    return conn
+  }
+
+  return {
+    store,
+    deps,
+    em,
+    emittedEvents,
+    executedCommands,
+    queuedOutbound,
+    queuedReplace,
+    matchedEmails,
+    addConnection,
+    setClock: (d: Date) => {
+      clock = d
+    },
+  }
+}
+
+function makeEvent(overrides: Partial<NormalizedCalendarEvent> & { isOrganizer?: boolean } = {}): NormalizedCalendarEvent {
+  const { isOrganizer, ...rest } = overrides
+  const orgSelf = isOrganizer ?? true
+  return {
+    externalId: 'evt-1',
+    icalUid: 'uid-1@example.com',
+    seriesExternalId: null,
+    instanceKey: '',
+    isSeriesMaster: false,
+    title: 'Discovery Call',
+    description: { format: 'html', value: '<p>Discuss roadmap at <a href="https://meet.google.com/abc-defg-hij">Meet</a></p>' },
+    start: '2026-12-16T10:00:00.000Z',
+    end: '2026-12-16T11:00:00.000Z',
+    allDay: false,
+    timezone: 'UTC',
+    location: 'Online',
+    conference: null,
+    recurrence: null,
+    organizer: { email: 'rep@acme.com', name: 'Rep', self: orgSelf },
+    attendees: [
+      { email: 'rep@acme.com', name: 'Rep', status: 'accepted', organizer: orgSelf, self: true, resource: false },
+      { email: 'client@customer.com', name: 'Client', status: 'accepted', organizer: !orgSelf, self: false, resource: false },
+    ],
+    status: 'confirmed',
+    kind: 'default',
+    isPrivate: false,
+    isBusy: true,
+    htmlLink: 'https://calendar.example.com/e/evt-1',
+    updatedAt: '2026-12-15T11:00:00.000Z',
+    version: 'v1',
+    crmInteractionId: null,
+    ...rest,
+  }
+}
+
+describe('content-hash utilities', () => {
+  it('strips HTML tags while preserving anchor URLs and extracts known meeting URLs', () => {
+    const clean = stripHtmlPreservingLinks('<p>Join <a href="https://meet.google.com/abc-defg-hij">here</a></p><script>alert(1)</script>')
+    expect(clean).toContain('here (https://meet.google.com/abc-defg-hij)')
+    expect(clean).not.toContain('alert')
+    const found = extractMeetingUrlFromText(null, clean)
+    expect(found).toEqual({ url: 'https://meet.google.com/abc-defg-hij', provider: 'google_meet' })
+  })
+})
+
+describe('applyNormalizedEvent — placement & shared meetings', () => {
+  it('skips unsupported kinds, series masters, and before-lookback events', async () => {
+    const h = createInMemoryHarness()
+    const conn = h.addConnection(USER_A)
+
+    const r1 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'w1', kind: 'working_location' }),
+      runMode: 'incremental',
+    })
+    expect(r1).toMatchObject({ action: 'skipped', skipReason: 'event_type' })
+
+    const r2 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'm1', isSeriesMaster: true }),
+      runMode: 'incremental',
+    })
+    expect(r2).toMatchObject({ action: 'skipped', skipReason: 'series_master' })
+
+    const r3 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({
+        externalId: 'old1',
+        start: '2025-01-01T10:00:00.000Z',
+        end: '2025-01-01T11:00:00.000Z',
+      }),
+      runMode: 'incremental',
+    })
+    expect(r3).toMatchObject({ action: 'skipped', skipReason: 'before_lookback' })
+  })
+
+  it('places focus_time, private, and unmatched events as external; matched events as interaction', async () => {
+    const h = createInMemoryHarness()
+    const conn = h.addConnection(USER_A)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const focus = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'f1', icalUid: 'uid-f1', kind: 'focus_time' }),
+      runMode: 'incremental',
+    })
+    expect(focus.action).toBe('external_upserted')
+
+    const priv = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'p1', icalUid: 'uid-p1', isPrivate: true }),
+      runMode: 'incremental',
+    })
+    expect(priv.action).toBe('external_upserted')
+
+    const matched = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'c1', icalUid: 'uid-c1' }),
+      runMode: 'incremental',
+    })
+    expect(matched.action).toBe('created_interaction')
+    expect(matched.interactionId).toBeTruthy()
+    expect(h.store.interactions.size).toBe(1)
+
+    // Repeat identical incremental event -> echo_skipped
+    const echo = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'c1', icalUid: 'uid-c1' }),
+      runMode: 'incremental',
+    })
+    expect(echo.action).toBe('echo_skipped')
+  })
+
+  it('attaches colleague copy to shared meeting and re-elects organizer as primary', async () => {
+    const h = createInMemoryHarness()
+    const attendeeConn = h.addConnection(USER_A)
+    const organizerConn = h.addConnection(USER_B)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    // Attendee imports first
+    const r1 = await applyNormalizedEvent(h.deps, {
+      connection: attendeeConn,
+      rawEvent: makeEvent({ externalId: 'a-evt', icalUid: 'shared-uid', isOrganizer: false }),
+      runMode: 'incremental',
+    })
+    expect(r1.action).toBe('created_interaction')
+
+    // Organizer imports second -> attaches to same interaction and wins primary
+    const r2 = await applyNormalizedEvent(h.deps, {
+      connection: organizerConn,
+      rawEvent: makeEvent({ externalId: 'b-evt', icalUid: 'shared-uid', isOrganizer: true }),
+      runMode: 'incremental',
+    })
+    expect(r2.action).toBe('attached')
+    expect(r2.interactionId).toBe(r1.interactionId)
+
+    const links = h.store.links.filter((l) => l.interactionId === r1.interactionId)
+    expect(links).toHaveLength(2)
+    expect(links.find((l) => l.id === r2.linkId)?.isPrimary).toBe(true)
+    expect(links.find((l) => l.id === r1.linkId)?.isPrimary).toBe(false)
+  })
+
+  it('rejects UID collision when start time differs by more than 24h', async () => {
+    const h = createInMemoryHarness()
+    const connA = h.addConnection(USER_A)
+    const connB = h.addConnection(USER_B)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    await applyNormalizedEvent(h.deps, {
+      connection: connA,
+      rawEvent: makeEvent({ externalId: 'a-1', icalUid: 'reused-uid', start: '2026-12-16T10:00:00Z', end: '2026-12-16T11:00:00Z' }),
+      runMode: 'incremental',
+    })
+
+    const r2 = await applyNormalizedEvent(h.deps, {
+      connection: connB,
+      rawEvent: makeEvent({
+        externalId: 'b-1',
+        icalUid: 'reused-uid',
+        start: '2026-12-20T10:00:00Z',
+        end: '2026-12-20T11:00:00Z',
+        attendees: [],
+      }),
+      runMode: 'incremental',
+    })
+    expect(r2.action).toBe('external_upserted')
+    const linkB = h.store.links.find((l) => l.id === r2.linkId)!
+    expect(linkB.lastError).toBe('uid_collision')
+    expect(linkB.icalUid).toContain('provider:fake:')
+  })
+})
+
+describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () => {
+  it('resolves last-writer-wins conflict keeping newer CRM edit and emits conflict_resolved', async () => {
+    const h = createInMemoryHarness(new Date('2026-12-15T12:00:00.000Z'))
+    const conn = h.addConnection(USER_A)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const created = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ updatedAt: '2026-12-15T11:00:00.000Z' }),
+      runMode: 'incremental',
+    })
+    const interaction = h.store.interactions.get(created.interactionId!)!
+    // Simulate a CRM user edit at 12:30 (newer than incoming provider update at 12:15)
+    interaction.title = 'CRM Edited Title'
+    interaction.updatedAt = new Date('2026-12-15T12:30:00.000Z')
+    h.store.links.find((l) => l.id === created.linkId)!.pushEnabled = true
+
+    const res = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ title: 'Stale Provider Title', updatedAt: '2026-12-15T12:15:00.000Z' }),
+      runMode: 'incremental',
+    })
+    expect(res.action).toBe('conflict_kept_crm')
+    expect(h.store.interactions.get(created.interactionId!)!.title).toBe('CRM Edited Title')
+    expect(h.emittedEvents.some((e) => e.event === 'calendar_sync.event_link.conflict_resolved')).toBe(true)
+    expect(h.queuedOutbound).toHaveLength(1)
+  })
+
+  it('cancels interaction when organizer cancels and restores when organizer un-cancels', async () => {
+    const h = createInMemoryHarness()
+    const conn = h.addConnection(USER_A)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const created = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ updatedAt: '2026-12-15T11:00:00.000Z' }),
+      runMode: 'incremental',
+    })
+
+    const cancelled = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ status: 'cancelled', updatedAt: '2026-12-15T11:05:00.000Z' }),
+      runMode: 'incremental',
+    })
+    expect(cancelled.action).toBe('cancelled_interaction')
+    expect(h.store.interactions.get(created.interactionId!)!.status).toBe('canceled')
+
+    const restored = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ status: 'confirmed', updatedAt: '2026-12-15T11:10:00.000Z' }),
+      runMode: 'incremental',
+    })
+    expect(restored.action).toBe('restored_interaction')
+    expect(h.store.interactions.get(created.interactionId!)!.status).toBe('planned')
+  })
+
+  it('demotes pristine interaction when organizer turns private, keeps non-pristine with privacy_changed_kept', async () => {
+    const h = createInMemoryHarness()
+    const conn = h.addConnection(USER_A)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    // Case 1: Pristine -> demotes
+    const c1 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'priv-1', icalUid: 'uid-priv-1' }),
+      runMode: 'incremental',
+    })
+    const d1 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'priv-1', icalUid: 'uid-priv-1', isPrivate: true, updatedAt: '2026-12-15T11:30:00.000Z' }),
+      runMode: 'incremental',
+    })
+    expect(d1.action).toBe('demoted')
+    expect(h.store.interactions.get(c1.interactionId!)?.deletedAt).toBeTruthy()
+    expect(h.store.links.find((l) => l.id === c1.linkId)?.placement).toBe('external')
+
+    // Case 2: User edited CRM -> keeps interaction & emits privacy_changed_kept
+    const c2 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'priv-2', icalUid: 'uid-priv-2' }),
+      runMode: 'incremental',
+    })
+    const row2 = h.store.interactions.get(c2.interactionId!)!
+    row2.title = 'Important notes added'
+    row2.updatedAt = new Date('2026-12-15T12:45:00.000Z')
+
+    const d2 = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'priv-2', icalUid: 'uid-priv-2', isPrivate: true, updatedAt: '2026-12-15T12:50:00.000Z' }),
+      runMode: 'incremental',
+    })
+    expect(d2.action).toBe('privacy_kept')
+    expect(h.store.links.find((l) => l.id === c2.linkId)?.lastError).toBe('privacy_changed_kept')
+    expect(h.emittedEvents.some((e) => e.event === 'calendar_sync.event_link.privacy_changed_kept')).toBe(true)
+  })
+
+  it('handles user delete state machine and undo restore cleanly', async () => {
+    const h = createInMemoryHarness()
+    const connA = h.addConnection(USER_A)
+    const connB = h.addConnection(USER_B)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const c = await applyNormalizedEvent(h.deps, {
+      connection: connA,
+      rawEvent: makeEvent({ externalId: 'u-a', icalUid: 'uid-del', isOrganizer: true }),
+      runMode: 'incremental',
+    })
+    await applyNormalizedEvent(h.deps, {
+      connection: connB,
+      rawEvent: makeEvent({ externalId: 'u-b', icalUid: 'uid-del', isOrganizer: false }),
+      runMode: 'incremental',
+    })
+    const primary = h.store.links.find((l) => l.id === c.linkId)!
+    primary.pushEnabled = true
+
+    // Simulate CRM soft-delete
+    const row = h.store.interactions.get(c.interactionId!)!
+    row.deletedAt = new Date('2026-12-15T13:00:00.000Z')
+
+    const del = await handleUserDeletedInteraction(h.deps, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      interactionId: c.interactionId!,
+      syncOrigin: null,
+    })
+    expect(del.handled).toBe(true)
+    expect(del.owningLinkId).toBe(primary.id)
+    expect(del.detachedLinkIds).toHaveLength(1)
+    expect(primary.state).toBe('deleting')
+    expect(h.queuedOutbound).toHaveLength(1)
+
+    // Undo before worker finishes -> restores owning link & colleague link
+    row.deletedAt = null
+    row.updatedAt = new Date('2026-12-15T13:01:00.000Z')
+    const restored = await handleInteractionRestored(h.deps, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      interactionId: c.interactionId!,
+    })
+    expect(restored.restored).toBe(true)
+    expect(restored.branch).toBe('deleting')
+    expect(primary.state).toBe('linked')
+    expect(primary.isPrimary).toBe(true)
+  })
+
+  it('applies gone-copy rule unlinking with sweep and handles pending-write recovery', async () => {
+    const h = createInMemoryHarness()
+    const conn = h.addConnection(USER_A)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const c = await applyNormalizedEvent(h.deps, {
+      connection: conn,
+      rawEvent: makeEvent({ externalId: 'g-1', icalUid: 'uid-gone' }),
+      runMode: 'incremental',
+    })
+    const link = h.store.links.find((l) => l.id === c.linkId)!
+    const row = h.store.interactions.get(c.interactionId!)!
+
+    // Pending-write marker recovery test
+    expect(isEffectivelyPristine(row, link, h.deps.interactions.toStoredSyncedFields)).toBe(true)
+    link.pendingWriteHash = 'stale-non-matching'
+    link.pendingWriteWasPristine = true
+    await recoverPendingWriteMarker(h.em as unknown as EntityManager, row, link, h.deps.interactions.toStoredSyncedFields)
+    expect(link.pendingWriteHash).toBeNull()
+
+    // Gone copy unlinks with sweep and cancels organizer interaction
+    const gone = await applyGoneCopyRule(h.deps, { connection: conn, link })
+    expect(gone.action).toBe('gone_unlinked')
+    expect(link.state).toBe('unlinked')
+    expect(link.unlinkReason).toBe('sweep')
+    expect(h.store.interactions.get(c.interactionId!)!.status).toBe('canceled')
+
+    // Ensure demoteInteractionToExternal and mergeUidCollision are callable
+    expect(typeof demoteInteractionToExternal).toBe('function')
+    expect(typeof mergeUidCollision).toBe('function')
+  })
+})

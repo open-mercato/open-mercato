@@ -1,4 +1,4 @@
-import type { z } from 'zod'
+import { z } from 'zod'
 import type { MeetingEntryPointType } from '@open-mercato/shared/lib/url/meetingEntryPoint'
 
 export type CalendarProviderTransport = (
@@ -116,6 +116,73 @@ export type CalendarNotificationResult =
   | { kind: 'changes'; items: Array<{ channelId: string; token: string }> }
   | { kind: 'sync' }
   | { kind: 'ignore' }
+
+export const calendarMeetingEntryPointSchema = z.object({
+  type: z.enum(['video', 'phone', 'sip', 'more']),
+  uri: z.string().min(1),
+  label: z.string().optional(),
+  pin: z.string().optional(),
+  regionCode: z.string().optional(),
+})
+
+export const calendarMeetingDetailsSchema = z.object({
+  conferenceId: z.string().optional(),
+  entryPoints: z.array(calendarMeetingEntryPointSchema).optional(),
+  notes: z.string().optional(),
+})
+
+export const normalizedCalendarAttendeeSchema = z.object({
+  email: z.string().min(1),
+  name: z.string().nullable(),
+  status: z.enum(['accepted', 'declined', 'tentative', 'needs_action']),
+  self: z.boolean(),
+  resource: z.boolean(),
+  organizer: z.boolean(),
+})
+
+export const minimalCancelledEventSchema = z.object({
+  minimal: z.literal(true),
+  externalId: z.string().min(1),
+  seriesExternalId: z.string().nullable(),
+  instanceKey: z.string().nullable(),
+  status: z.literal('cancelled'),
+  updatedAt: z.string().nullable(),
+  version: z.string().nullable(),
+})
+
+export const normalizedCalendarEventSchema = z.object({
+  externalId: z.string().min(1),
+  seriesExternalId: z.string().nullable(),
+  isSeriesMaster: z.boolean(),
+  icalUid: z.string().nullable(),
+  instanceKey: z.string(),
+  version: z.string(),
+  updatedAt: z.string().min(1),
+  status: z.enum(['confirmed', 'tentative', 'cancelled']),
+  kind: z.enum(['default', 'focus_time', 'out_of_office', 'working_location', 'birthday', 'other']),
+  isPrivate: z.boolean(),
+  isBusy: z.boolean(),
+  title: z.string().nullable(),
+  description: z.object({ format: z.enum(['html', 'text']), value: z.string() }).nullable(),
+  location: z.string().nullable(),
+  start: z.string().min(1),
+  end: z.string().min(1),
+  allDay: z.boolean(),
+  timezone: z.string().nullable(),
+  recurrence: z.array(z.string()).nullable(),
+  organizer: z.object({ email: z.string().nullable(), name: z.string().nullable(), self: z.boolean() }).nullable(),
+  attendees: z.array(normalizedCalendarAttendeeSchema),
+  conference: z
+    .object({
+      url: z.string().nullable(),
+      provider: z.string().nullable(),
+      details: calendarMeetingDetailsSchema.nullable(),
+      pending: z.boolean(),
+    })
+    .nullable(),
+  htmlLink: z.string().nullable(),
+  crmInteractionId: z.string().nullable(),
+})
 
 export type ListChangesResult = {
   events: Array<NormalizedCalendarEvent | MinimalCancelledEvent>
