@@ -911,6 +911,17 @@ async function assertLocationHasNoLiveChildren(
   })
 }
 
+async function throwLocationParentWarehouseMismatch(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(422, {
+    error: translate(
+      'wms.validation.location.parentWarehouseMismatch',
+      'Parent location must belong to the same warehouse.',
+    ),
+    code: 'location_parent_warehouse_mismatch',
+  })
+}
+
 async function resolveParentLocation(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -922,7 +933,7 @@ async function resolveParentLocation(
   const parent = await loadLocation(em, ctx, parentId, options)
   const parentWarehouseId = getLocationWarehouseId(parent)
   if (parentWarehouseId !== warehouseId) {
-    throw new CrudHttpError(422, { error: 'Parent location must belong to the same warehouse.' })
+    await throwLocationParentWarehouseMismatch()
   }
   return parent
 }
@@ -1755,7 +1766,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
               ensureTenantScope(ctx, lockedParent.tenantId)
               ensureOrganizationScope(ctx, lockedParent.organizationId)
               if (getLocationWarehouseId(lockedParent) !== warehouseId) {
-                throw new CrudHttpError(422, { error: 'Parent location must belong to the same warehouse.' })
+                await throwLocationParentWarehouseMismatch()
               }
               parent = lockedParent
             }
