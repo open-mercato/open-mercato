@@ -38,14 +38,15 @@
     }
   },
   "dependencies": {
+    "@open-mercato/event-transport-provider-postgres": "workspace:*",
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/shared": "workspace:*",
-    "pg": "8.23.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "jest": "^30.4.2",
+    "pg": "8.23.0",
     "ts-jest": "^29.4.12",
     "typescript": "7.0.2"
   },

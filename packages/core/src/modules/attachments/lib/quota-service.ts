@@ -271,10 +271,11 @@ export class AttachmentQuotaService {
   async claimPendingByUploadTokenHash(
     uploadTokenHash: string,
     ttlMs = DEFAULT_RESERVATION_TTL_MS,
+    filter?: { source?: AttachmentQuotaSource; storageDriver?: string },
   ): Promise<AttachmentQuotaReservationRecord | null> {
     const db = this.em.getKysely<AttachmentQuotaDatabase>()
     const leaseToken = randomUUID()
-    const row = await db
+    let query = db
       .updateTable('attachment_quota_reservations')
       .set({
         status: 'storing',
@@ -285,8 +286,13 @@ export class AttachmentQuotaService {
       .where('upload_token_hash', '=', uploadTokenHash)
       .where('status', '=', 'reserved')
       .where('expires_at', '>', new Date())
-      .returningAll()
-      .executeTakeFirst()
+    if (filter?.source) {
+      query = query.where('source', '=', filter.source)
+    }
+    if (filter?.storageDriver) {
+      query = query.where('storage_driver', '=', filter.storageDriver)
+    }
+    const row = await query.returningAll().executeTakeFirst()
     return row ? mapReservationRow(row) : null
   }
 

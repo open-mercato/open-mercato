@@ -34,6 +34,7 @@ import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemainingExact,
   assertNothingCapturedBeforeCancel,
+  hasCapturedOrReservedFunds,
   releaseCaptureAmountExact,
   reserveCaptureAmountExact,
   settleCapturedAmountExact,
@@ -862,6 +863,9 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       const outcome = await em.fork().transactional(async (tx) => {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
         const lockedStatus = locked.unifiedStatus as UnifiedPaymentStatus
+        if (status.status === 'cancelled' && hasCapturedOrReservedFunds(locked)) {
+          return { applied: false, previousStatus: lockedStatus, retainedStatus: lockedStatus }
+        }
         if (!isValidTransition(lockedStatus, status.status)) {
           return { applied: false, previousStatus: lockedStatus }
         }
@@ -876,7 +880,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
 
       if (!outcome.applied) {
         await stampLastPolledAt(transaction, polledAt)
-        return status
+        return outcome.retainedStatus ? { ...status, status: outcome.retainedStatus } : status
       }
 
       try {
@@ -931,7 +935,10 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         const canRecoverCapture = recoverableFailure || (isTerminalUncaptured && update.webhookEvent?.processed === true)
         const implied = resolveImpliedCaptureStatus(canRecoverCapture ? 'pending' : currentStatus, update.unifiedStatus)
         const recordsProviderCapture = update.unifiedStatus === 'captured' && canRecoverCapture
-        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
+        const cancellationWouldHideCapturedFunds = update.unifiedStatus === 'cancelled' && hasCapturedOrReservedFunds(locked)
+        const canTransition = !cancellationWouldHideCapturedFunds && (
+          isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
+        )
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
           if (implied) alignCapturedAmountWithStatus(locked, implied)

@@ -622,6 +622,11 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       <StatusBadge variant={runStatusVariant(run.status)}>
                         {t(runStatusLabelKey(run.status))}
                       </StatusBadge>
+                      {run.source === 'eval' ? (
+                        <span data-testid="trace-detail-eval-badge">
+                          <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
+                        </span>
+                      ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {evalTotal > 0 ? (
@@ -937,7 +942,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   <RunFilesCard runId={run.id} />
                   <RunActionsCard runId={run.id} />
                   {detail.contextBundle ? <ContextAssembledCard bundle={detail.contextBundle} /> : null}
-                  <RunManifestCard spans={detail.spans} agentVersion={run.agentVersion} userNames={detail.manifestUserNames} />
+                  <RunManifestCard spans={detail.spans} agentVersion={run.agentVersion} run={run} userNames={detail.manifestUserNames} />
                 </div>
                 {/* Absence is still stated — it just no longer costs a card each.
                     The copy was right; the footprint was not. */}

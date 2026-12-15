@@ -31,6 +31,8 @@ import { Migration20260126100000 } from '../../scheduler/dist/modules/scheduler/
 import { Migration20260126143000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20260126143000.js'
 import { Migration20261211120000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261211120000.js'
 import { Migration20261212120000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261212120000.js'
+import { Migration20261214120000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261214120000.js'
+import { Migration20261214141758 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261214141758.js'
 import {
   createPostgresActiveClockCallbacks,
   listPostgresScheduleExecutionsInEm,
@@ -189,6 +191,8 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
     await runMigration(Migration20261212120000, 'up')
     await runMigration(Migration20261212120000, 'down')
     await runMigration(Migration20261212120000, 'up')
+    await runMigration(Migration20261214120000, 'up')
+    await runMigration(Migration20261214141758, 'up')
 
     // Register example module with a scheduler-safe target queue so execute-schedule.worker authorizes it.
     registerModules([

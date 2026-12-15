@@ -3,7 +3,7 @@ import { ScheduledJob, ScheduledJobOccurrence, SchedulerTriggerHeartbeat } from 
 import { ScheduledJobSubscriber } from '../../lib/scheduledJobSubscriber'
 
 describe('scheduler database declarations & triggerRevision', () => {
-  it('declares scheduled_jobs, scheduled_job_occurrences, and scheduler_trigger_heartbeats with required classifications', () => {
+  it('declares schedule, execution, occurrence, and heartbeat tables with required classifications', () => {
     const byTable = new Map(database.tables.map((t) => [t.table, t]))
     expect(byTable.get('scheduled_jobs')).toMatchObject({
       classification: 'mixed',
@@ -13,6 +13,7 @@ describe('scheduler database declarations & triggerRevision', () => {
       classification: 'mixed',
       tenantNullable: true,
     })
+    expect(byTable.get('scheduled_job_executions')).toMatchObject({ classification: 'mixed', tenantNullable: true })
     expect(byTable.get('scheduler_trigger_heartbeats')).toMatchObject({
       classification: 'global',
     })

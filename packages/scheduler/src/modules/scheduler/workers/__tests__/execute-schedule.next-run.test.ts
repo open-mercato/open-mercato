@@ -38,6 +38,12 @@ registerSchedulerQueuePayloadSchema('next-run-strict', z.object({}).strict())
 
 const mockCommandExecute = jest.fn()
 
+jest.mock('../../lib/executionHistory', () => ({
+  beginScheduleExecution: jest.fn(async () => ({ runId: 'schedule-run', token: 'history-write-token' })),
+  finishScheduleExecution: jest.fn(async () => undefined),
+  pruneScheduleExecutionHistory: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   CommandBus: jest.fn().mockImplementation(() => ({
     execute: mockCommandExecute,

@@ -11,11 +11,12 @@ import {
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-} from './agentRuntime'
+} from './errors'
 import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
+  isAgentRunCancelledError,
   isRuntimeOverrideDisabledError,
 } from './errors'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
@@ -256,6 +257,12 @@ export async function agentRunErrorResponse(
     return NextResponse.json(
       { error: 'The agent run timed out before producing a result', code: 'agent_run_timeout' },
       { status: 422 },
+    )
+  }
+  if (isAgentRunCancelledError(err)) {
+    return NextResponse.json(
+      { error: 'The agent run was cancelled before producing a result', code: 'agent_run_cancelled' },
+      { status: 499 },
     )
   }
   if (isAgentCapacityError(err)) {

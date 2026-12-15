@@ -651,6 +651,106 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     }
   })
 
+  test('resets staging on warehouse change and shows a stale staging choice inline', async ({ page, fixtureLifecycle }) => {
+    test.slow()
+    const request = fixtureLifecycle.request
+    const token = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const { organizationId, tenantId } = getTokenScope(token)
+    const suffix = randomUUID().slice(0, 8)
+    const warehouseA = `Inbound A ${suffix}`
+    const warehouseB = `Inbound B ${suffix}`
+    const stagingA = `ST-A-${suffix}`
+    const stagingB = `ST-B-${suffix}`
+    const dockB = `DOCK-B-${suffix}`
+    const variantSku = `ASN-ST-V-${suffix}`
+    const asnPath = '/api/wms/asns'
+    const warehousePath = '/api/wms/warehouses'
+    const locationPath = '/api/wms/locations'
+    const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, tenantId, 'admin', [
+      'wms.view',
+      'wms.manage_asn',
+      'wms.manage_warehouses',
+      'wms.manage_locations',
+    ])
+    const fixtures: Array<{ path: string; id: string }> = []
+    let productId: string | null = null
+    const cleanup = fixtureLifecycle.registerCleanup(async () => {
+      try {
+        for (const { path, id } of fixtures.reverse()) {
+          await deleteGeneralEntityIfExists(request, token, path, id)
+        }
+        await deleteCatalogProductIfExists(request, token, productId)
+      } finally {
+        await restoreAdminAcl()
+      }
+    })
+    const createFixture = async (path: string, data: Record<string, unknown>) => {
+      const id = await createCrudFixture(request, token, path, { organizationId, tenantId, ...data })
+      fixtures.push({ path, id })
+      return id
+    }
+
+    try {
+      productId = await createProductFixture(request, token, {
+        title: `Inbound staging ${suffix}`,
+        sku: `ASN-ST-P-${suffix}`,
+      })
+      await createVariantFixture(request, token, { productId, name: `Staging variant ${suffix}`, sku: variantSku })
+      const warehouseAId = await createFixture(warehousePath, {
+        name: warehouseA, code: `ASN-A-${suffix}`, isActive: true,
+      })
+      const warehouseBId = await createFixture(warehousePath, {
+        name: warehouseB, code: `ASN-B-${suffix}`, isActive: true,
+      })
+      await createFixture(locationPath, {
+        warehouseId: warehouseAId, code: stagingA, type: 'staging', isActive: true,
+      })
+      const stagingBId = await createFixture(locationPath, {
+        warehouseId: warehouseBId, code: stagingB, type: 'staging', isActive: true,
+      })
+      await createFixture(locationPath, {
+        warehouseId: warehouseBId, code: dockB, type: 'dock', isActive: true,
+      })
+
+      await login(page, 'admin')
+      await setWmsLocale(page, 'en')
+      await Promise.all([waitForWmsMutationAccess(page), page.goto('/backend/wms/asns')])
+      await page.getByRole('button', { name: 'Create ASN', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: 'Create ASN', exact: true })
+      const stagingInput = dialog.getByPlaceholder('Optional staging/dock', { exact: true })
+
+      await fillCombobox(page, 'Select warehouse', warehouseA, { scope: dialog })
+      await fillCombobox(page, 'Search variant or SKU', variantSku, { scope: dialog })
+      await fillCombobox(page, 'Optional staging/dock', stagingA, { scope: dialog })
+      await fillCombobox(page, 'Select warehouse', warehouseB, { scope: dialog })
+      await expect(stagingInput).toHaveValue('')
+      await expect(dialog.getByPlaceholder('Search variant or SKU', { exact: true })).toHaveValue(variantSku)
+
+      await fillCombobox(page, 'Optional staging/dock', stagingB, { scope: dialog })
+      const reclassified = await apiRequest(request, 'PUT', locationPath, {
+        token,
+        data: { id: stagingBId, type: 'bin' },
+      })
+      expect(reclassified.ok()).toBe(true)
+
+      const response = await submitInventoryDialog(page, dialog, {
+        submitTestId: 'create-asn-submit',
+        apiPath: asnPath,
+      })
+      const body = await response.json() as { id?: string; error?: string }
+      if (body.id) fixtures.push({ path: asnPath, id: body.id })
+      expect(response.status()).toBe(422)
+      expect(body.error).toBe('invalid_staging_location')
+      await expect(dialog.getByRole('alert')).toHaveText('Choose a staging or dock location.')
+
+      await fillCombobox(page, 'Optional staging/dock', dockB, { scope: dialog })
+      await expect(dialog.getByRole('alert')).toHaveCount(0)
+    } finally {
+      await cleanup()
+    }
+  })
+
   test('shows translated validation errors for an empty Create ASN submission (German)', async ({
     page,
     fixtureLifecycle,

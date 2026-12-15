@@ -135,11 +135,18 @@ export interface SchedulerOccurrenceRef {
   scheduledAt: string
 }
 
+export interface SchedulerExecutionBacklog {
+  count: number
+  oldestAgeMs: number | null
+  stalled: boolean
+}
+
 export interface SchedulerTriggerHealthSnapshot {
   state: SchedulerTriggerHealthState
   observedAt: string | null
   reasonCode?: string
   attentionRequiredCount?: number
+  executionBacklog?: SchedulerExecutionBacklog
 }
 
 export interface SchedulerTriggerStatusResponse {
@@ -148,6 +155,7 @@ export interface SchedulerTriggerStatusResponse {
   state: SchedulerTriggerHealthState
   observedAt: string | null
   reasonCode?: string
+  executionBacklog?: SchedulerExecutionBacklog
 }
 
 export interface SchedulerTriggerProviderCapabilities {
@@ -213,6 +221,8 @@ export interface SchedulerActiveClockCallbacks {
     oldestPendingAt: Date | null
     pendingCount: number
     attentionRequiredCount: number
+    unclaimedCount?: number
+    oldestUnclaimedAt?: Date | null
     lastErrorCode?: string | null
   }>
   reconcileStaleClaims?(options: {
@@ -226,6 +236,8 @@ export interface SchedulerActiveClockCallbacks {
     oldestPendingAt: Date | null
     pendingCount: number
     attentionRequiredCount: number
+    unclaimedCount?: number
+    oldestUnclaimedAt?: Date | null
     lastErrorCode?: string | null
     signal: AbortSignal
   }): Promise<void>

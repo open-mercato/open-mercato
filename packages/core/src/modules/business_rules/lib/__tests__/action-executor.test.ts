@@ -621,6 +621,32 @@ describe('Action Executor', () => {
         },
       }
 
+      it.each(['/api/auth/login', '/api/business_rules/execute', '/api/business_rules/execute/'])(
+        'refuses %s before creating a key or dispatching a request',
+        async (endpoint) => {
+          const { context, createdApiKeys } = createOpenMercatoContext({
+            openMercatoEndpointOptions: [{
+              id: `POST ${endpoint}`,
+              path: endpoint,
+              method: 'POST',
+              label: `POST ${endpoint}`,
+              summary: null,
+              operationId: null,
+            }],
+          })
+
+          const result = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint, method: 'POST', apiKeyId: apiKeyProfileId },
+          }, context)
+
+          expect(result.success).toBe(false)
+          expect(result.error).toContain('currently available /api/* endpoint')
+          expect(createdApiKeys).toHaveLength(0)
+          expect(mockFetch).not.toHaveBeenCalled()
+        },
+      )
+
       it('should refuse to mint a key when the rule author cannot grant the profile roles', async () => {
         mockSuccessfulResponse()
         mockAssertActorCanGrantRoles.mockImplementation(async () => {
