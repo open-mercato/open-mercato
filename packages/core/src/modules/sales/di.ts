@@ -1,4 +1,5 @@
 import { registerSalesCustomerMergeParticipant } from './lib/customer-merge-participant'
+import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -156,6 +157,7 @@ registerOptimisticLockReaders({
 export function register(container: AppContainer) {
   registerCatalogCommerceLookup(container, salesCatalogCommerceLookup)
   container.register({
+    'attachmentParentFeature.sales': asValue(readAttachmentParentFeature),
     salesCalculationService: asFunction((cradle: AppCradle) => {
       const precisionContainer = { resolve: <T,>(name: string) => (cradle as unknown as Record<string, T>)[name] }
       return new DefaultSalesCalculationService(cradle.eventBus ?? null, (lookup) =>
