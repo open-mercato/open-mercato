@@ -27,7 +27,14 @@ function SignInDetailBody({ id, onClose }: { id: string; onClose: () => void }) 
         if (response.ok && response.result) setDetail(response.result)
         else setError(response.status === 404 ? 'missing' : 'load')
       })
-      .catch(() => { if (!controller.signal.aborted) setError('load') })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+        reportTelemetryError(new Error('[internal] Sign-in detail request failed'), {
+          module: 'security',
+          code: 'security.sign_in_detail_load_failed',
+        })
+        setError('load')
+      })
     void apiCall<{ ok?: boolean }>('/api/auth/feature-check', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

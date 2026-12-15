@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link.js'
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
@@ -25,7 +26,14 @@ function ProfileRecentSignIns() {
         else if (response.ok && response.result) setState(response.result)
         else setState('error')
       })
-      .catch(() => { if (!controller.signal.aborted) setState('error') })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+        reportTelemetryError(new Error('[internal] Sign-in profile request failed'), {
+          module: 'security',
+          code: 'security.sign_in_profile_load_failed',
+        })
+        setState('error')
+      })
     return () => controller.abort()
   }, [])
 

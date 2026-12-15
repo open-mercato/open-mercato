@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation.js'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -88,8 +89,13 @@ export default function SignInActivityPage() {
           setList({ requestKey, data: response.ok ? response.result : null, error: !response.ok || !response.result })
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setList({ requestKey, data: null, error: true })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+        reportTelemetryError(new Error('[internal] Sign-in list request failed'), {
+          module: 'security',
+          code: 'security.sign_in_list_load_failed',
+        })
+        setList({ requestKey, data: null, error: true })
       })
     return () => controller.abort()
   }, [apiQuery, requestKey])
