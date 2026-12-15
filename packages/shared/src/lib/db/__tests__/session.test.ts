@@ -70,4 +70,10 @@ describe('getPgSessionConfig', () => {
   it('sets the time zone option when the variable is present', () => {
     expect(getPgSessionConfig(env('America/New_York'))).toEqual({ options: '-c TimeZone=America/New_York' })
   })
+
+  it('accepts a plain env map without NODE_ENV', () => {
+    const customEnv: Record<string, string | undefined> = { OM_DB_DEFAULT_TIMEZONE: 'Europe/Warsaw' }
+    expect(getPgSessionConfig(customEnv)).toEqual({ options: '-c TimeZone=Europe/Warsaw' })
+    expect(getPgSessionConfig({})).toEqual({})
+  })
 })

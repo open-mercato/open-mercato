@@ -7,7 +7,7 @@ export const DB_DEFAULT_TIMEZONE_ENV = 'OM_DB_DEFAULT_TIMEZONE'
  * Unset or blank returns `undefined` so connections keep the server default.
  * An unresolvable zone throws: Postgres would reject every connection with it anyway.
  */
-export function resolveDbSessionTimeZone(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function resolveDbSessionTimeZone(env: Record<string, string | undefined> = process.env): string | undefined {
   const raw = env[DB_DEFAULT_TIMEZONE_ENV]
   if (typeof raw !== 'string' || !raw.trim()) return undefined
   const canonical = canonicalizeTimeZone(raw)
@@ -39,7 +39,7 @@ export function buildPgSessionOptions({ idleSessionTimeoutMs, timeZone }: PgSess
  * Session options for connections opened outside the main ORM pool (CLI clients, event bridge,
  * pgvector). Spread into a `pg.Client` / `pg.Pool` config: `{ connectionString, ...getPgSessionConfig() }`.
  */
-export function getPgSessionConfig(env: NodeJS.ProcessEnv = process.env): { options?: string } {
+export function getPgSessionConfig(env: Record<string, string | undefined> = process.env): { options?: string } {
   const options = buildPgSessionOptions({ timeZone: resolveDbSessionTimeZone(env) })
   return options ? { options } : {}
 }
