@@ -56,8 +56,8 @@ Consolidate all 12 manual `getTelemetryRuntime()?.recordHttpDuration(...)` call 
 
 ### Phase 2: Add dispatcher telemetry tests and CLI pre-telemetry fixture
 
-- [ ] 2.1 Add per-path, no-handler 404, HEAD, and throwing-sink tests to api-telemetry.test.ts
-- [ ] 2.2 Check in pre-telemetry fixture and update telemetry-init.test.ts round-trip test
+- [x] 2.1 Add per-path, no-handler 404, HEAD, and throwing-sink tests to api-telemetry.test.ts — e51c3890128
+- [x] 2.2 Check in pre-telemetry fixture and update telemetry-init.test.ts round-trip test — 912c86b4979
 
 ### Phase 3: Validation and review readiness
 
