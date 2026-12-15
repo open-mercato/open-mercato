@@ -55,6 +55,28 @@ async function loadAgentRun(id: string): Promise<DetailLoadResult> {
   return { kind: 'found', detail: call.result }
 }
 
+export type RunCitationsPayload = {
+  citations: unknown[]
+  read?: unknown[]
+  title?: string
+}
+
+function readCitedFlag(entry: unknown): boolean | undefined {
+  if (!entry || typeof entry !== 'object') return undefined
+  const cited = (entry as Record<string, unknown>).cited
+  return typeof cited === 'boolean' ? cited : undefined
+}
+
+export function buildRunCitationsPayload(entries: readonly unknown[], sourcesTitle: string): RunCitationsPayload {
+  const hasCitedFlag = entries.some((entry) => readCitedFlag(entry) !== undefined)
+  if (!hasCitedFlag) return { citations: [...entries], title: sourcesTitle }
+  return {
+    citations: entries.filter((entry) => readCitedFlag(entry) === true),
+    read: entries.filter((entry) => readCitedFlag(entry) !== true),
+    title: sourcesTitle,
+  }
+}
+
 type StepGroup = {
   stepIndex: number
   step: AgentRunStep | null
@@ -380,7 +402,7 @@ export function AiRunDetailPageClient({ id }: { id: string }) {
         <div data-agent-run-sources>
           <CitationsPart
             componentId="ai_assistant:citations"
-            payload={{ citations, title: t('ai_assistant.runs.detail.citations', 'Sources') }}
+            payload={buildRunCitationsPayload(citations, t('ai_assistant.runs.detail.citations', 'Sources'))}
           />
         </div>
       ) : null}

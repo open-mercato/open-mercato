@@ -10,10 +10,16 @@ jest.mock('../lib/catalog-importer', () => ({
   createAkeneoImporter: jest.fn(),
 }))
 
-// Only the `attributes` walk resolves a second mapping through DI; the categories and products
-// walks use `input.mapping`, so these two mocks are inert for every other case in this file.
+const mockIntegrationEnabled = jest.fn()
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({ resolve: () => ({}) })),
+  createRequestContainer: jest.fn(async () => ({
+    resolve: (token: string) => token === 'integrationStateService' ? { isEnabled: mockIntegrationEnabled } : {},
+  })),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ t: (key: string) => key }),
 }))
 
 jest.mock('../lib/mapping', () => ({
@@ -24,6 +30,32 @@ import type { ImportBatch } from '@open-mercato/core/modules/data_sync/lib/adapt
 import { akeneoDataSyncAdapter } from '../lib/adapter'
 import { createAkeneoClient } from '../lib/client'
 import { createAkeneoImporter } from '../lib/catalog-importer'
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockIntegrationEnabled.mockResolvedValue(true)
+})
+
+it('refuses a queued import that starts after the integration is disabled', async () => {
+  const scope = { organizationId: 'org-1', tenantId: 'tenant-1' }
+  const listCategories = jest.fn(async () => ({ items: [], nextUrl: null, totalEstimate: 0 }))
+  jest.mocked(createAkeneoClient).mockReturnValue({ listCategories } as never)
+  jest.mocked(createAkeneoImporter).mockResolvedValue({ reconcileCategories: jest.fn(async () => undefined) } as never)
+  const stream = akeneoDataSyncAdapter.streamImport!({
+    entityType: 'categories',
+    batchSize: 100,
+    credentials: {},
+    mapping: { entityType: 'categories', fields: [], matchStrategy: 'externalId' },
+    scope,
+  })
+
+  mockIntegrationEnabled.mockResolvedValue(false)
+
+  await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow('data_sync.errors.integrationDisabled')
+  expect(mockIntegrationEnabled).toHaveBeenCalledWith('sync_akeneo', scope)
+  expect(createAkeneoClient).not.toHaveBeenCalled()
+  expect(createAkeneoImporter).not.toHaveBeenCalled()
+})
 
 describe('akeneo adapter product import', () => {
   it('continues after a single product failure and emits a failed import item', async () => {

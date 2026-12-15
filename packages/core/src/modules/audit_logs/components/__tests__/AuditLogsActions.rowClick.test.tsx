@@ -6,11 +6,14 @@ import '@testing-library/jest-dom'
 import * as React from 'react'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import type { InjectionRowActionWidget } from '@open-mercato/shared/modules/widgets/injection'
 import { InjectionPosition } from '@open-mercato/shared/modules/widgets/injection-position'
 import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/registry'
 import { registerCoreInjectionTables, registerCoreInjectionWidgets, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 
 class MockResizeObserver {
   observe() {}
@@ -109,6 +112,7 @@ function addInspectAction(onSelect = jest.fn(), relativeTo?: string) {
 describe('AuditLogsActions row controls', () => {
   beforeEach(() => {
     ;(apiCallOrThrow as jest.Mock).mockReset()
+    jest.mocked(flash).mockReset()
     Object.assign(mockPermissions, { canUndoSelf: true, canUndoTenant: true, canRedoSelf: true, canRedoTenant: true })
     registerRowWidget()
   })
@@ -122,7 +126,7 @@ describe('AuditLogsActions row controls', () => {
     ;(apiCallOrThrow as jest.Mock).mockResolvedValue({ ok: true })
     const onRefresh = jest.fn().mockResolvedValue(undefined)
     renderWithProviders(<AuditLogsActions items={[baseItem]} onRefresh={onRefresh} />, {
-      dict: { 'audit_logs.actions.undo_this': 'Undo row' },
+      dict: { 'audit_logs.actions.undo_record': 'Undo row' },
     })
 
     fireEvent.click(await findRowButton('Undo row'))
@@ -136,17 +140,67 @@ describe('AuditLogsActions row controls', () => {
     expect(screen.queryByTestId('action-log-details-dialog')).not.toBeInTheDocument()
   })
 
+  it('names each undo control with its action and record (#8874)', async () => {
+    renderWithProviders(<AuditLogsActions items={[
+      { ...baseItem, snapshotAfter: { name: 'First product' } },
+      { ...baseItem, id: 'log-2', resourceId: 'product-2', undoToken: 'token-2', snapshotBefore: { name: 'Second product' } },
+    ]} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.undo_record': 'Undo {action} · {record}' },
+    })
+
+    expect(await screen.findByRole('button', { name: 'Undo Delete product · First product' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Undo Delete product · Second product' })).toBeEnabled()
+  })
+
+  it.each(['done', 'undone'] as const)('confirms a successful %s operation with its record (#8874)', async (executionState) => {
+    jest.mocked(apiCallOrThrow).mockResolvedValue(undefined)
+    const onRefresh = jest.fn().mockResolvedValue(undefined)
+    renderWithProviders(<AuditLogsActions items={[{
+      ...baseItem, executionState, snapshotAfter: { name: 'My product' },
+    }]} onRefresh={onRefresh} />, { dict: {
+      'audit_logs.actions.undo_record': 'Undo {action} · {record}',
+      'audit_logs.actions.redo_record': 'Redo {action} · {record}',
+      'audit_logs.actions.undo_success': 'Undone: {action} · {record}',
+      'audit_logs.actions.redo_success': 'Redone: {action} · {record}',
+    } })
+    const verb = executionState === 'done' ? 'Undo' : 'Redo'
+
+    fireEvent.click(await findRowButton(`${verb} Delete product · My product`))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(
+      `${executionState === 'done' ? 'Undone' : 'Redone'}: Delete product · My product`, 'success',
+    ))
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the server reason and never confirms a refused redo (#8874)', async () => {
+    jest.mocked(apiCallOrThrow).mockRejectedValue(Object.assign(new Error('The variant was deleted'), { status: 400 }))
+    const onRedoError = jest.fn()
+    const onRefresh = jest.fn()
+    renderWithProviders(<AuditLogsActions items={[{ ...baseItem, executionState: 'undone' }]}
+      onRefresh={onRefresh} onRedoError={onRedoError} />, {
+      dict: { 'audit_logs.actions.redo_record': 'Redo {action} · {record}' },
+    })
+
+    fireEvent.click(await findRowButton('Redo Delete product · catalog.product · product-1'))
+
+    await waitFor(() => expect(onRedoError).toHaveBeenCalledWith('The variant was deleted'))
+    expect(flash).not.toHaveBeenCalled()
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
   it('surfaces a refused undo without opening the details dialog', async () => {
     ;(apiCallOrThrow as jest.Mock).mockRejectedValue(Object.assign(new Error('Undo failed'), { status: 409 }))
     const onUndoError = jest.fn()
     renderWithProviders(
       <AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} onUndoError={onUndoError} />,
-      { dict: { 'audit_logs.actions.undo_this': 'Undo row' } },
+      { dict: { 'audit_logs.actions.undo_record': 'Undo row' } },
     )
 
     fireEvent.click(await findRowButton('Undo row'))
 
     await waitFor(() => expect(onUndoError).toHaveBeenCalledWith('Undo failed'))
+    expect(flash).not.toHaveBeenCalled()
     expect(screen.queryByTestId('action-log-details-dialog')).not.toBeInTheDocument()
   })
 
@@ -154,7 +208,7 @@ describe('AuditLogsActions row controls', () => {
     ;(apiCallOrThrow as jest.Mock).mockResolvedValue({ ok: true })
     const undoneItem: ActionLogItem = { ...baseItem, executionState: 'undone', undoToken: null }
     renderWithProviders(<AuditLogsActions items={[undoneItem]} onRefresh={jest.fn().mockResolvedValue(undefined)} />, {
-      dict: { 'audit_logs.actions.redo_this': 'Redo row' },
+      dict: { 'audit_logs.actions.redo_record': 'Redo row' },
     })
 
     fireEvent.click(await findRowButton('Redo row'))
@@ -181,8 +235,8 @@ describe('AuditLogsActions row controls', () => {
     expect(within(row).getByText(new Intl.DateTimeFormat(undefined, {
       dateStyle: 'medium', timeStyle: 'medium',
     }).format(new Date(createdAt)))).toBeInTheDocument()
-    const undo = within(row).getByRole('button', { name: 'Cofnij to działanie' })
-    expect(undo).toHaveAttribute('title', 'Cofnij to działanie')
+    const undo = within(row).getByRole('button', { name: 'Cofnij: Delete product · Organization B' })
+    expect(undo).toHaveAttribute('title', 'Cofnij: Delete product · Organization B')
     expect(undo.closest('td')).toHaveClass('md:sticky', 'md:right-0')
     expect(screen.getByRole('button', { name: polish['audit_logs.actions.undo'] })).toBeInTheDocument()
   })
@@ -200,12 +254,12 @@ describe('AuditLogsActions row controls', () => {
     renderWithProviders(<AuditLogsActions items={[baseItem, { ...baseItem, id: 'log-old', undoToken: 'old-token' }]}
       onRefresh={jest.fn()} />, { dict: polish })
     expect(await screen.findAllByText('catalog.product · product-1')).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: 'Cofnij to działanie' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Cofnij: Delete product · catalog.product · product-1' })).toHaveLength(1)
   })
 
   it('still opens the details dialog when the row itself is clicked', async () => {
     renderWithProviders(<AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} />, {
-      dict: { 'audit_logs.actions.undo_this': 'Undo row' },
+      dict: { 'audit_logs.actions.undo_record': 'Undo row' },
     })
 
     fireEvent.click(await screen.findByText('Delete product'))
@@ -221,7 +275,7 @@ describe('AuditLogsActions row controls', () => {
     const onRefresh = jest.fn().mockResolvedValue(undefined)
     const item = { ...baseItem, executionState }
     renderWithProviders(<AuditLogsActions items={[item]} onRefresh={onRefresh} />, {
-      dict: { 'audit_logs.actions.undo_this': 'Undo this action', 'audit_logs.actions.redo_this': 'Redo this action' },
+      dict: { 'audit_logs.actions.undo_record': 'Undo this action', 'audit_logs.actions.redo_record': 'Redo this action' },
     })
 
     const trigger = await findRowButton('Open actions')
@@ -252,7 +306,7 @@ describe('AuditLogsActions row controls', () => {
     Object.assign(mockPermissions, { canUndoSelf: false, canUndoTenant: false, canRedoSelf: false, canRedoTenant: false })
     const onInspect = addInspectAction()
     renderWithProviders(<AuditLogsActions items={[{ ...baseItem, executionState }]} onRefresh={jest.fn()} />, {
-      dict: { 'audit_logs.actions.undo_this': 'Undo this action', 'audit_logs.actions.redo_this': 'Redo this action' },
+      dict: { 'audit_logs.actions.undo_record': 'Undo this action', 'audit_logs.actions.redo_record': 'Redo this action' },
     })
 
     fireEvent.click(await findRowButton('Open actions'))
@@ -296,7 +350,7 @@ describe('AuditLogsActions row controls', () => {
       { ...baseItem, id: 'latest', actionLabel: 'Latest undone', executionState: 'undone', updatedAt: '2026-10-01T11:00:00.000Z' },
       { ...baseItem, id: 'older', actionLabel: 'Older undone', executionState: 'undone' },
     ]
-    const options = { dict: { 'audit_logs.actions.redo_this': 'Redo this action' } }
+    const options = { dict: { 'audit_logs.actions.redo_record': 'Redo this action' } }
     const view = renderWithProviders(<AuditLogsActions items={items} onRefresh={jest.fn()} />, options)
     const older = (await screen.findByText('Older undone')).closest('tr')!
     const disabledRedo = within(older).getByRole('button', { name: 'Redo this action' })
@@ -322,7 +376,7 @@ describe('AuditLogsActions row controls', () => {
     ;(apiCallOrThrow as jest.Mock).mockReturnValue(pendingUndo)
     const onRefresh = jest.fn().mockResolvedValue(undefined)
     renderWithProviders(<AuditLogsActions items={[baseItem]} onRefresh={onRefresh} />, {
-      dict: { 'audit_logs.actions.undo_this': 'Undo this action' },
+      dict: { 'audit_logs.actions.undo_record': 'Undo this action' },
     })
 
     try {

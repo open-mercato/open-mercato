@@ -30,6 +30,7 @@ export interface InteractionCandidate {
    * credential ever reaches a queue payload.
    */
   credentialScope: { tenantId: string; organizationId: string; userId: string | null }
+  credentialsRef: string
 }
 
 /**

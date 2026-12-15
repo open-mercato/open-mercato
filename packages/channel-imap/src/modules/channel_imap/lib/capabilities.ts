@@ -13,4 +13,5 @@ import { baseEmailCapabilities } from '@open-mercato/core/modules/communication_
 export const imapCapabilities: ChannelCapabilities = {
   ...baseEmailCapabilities,
   fileSharing: true,
+  inboundSources: true,
 }

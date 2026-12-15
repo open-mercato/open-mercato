@@ -12,6 +12,7 @@ import handle, {
   UNATTENDED_REVIEWER_FEATURE,
   buildRunReviewLinkHref,
 } from '../subscribers/run-review-requested-notification'
+import handleFailure, { metadata as failureMetadata } from '../subscribers/run-failure-detected-notification'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -21,7 +22,10 @@ const USER = '55555555-5555-4555-8555-555555555555'
 
 type Row = Record<string, unknown> | null
 
-function ctxWith(row: Row, options: { canViewTraces?: boolean; rbacThrows?: boolean; organizationId?: string } = {}) {
+function ctxWith(
+  row: Row,
+  options: { canViewTraces?: boolean; rbacThrows?: boolean; organizationId?: string } = {},
+) {
   const userHasAllFeatures = jest.fn(async () => {
     if (options.rbacThrows) throw new Error('rbac down')
     return options.canViewTraces ?? true
@@ -114,6 +118,7 @@ describe('run review requested notification', () => {
     const [input, scope] = createForFeature.mock.calls[0] as unknown as [Record<string, unknown>, Record<string, unknown>]
     expect(input.requiredFeature).toBe(UNATTENDED_REVIEWER_FEATURE)
     expect(input.restrictRecipientsToOrganization).toBe(true)
+    expect(input.additionalRequiredFeatures).toEqual([TRACE_VIEW_FEATURE])
     expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
   })
 
@@ -134,6 +139,7 @@ describe('run review requested notification', () => {
     const [input] = createForFeature.mock.calls[0] as unknown as [Record<string, unknown>]
     expect(input.requiredFeature).toBe('agent_orchestrator.guardrail.manage')
     expect(input.restrictRecipientsToOrganization).toBe(true)
+    expect(input.additionalRequiredFeatures).toEqual(['agent_orchestrator.trace.view'])
   })
 
   it('groups per agent, so later runs of the same agent refresh one notification', async () => {
@@ -183,5 +189,65 @@ describe('run review requested notification', () => {
 
   it('encodes the agent id in the deep link', () => {
     expect(buildRunReviewLinkHref('a&b=c')).toBe('/backend/traces?agent=a%26b%3Dc&facet=needs-review')
+  })
+})
+
+describe('run review notification types', () => {
+  it('sends an opted-in not-applicable outcome as its own type, linked to the not-applicable facet', async () => {
+    const { ctx } = ctxWith(researchRun())
+    await handle(reviewEvent({ kind: 'not_applicable' }), ctx)
+
+    const [input] = createForFeature.mock.calls[0] as unknown as [Record<string, unknown>]
+    expect(input.type).toBe('agent_orchestrator.run.not_applicable')
+    expect(input.linkHref).toBe('/backend/traces?agent=support.policy_research&facet=not-applicable')
+    expect(input.groupKey).toBe('agent_orchestrator.run.not_applicable:support.policy_research')
+    expect(input.additionalRequiredFeatures).toEqual([TRACE_VIEW_FEATURE])
+  })
+
+  it('keeps needs review on run.review_requested with or without a kind', async () => {
+    await handle(reviewEvent({ kind: 'needs_review' }), ctxWith(researchRun()).ctx)
+    await handle(reviewEvent(), ctxWith(researchRun()).ctx)
+    const types = createForFeature.mock.calls.map((call) => (call[0] as unknown as Record<string, unknown>).type)
+    expect(types).toEqual(['agent_orchestrator.run.review_requested', 'agent_orchestrator.run.review_requested'])
+  })
+
+  it('sends a failure as run.failure_detected to the same recipients', async () => {
+    expect(failureMetadata).toMatchObject({ event: 'agent_orchestrator.run.failure_detected', persistent: true })
+    const { ctx, userHasAllFeatures } = ctxWith(researchRun())
+    await handleFailure(
+      { agentRunId: RUN, agentId: 'support.policy_research', ruleId: 'r', failures: ['tool_failed'], tenantId: TENANT, organizationId: ORG, invokedByUserId: USER },
+      ctx,
+    )
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(USER, [TRACE_VIEW_FEATURE], { tenantId: TENANT, organizationId: ORG })
+    const [input] = create.mock.calls[0] as unknown as [Record<string, unknown>]
+    expect(input.type).toBe('agent_orchestrator.run.failure_detected')
+    expect(input.recipientUserId).toBe(USER)
+    expect(input.linkHref).toBe('/backend/traces?agent=support.policy_research&facet=needs-review')
+    expect(JSON.stringify(input)).not.toContain('tool_failed')
+  })
+
+  it('submits review and failure alerts independently to notification preferences', async () => {
+    const { ctx } = ctxWith(researchRun())
+    const event = reviewEvent()
+
+    await handle(event, ctx)
+    await handleFailure({ ...event, failures: ['tool_failed'] }, ctx)
+
+    expect(createForFeature).toHaveBeenNthCalledWith(
+      1, expect.objectContaining({ type: 'agent_orchestrator.run.review_requested' }), { tenantId: TENANT, organizationId: ORG },
+    )
+    expect(createForFeature).toHaveBeenNthCalledWith(
+      2, expect.objectContaining({ type: 'agent_orchestrator.run.failure_detected' }), { tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('skips failure notifications for proposal runs', async () => {
+    await handleFailure(
+      { agentRunId: RUN, agentId: 'a', ruleId: 'r', failures: ['tool_failed'], tenantId: TENANT, organizationId: ORG },
+      ctxWith(researchRun({ resultKind: 'proposal' })).ctx,
+    )
+    expect(create).not.toHaveBeenCalled()
+    expect(createForFeature).not.toHaveBeenCalled()
   })
 })

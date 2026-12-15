@@ -1,0 +1,77 @@
+{
+  "name": "@open-mercato/upgrade-actions",
+  "version": "0.11.0",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__",
+    "!src/**/__integration__"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./*.json": "./src/*.json",
+    "./*": {
+      "types": [
+        "./src/*.ts",
+        "./src/*.tsx"
+      ],
+      "default": "./dist/*.js"
+    }
+  },
+  "dependencies": {
+    "@mikro-orm/core": "^7.1.14",
+    "@mikro-orm/decorators": "^7.1.14",
+    "@mikro-orm/postgresql": "^7.1.14",
+    "@open-mercato/core": "workspace:*",
+    "@open-mercato/ui": "workspace:*",
+    "@types/semver": "^7.8.0",
+    "lucide-react": "^1.34.0",
+    "semver": "^7.8.5",
+    "zod": "^4.6.6"
+  },
+  "peerDependencies": {
+    "@open-mercato/ai-assistant": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-is": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@open-mercato/ai-assistant": "workspace:*",
+    "@open-mercato/cart": "workspace:*",
+    "@open-mercato/ecommerce": "workspace:*",
+    "@open-mercato/promotions": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/jest": "^30.0.0",
+    "@types/react": "^19.2.18",
+    "jest": "^30.4.2",
+    "jest-environment-jsdom": "^30.4.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-is": "^19.2.8",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/upgrade-actions"
+  }
+}

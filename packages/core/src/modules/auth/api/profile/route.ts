@@ -4,9 +4,9 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -15,6 +15,10 @@ import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolic
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
+import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 
 const logger = createLogger('auth').child({ component: 'profile' })
 
@@ -28,7 +32,7 @@ const passwordSchema = buildPasswordSchema()
 
 const updateSchemaBase = z.object({
   email: z.string().email().optional(),
-  currentPassword: z.string().trim().min(1).optional(),
+  currentPassword: z.string().min(1).optional(),
   password: passwordSchema.optional(),
 })
 
@@ -44,17 +48,7 @@ function buildUpdateSchema(translate: (key: string, fallback: string) => string)
         path: ['email'],
       })
     }
-    if (data.password && !data.currentPassword) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: translate(
-          'auth.profile.form.errors.currentPasswordRequired',
-          'Current password is required.',
-        ),
-        path: ['currentPassword'],
-      })
-    }
-    if (data.currentPassword && !data.password) {
+    if (data.currentPassword && !data.password && !data.email) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: translate(
@@ -124,6 +118,7 @@ export async function GET(req: Request) {
       roles: auth.roles ?? [],
     })
   } catch (err) {
+    if (isEncryptionUnavailableError(err)) throw err
     logger.error('Profile load failed', { err })
     return NextResponse.json({ error: translate('auth.profile.form.errors.load', 'Failed to load profile.') }, { status: 400 })
   }
@@ -135,7 +130,7 @@ export async function PUT(req: Request) {
   if (!auth?.sub) {
     return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
-  if (auth.isApiKey) {
+  if (auth.isApiKey || isCrossSiteBrowserRequest(req)) {
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
   try {
@@ -153,63 +148,90 @@ export async function PUT(req: Request) {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const authService = container.resolve('authService') as AuthService
-    if (parsed.data.password) {
-      const user = await findOneWithDecryption(
-        em,
-        User,
-        { id: auth.sub, deletedAt: null },
-        undefined,
-        { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
-      )
-      if (!user) {
-        return NextResponse.json({ error: translate('auth.users.form.errors.notFound', 'User not found') }, { status: 404 })
-      }
-      const currentPassword = parsed.data.currentPassword?.trim() ?? ''
-      const isCurrentPasswordValid = await authService.verifyPassword(user, currentPassword)
-      if (!isCurrentPasswordValid) {
-        const message = translate(
-          'auth.profile.form.errors.currentPasswordInvalid',
-          'Current password is incorrect.',
-        )
+    const actorTenantId = typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId
+    const actorOrganizationId = typeof auth.actorOrgId === 'string' ? auth.actorOrgId : auth.orgId
+    const user = await findOneWithDecryption(
+      em,
+      User,
+      { id: auth.sub, deletedAt: null },
+      undefined,
+      { tenantId: actorTenantId ?? null, organizationId: actorOrganizationId ?? null },
+    )
+    if (!user) {
+      return NextResponse.json({ error: translate('auth.users.form.errors.notFound', 'User not found') }, { status: 404 })
+    }
+    const emailChanged = parsed.data.email !== undefined && parsed.data.email !== user.email
+    const ctx: CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof } =
+      buildCommandContext(container, auth, req)
+    if (parsed.data.password || emailChanged) {
+      if (!user.passwordHash) {
         return NextResponse.json(
           {
-            error: message,
-            issues: [{ path: ['currentPassword'], message }],
+            error: translate(
+              'auth.profile.form.errors.managedIdentity',
+              'Manage this account’s email and credentials through your identity provider or administrator.',
+            ),
+          },
+          { status: 403 },
+        )
+      }
+      const currentPassword = parsed.data.currentPassword ?? ''
+      const verified = currentPassword && await authService.verifyPassword(user, currentPassword)
+      if (!verified || !user.passwordHash) {
+        const message = currentPassword ? translate(
+          'auth.profile.form.errors.currentPasswordInvalid',
+          'Current password is incorrect.',
+        ) : translate(
+          'auth.profile.form.errors.currentPasswordRequired',
+          'Current password is required.',
+        )
+        const missingPasswordConfirmation = parsed.data.password !== undefined && !currentPassword
+        const issue = { path: ['currentPassword'], message }
+        return NextResponse.json(
+          {
+            error: missingPasswordConfirmation
+              ? translate('auth.profile.form.errors.invalid', 'Invalid profile update.')
+              : message,
+            issues: [missingPasswordConfirmation ? { code: z.ZodIssueCode.custom, ...issue } : issue],
           },
           { status: 400 },
         )
       }
+      ctx[PROFILE_PASSWORD_PROOF] = { userId: auth.sub, passwordHash: user.passwordHash }
+    } else {
+      return NextResponse.json({ ok: true, email: user.email })
+    }
+    const previousIdentity = {
+      id: String(user.id),
+      email: String(user.email),
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      organizationId: user.organizationId ? String(user.organizationId) : null,
     }
     const commandBus = (container.resolve('commandBus') as CommandBus)
-    const ctx = buildCommandContext(container, auth, req)
     const { result } = await commandBus.execute<{ id: string; email?: string; password?: string }, User>(
       'auth.users.update',
       {
         input: {
           id: auth.sub,
-          email: parsed.data.email,
+          email: emailChanged ? parsed.data.email : undefined,
           password: parsed.data.password,
         },
         ctx,
       },
     )
-    const roles = await authService.getUserRoles(result, result.tenantId ? String(result.tenantId) : null)
-    const jwt = signJwt({
-      sub: String(result.id),
-      sid: typeof auth.sid === 'string' ? auth.sid : undefined,
-      tenantId: result.tenantId ? String(result.tenantId) : null,
-      orgId: result.organizationId ? String(result.organizationId) : null,
-      email: result.email,
-      roles,
-    })
+    if (emailChanged) {
+      await notifyPreviousEmailAddress(em, previousIdentity, translate)
+    }
     const res = NextResponse.json({ ok: true, email: String(result.email) })
-    res.cookies.set('auth_token', jwt, {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 60 * 60 * 8,
-    })
+    for (const cookie of ['auth_token', 'session_token']) {
+      res.cookies.set(cookie, '', {
+        httpOnly: true,
+        path: '/',
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 0,
+      })
+    }
     return res
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -221,6 +243,31 @@ export async function PUT(req: Request) {
     }
     logger.error('Profile update failed', { err })
     return NextResponse.json({ error: translate('auth.profile.form.errors.save', 'Failed to update profile.') }, { status: 400 })
+  }
+}
+
+async function notifyPreviousEmailAddress(
+  em: EntityManager,
+  previous: { id: string; email: string; tenantId: string | null; organizationId: string | null },
+  translate: (key: string, fallback: string) => string,
+): Promise<void> {
+  try {
+    await sendStaffCredentialEmail(em, previous.id, {
+      to: previous.email,
+      subject: translate('auth.profile.emailChanged.subject', 'Your account email was changed'),
+      text: translate(
+        'auth.profile.emailChanged.body',
+        'Your account email address was changed and existing sessions were signed out. If you did not make this change, contact your administrator immediately.',
+      ),
+      tenantId: previous.tenantId ?? undefined,
+      organizationId: previous.organizationId,
+    })
+  } catch {
+    logger.error('Profile email change notice failed', { code: 'auth.profile_email_notice_failed' })
+    reportTelemetryError(
+      new Error('[internal] Profile email change notice failed'),
+      { module: 'auth', code: 'auth.profile_email_notice_failed' },
+    )
   }
 }
 
@@ -240,7 +287,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Update current profile',
-      description: 'Updates the email address or password for the signed-in user.',
+      description: 'Updates the sign-in email address or password after verification of the current password. A credential change ends existing sessions and an email change notifies the previous address. Accounts without a local password manage these changes through their identity provider or administrator (403).',
       requestBody: {
         contentType: 'application/json',
         schema: updateSchema,

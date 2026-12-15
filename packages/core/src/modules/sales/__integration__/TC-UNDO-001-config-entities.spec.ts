@@ -3,6 +3,8 @@ import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, undoOk, redoOk, skipIfUndoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'], optionalModules: ['resources', 'staff'] }
+
 /**
  * TC-UNDO-001 — data-driven undo/redo regression across simple-CRUD config entities
  * (no fixture prerequisites). For each: create → update → undo (restore) → redo (re-apply)
@@ -20,6 +22,7 @@ type Entity = {
   readPath: (id: string) => string
   field: string
   scoped?: boolean
+  optional?: boolean
 }
 
 const ENTITIES: Entity[] = [
@@ -31,10 +34,10 @@ const ENTITIES: Entity[] = [
   { label: 'sales.payment-methods', createPath: '/api/sales/payment-methods', createBody: (s) => ({ name: `Undo Pay ${s}`, code: `up_${s}` }), updateBody: (s) => ({ name: `Undo Pay R ${s}` }), readPath: (id) => `/api/sales/payment-methods?id=${id}`, field: 'name' },
   { label: 'sales.delivery-windows', createPath: '/api/sales/delivery-windows', createBody: (s) => ({ name: `Undo DW ${s}`, code: `ud_${s}` }), updateBody: (s) => ({ name: `Undo DW R ${s}` }), readPath: (id) => `/api/sales/delivery-windows?id=${id}`, field: 'name' },
   { label: 'sales.tax-rates', createPath: '/api/sales/tax-rates', createBody: (s) => ({ name: `Undo Tax ${s}`, code: `ut_${s}`, rate: '7.5' }), updateBody: (s) => ({ name: `Undo Tax R ${s}` }), readPath: (id) => `/api/sales/tax-rates?id=${id}`, field: 'name' },
-  { label: 'staff.teams', createPath: '/api/staff/teams', createBody: (s) => ({ name: `Undo Team ${s}` }), updateBody: (s) => ({ name: `Undo Team R ${s}` }), readPath: (id) => `/api/staff/teams?ids=${id}`, field: 'name' },
-  { label: 'staff.team-roles', createPath: '/api/staff/team-roles', createBody: (s) => ({ name: `Undo Role ${s}` }), updateBody: (s) => ({ name: `Undo Role R ${s}` }), readPath: (id) => `/api/staff/team-roles?ids=${id}`, field: 'name' },
-  { label: 'resources.resources', createPath: '/api/resources/resources', createBody: (s) => ({ name: `Undo Res ${s}` }), updateBody: (s) => ({ name: `Undo Res R ${s}` }), readPath: (id) => `/api/resources/resources?ids=${id}`, field: 'name' },
-  { label: 'resources.resource-types', createPath: '/api/resources/resource-types', createBody: (s) => ({ name: `Undo RT ${s}` }), updateBody: (s) => ({ name: `Undo RT R ${s}` }), readPath: (id) => `/api/resources/resource-types?ids=${id}`, field: 'name' },
+  { label: 'staff.teams', optional: true, createPath: '/api/staff/teams', createBody: (s) => ({ name: `Undo Team ${s}` }), updateBody: (s) => ({ name: `Undo Team R ${s}` }), readPath: (id) => `/api/staff/teams?ids=${id}`, field: 'name' },
+  { label: 'staff.team-roles', optional: true, createPath: '/api/staff/team-roles', createBody: (s) => ({ name: `Undo Role ${s}` }), updateBody: (s) => ({ name: `Undo Role R ${s}` }), readPath: (id) => `/api/staff/team-roles?ids=${id}`, field: 'name' },
+  { label: 'resources.resources', optional: true, createPath: '/api/resources/resources', createBody: (s) => ({ name: `Undo Res ${s}` }), updateBody: (s) => ({ name: `Undo Res R ${s}` }), readPath: (id) => `/api/resources/resources?ids=${id}`, field: 'name' },
+  { label: 'resources.resource-types', optional: true, createPath: '/api/resources/resource-types', createBody: (s) => ({ name: `Undo RT ${s}` }), updateBody: (s) => ({ name: `Undo RT R ${s}` }), readPath: (id) => `/api/resources/resource-types?ids=${id}`, field: 'name' },
   { label: 'auth.roles', createPath: '/api/auth/roles', createBody: (s) => ({ name: `Undo AuthRole ${s}` }), updateBody: (s) => ({ name: `Undo AuthRole R ${s}` }), readPath: (id) => `/api/auth/roles?id=${id}`, field: 'name' },
   { label: 'currencies.currencies', scoped: true, createPath: '/api/currencies/currencies', createBody: (s, sc) => ({ code: s.slice(-3).toUpperCase().replace(/[^A-Z]/g, 'X'), name: `Undo Cur ${s}`, ...sc }), updateBody: (s) => ({ name: `Undo Cur R ${s}` }), readPath: (id) => `/api/currencies/currencies?id=${id}`, field: 'name' },
 ]
@@ -68,6 +71,10 @@ test.describe('TC-UNDO-001 config-entities undo/redo', () => {
 
   for (const e of ENTITIES) {
     test(`${e.label}: create→update→undo→redo→delete→undo`, async ({ request }) => {
+      if (e.optional) {
+        const resource = await apiRequest(request, 'GET', `${e.createPath}?pageSize=1`, { token })
+        test.skip(resource.status() === 404, `${e.label} is not enabled in this deployment`)
+      }
       const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
       let id: string | null = null
       const read = async (rid: string) => findField((await readJsonSafe(await apiRequest(request, 'GET', e.readPath(rid), { token }))) as any, rid, e.field)

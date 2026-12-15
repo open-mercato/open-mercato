@@ -5,9 +5,16 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 type MfaComplianceBadgeProps = {
   enrolled: boolean
   compliant: boolean
+  deadline?: string | Date | null
 }
 
-export default function MfaComplianceBadge({ enrolled, compliant }: MfaComplianceBadgeProps) {
+function isFutureDeadline(deadline?: string | Date | null, now: number = Date.now()): boolean {
+  if (!deadline) return false
+  const timestamp = deadline instanceof Date ? deadline.getTime() : new Date(deadline).getTime()
+  return Number.isFinite(timestamp) && timestamp > now
+}
+
+export default function MfaComplianceBadge({ enrolled, compliant, deadline }: MfaComplianceBadgeProps) {
   const t = useT()
 
   if (compliant && enrolled) {
@@ -17,9 +24,16 @@ export default function MfaComplianceBadge({ enrolled, compliant }: MfaComplianc
       </span>
     )
   }
-  if (enrolled && !compliant) {
+  if (!compliant && isFutureDeadline(deadline)) {
     return (
-      <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+      <span className="inline-flex items-center rounded-full bg-status-warning-bg px-2 py-0.5 text-xs font-medium text-status-warning-text">
+        {t('security.admin.users.compliance.pending', 'Pending')}
+      </span>
+    )
+  }
+  if (enrolled && !compliant && !deadline) {
+    return (
+      <span className="inline-flex items-center rounded-full bg-status-warning-bg px-2 py-0.5 text-xs font-medium text-status-warning-text">
         {t('security.admin.users.compliance.pending', 'Pending')}
       </span>
     )

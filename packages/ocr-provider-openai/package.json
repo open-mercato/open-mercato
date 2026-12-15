@@ -1,0 +1,49 @@
+{
+  "name": "@open-mercato/ocr-provider-openai",
+  "version": "0.11.0",
+  "description": "Default OpenAI Vision document OCR provider for Open Mercato",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "ocrProvider": {
+      "contractVersion": 1,
+      "id": "open-mercato/openai",
+      "edition": "oss",
+      "label": "OpenAI Vision",
+      "processingLocation": "external",
+      "acceptsPartitionModelOverride": true
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.1.11"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/ocr-provider-openai"
+  }
+}

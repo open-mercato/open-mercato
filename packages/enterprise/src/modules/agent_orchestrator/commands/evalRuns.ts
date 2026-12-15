@@ -8,22 +8,20 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../data/entities'
 import { aggregateSuiteRun, compareToBaseline, resolveBaselineSuiteRun } from '../lib/eval/evalReplayService'
+import { resolveSuiteAgentVersion } from '../lib/eval/suiteAgentVersion'
 import {
-  EVAL_SET_SUMMARY_KEY,
   EvalSetTooLargeError,
   EvalSetUnresolvedError,
-  buildEvalSetPointer,
-  findEvalSetCarrier,
   freezeManifest,
-  mergeSuiteSummary,
   resolveSnapshotPin,
+  upsertEvalSetSnapshot,
   type EvalSetManifest,
 } from '../lib/eval/manifest'
 import { collectEvalSetFileRubricRefs, manifestFromFile, validateEvalSetFile } from '../lib/eval/evalSetFile'
 import { ensureRubricLibrary } from '../lib/eval/rubrics'
 import { evalSetSnapshotSchema, type EvalSetSnapshot } from '../data/validators'
 import { aiAgentCallSettingsSchema } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
-import { EVAL_RUN_SUMMARY_KEY, buildEvalRunSettings } from '../lib/eval/evalRunSettings'
+import { normalizeEvalRunCallSettings } from '../lib/eval/evalRunSettings'
 import { emitAgentOrchestratorEvent } from '../events'
 
 /**
@@ -191,7 +189,9 @@ const startEvalRunCommand: CommandHandler<StartEvalRunCommandInput, StartEvalRun
     const frozen =
       pinned ?? (await freezeEvalSet(em, scope, input.agentDefinitionId, { label: input.evalSetVersion ?? null }))
     const evalSetVersion = pinned ? pinned.version : input.evalSetVersion ?? null
-    const carrierSuiteRunId = await findEvalSetCarrier(em, scope, input.agentDefinitionId, frozen.version)
+    // Stored outside the suite-run transaction on purpose: a snapshot is
+    // content-addressed, so one left behind by a failed start is simply reused.
+    const snapshot = await upsertEvalSetSnapshot(em, scope, frozen)
 
     // Pre-generate the PK. `id` is `defaultRaw: gen_random_uuid()`, so Postgres
     // assigns it at INSERT and it does NOT exist on the entity before flush —
@@ -199,7 +199,6 @@ const startEvalRunCommand: CommandHandler<StartEvalRunCommandInput, StartEvalRun
     // `suiteRun.id` for the child rows would therefore yield `undefined` and
     // violate `suite_run_id NOT NULL`. Same pattern as `commands/runs.ts`.
     const suiteRunId = randomUUID()
-    const evalRunSettings = buildEvalRunSettings(input.callSettings)
     const suiteRun = em.create(AgentEvalSuiteRun, {
       id: suiteRunId,
       ...scope,
@@ -211,16 +210,10 @@ const startEvalRunCommand: CommandHandler<StartEvalRunCommandInput, StartEvalRun
       repeatCount: input.repeatCount,
       caseCount: caseRunCount,
       evalSetVersion,
+      evalSetSnapshotId: snapshot.id,
+      manifestHash: frozen.version,
+      callSettings: normalizeEvalRunCallSettings(input.callSettings),
       triggeredBy: input.triggeredBy ?? null,
-      summary: {
-        [EVAL_SET_SUMMARY_KEY]: buildEvalSetPointer({
-          manifest: frozen.manifest,
-          version: frozen.version,
-          suiteRunId,
-          carrierSuiteRunId,
-        }),
-        ...(evalRunSettings ? { [EVAL_RUN_SUMMARY_KEY]: evalRunSettings } : {}),
-      },
     })
 
     await withAtomicFlush(
@@ -276,6 +269,7 @@ export type CompleteEvalRunCommandResult = {
   status: string
   outcome: string | null
   passScore: number | null
+  errorCount: number
   safetyRegressions?: string[]
   baselineSuiteRunId?: string | null
 }
@@ -306,6 +300,7 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
         status: suiteRun.status,
         outcome: suiteRun.outcome ?? null,
         passScore: suiteRun.passScore ?? null,
+        errorCount: suiteRun.errorCount,
         safetyRegressions: (suiteRun.safetyRegressions as string[] | null) ?? [],
         baselineSuiteRunId: suiteRun.baselineSuiteRunId ?? null,
       }
@@ -326,6 +321,7 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
     const baselineRun = pinnedBaseline ?? (await resolveBaselineSuiteRun(em, suiteRun, scope))
     const baselineSummary = baselineRun ? (await aggregateSuiteRun(em, baselineRun.id, scope)).summary : null
     const comparison = compareToBaseline(aggregate.summary, baselineSummary, baselineRun?.id ?? null)
+    const agentVersion = await resolveSuiteAgentVersion(em, scope, suiteRun.id)
 
     await withAtomicFlush(
       em,
@@ -335,9 +331,8 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
           suiteRun.errorCount = aggregate.errorCount
           suiteRun.passScore = aggregate.passScore
           suiteRun.scoreVariance = aggregate.scoreVariance
-          suiteRun.summary = mergeSuiteSummary(suiteRun.summary, aggregate.summary, {
-            __judgeDeltas: comparison.judgeDeltas,
-          })
+          suiteRun.summary = { ...aggregate.summary, __judgeDeltas: comparison.judgeDeltas }
+          suiteRun.agentVersion = agentVersion
           suiteRun.baselineSuiteRunId = comparison.baselineSuiteRunId
           suiteRun.safetyRegressions = comparison.safetyRegressions.length ? comparison.safetyRegressions : null
           suiteRun.finishedAt = new Date()
@@ -379,6 +374,7 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
       status: suiteRun.status,
       outcome: suiteRun.outcome ?? null,
       passScore: suiteRun.passScore ?? null,
+      errorCount: suiteRun.errorCount,
       safetyRegressions: comparison.safetyRegressions,
       baselineSuiteRunId: comparison.baselineSuiteRunId,
     }

@@ -14,6 +14,7 @@ Open Mercato relies on PostgreSQL connection pooling to avoid "too many clients"
 - `DB_POOL_MAX` — Maximum connections in the pool (default: `20`)
 - `DB_POOL_IDLE_TIMEOUT` — Idle timeout in milliseconds before a connection is released (default: `30000`)
 - `DB_POOL_ACQUIRE_TIMEOUT` — Acquire timeout in milliseconds when waiting for a connection (default: `60000`)
+- `UV_THREADPOOL_SIZE` — Node.js libuv worker thread pool size (default: `16` in the production Docker image and `compose.fullapp.yml`; Node.js default when unset is `4`). Under concurrent browser page loads, static-asset `fs`/`zlib` work can saturate a 4-thread pool and starve `dns.lookup()` inside `pg.Client.connect()` past `DB_POOL_ACQUIRE_TIMEOUT`. Set `UV_THREADPOOL_SIZE=16` on non-Docker production hosts as well.
 
 ### Recommended Settings
 
@@ -80,7 +81,7 @@ In the monorepo, `yarn dev` watches **every** workspace package (`packages/*` pl
 
 Narrowing the watch scope is the main lever for **reducing dev-mode memory usage**: the watcher's footprint scales with the number of packages it tracks, so watching only the packages you actually edit meaningfully lowers idle RSS on memory-constrained machines.
 
-Pick a mode with the `OM_WATCH_SCOPE` env var or the `--watch=<mode>` flag on `yarn dev` / `yarn dev:greenfield` (the CLI flag wins over the env var). The active mode is printed with an emoji at dev startup — e.g. `watch scope: 🌐 all — all packages` or `watch scope: ⚡ auto-optimized — recently touched` — so you can confirm at a glance which packages are live:
+Pick a mode with the `OM_WATCH_SCOPE` env var or the `--watch=<mode>` flag on `yarn dev` (the CLI flag wins over the env var). The environment variable also works with `yarn setup`. The active mode is printed with an emoji at dev startup — e.g. `watch scope: 🌐 all — all packages` or `watch scope: ⚡ auto-optimized — recently touched` — so you can confirm at a glance which packages are live:
 
 | Mode | What it watches |
 |------|-----------------|
@@ -101,8 +102,8 @@ yarn dev --watch=env --watch-packages=core,ui
 # Most-popular packages, capped at 4
 yarn dev --watch=popular --watch-popular-limit=4
 
-# Greenfield boot, auto-optimized scope
-yarn dev:greenfield --watch=auto-optimized
+# Set up and start with auto-optimized scope
+OM_WATCH_SCOPE=auto-optimized yarn setup
 ```
 
 Prefer to pick interactively? Run the picker, then start dev in `env` scope:

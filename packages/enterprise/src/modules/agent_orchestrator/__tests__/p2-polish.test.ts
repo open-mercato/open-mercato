@@ -44,26 +44,27 @@ describe('P2 polish — plurals', () => {
 })
 
 describe('P2 polish — trace inspector display', () => {
-  const tracePage = readSource('backend/traces/[id]/page.tsx')
+  const traceContent = readSource('components/trace/TraceContent.tsx')
+  const traceExplorer = readSource('components/trace/TraceExplorer.tsx')
 
   it('artifact expander offers collapse after loading', () => {
-    expect(tracePage).toContain("t('agent_orchestrator.traces.detail.collapseArtifact')")
-    expect(tracePage).toMatch(/setFull\(undefined\)/)
+    expect(traceContent).toContain("t('agent_orchestrator.traces.detail.collapseArtifact')")
+    expect(traceContent).toMatch(/setFull\(undefined\)/)
   })
 
   it('object summaries render via JsonDisplay (copy affordance)', () => {
-    expect(tracePage).toContain('function SummaryDisplay')
-    expect(tracePage).toContain('<SummaryDisplay value={toolCall.requestSummary} />')
-    expect(tracePage).toContain('<SummaryDisplay value={toolCall.responseSummary} />')
+    expect(traceContent).toContain('function SummaryDisplay')
+    expect(traceExplorer).toContain('<SummaryDisplay value={toolCall.requestSummary} />')
+    expect(traceExplorer).toContain('<SummaryDisplay value={toolCall.responseSummary} />')
   })
 
   it('timeline renders the span-kind legend', () => {
-    expect(tracePage).toContain("t('agent_orchestrator.traces.detail.legend.llm')")
-    expect(tracePage).toContain("t('agent_orchestrator.traces.detail.legend.tool')")
+    expect(traceExplorer).toContain("t('agent_orchestrator.traces.detail.legend.llm')")
+    expect(traceExplorer).toContain("t('agent_orchestrator.traces.detail.legend.tool')")
   })
 
-  it('tool and guardrail accordions expose aria-expanded', () => {
-    expect(tracePage).toMatch(/aria-expanded=\{open\}/)
+  it('span tree items and guardrail accordions expose aria-expanded', () => {
+    expect(traceExplorer).toMatch(/aria-expanded=\{row\.hasChildren \? row\.expanded : undefined\}/)
     const guardrailsCard = readSource('components/trace/GuardrailsCard.tsx')
     expect(guardrailsCard).toMatch(/aria-expanded=\{expandable \? open : undefined\}/)
   })

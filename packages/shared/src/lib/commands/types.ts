@@ -43,6 +43,13 @@ export type CommandRuntimeContext = {
   organizationScope: OrganizationScope | null
   selectedOrganizationId: string | null
   organizationIds: string[] | null
+  /**
+   * Tenant the command acts for when `auth` does not name one (workers, subscribers, CLIs).
+   * The command bus pins this tenant's write key around the command and attributes the audit
+   * row to it when the handler reports no tenant. An explicit `null` marks a command that has
+   * no tenant by design; it is not pinned.
+   */
+  tenantId?: string | null
   request?: Request
   syncOrigin?: string | null
   /**
@@ -75,9 +82,14 @@ export type CommandRuntimeContext = {
    * stays optional so existing handlers and callers remain source-compatible.
    */
   beforeTransactionalWrite?: (em: EntityManager, input?: unknown) => Promise<void>
+  /** Deletion mode supplied by a proven server-side CrudForm route adapter. */
+  crudFormSectionDeleteMode?: 'hard' | 'soft'
+  /** Target-version requirement supplied by a proven server-side CrudForm route adapter. */
+  crudFormSectionTargetVersionRequired?: true
   /**
    * Identifies the owner of an already-active {@link transactionalEm} lifetime.
-   * Atomic replay accepts an ambient EntityManager only when this is the exact
+   * Normal execution opts in to an ambient transaction when this token is
+   * supplied. Atomic replay also requires that it be the exact
    * token returned by `getTransactionLifetime(transactionalEm)` from the outer
    * `withAtomicFlush` phase. The owner completes the token after its real commit
    * or rollback, allowing replay leases and post-commit work to follow that
@@ -163,9 +175,26 @@ export type CommandLogMetadata = {
   context?: Record<string, unknown> | null
 }
 
+export const ambientCommandExecutionMarker: unique symbol = Symbol.for('open-mercato.ambient-command-execution')
+
+export type AmbientCommandExecution<TResult> = {
+  readonly [ambientCommandExecutionMarker]: true
+  readonly tentativeResult: TResult
+  readonly logEntry: CommandUndoLogEntry | null
+  readonly supportsAtomicUndo?: true
+  finalizedResult(): TResult
+}
+
+export function isAmbientCommandExecution<TResult>(
+  value: TResult | AmbientCommandExecution<TResult>,
+): value is AmbientCommandExecution<TResult> {
+  return !!value && typeof value === 'object' && ambientCommandExecutionMarker in value
+}
+
 export type CommandExecuteResult<TResult> = {
   result: TResult
   logEntry: any | null
+  ambient?: AmbientCommandExecution<TResult>
   /**
    * True when an atomic redo finalized its source action log in the same
    * transaction as the domain mutation and the newly persisted log entry, and
