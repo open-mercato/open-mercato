@@ -31,6 +31,7 @@ const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin:
   async () => ({ features: [], isSuperAdmin: false }),
 )
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
@@ -184,6 +185,58 @@ describe('native run stamping', () => {
     const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
     expect(createInput.runtime).toBe('native')
     expect(createInput.stampExternalRunIdFromId).toBe(true)
+  })
+
+  it('stamps invoker, principal, entry point and definition columns at creation even with trace capture off', async () => {
+    process.env.OM_AGENT_TRACE_CAPTURE = 'off'
+    registerNativeAgent('native.invocation_agent')
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    const service = makeService()
+    await service.run('native.invocation_agent', {}, {
+      ...runCtx,
+      invoker: {
+        kind: 'api_key',
+        apiKeyId: '11111111-1111-4111-8111-111111111111',
+        ownerUserId: '22222222-2222-4222-8222-222222222222',
+      },
+      runAs: {
+        agentPrincipalId: '33333333-3333-4333-8333-333333333333',
+        agentUserId: '44444444-4444-4444-8444-444444444444',
+        onBehalfOfUserId: '22222222-2222-4222-8222-222222222222',
+      },
+      entryPoint: 'ai_assistant',
+      channel: 'chat',
+      correlationId: 'corr-1',
+    })
+
+    expect(captureNativeRunTraceMock).not.toHaveBeenCalled()
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.definitionHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(createInput.captureLevel).toBeNull()
+    expect(createInput.invocation).toEqual({
+      invokerKind: 'api_key',
+      invokerUserId: null,
+      invokerApiKeyId: '11111111-1111-4111-8111-111111111111',
+      invokerOwnerUserId: '22222222-2222-4222-8222-222222222222',
+      principalId: '33333333-3333-4333-8333-333333333333',
+      principalUserId: '44444444-4444-4444-8444-444444444444',
+      onBehalfOfUserId: '22222222-2222-4222-8222-222222222222',
+      entryPoint: 'ai_assistant',
+      channel: 'chat',
+      correlationId: 'corr-1',
+    })
+  })
+
+  it('stamps the resolved capture level when trace capture is on', async () => {
+    registerNativeAgent('native.capture_level_agent')
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    await makeService().run('native.capture_level_agent', {}, runCtx)
+
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.captureLevel).toEqual(expect.stringMatching(/^(off|metadata|full)$/))
+    expect(createInput.invocation).toMatchObject({ invokerKind: 'user', entryPoint: null, channel: null })
   })
 
   it('invokes ctx.onRunPersisted with the created run id, and a throwing hook never fails the run', async () => {

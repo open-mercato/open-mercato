@@ -13,6 +13,7 @@ import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
+import type { AgentRunInvokerKind } from '../../data/entities'
 import type {
   AiAgentCallSettings,
   AiAgentRunChannel,
@@ -113,10 +114,80 @@ export type AgentInvoker =
 export type AgentEntryPoint = RunManifestEntryPoint
 
 export type AgentRunAs = {
+  /** The provisioned `agent_principals` row id, when the runner resolved one. */
+  agentPrincipalId?: string | null
   /** The provisioned agent principal's `auth.User` id — actor on every write. */
   agentUserId: string
   /** The invoking human's `auth.User` id, or null for system-invoked agent runs. */
   onBehalfOfUserId?: string | null
+}
+
+/**
+ * The invocation facts stamped on `agent_runs` at creation — who invoked the run,
+ * under which principal, through which door — independent of trace capture, so
+ * they survive `OM_AGENT_TRACE_CAPTURE=off` and are filterable in SQL.
+ */
+export type RunInvocationStamp = {
+  invokerKind: AgentRunInvokerKind
+  invokerUserId: string | null
+  invokerApiKeyId: string | null
+  invokerOwnerUserId: string | null
+  principalId: string | null
+  principalUserId: string | null
+  onBehalfOfUserId: string | null
+  entryPoint: AgentEntryPoint | null
+  channel: string | null
+  correlationId: string | null
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CORRELATION_ID_MAX_LENGTH = 128
+const CHANNEL_ENTRY_POINTS: ReadonlySet<AgentEntryPoint> = new Set<AgentEntryPoint>(['ai_assistant', 'tool'])
+
+function uuidOrNull(value: string | null | undefined): string | null {
+  return typeof value === 'string' && UUID_PATTERN.test(value) ? value : null
+}
+
+function resolveInvokerColumns(ctx: AgentRunCtx): Pick<
+  RunInvocationStamp,
+  'invokerKind' | 'invokerUserId' | 'invokerApiKeyId' | 'invokerOwnerUserId'
+> {
+  const invoker = ctx.invoker ?? { kind: 'user' as const, userId: ctx.userId }
+  switch (invoker.kind) {
+    case 'user':
+      return { invokerKind: 'user', invokerUserId: uuidOrNull(invoker.userId), invokerApiKeyId: null, invokerOwnerUserId: null }
+    case 'api_key':
+      return {
+        invokerKind: 'api_key',
+        invokerUserId: null,
+        invokerApiKeyId: uuidOrNull(invoker.apiKeyId),
+        invokerOwnerUserId: uuidOrNull(invoker.ownerUserId),
+      }
+    case 'workflow':
+      return { invokerKind: 'workflow', invokerUserId: uuidOrNull(invoker.actingUserId), invokerApiKeyId: null, invokerOwnerUserId: null }
+    case 'agent_token':
+      return {
+        invokerKind: 'agent_token',
+        invokerUserId: uuidOrNull(invoker.agentUserId),
+        invokerApiKeyId: null,
+        invokerOwnerUserId: uuidOrNull(invoker.onBehalfOfUserId),
+      }
+  }
+}
+
+export function buildRunInvocationStamp(ctx: AgentRunCtx): RunInvocationStamp {
+  const entryPoint = ctx.entryPoint ?? null
+  const correlationId =
+    ctx.correlationId && ctx.correlationId.length <= CORRELATION_ID_MAX_LENGTH ? ctx.correlationId : null
+  return {
+    ...resolveInvokerColumns(ctx),
+    principalId: uuidOrNull(ctx.runAs?.agentPrincipalId),
+    principalUserId: uuidOrNull(ctx.runAs?.agentUserId),
+    onBehalfOfUserId: uuidOrNull(ctx.runAs?.onBehalfOfUserId),
+    entryPoint,
+    channel: entryPoint && ctx.channel && CHANNEL_ENTRY_POINTS.has(entryPoint) ? ctx.channel : null,
+    correlationId,
+  }
 }
 
 export function buildCommandContext(
@@ -241,13 +312,19 @@ export async function createRun(
     agentType?: AgentType | null
     /** Explicit published agent version; wins over the definition-hash short version. */
     agentVersion?: string | null
-    /** `sha256:<hex>` definition hash; stamped as `sha256:<first 16 hex>` when no explicit version is set. */
+    /** `sha256:<hex>` definition hash; stamped on the run and as `sha256:<first 16 hex>` when no explicit version is set. */
     definitionHash?: string | null
+    /** Invoker / principal / entry-point facts (`buildRunInvocationStamp`). */
+    invocation?: RunInvocationStamp | null
+    /** Resolved trace content capture level; null when trace capture is disabled. */
+    captureLevel?: 'off' | 'metadata' | 'full' | null
   },
 ): Promise<string> {
-  const { definitionHash, agentVersion, ...runInput } = input
+  const { definitionHash, agentVersion, invocation, ...runInput } = input
   const commandInput = {
     ...runInput,
+    ...(invocation ?? {}),
+    definitionHash: definitionHash ?? null,
     agentVersion: resolveRunAgentVersion({ agentVersion, definitionHash }),
   }
   // Audited-command scope (Phase 3, layer B-b): the agent's own AgentRun write

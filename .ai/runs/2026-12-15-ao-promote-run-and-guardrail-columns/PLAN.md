@@ -17,8 +17,8 @@
 | 2 | 2.1 | Persist typed guardrail check columns in persistVerdict | inline | done | 892b99c8ccc |
 | 2 | 2.2 | Read typed check columns in integrity summary and disposition | inline | done | 930c0cf5235 |
 | 2 | 2.3 | Consume typed check fields in trace UI and GuardrailsCard | inline | done | 03d42450ac2 |
-| 2 | 2.4 | Discriminate guardrail sets by the kind column | inline | done | pending |
-| 3 | 3.1 | Stamp invoker, principal, entry point and capture columns at run creation | inline | todo | — |
+| 2 | 2.4 | Discriminate guardrail sets by the kind column | inline | done | b5ec7946397 |
+| 3 | 3.1 | Stamp invoker, principal, entry point and capture columns at run creation | inline | done | pending |
 | 3 | 3.2 | Stamp integrity outcome and raw output key at run completion | inline | todo | — |
 | 3 | 3.3 | Replace the artifact.capture span with run columns | inline | todo | — |
 | 3 | 3.4 | Stamp promoted run columns from trace ingest | inline | todo | — |

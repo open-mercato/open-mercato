@@ -52,6 +52,19 @@ const createAgentRunSchema = z.object({
   agentType: agentTypeSchema.nullable().optional(),
   /** Display version stamped on the run: an explicit published version or `sha256:<first 16 hex>` of the definition hash. */
   agentVersion: z.string().min(1).max(50).nullable().optional(),
+  // Invocation facts — stamped on the row so they survive `OM_AGENT_TRACE_CAPTURE=off` and filter in SQL.
+  invokerKind: z.enum(['user', 'api_key', 'workflow', 'agent_token', 'integration']).nullable().optional(),
+  invokerUserId: z.string().uuid().nullable().optional(),
+  invokerApiKeyId: z.string().uuid().nullable().optional(),
+  invokerOwnerUserId: z.string().uuid().nullable().optional(),
+  principalId: z.string().uuid().nullable().optional(),
+  principalUserId: z.string().uuid().nullable().optional(),
+  onBehalfOfUserId: z.string().uuid().nullable().optional(),
+  entryPoint: z.string().min(1).max(32).nullable().optional(),
+  channel: z.string().min(1).max(32).nullable().optional(),
+  correlationId: z.string().min(1).max(128).nullable().optional(),
+  definitionHash: z.string().min(1).max(100).nullable().optional(),
+  captureLevel: z.enum(['off', 'metadata', 'full']).nullable().optional(),
 })
 export type CreateAgentRunInput = z.infer<typeof createAgentRunSchema>
 
@@ -145,6 +158,18 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       invocationId: input.invocationId ?? null,
       agentType: input.agentType ?? null,
       agentVersion: input.agentVersion ?? null,
+      invokerKind: input.invokerKind ?? null,
+      invokerUserId: input.invokerUserId ?? null,
+      invokerApiKeyId: input.invokerApiKeyId ?? null,
+      invokerOwnerUserId: input.invokerOwnerUserId ?? null,
+      principalId: input.principalId ?? null,
+      principalUserId: input.principalUserId ?? null,
+      onBehalfOfUserId: input.onBehalfOfUserId ?? null,
+      entryPoint: input.entryPoint ?? null,
+      channel: input.channel ?? null,
+      correlationId: input.correlationId ?? null,
+      definitionHash: input.definitionHash ?? null,
+      captureLevel: input.captureLevel ?? null,
     })
     em.persist(run)
     await em.flush()

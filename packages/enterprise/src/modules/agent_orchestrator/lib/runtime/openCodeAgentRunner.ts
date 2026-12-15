@@ -40,6 +40,7 @@ import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   withRunAuditCorrelation,
   createRun,
   completeRun,
@@ -240,6 +241,8 @@ export class OpenCodeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 

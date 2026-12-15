@@ -77,6 +77,7 @@ import {
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   buildRunAuditCorrelation,
   withRunAuditCorrelation,
   createRun,
@@ -170,6 +171,10 @@ export class NativeAgentRunner {
 
     const definitionHash = resolveAgentDefinitionHash(entry)
     const auditAgent = { agentId, agentVersion: resolveRunAgentVersion({ definitionHash }) }
+    const traceEnabled = isNativeTraceCaptureEnabled()
+    const runCapture: RunManifestCapture | null = traceEnabled
+      ? await resolveRunCapture(this.container, { tenantId: ctx.tenantId, agentId, runSource: ctx.source })
+      : null
     const runId = await createRun(this.commandBus, baseCommandCtx, {
       source: ctx.source,
       tenantId: ctx.tenantId,
@@ -188,6 +193,8 @@ export class NativeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 
@@ -225,10 +232,6 @@ export class NativeAgentRunner {
     // capabilities that declare a ContextModule get a bundle; the rest are a safe
     // no-op so existing toolless agents are unaffected. Best-effort: an assembly
     // failure must not abort the run (the bundle is evidence, not a gate in P1).
-    const traceEnabled = isNativeTraceCaptureEnabled()
-    const runCapture: RunManifestCapture | null = traceEnabled
-      ? await resolveRunCapture(this.container, { tenantId: ctx.tenantId, agentId, runSource: ctx.source })
-      : null
     let untrustedSpans: UntrustedSpan[] = []
     let citableSources: CitableSource[] = []
     let retrievalFailed = false
