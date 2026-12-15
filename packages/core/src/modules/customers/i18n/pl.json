@@ -2972,6 +2972,7 @@
   "customers.people.list.filters.status": "Status",
   "customers.people.list.filters.tags": "Tagi",
   "customers.people.list.noValue": "Brak",
+  "customers.people.list.rowSelectionLabel": "Wybierz: {name}",
   "customers.people.list.searchPlaceholder": "Szukaj osób",
   "customers.people.list.title": "Osoby",
   "customers.people.mobile.zoneSwitcher.activity": "Aktywność",

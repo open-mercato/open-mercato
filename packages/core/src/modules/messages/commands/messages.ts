@@ -13,6 +13,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import {
   isMessageComposerUploadRecordId,
   MAILBOX_ATTACHMENT_COUNT_LIMIT,
+  type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
 import {
@@ -417,7 +418,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
   id: 'messages.messages.compose',
   async execute(rawInput, ctx) {
     const input = composeCommandSchema.parse(rawInput)
-    const { persistMailboxDelivery } = ctx as CommandRuntimeContext & MailboxComposeTransaction
+    const { persistMailboxDelivery, composeTransactionGuard } = ctx as CommandRuntimeContext & MailboxComposeTransaction & ComposeTransactionGuard
     if ((input.mailboxComposeUpload || input.mailboxComposeMessageType) && !persistMailboxDelivery) {
       throw new Error('[internal] Mailbox composer payload requires a delivery link writer')
     }
@@ -467,6 +468,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     let responseExternalEmail: string | null = null
 
     const composeTx = em.transactional(async (trx) => {
+      await composeTransactionGuard?.(trx)
       const threadId = input.parentMessageId
         ? (
           await findOneWithDecryption(
@@ -815,15 +817,17 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       ? planComposeExternalParticipants({ externalEmail: input.externalEmail, externalEmails: input.externalEmails, isDraft: true })
       : null
     const delivery = isSending || isScheduling ? draftDelivery(input, message, draftAddressing) : undefined
-    if (
-      delivery &&
-      (delivery.visibility === 'public' || senderChannelId) &&
-      (
-        !(await canUseMessageEmailFeature(ctx, scope)) ||
-        !(await canPostToChannelThread(ctx, scope, delivery.threadId))
-      )
-    ) {
-      throw new Error('Access denied')
+    if (delivery) {
+      const requiresEmailFeature =
+        delivery.visibility === 'public' || Boolean(senderChannelId) || delivery.sendViaEmail
+      const requiresChannelThreadAccess =
+        delivery.visibility === 'public' || Boolean(senderChannelId)
+      if (
+        (requiresEmailFeature && !(await canUseMessageEmailFeature(ctx, scope))) ||
+        (requiresChannelThreadAccess && !(await canPostToChannelThread(ctx, scope, delivery.threadId)))
+      ) {
+        throw new Error('Access denied')
+      }
     }
 
     const nextMessageType = input.type ?? message.type
