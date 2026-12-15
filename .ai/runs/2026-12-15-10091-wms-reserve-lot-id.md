@@ -36,6 +36,7 @@ Picking a lot in WMS → Inventory → Reserve submits that lot's UUID, so the r
 ## Risks
 
 - The UI QA evidence of 2026-12-05 covers `963e5a80c6`, before the merge.
+- Typing a lot number and leaving the field without picking the suggestion clears it, and the system then picks the lot (verified in a browser). Left as a follow-up.
 
 ## Progress
 
@@ -52,5 +53,6 @@ Picking a lot in WMS → Inventory → Reserve submits that lot's UUID, so the r
 
 ### Phase 3: Verify
 
-- [ ] 3.1 Run the full validation gate
-- [ ] 3.2 Run `TC-WMS-10091` and `TC-WMS-10090` in an ephemeral environment
+- [x] Post-review fix: drop the unused lot-tracking setup from the lot selection test — b7f94fe164
+- [x] 3.1 Run the full validation gate — b7f94fe164
+- [x] 3.2 Run `TC-WMS-10091` and `TC-WMS-10090` in an ephemeral environment — b7f94fe164
