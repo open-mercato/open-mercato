@@ -37,9 +37,8 @@ function isEditablePrimitive(value: unknown): value is string | number | boolean
 }
 
 /**
- * Derive per-action typed editors from the SELECTED option of a canonical proposal
- * payload (the leader when none is named). Returns null when the payload carries
- * no such option (legacy / ad-hoc payloads keep the old whole-payload editing path).
+ * Derive per-action typed editors from the SELECTED option of a proposal payload
+ * (the leader when none is named). Returns null when the payload carries no such option.
  */
 export function deriveActionEdits(payload: unknown, selectedOptionId?: string | null): ActionEdit[] | null {
   const option = selectedOptionId ? findProposalOption(payload, selectedOptionId) : leadProposalOption(payload)

@@ -68,43 +68,6 @@ export type ProposalCardProps = {
   onSelectOption?: (optionId: string) => void
 }
 
-function stringifyPayload(payload: unknown): string {
-  try {
-    return JSON.stringify(payload ?? {}, null, 2)
-  } catch {
-    return '{}'
-  }
-}
-
-type PayloadField = { key: string; kind: 'string' | 'number' | 'boolean'; value: string | number | boolean }
-
-function isPrimitive(value: unknown): boolean {
-  return value === null || ['string', 'number', 'boolean'].includes(typeof value)
-}
-
-// A flat object of primitives renders as friendly form fields; anything nested
-// (objects/arrays) falls back to the raw JSON editor so we never lose data.
-function toPayloadFields(payload: unknown): PayloadField[] | null {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
-  const entries = Object.entries(payload as Record<string, unknown>)
-  if (entries.length === 0 || !entries.every(([, value]) => isPrimitive(value))) return null
-  return entries.map(([key, value]) => ({
-    key,
-    kind: typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'string',
-    value: value === null ? '' : (value as string | number | boolean),
-  }))
-}
-
-function fieldsToPayload(fields: PayloadField[]): Record<string, unknown> {
-  return Object.fromEntries(
-    fields.map((field) => {
-      if (field.kind === 'number') return [field.key, Number(field.value)]
-      if (field.kind === 'boolean') return [field.key, field.value === true || field.value === 'true']
-      return [field.key, field.value]
-    }),
-  )
-}
-
 export function ProposalCard({
   proposal,
   adHoc,
@@ -116,11 +79,7 @@ export function ProposalCard({
 }: ProposalCardProps) {
   const t = useT()
   const [mode, setMode] = React.useState<'view' | 'edit' | 'reject'>('view')
-  const [payloadText, setPayloadText] = React.useState('')
-  const [payloadFields, setPayloadFields] = React.useState<PayloadField[]>([])
-  const [isComplexPayload, setIsComplexPayload] = React.useState(false)
-  // Structured (canonical `{actions}`) editing state — spec 4 Phase 4. The
-  // legacy whole-payload states above remain only for non-canonical payloads.
+  // Structured per-action editing state of the selected option — spec 4 Phase 4.
   const [actionEdits, setActionEdits] = React.useState<ActionEdit[] | null>(null)
   const [rawMode, setRawMode] = React.useState(false)
   const [rawText, setRawText] = React.useState('')
@@ -145,32 +104,17 @@ export function ProposalCard({
   const optionChosen = optionCount > 0 && selectedOptionId != null
 
   const startEdit = React.useCallback(() => {
-    // Canonical `{actions}` payloads get the structured per-action editor;
+    // The selected option's actions get the structured per-action editor;
     // confidence/rationale are agent testimony and never become inputs.
     const edits = deriveActionEdits(payload, selectedOptionId)
-    if (edits) {
-      setActionEdits(edits)
-      setRawMode(false)
-      setRawText(stringifyActions(actionEditsToActions(edits)))
-    } else {
-      setActionEdits(null)
-      const fields = toPayloadFields(payload)
-      if (fields) {
-        setPayloadFields(fields)
-        setIsComplexPayload(false)
-      } else {
-        setPayloadText(stringifyPayload(payload))
-        setIsComplexPayload(true)
-      }
-    }
+    if (!edits) return
+    setActionEdits(edits)
+    setRawMode(false)
+    setRawText(stringifyActions(actionEditsToActions(edits)))
     setReason('')
     setLocalError(null)
     setMode('edit')
   }, [payload, selectedOptionId])
-
-  const updateField = React.useCallback((index: number, value: string | boolean) => {
-    setPayloadFields((fields) => fields.map((field, i) => (i === index ? { ...field, value } : field)))
-  }, [])
 
   const updateActionField = React.useCallback((actionIndex: number, fieldIndex: number, value: string | boolean) => {
     setActionEdits((edits) =>
@@ -225,57 +169,30 @@ export function ProposalCard({
   }, [])
 
   const submitEdit = React.useCallback(() => {
-    if (!actions) return
+    if (!actions || !actionEdits) return
     if (!reason.trim()) {
       setLocalError(t('agent_orchestrator.proposal.reject.reasonRequired'))
       return
     }
-    if (actionEdits) {
-      // Structured path: zod-guard the edited actions, then reassemble the
-      // canonical payload — rationale/confidence/extra keys pass through verbatim.
-      let editedActions
-      if (rawMode) {
-        const parsed = parseRawActions(rawText)
-        if (!parsed.ok) {
-          setLocalError(
-            parsed.error === 'json'
-              ? t('agent_orchestrator.proposal.edit.invalidJson')
-              : t('agent_orchestrator.proposal.edit.invalidActions'),
-          )
-          return
-        }
-        editedActions = parsed.actions
-      } else {
-        editedActions = actionEditsToActions(actionEdits)
-      }
-      actions.onEdit(reassembleProposalPayload(payload, editedActions, selectedOptionId), reason.trim())
-      return
-    }
-    let parsed: unknown
-    if (isComplexPayload) {
-      try {
-        parsed = JSON.parse(payloadText)
-      } catch {
-        setLocalError(t('agent_orchestrator.proposal.edit.invalidJson'))
+    // Zod-guard the edited actions, then reassemble the canonical payload —
+    // rationale/confidence/extra keys pass through verbatim.
+    let editedActions
+    if (rawMode) {
+      const parsed = parseRawActions(rawText)
+      if (!parsed.ok) {
+        setLocalError(
+          parsed.error === 'json'
+            ? t('agent_orchestrator.proposal.edit.invalidJson')
+            : t('agent_orchestrator.proposal.edit.invalidActions'),
+        )
         return
       }
+      editedActions = parsed.actions
     } else {
-      parsed = fieldsToPayload(payloadFields)
+      editedActions = actionEditsToActions(actionEdits)
     }
-    actions.onEdit(parsed, reason.trim())
-  }, [
-    actions,
-    actionEdits,
-    rawMode,
-    rawText,
-    payload,
-    selectedOptionId,
-    isComplexPayload,
-    payloadText,
-    payloadFields,
-    reason,
-    t,
-  ])
+    actions.onEdit(reassembleProposalPayload(payload, editedActions, selectedOptionId), reason.trim())
+  }, [actions, actionEdits, rawMode, rawText, payload, selectedOptionId, reason, t])
 
   const submitReject = React.useCallback(() => {
     if (!actions) return
@@ -373,119 +290,72 @@ export function ProposalCard({
         ) : null}
 
         {/* Inline edit / reject editors */}
-        {mode === 'edit' ? (
+        {mode === 'edit' && actionEdits ? (
           <section className="space-y-3" onKeyDown={handleKeyDown}>
             <SectionHeader
-              title={
-                actionEdits
-                  ? t('agent_orchestrator.proposal.edit.actionsHeading')
-                  : t('agent_orchestrator.proposal.edit.heading')
-              }
+              title={t('agent_orchestrator.proposal.edit.actionsHeading')}
               action={
-                actionEdits ? (
-                  <Button type="button" variant="ghost" size="sm" onClick={toggleRawMode} disabled={busy}>
-                    {rawMode
-                      ? t('agent_orchestrator.proposal.edit.fieldsToggle')
-                      : t('agent_orchestrator.proposal.edit.rawToggle')}
-                  </Button>
-                ) : undefined
+                <Button type="button" variant="ghost" size="sm" onClick={toggleRawMode} disabled={busy}>
+                  {rawMode
+                    ? t('agent_orchestrator.proposal.edit.fieldsToggle')
+                    : t('agent_orchestrator.proposal.edit.rawToggle')}
+                </Button>
               }
             />
-            {actionEdits ? (
-              rawMode ? (
-                <div className="space-y-1">
-                  <label className="text-sm font-medium" htmlFor="ao-edit-raw-actions">
-                    {t('agent_orchestrator.proposal.edit.rawActionsLabel')}
-                  </label>
-                  <Textarea
-                    id="ao-edit-raw-actions"
-                    value={rawText}
-                    onChange={(event) => setRawText(event.target.value)}
-                    rows={8}
-                    className="font-mono"
-                  />
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {actionEdits.map((edit, actionIndex) => (
-                    <div key={`${edit.type}-${actionIndex}`} className="space-y-3 rounded-lg border border-border p-3">
-                      <p className="text-sm font-medium text-foreground">
-                        {t('agent_orchestrator.proposal.edit.actionLabel', undefined, {
-                          index: actionIndex + 1,
-                          type: t(`agent_orchestrator.actionType.${edit.type}`, humanizeKey(edit.type)),
-                        })}
-                      </p>
-                      {edit.fields.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">
-                          {t('agent_orchestrator.proposal.edit.noEditableFields')}
-                        </p>
-                      ) : (
-                        edit.fields.map((field, fieldIndex) => (
-                          <div key={field.key} className="space-y-1">
-                            <label
-                              className="text-sm font-medium"
-                              htmlFor={`ao-edit-action-${actionIndex}-field-${fieldIndex}`}
-                            >
-                              {humanizeKey(field.key)}
-                            </label>
-                            {field.kind === 'boolean' ? (
-                              <div>
-                                <Switch
-                                  id={`ao-edit-action-${actionIndex}-field-${fieldIndex}`}
-                                  checked={field.value === true}
-                                  onCheckedChange={(checked) => updateActionField(actionIndex, fieldIndex, checked)}
-                                />
-                              </div>
-                            ) : (
-                              <Input
-                                id={`ao-edit-action-${actionIndex}-field-${fieldIndex}`}
-                                type={field.kind === 'number' ? 'number' : 'text'}
-                                value={String(field.value)}
-                                onChange={(event) => updateActionField(actionIndex, fieldIndex, event.target.value)}
-                              />
-                            )}
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )
-            ) : isComplexPayload ? (
+            {rawMode ? (
               <div className="space-y-1">
-                <label className="text-sm font-medium" htmlFor="ao-edit-payload">
-                  {t('agent_orchestrator.proposal.edit.payloadLabel')}
+                <label className="text-sm font-medium" htmlFor="ao-edit-raw-actions">
+                  {t('agent_orchestrator.proposal.edit.rawActionsLabel')}
                 </label>
                 <Textarea
-                  id="ao-edit-payload"
-                  value={payloadText}
-                  onChange={(event) => setPayloadText(event.target.value)}
+                  id="ao-edit-raw-actions"
+                  value={rawText}
+                  onChange={(event) => setRawText(event.target.value)}
                   rows={8}
                   className="font-mono"
                 />
               </div>
             ) : (
-              <div className="space-y-3">
-                {payloadFields.map((field, index) => (
-                  <div key={field.key} className="space-y-1">
-                    <label className="text-sm font-medium" htmlFor={`ao-edit-field-${index}`}>
-                      {humanizeKey(field.key)}
-                    </label>
-                    {field.kind === 'boolean' ? (
-                      <div>
-                        <Switch
-                          id={`ao-edit-field-${index}`}
-                          checked={field.value === true}
-                          onCheckedChange={(checked) => updateField(index, checked)}
-                        />
-                      </div>
+              <div className="space-y-4">
+                {actionEdits.map((edit, actionIndex) => (
+                  <div key={`${edit.type}-${actionIndex}`} className="space-y-3 rounded-lg border border-border p-3">
+                    <p className="text-sm font-medium text-foreground">
+                      {t('agent_orchestrator.proposal.edit.actionLabel', undefined, {
+                        index: actionIndex + 1,
+                        type: t(`agent_orchestrator.actionType.${edit.type}`, humanizeKey(edit.type)),
+                      })}
+                    </p>
+                    {edit.fields.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        {t('agent_orchestrator.proposal.edit.noEditableFields')}
+                      </p>
                     ) : (
-                      <Input
-                        id={`ao-edit-field-${index}`}
-                        type={field.kind === 'number' ? 'number' : 'text'}
-                        value={String(field.value)}
-                        onChange={(event) => updateField(index, event.target.value)}
-                      />
+                      edit.fields.map((field, fieldIndex) => (
+                        <div key={field.key} className="space-y-1">
+                          <label
+                            className="text-sm font-medium"
+                            htmlFor={`ao-edit-action-${actionIndex}-field-${fieldIndex}`}
+                          >
+                            {humanizeKey(field.key)}
+                          </label>
+                          {field.kind === 'boolean' ? (
+                            <div>
+                              <Switch
+                                id={`ao-edit-action-${actionIndex}-field-${fieldIndex}`}
+                                checked={field.value === true}
+                                onCheckedChange={(checked) => updateActionField(actionIndex, fieldIndex, checked)}
+                              />
+                            </div>
+                          ) : (
+                            <Input
+                              id={`ao-edit-action-${actionIndex}-field-${fieldIndex}`}
+                              type={field.kind === 'number' ? 'number' : 'text'}
+                              value={String(field.value)}
+                              onChange={(event) => updateActionField(actionIndex, fieldIndex, event.target.value)}
+                            />
+                          )}
+                        </div>
+                      ))
                     )}
                   </div>
                 ))}
