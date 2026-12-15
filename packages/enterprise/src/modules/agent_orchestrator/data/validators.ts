@@ -265,10 +265,10 @@ export const runIdPrefixRange = uuidPrefixRange
 export const runSourceSchema = z.enum(['runtime', 'eval'])
 export type RunSource = z.infer<typeof runSourceSchema>
 
-/** Query schema for GET /runs (list + ?id= detail). */
 /** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
 export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
 
+/** Query schema for GET /runs (list + ?id= detail). */
 export const runListQuerySchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
@@ -1018,7 +1018,7 @@ export const guardrailCheckListQuerySchema = z
     ruleId: z.string().min(1).max(100).optional(),
     outcome: z.string().min(1).max(32).optional(),
     holdsAutoApproval: z.preprocess(
-      (value) => (typeof value === 'string' ? parseBooleanToken(value) ?? undefined : value),
+      (value) => (typeof value === 'string' ? parseBooleanToken(value) ?? value : value),
       z.boolean().optional(),
     ),
     sortField: z.string().optional(),

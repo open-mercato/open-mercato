@@ -128,7 +128,16 @@ describe('promoted agent run and guardrail columns: entity, migration and snapsh
   it('moves first-class check attributes out of evidence when backfilling', () => {
     expect(upSql).toContain(`"rule_id" = left(nullif("evidence"->>'ruleId', ''), 100)`)
     expect(upSql).toContain(`"holds_auto_approval" = coalesce(("evidence"->>'holdsAutoApproval') = 'true', false)`)
-    expect(upSql).toContain(`"evidence" = "evidence" - 'ruleId' - 'outcome' - 'holdsAutoApproval' - 'dropped' - 'repaired' - 'shadow'`)
+    expect(upSql).toContain(
+      `"evidence" = nullif("evidence" - 'ruleId' - 'outcome' - 'holdsAutoApproval' - 'dropped' - 'repaired' - 'shadow', '{}'::jsonb)`,
+    )
+  })
+
+  it('casts backfilled counts only for in-range JSON numbers, flooring like the runtime', () => {
+    expect(upSql).toContain(
+      `"dropped_count" = case when jsonb_typeof("evidence"->'dropped') = 'number' then case when ("evidence"->>'dropped')::numeric between 0 and 2147483647 then floor(("evidence"->>'dropped')::numeric)::int end end`,
+    )
+    expect(upSql).not.toMatch(/::numeric::int/)
   })
 
   it('scopes the run backfills to the run tenant and organization', () => {

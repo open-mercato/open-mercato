@@ -250,12 +250,12 @@ export async function ingestTrace(
       // empty object rather than inserting null and tripping a not-null violation.
       input: payload.input ?? {},
       invokerKind: 'integration',
-      captureLevel: options.capture?.level ?? null,
     })
     em.persist(run)
   }
   applyRunFields(run, payload)
   applyManifestRunFields(run, payload.manifest)
+  if (run.captureLevel == null && options.capture) run.captureLevel = options.capture.level
   // Estimated cost, null-only (data-honesty spec §3.2): when the envelope (or a
   // prior ingest) supplied tokens + a model but no cost — the OpenCode/external
   // path — compute the estimate from the static pricing table. Never overwrite

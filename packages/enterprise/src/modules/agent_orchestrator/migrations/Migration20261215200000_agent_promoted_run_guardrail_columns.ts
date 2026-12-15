@@ -6,6 +6,10 @@ function uuidOrNull(expression: string): string {
   return `case when (${expression}) ~ ${UUID_PATTERN} then (${expression})::uuid end`
 }
 
+function countOrNull(json: string, text: string): string {
+  return `case when jsonb_typeof(${json}) = 'number' then case when (${text})::numeric between 0 and 2147483647 then floor((${text})::numeric)::int end end`
+}
+
 const INTEGRITY_CHECK_KINDS = `('evidence_quote', 'reference_exists', 'tool_consulted', 'custom_integrity', 'abstain_or_review')`
 
 export class Migration20261215200000_agent_promoted_run_guardrail_columns extends Migration {
@@ -21,10 +25,10 @@ export class Migration20261215200000_agent_promoted_run_guardrail_columns extend
         "rule_id" = left(nullif("evidence"->>'ruleId', ''), 100),
         "outcome" = left(nullif("evidence"->>'outcome', ''), 32),
         "holds_auto_approval" = coalesce(("evidence"->>'holdsAutoApproval') = 'true', false),
-        "dropped_count" = case when jsonb_typeof("evidence"->'dropped') = 'number' then ("evidence"->>'dropped')::numeric::int end,
-        "repaired_count" = case when jsonb_typeof("evidence"->'repaired') = 'number' then ("evidence"->>'repaired')::numeric::int end,
+        "dropped_count" = ${countOrNull(`"evidence"->'dropped'`, `"evidence"->>'dropped'`)},
+        "repaired_count" = ${countOrNull(`"evidence"->'repaired'`, `"evidence"->>'repaired'`)},
         "shadow" = coalesce(("evidence"->>'shadow') = 'true', false),
-        "evidence" = "evidence" - 'ruleId' - 'outcome' - 'holdsAutoApproval' - 'dropped' - 'repaired' - 'shadow'
+        "evidence" = nullif("evidence" - 'ruleId' - 'outcome' - 'holdsAutoApproval' - 'dropped' - 'repaired' - 'shadow', '{}'::jsonb)
       where jsonb_typeof("evidence") = 'object';
     `)
     this.addSql(
@@ -71,7 +75,7 @@ export class Migration20261215200000_agent_promoted_run_guardrail_columns extend
     `)
     this.addSql(`
       update "agent_runs" as "run" set
-        "artifact_capture_failed_count" = ("capture"."attributes"->>'om.artifact_capture.failed_count')::numeric::int,
+        "artifact_capture_failed_count" = coalesce(${countOrNull(`"capture"."attributes"->'om.artifact_capture.failed_count'`, `"capture"."attributes"->>'om.artifact_capture.failed_count'`)}, 0),
         "artifact_capture_failure_reason" = left("capture"."attributes"->>'om.artifact_capture.reason', 200)
       from "agent_spans" as "capture"
       where "capture"."agent_run_id" = "run"."id"
@@ -132,6 +136,9 @@ export class Migration20261215200000_agent_promoted_run_guardrail_columns extend
     )
   }
 
+  // Pre-GA: down() restores the schema and the guardrail-check evidence keys only.
+  // Run facts written after up() are not copied back into run.manifest /
+  // artifact.capture span attributes, so they are lost on rollback.
   override down(): void {
     this.addSql(`drop index if exists "agent_runs_org_integrity_outcome_created_idx";`)
     this.addSql(`drop index if exists "agent_runs_org_entry_point_created_idx";`)

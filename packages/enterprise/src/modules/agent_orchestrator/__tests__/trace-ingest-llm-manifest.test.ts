@@ -466,12 +466,25 @@ describe('trace ingest — manifest', () => {
     })
   })
 
+  it('fills the capture level from a later batch when the first batch resolved no capture policy', async () => {
+    const { em, storeFor } = createFakeEm()
+    await ingestTrace(em, SCOPE, payloadWith({}))
+    expect(storeFor(AgentRun)[0].captureLevel ?? null).toBeNull()
+
+    await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { agentSource: 'file' } }), { capture: FULL_CAPTURE })
+
+    const runs = storeFor(AgentRun)
+    expect(runs).toHaveLength(1)
+    expect(runs[0].captureLevel).toBe('full')
+  })
+
   it('leaves the run columns empty when the adapter reports no manifest facts', async () => {
     const { em, storeFor } = createFakeEm()
     await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { correlationId: 'x'.repeat(129) } }))
 
     const [run] = storeFor(AgentRun)
-    expect(run).toMatchObject({ invokerKind: 'integration', captureLevel: null })
+    expect(run).toMatchObject({ invokerKind: 'integration' })
+    expect(run.captureLevel ?? null).toBeNull()
     expect(run.correlationId ?? null).toBeNull()
     expect(run.definitionHash ?? null).toBeNull()
   })

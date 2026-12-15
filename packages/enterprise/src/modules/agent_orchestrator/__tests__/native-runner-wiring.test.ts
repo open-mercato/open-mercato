@@ -1406,6 +1406,22 @@ describe('output pipeline wiring', () => {
     expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
   })
 
+  it('keeps the raw output key and integrity outcome on the run when completing fails after a repair', async () => {
+    registerIntegrityAgent('native.integrity_raw_store_complete_fails', 'drop')
+    mockModelWithToolCall()
+    putArtifactMock.mockResolvedValue('agent-trace-artifacts/raw-2.json')
+    completeRunMock.mockRejectedValueOnce(new Error('complete failed'))
+
+    await expect(
+      makeService().run('native.integrity_raw_store_complete_fails', { content: CONTENT }, runCtx),
+    ).rejects.toThrow('complete failed')
+
+    expect(failRunMock).toHaveBeenCalledTimes(1)
+    const failInput = failRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(failInput.rawOutputKey).toBe('agent-trace-artifacts/raw-2.json')
+    expect(failInput.integrityOutcome).toBe('repaired')
+  })
+
   it('stores nothing when the integrity rules leave the output unchanged', async () => {
     registerIntegrityAgent('native.integrity_unchanged_agent', 'drop')
     runAiAgentObjectMock.mockResolvedValue({

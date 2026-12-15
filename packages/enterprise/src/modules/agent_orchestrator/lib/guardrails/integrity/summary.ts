@@ -81,12 +81,6 @@ function isIntegrityCheck(row: IntegrityCheckRow): boolean {
   return row.phase === 'output' && typeof row.kind === 'string' && INTEGRITY_KINDS.has(row.kind)
 }
 
-/**
- * Precedence: a fired `needsReview` wins, then anything that blocks or holds
- * auto-approval (`flagged`), then an abstention (`not_applicable`), then quiet
- * drops/repairs (`repaired`); otherwise the output passed untouched (`clean`).
- * Null when the run recorded no integrity rule check (agents without `integrity`).
- */
 /** The run-level integrity outcome of in-memory output checks; null when no integrity rule ran. */
 export function integrityOutcomeFromChecks(
   checks: readonly Pick<GuardrailCheck, 'kind' | 'result' | 'evidence'>[],
@@ -94,6 +88,12 @@ export function integrityOutcomeFromChecks(
   return buildIntegritySummary(integrityCheckRowsFromChecks(checks, 'output'))?.outcome ?? null
 }
 
+/**
+ * Precedence: a fired `needsReview` wins, then anything that blocks or holds
+ * auto-approval (`flagged`), then an abstention (`not_applicable`), then quiet
+ * drops/repairs (`repaired`); otherwise the output passed untouched (`clean`).
+ * Null when the run recorded no integrity rule check (agents without `integrity`).
+ */
 export function buildIntegritySummary(rows: readonly IntegrityCheckRow[]): IntegritySummary | null {
   const checks: IntegritySummaryCheck[] = []
   let needsReview = false

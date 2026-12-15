@@ -163,14 +163,19 @@ describe('GET /guardrail-checks list', () => {
     const options = (makeCrudRoute as jest.Mock).mock.calls[0][0] as {
       list: {
         fields: string[]
-        transformItem?: unknown
+        transformItem?: (item: Record<string, unknown>) => Record<string, unknown>
         buildFilters: (query: Record<string, unknown>) => Promise<Record<string, unknown>>
       }
     }
     expect(options.list.fields).toEqual(
       expect.arrayContaining(['rule_id', 'outcome', 'holds_auto_approval', 'dropped_count', 'repaired_count', 'shadow']),
     )
-    expect(options.list.transformItem).toBeUndefined()
+    expect(options.list.transformItem?.({ id: 'check-1', rule_id: 'quotes' })).toEqual({
+      id: 'check-1',
+      rule_id: 'quotes',
+      ruleId: 'quotes',
+    })
+    expect(options.list.transformItem?.({ id: 'check-2', rule_id: null })).toMatchObject({ ruleId: null })
     await expect(
       options.list.buildFilters({ ruleId: 'quotes', outcome: 'needs_review', holdsAutoApproval: true }),
     ).resolves.toEqual({
@@ -178,5 +183,13 @@ describe('GET /guardrail-checks list', () => {
       outcome: { $eq: 'needs_review' },
       holds_auto_approval: { $eq: true },
     })
+  })
+
+  it('parses holdsAutoApproval tokens and rejects an unparseable value', async () => {
+    const { guardrailCheckListQuerySchema } = await import('../data/validators')
+    expect(guardrailCheckListQuerySchema.parse({ holdsAutoApproval: 'true' }).holdsAutoApproval).toBe(true)
+    expect(guardrailCheckListQuerySchema.parse({ holdsAutoApproval: '0' }).holdsAutoApproval).toBe(false)
+    expect(guardrailCheckListQuerySchema.parse({}).holdsAutoApproval).toBeUndefined()
+    expect(guardrailCheckListQuerySchema.safeParse({ holdsAutoApproval: 'maybe' }).success).toBe(false)
   })
 })

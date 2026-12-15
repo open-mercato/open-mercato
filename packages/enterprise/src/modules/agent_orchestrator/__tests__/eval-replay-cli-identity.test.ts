@@ -130,7 +130,7 @@ describe('eval replay identity for the CLI gate', () => {
     const { ctx, container } = await replayOnce('ci')
     expect(ctx.userId).toBe(PRINCIPAL_USER)
     expect(ctx.invoker).toEqual({ kind: 'user', userId: PRINCIPAL_USER })
-    expect(ctx.runAs).toEqual({ agentUserId: PRINCIPAL_USER, onBehalfOfUserId: null })
+    expect(ctx.runAs).toEqual({ agentPrincipalId: 'principal-1', agentUserId: PRINCIPAL_USER, onBehalfOfUserId: null })
 
     const entry = getAgentEntry(AGENT_ID)
     await expect(enforceAgentInvocable(container, entry!, ctx)).resolves.toBeUndefined()

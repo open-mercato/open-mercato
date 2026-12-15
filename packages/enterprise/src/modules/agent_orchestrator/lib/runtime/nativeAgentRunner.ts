@@ -982,10 +982,15 @@ export class NativeAgentRunner {
 
     if (integrityRules && integritySet && !integritySetSynced) await ensureRunIntegritySetSynced(this.container, ctx, entry)
 
-    const failRunAfterUnexpectedError = async (err: unknown): Promise<void> => {
+    const failRunAfterUnexpectedError = async (err: unknown, integrityStamp: RunIntegrityStamp = {}): Promise<void> => {
       const message = err instanceof Error ? err.message : String(err)
       try {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
+        await failRun(this.commandBus, commandCtx, {
+          runId,
+          errorMessage: message,
+          ...(await buildUsageStamp()),
+          ...integrityStamp,
+        })
       } catch (failRunError) {
         reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
       }
@@ -1109,7 +1114,7 @@ export class NativeAgentRunner {
         ...integrityStamp,
       })
     } catch (err) {
-      await failRunAfterUnexpectedError(err)
+      await failRunAfterUnexpectedError(err, integrityStamp)
       throw err
     }
 
