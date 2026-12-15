@@ -132,6 +132,7 @@ function makeHarness() {
 
   const rbacService = {
     loadAcl: async () => ({ isSuperAdmin: false, features: ['agent_orchestrator.agents.run'] }),
+    getEffectiveFeatures: async () => ['agent_orchestrator.agents.run', 'attachments.view'],
     userHasAllFeatures: async () => true,
   }
   const em = { fork: () => ({}) }
@@ -236,7 +237,7 @@ describe('OpenCodeAgentRunner (integration, fake client)', () => {
         if (entity !== Attachment) return partition && { ...partition, code: 'privateAttachments', isPublic: false }
         if (where.tenantId !== runCtx.tenantId || where.organizationId !== runCtx.organizationId) return null
         return { id: attachmentId, tenantId: runCtx.tenantId, organizationId: runCtx.organizationId,
-          entityId: 'example:record', recordId: 'record-1',
+          entityId: 'attachments:library', recordId: 'record-1',
           partitionCode: 'privateAttachments', storagePath: 'secret-sentinel', fileName: 'file.txt' }
       }),
     }

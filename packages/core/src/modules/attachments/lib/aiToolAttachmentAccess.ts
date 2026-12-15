@@ -3,6 +3,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import type { AwilixContainer } from 'awilix'
 import { buildAttachmentAccessAuth } from './access-rows'
+import { authorizeAttachmentParents } from './parent-entity-access'
 
 type AttachmentCandidate = {
   id: string
@@ -82,7 +83,16 @@ export async function filterAiToolAttachments<Row extends AttachmentCandidate>(
   for (const [organizationId, items] of itemsByOrganization) {
     const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
     if (!auth) continue
-    const ids = await describeVisibleIds(service, auth, items)
+    const decisions = await authorizeAttachmentParents({
+      container: ctx.container,
+      auth,
+      action: 'view',
+      tenantId: scope.tenantId,
+      organizationId,
+    }, items.map(({ expectedOwner }) => expectedOwner))
+    const authorizedItems = items.filter((_item, index) => decisions[index]?.ok)
+    if (authorizedItems.length === 0) continue
+    const ids = await describeVisibleIds(service, auth, authorizedItems)
     for (const id of ids) visibleIds.add(id)
   }
   return rows.filter((row) => visibleIds.has(row.id))
