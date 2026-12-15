@@ -284,30 +284,6 @@ describe('native run stamping', () => {
       agentVersion: expect.stringMatching(/^sha256:[0-9a-f]{16}$/),
     })
   })
-
-  it('dispatches a legacy in-process entry to the same native runner', async () => {
-    const entry: AgentRegistryEntry = {
-      id: 'native.legacy_alias_agent',
-      moduleId: 'agent_orchestrator',
-      resultKind: 'research',
-      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
-      tools: [],
-      skills: [],
-      subAgents: [],
-      label: 'Legacy alias agent',
-      description: 'Registered with the legacy in-process runtime value.',
-      instructions: 'inform',
-      runtime: 'in-process',
-    }
-    if (!getAgentEntry(entry.id)) registerFileAgent(entry)
-    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
-
-    const service = makeService()
-    const result = await service.run('native.legacy_alias_agent', {}, runCtx)
-    expect(result.kind).toBe('research')
-    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
-    expect(createInput.runtime).toBe('native')
-  })
 })
 
 describe('post-run trace capture', () => {

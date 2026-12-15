@@ -80,7 +80,7 @@ function registerInProcessAgent(id: string): AgentRegistryEntry {
     label: 'Protection test agent',
     description: 'Researcher agent for runtime-protection tests.',
     instructions: 'inform',
-    runtime: 'in-process',
+    runtime: 'native',
   }
   registerFileAgent(entry)
   return entry

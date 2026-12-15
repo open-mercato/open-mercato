@@ -38,9 +38,9 @@ export type AgentRuntimeDeps = {
  * Runtime dispatch service: resolves the registered agent entry, applies the
  * cross-runtime protections (admission gate, agent-actor no-bypass scope), and
  * dispatches on `entry.runtime` — `'opencode'` to the OpenCode runner (file
- * agents, deprecation planned), everything else (`'native'` and its accepted
- * legacy alias `'in-process'`) to the {@link NativeAgentRunner}, the extracted
- * in-process engine (lightweight-agent-runtime spec Phase 1).
+ * agents, deprecation planned), everything else (`'native'`) to the
+ * {@link NativeAgentRunner}, the extracted in-process engine
+ * (lightweight-agent-runtime spec Phase 1).
  *
  * The call surface (`agentRuntime.run(agentId, input, ctx)`) is unchanged —
  * callers stay runtime-agnostic.

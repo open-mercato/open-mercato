@@ -196,7 +196,7 @@ const DEMO_STAGES = ['qualification', 'proposal', 'negotiation', 'closed_won', '
 const DEMO_AGENTS: DemoAgentSpec[] = [
   {
     id: 'deals.health_check',
-    runtime: 'in-process',
+    runtime: 'native',
     model: 'claude-haiku-4-5',
     kind: 'proposal',
     runCount: 18,
@@ -235,7 +235,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'support.ticket_triage',
-    runtime: 'in-process',
+    runtime: 'native',
     model: 'claude-haiku-4-5',
     kind: 'research',
     runCount: 16,

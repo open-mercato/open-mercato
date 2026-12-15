@@ -256,7 +256,6 @@
   "agent_orchestrator.agents.list.resultKind.proposal": "Vorschlag",
   "agent_orchestrator.agents.list.resultKind.research": "Recherche",
   "agent_orchestrator.agents.list.runtime.external": "Extern",
-  "agent_orchestrator.agents.list.runtime.in-process": "Im Prozess",
   "agent_orchestrator.agents.list.runtime.native": "Nativ",
   "agent_orchestrator.agents.list.runtime.opencode": "Open Code",
   "agent_orchestrator.agents.list.searchPlaceholder": "Agenten, Tags suchen…",

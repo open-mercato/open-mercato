@@ -256,7 +256,6 @@
   "agent_orchestrator.agents.list.resultKind.proposal": "제안",
   "agent_orchestrator.agents.list.resultKind.research": "조사",
   "agent_orchestrator.agents.list.runtime.external": "외부",
-  "agent_orchestrator.agents.list.runtime.in-process": "인프로세스",
   "agent_orchestrator.agents.list.runtime.native": "네이티브",
   "agent_orchestrator.agents.list.runtime.opencode": "Open Code",
   "agent_orchestrator.agents.list.searchPlaceholder": "에이전트, 태그 검색…",
