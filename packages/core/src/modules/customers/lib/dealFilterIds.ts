@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
@@ -58,8 +60,8 @@ export async function fetchDealIdsMatchingAssociations(
   return rows.map((row) => row.id)
 }
 
-const DEAL_ID_PAGE_SIZE = 100
-const DEAL_ID_MAX_PAGES = 1000
+export const DEAL_ID_PAGE_SIZE = 1000
+export const DEAL_ID_MAX_TOTAL = 20_000
 
 export async function fetchDealIdsMatchingListFilters(
   ctx: CrudCtx,
@@ -69,12 +71,21 @@ export async function fetchDealIdsMatchingListFilters(
   const accessSubject = getRecordAccess(ctx.container).isActive
     ? resolveRouteAccessSubject({ request: ctx.request, auth: ctx.auth, effectiveOrganizationId: ctx.selectedOrganizationId ?? null })
     : null
-  const ids = new Set<string>()
-  for (let page = 1; ; page += 1) {
-    const result = await queryEngine.query(E.customers.customer_deal, {
+  const hasBaseFilters = Object.keys(filters).length > 0
+  const ids: string[] = []
+  const seen = new Set<string>()
+  let lastId: string | null = null
+
+  for (;;) {
+    const pageFilters = lastId === null
+      ? filters
+      : hasBaseFilters
+        ? { $and: [filters, { id: { $gt: lastId } }] }
+        : { id: { $gt: lastId } }
+    const result = await queryExportContinuation(queryEngine, E.customers.customer_deal, {
       fields: ['id'],
-      filters,
-      page: { page, pageSize: DEAL_ID_PAGE_SIZE },
+      filters: pageFilters,
+      page: { page: 1, pageSize: DEAL_ID_PAGE_SIZE },
       sort: [{ field: 'id', dir: SortDir.Asc }],
       tenantId: ctx.auth?.tenantId ?? undefined,
       organizationId: ctx.selectedOrganizationId ?? undefined,
@@ -83,14 +94,25 @@ export async function fetchDealIdsMatchingListFilters(
       ...(accessSubject ? { accessSubject } : {}),
     })
     const items = result.items ?? []
+    let pageLastId: string | null = null
     for (const item of items) {
       const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : null
-      if (typeof id === 'string' && id.length > 0) ids.add(id)
+      if (typeof id === 'string' && id.length > 0) {
+        pageLastId = id
+        if (!seen.has(id)) {
+          seen.add(id)
+          ids.push(id)
+          if (ids.length > DEAL_ID_MAX_TOTAL) {
+            throw new CrudHttpError(422, {
+              code: 'deal_aggregate_filter_too_broad',
+              error: `Filter matches more than ${DEAL_ID_MAX_TOTAL} deals; narrow the filter to compute aggregates.`,
+            })
+          }
+        }
+      }
     }
-    if (items.length < DEAL_ID_PAGE_SIZE) break
-    if (page >= DEAL_ID_MAX_PAGES) {
-      throw new Error(`[internal] deal id resolution exceeded ${DEAL_ID_MAX_PAGES} pages; refusing to return a partial id set`)
-    }
+    if (items.length < DEAL_ID_PAGE_SIZE || !pageLastId || pageLastId === lastId) break
+    lastId = pageLastId
   }
-  return Array.from(ids)
+  return ids
 }

@@ -17,7 +17,11 @@ import {
   WidgetDataEncryptionUnavailableError,
 } from '../../../../services/widgetDataService'
 import { runWidgetDataBeforeInterceptors } from '../../../../lib/widgetDataInterceptors'
-import { runWidgetDataBatch } from '../../../../lib/widgetDataBatch'
+import {
+  resolveEntityApprovedOrganizationScope,
+  runWidgetDataBatch,
+  type EntityOrganizationAccessResult,
+} from '../../../../lib/widgetDataBatch'
 import type { AnalyticsRegistry } from '../../../../services/analyticsRegistry'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../../openapi'
@@ -116,14 +120,49 @@ export async function POST(req: Request) {
   })
 
   const cache = container.resolve<CacheStrategy>('cache')
-  const service = createWidgetDataService(
-    em,
-    { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
-    analyticsRegistry,
-    cache,
-    resolveOptionalBaseCurrencyResolver(container),
-    resolveRouteRecordReadGuard(container, { request: req, auth }),
-  )
+  const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
+  const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
+  const getServiceForOrgScope = (entityOrganizationIds: string[] | undefined) => {
+    const key = entityOrganizationIds === undefined ? '__all__' : entityOrganizationIds.join('\u0000')
+    let existing = servicesByOrgScope.get(key)
+    if (!existing) {
+      existing = createWidgetDataService(
+        em,
+        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey },
+        analyticsRegistry,
+        cache,
+        baseCurrencyResolver,
+        recordReadGuard,
+      )
+      servicesByOrgScope.set(key, existing)
+    }
+    return existing
+  }
+
+  const isSingleMatchingOrg =
+    Array.isArray(organizationIds) &&
+    organizationIds.length === 1 &&
+    organizationIds[0] === rbacOrganizationId
+
+  const entityAccessCache = new Map<string, Promise<EntityOrganizationAccessResult>>()
+  const resolveEntityOrgAccess = (entityType: string): Promise<EntityOrganizationAccessResult> => {
+    let pending = entityAccessCache.get(entityType)
+    if (!pending) {
+      pending = resolveEntityApprovedOrganizationScope({
+        em,
+        rbacService,
+        subject: auth.sub,
+        tenantId,
+        organizationIds,
+        rbacOrganizationId,
+        requiredFeatures: analyticsRegistry.getRequiredFeatures(entityType),
+        legacyFeatureSets: analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
+      })
+      entityAccessCache.set(entityType, pending)
+    }
+    return pending
+  }
 
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)
@@ -138,14 +177,22 @@ export async function POST(req: Request) {
       getRequiredFeatures: (entityType) => analyticsRegistry.getRequiredFeatures(entityType),
       getLegacyRequiredFeatures: (entityType) => analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
       checkFeatures,
+      ...(isSingleMatchingOrg
+        ? {}
+        : { resolveEntityAccess: async (entityType) => (await resolveEntityOrgAccess(entityType)).allowed }),
       fetchOne: async (request) => {
+        const entityOrganizationIds = isSingleMatchingOrg
+          ? organizationIds
+          : (await resolveEntityOrgAccess(request.entityType)).organizationIds
+        const effectiveInterceptorOrgId =
+          entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : (rbacOrganizationId ?? '')
         const intercepted = await runWidgetDataBeforeInterceptors(req, request, {
           em,
           container,
           userId: auth.sub,
           tenantId,
-          organizationId: rbacOrganizationId ?? '',
-          organizationIds: organizationIds ?? null,
+          organizationId: effectiveInterceptorOrgId,
+          organizationIds: entityOrganizationIds ?? null,
           auth,
           userFeatures,
         })
@@ -153,6 +200,7 @@ export async function POST(req: Request) {
           const message = intercepted.body?.error
           throw new WidgetDataValidationError(typeof message === 'string' && message.length > 0 ? message : 'Forbidden')
         }
+        const service = getServiceForOrgScope(entityOrganizationIds)
         return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
       },
       describeError: (error) =>

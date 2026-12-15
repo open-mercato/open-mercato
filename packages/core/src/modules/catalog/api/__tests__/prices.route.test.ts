@@ -96,7 +96,7 @@ describe('catalog prices route helpers', () => {
       expect(buildPriceSearchFilter(search)).toBeNull()
     })
 
-    it('matches direct and related fields with the literal backslash escaped', () => {
+    it('matches direct and related fields with the literal backslash escaped and omits price_kind by default', () => {
       const match = { $ilike: '%jacket\\\\%' }
       expect(buildPriceSearchFilter('  jacket\\_% ')).toEqual([
         { kind: match },
@@ -114,11 +114,47 @@ describe('catalog prices route helpers', () => {
           'price_variant.deleted_at': null,
           [`price_variant_product.${field}`]: match,
         })),
-        ...['code', 'title'].map((field) => ({
-          'price_kind.deleted_at': null,
-          [`price_kind.${field}`]: match,
-        })),
       ])
+    })
+
+    it('includes price_kind code and title predicates only when includePriceKind is true', () => {
+      const match = { $ilike: '%wholesale%' }
+      const withoutKind = buildPriceSearchFilter('wholesale') ?? []
+      expect(withoutKind.some((clause) => 'price_kind.code' in clause || 'price_kind.title' in clause)).toBe(false)
+
+      const withKind = buildPriceSearchFilter('wholesale', false, { includePriceKind: true }) ?? []
+      expect(withKind).toContainEqual({ 'price_kind.deleted_at': null, 'price_kind.code': match })
+      expect(withKind).toContainEqual({ 'price_kind.deleted_at': null, 'price_kind.title': match })
+    })
+
+    it('gates price_kind search predicates on catalog.settings.manage in buildPriceListFilters', async () => {
+      const userHasAllFeatures = jest.fn()
+      const makeCtx = (hasRbac = true) => ({
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' } as unknown as CrudCtx['auth'],
+        selectedOrganizationId: 'org-1',
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return fakeEm
+            if (name === 'rbacService' && hasRbac) return { userHasAllFeatures }
+            throw new Error(`Missing ${name}`)
+          },
+        } as unknown as CrudCtx['container'],
+      })
+
+      userHasAllFeatures.mockResolvedValueOnce(false)
+      const deniedFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx())
+      expect(userHasAllFeatures).toHaveBeenLastCalledWith('user-1', ['catalog.settings.manage'], {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(deniedFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
+
+      userHasAllFeatures.mockResolvedValueOnce(true)
+      const allowedFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx())
+      expect(allowedFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: true }))
+
+      const missingRbacFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx(false))
+      expect(missingRbacFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
     })
 
     it('honors an explicit soft-delete option for related records without coercing "false" to true or stripping string tokens for makeCrudRoute', async () => {

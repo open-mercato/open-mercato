@@ -503,4 +503,74 @@ describe('GET /api/customers/deals/aggregate caching', () => {
     expect(new Set(variantKeys).size).toBe(variantKeys.length)
     expect(variantKeys).not.toContain(baselineKey)
   })
+
+  it('ignores stray or empty filter[...] query params so they neither bypass cache nor scan deals', async () => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    cache.get.mockResolvedValue(cachedResponse)
+    const { GET } = await loadRoute()
+
+    for (const query of ['filter[x]=1', 'filter[v]=2&filter[root][combinator]=and']) {
+      const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?${query}`))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual(cachedResponse)
+    }
+
+    expect(queryMock).not.toHaveBeenCalled()
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(cache.get).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses keyset pagination (page 1 + id > lastId) and returns 422 when matched deal IDs exceed the cap', async () => {
+    const page1 = Array.from({ length: 1000 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    }))
+    const page2 = [
+      { id: '00000000-0000-4000-8000-000000001001' },
+      { id: '00000000-0000-4000-8000-000000001002' },
+    ]
+    queryMock
+      .mockResolvedValueOnce({ items: page1 })
+      .mockResolvedValueOnce({ items: page2 })
+    const { GET } = await loadRoute()
+
+    const response = await GET(aggregateFilterRequest('status', 'won'))
+    expect(response.status).toBe(200)
+    expect(queryMock).toHaveBeenCalledTimes(2)
+    expect(queryMock).toHaveBeenNthCalledWith(1, 'customers:customer_deal', expect.objectContaining({
+      page: { page: 1, pageSize: 1000 },
+      sort: [{ field: 'id', dir: 'asc' }],
+      filters: { status: { $in: ['win', 'won'] } },
+    }))
+    expect(queryMock).toHaveBeenNthCalledWith(2, 'customers:customer_deal', expect.objectContaining({
+      page: { page: 1, pageSize: 1000 },
+      sort: [{ field: 'id', dir: 'asc' }],
+      filters: {
+        $and: [
+          { status: { $in: ['win', 'won'] } },
+          { id: { $gt: page1[999].id } },
+        ],
+      },
+    }))
+
+    queryMock.mockReset()
+    let callIndex = 0
+    queryMock.mockImplementation(async () => {
+      const start = callIndex * 1000
+      callIndex += 1
+      return {
+        items: Array.from({ length: 1000 }, (_, i) => ({
+          id: `00000000-0000-4000-8000-${String(start + i + 1).padStart(12, '0')}`,
+        })),
+      }
+    })
+    executeMock.mockClear()
+
+    const tooBroad = await GET(aggregateFilterRequest('status', 'won'))
+    expect(tooBroad.status).toBe(422)
+    expect(await tooBroad.json()).toEqual(expect.objectContaining({
+      code: 'deal_aggregate_filter_too_broad',
+    }))
+    expect(queryMock).toHaveBeenCalledTimes(21)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
 })
