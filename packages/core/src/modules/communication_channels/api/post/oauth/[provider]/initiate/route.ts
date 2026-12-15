@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -127,7 +128,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const credentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: auth.tenantId as string,
     organizationId: (auth as { orgId?: string | null }).orgId ?? null,
-  })
+  }, { requireComplete: true })
   if (!credentials) {
     return NextResponse.json(
       {
@@ -170,11 +171,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       loginHint: body.loginHint,
     })
   } catch (err) {
-    if (err instanceof OAuthStateError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: 500 })
-    }
-    const message = err instanceof Error ? err.message : 'Failed to build OAuth authorize URL'
-    return NextResponse.json({ error: message }, { status: 502 })
+    const stateErrorResponse = oauthStateErrorResponse(err)
+    if (stateErrorResponse) return stateErrorResponse
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.oauth_authorize_failed',
+      status: 502,
+    })
   }
 
   // If the adapter packed extras (PKCE verifier, scopes), bake them into the
@@ -218,6 +222,7 @@ export const openApi = {
         { status: 200, description: 'Authorize URL + state cookie set' },
         { status: 400, description: 'Invalid provider or unsupported (no OAuth)' },
         { status: 401, description: 'Unauthorized' },
+        { status: 409, description: 'OAuth client configuration is missing or incomplete' },
         { status: 422, description: 'Invalid request body' },
         { status: 500, description: 'OAuth state secret missing or state encryption failed' },
         { status: 502, description: 'Adapter failed to build authorize URL' },

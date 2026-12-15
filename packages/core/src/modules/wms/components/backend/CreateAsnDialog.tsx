@@ -4,11 +4,11 @@ import * as React from 'react'
 import { z } from 'zod'
 import { useQueryClient } from '@tanstack/react-query'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { flashMutationError } from '../../lib/flashMutationError'
+import { flashMutationError, resolveWmsErrorCodeMessage } from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { normalizeCrudServerError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -201,7 +201,19 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
         closeDialog()
         if (asnId) onCreated?.(asnId)
       } catch (error) {
-        flashMutationError(error, t('wms.backend.asns.create.errors.submit', 'Failed to create ASN.'), t)
+        const { fieldErrors: serverErrors } = normalizeCrudServerError(error)
+        const stagingErrors = Object.entries(serverErrors ?? {}).filter(([field]) =>
+          /^lines\.\d+\.targetStagingLocationId$/.test(field),
+        )
+        if (stagingErrors.length > 0) {
+          setFieldErrors(Object.fromEntries(stagingErrors.map(([field, code]) => [
+            field,
+            resolveWmsErrorCodeMessage({ error: code }, t) ??
+              t('wms.backend.asns.create.errors.stagingUnavailable', 'This staging location is no longer available.'),
+          ])))
+        } else {
+          flashMutationError(error, t('wms.backend.asns.create.errors.submit', 'Failed to create ASN.'), t)
+        }
       } finally {
         setSubmitting(false)
       }
@@ -261,7 +273,16 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
             >
               <ComboboxInput
                 value={warehouseId}
-                onChange={setWarehouseId}
+                onChange={(next) => {
+                  if (next === warehouseId) return
+                  setWarehouseId(next)
+                  setLines((current) => current.map((line) => ({ ...line, targetStagingLocationId: '' })))
+                  setFieldErrors((current) => Object.fromEntries(
+                    Object.entries(current).filter(([field]) =>
+                      field !== 'warehouseId' && !field.endsWith('.targetStagingLocationId'),
+                    ),
+                  ))
+                }}
                 loadSuggestions={async (query) => loadWarehouseOptions(query)}
                 resolveLabel={resolveOptionLabel}
                 placeholder={t('wms.backend.asns.create.form.warehousePlaceholder', 'Select warehouse')}
@@ -376,8 +397,14 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                     className="sm:col-span-3"
                   >
                     <ComboboxInput
+                      key={warehouseId}
                       value={line.targetStagingLocationId}
                       onChange={(next) => {
+                        setFieldErrors((current) => {
+                          const nextErrors = { ...current }
+                          delete nextErrors[`lines.${index}.targetStagingLocationId`]
+                          return nextErrors
+                        })
                         setLines((current) =>
                           current.map((item, itemIndex) =>
                             itemIndex === index

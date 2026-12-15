@@ -2,7 +2,7 @@
 
 import type { ProductMediaItem } from './ProductMediaManager'
 import { createLocalId, type PriceKindSummary } from './productForm'
-import { isCatalogPriceAmountInputValid } from '../../lib/priceValidation'
+import { validateCatalogPriceAmountInput } from '../../lib/priceValidation'
 
 export type OptionDefinition = {
   id: string
@@ -27,6 +27,7 @@ export type VariantFormValues = {
   sku: string
   barcode: string
   gtinType: string | null
+  omnibusExempt: boolean | null
   hsCode: string
   isDefault: boolean
   isActive: boolean
@@ -47,6 +48,7 @@ export const VARIANT_BASE_VALUES: VariantFormValues = {
   sku: '',
   barcode: '',
   gtinType: null,
+  omnibusExempt: null,
   hsCode: '',
   isDefault: false,
   isActive: true,
@@ -115,9 +117,16 @@ export function findInvalidVariantPriceKinds(
     const draft = priceDrafts?.[kind.id]
     const amount = typeof draft?.amount === 'string' ? draft.amount.trim() : ''
     if (!amount) continue
-    if (!isCatalogPriceAmountInputValid(amount)) invalid.push(kind.id)
+    if (resolveVariantPriceAmount(draft) === null) invalid.push(kind.id)
   }
   return invalid
+}
+
+export function resolveVariantPriceAmount(draft: VariantPriceDraft | null | undefined): string | null {
+  const amount = typeof draft?.amount === 'string' ? draft.amount.trim() : ''
+  if (!amount) return null
+  const validation = validateCatalogPriceAmountInput(amount.replace(',', '.'))
+  return validation.ok ? validation.exact : null
 }
 
 export function mapPriceItemToDraft(

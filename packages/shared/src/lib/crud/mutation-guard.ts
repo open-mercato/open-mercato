@@ -1,6 +1,8 @@
 import type { AwilixContainer } from 'awilix'
+import type { OrganizationScope } from '../auth/principal-service'
 import { createLogger } from '../logger'
 import { resolveCrudMutationGuardService } from './mutation-guard-service'
+import { recordCrudConflict, resolveGuardConflictKind } from './conflict-metrics'
 
 const logger = createLogger('shared').child({ component: 'crud' })
 
@@ -23,6 +25,7 @@ export type CrudMutationGuardValidationResult =
 export type CrudMutationGuardValidateInput = {
   tenantId: string
   organizationId?: string | null
+  organizationScope?: OrganizationScope | null
   userId: string
   resourceKind: string
   resourceId: string
@@ -35,6 +38,7 @@ export type CrudMutationGuardValidateInput = {
 export type CrudMutationGuardAfterSuccessInput = {
   tenantId: string
   organizationId?: string | null
+  organizationScope?: OrganizationScope | null
   userId: string
   resourceKind: string
   resourceId: string
@@ -60,7 +64,14 @@ export async function validateCrudMutationGuard(
 ): Promise<CrudMutationGuardValidationResult | null> {
   const service = resolveCrudMutationGuardService(container)
   if (!service) return null
-  return service.validateMutation(input)
+  const result = await service.validateMutation(input)
+  if (result && !result.ok) {
+    const conflictKind = resolveGuardConflictKind(result.status, result.body)
+    if (conflictKind) {
+      recordCrudConflict(conflictKind, input.resourceKind, 'crud')
+    }
+  }
+  return result
 }
 
 /**

@@ -172,12 +172,15 @@ export async function GET(req: Request) {
     filters.sourceEntityId = input.sourceEntityId
   }
   if (input.since) {
-    filters.createdAt = { $gt: new Date(input.since) }
+    // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+    // `createdAt` (millisecond precision, not unique). Callers that re-poll with the newest
+    // `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+    filters.createdAt = { $gte: new Date(input.since) }
   }
 
   const [notifications, total] = await Promise.all([
     em.find(Notification, filters, {
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: 'desc', id: 'desc' },
       limit: input.pageSize,
       offset: (input.page - 1) * input.pageSize,
     }),
@@ -238,6 +241,7 @@ export async function POST(req: Request) {
         payload: parsed.data as Record<string, unknown>,
       },
       () => service.create(parsed.data, scope),
+      (notification) => notification.id,
     )
     if (!guarded.ok) return guarded.response
 

@@ -5,11 +5,11 @@ import {
   type AiApiOperationRequest,
   type AiApiOperationResponse,
   type AiToolExecutionContext,
-} from '../ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
 import type { AiToolDefinition, McpToolContext } from '../types'
 
-jest.mock('../ai-api-operation-runner', () => {
-  const actual = jest.requireActual('../ai-api-operation-runner')
+jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/ai/api-operation-runner')
   return {
     ...actual,
     createAiApiOperationRunner: jest.fn(),

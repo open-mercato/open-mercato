@@ -84,6 +84,7 @@ const ENABLED_BACKENDS = new Set(['console', 'signoz', 'newrelic', 'otlp'])
 
 type TelemetryRuntimeStore = {
   active?: TelemetryRuntime
+  errorReporters?: Set<TelemetryRuntime['reportError']>
   metricCollectors?: Set<TelemetryMetricCollector>
 }
 
@@ -120,6 +121,37 @@ export function registerTelemetryRuntime(runtime: TelemetryRuntime): () => void 
 
 export function getTelemetryRuntime(): TelemetryRuntime | undefined {
   return store().active
+}
+
+export function registerTelemetryErrorReporter(reporter: TelemetryRuntime['reportError']): () => void {
+  const current = store()
+  current.errorReporters ??= new Set()
+  current.errorReporters.add(reporter)
+  return () => {
+    current.errorReporters?.delete(reporter)
+  }
+}
+
+export function reportTelemetryError(...args: Parameters<TelemetryRuntime['reportError']>): void {
+  const runtime = getTelemetryRuntime()
+  const reporters = Array.from(store().errorReporters ?? [])
+  let runtimeReporter: TelemetryRuntime['reportError'] | undefined
+  if (runtime) {
+    try {
+      runtimeReporter = runtime.reportError
+      runtimeReporter?.call(runtime, ...args)
+    } catch {
+      // Re-reporting a sink failure here would re-enter error dispatch.
+    }
+  }
+  for (const reporter of reporters) {
+    if (reporter === runtimeReporter) continue
+    try {
+      reporter(...args)
+    } catch {
+      continue
+    }
+  }
 }
 
 export function recordTelemetryMetric(point: TelemetryMetricPoint): boolean {

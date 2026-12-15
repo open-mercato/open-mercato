@@ -13,15 +13,23 @@
 import * as React from 'react'
 import * as fs from 'fs'
 import * as path from 'path'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { createErrorRevealAttempt, useRevealError } from '@open-mercato/ui/backend/utils/useRevealError'
 
 jest.setTimeout(20000)
 
 const mockApiCall = jest.fn()
+let mockScopeVersion = 0
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['sales.documents.number.edit'] }, isReady: true }),
+}))
 
 // #5126: the sentinel the mocked CrudForm feeds into the `lines` custom field so the
 // duplicate-error regression is observable through the DOM.
 const LINES_FIELD_ERROR = 'LINES_FIELD_ERROR_SENTINEL'
+let mockInitialLinesError: string | undefined = LINES_FIELD_ERROR
 
 // #5126: the `lines` field declaration as the form handed it to CrudForm, so the tests can
 // assert the error-ownership contract on the real object instead of scanning source text.
@@ -40,7 +48,29 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 // Render the captured field/group renderers so their behavior is exercised.
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({ fields, groups, initialValues }: any) => {
+  CrudForm: ({ fields, groups, initialValues, onSubmit }: any) => {
+    const [values, setValues] = React.useState<Record<string, unknown>>(initialValues ?? {})
+    const [linesError, setLinesError] = React.useState(mockInitialLinesError)
+    const [rejection, setRejection] = React.useState<object | null>(null)
+    const summaryRef = React.useRef<HTMLDivElement>(null)
+    useRevealError(summaryRef, rejection)
+    const submit = async (event: React.FormEvent) => {
+      event.preventDefault()
+      setLinesError(undefined)
+      setRejection(null)
+      try {
+        await onSubmit(values)
+      } catch (error) {
+        if (!(error instanceof Error)) throw error
+        const { fieldErrors } = error as CrudFormError
+        setLinesError(fieldErrors?.lines)
+        setRejection(createErrorRevealAttempt(error))
+      }
+    }
+    const updateValue = (id: string, value: unknown) => {
+      setValues((current) => ({ ...current, [id]: value }))
+    }
+    const kindField = (fields ?? []).find((f: { id: string }) => f.id === 'documentKind')
     const docField = (fields ?? []).find((f: any) => f.id === 'documentNumber')
     const billingField = (fields ?? []).find((f: any) => f.id === 'billingAddressSection')
     const linesField = (fields ?? []).find((f: any) => f.id === 'lines')
@@ -49,34 +79,52 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
     const fieldProps = {
       value: '',
       setValue: () => {},
-      setFormValue: () => {},
-      values: initialValues ?? {},
+      setFormValue: updateValue,
+      values,
     }
     return (
-      <div>
+      <form aria-label="Sales document" onSubmit={submit}>
+        {kindField?.component({
+          ...fieldProps,
+          id: 'documentKind',
+          value: values.documentKind,
+          setValue: (value: unknown) => updateValue('documentKind', value),
+        })}
         <div data-testid="doc-number">
-          {docField ? docField.component({ ...fieldProps, id: 'documentNumber' }) : null}
+          {docField?.component({
+            ...fieldProps,
+            id: 'documentNumber',
+            value: values.documentNumber,
+            setValue: (value: unknown) => updateValue('documentNumber', value),
+          })}
         </div>
+        <input
+          aria-label="Shipping delivery instructions"
+          value={String((values.shippingAddressCustomValues as Record<string, unknown> | undefined)?.memo ?? '')}
+          onChange={(event) => updateValue('shippingAddressCustomValues', { memo: event.target.value })}
+        />
         <div data-testid="billing">
           {billingField ? billingField.component({ ...fieldProps, id: 'billingAddressSection' }) : null}
         </div>
         {/* Mirrors the real CrudForm field wrapper (CrudForm.tsx): it renders the custom
             component, then its own error node for the same field error — unless the field
             opted out with `rendersOwnError`, in which case the component owns the node. */}
-        <div data-testid="lines">
+        <div data-testid="lines" data-crud-field-id="lines">
           {linesField
-            ? linesField.component({ ...fieldProps, id: 'lines', value: [], error: LINES_FIELD_ERROR })
+            ? linesField.component({ ...fieldProps, id: 'lines', value: [], error: linesError })
             : null}
-          {linesField?.type === 'custom' && linesField?.rendersOwnError ? null : (
-            <div className="text-xs text-status-error-text">{LINES_FIELD_ERROR}</div>
-          )}
+          {linesError && !(linesField?.type === 'custom' && linesField.rendersOwnError) ? (
+            <div className="text-xs text-status-error-text">{linesError}</div>
+          ) : null}
         </div>
         <div data-testid="customer">
           {customerGroup?.component
             ? customerGroup.component({ values: initialValues ?? {}, setValue: () => {}, errors: {} })
             : null}
         </div>
-      </div>
+        <button type="submit">Create</button>
+        {rejection && <div ref={summaryRef} data-crud-form-error tabIndex={-1}>Save rejected</div>}
+      </form>
     )
   },
 }))
@@ -150,7 +198,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   raiseCrudError: jest.fn(),
-  createCrudFormError: (msg: string) => new Error(msg),
+  createCrudFormError: jest.requireActual('@open-mercato/ui/backend/utils/serverErrors').createCrudFormError,
   normalizeCrudServerError: (err: any) => ({ message: err?.message ?? 'error' }),
 }))
 
@@ -191,13 +239,13 @@ jest.mock('@open-mercato/core/modules/customers/utils/addressFormat', () => ({
 // every hook it omits — so the component throws on render rather than failing an assertion.
 // The pin is a non-en locale so a future money assertion in this suite cannot be satisfied
 // by a component that ignores the locale on an en-default runner.
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
-  useLocale: () => 'pl-PL',
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (key: string, fallback?: string) => fallback ?? key
+  return { useT: () => translate, useLocale: () => 'pl-PL' }
+})
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeVersion: () => 1,
+  useOrganizationScopeVersion: () => mockScopeVersion,
   useOrganizationScopeDetail: () => ({ organizationId: 'org', tenantId: 'tenant' }),
 }))
 
@@ -287,6 +335,96 @@ describe('SalesDocumentForm hoisted renderers — behavior (#3173)', () => {
     })
   })
 
+  it('generates a fresh number for each document type selected', async () => {
+    let orderSequence = 0
+    mockApiCall.mockImplementation((url: string, request?: RequestInit) => {
+      if (url !== '/api/sales/document-numbers') return Promise.resolve({ ok: true, result: { items: [] } })
+      const kind = JSON.parse(String(request?.body)).kind
+      const number = kind === 'order' ? `ORD-${++orderSequence}` : 'QUOTE-1'
+      return Promise.resolve({ ok: true, result: { number } })
+    })
+    render(<SalesDocumentForm onCreated={jest.fn()} initialKind="order" />)
+    const input = within(screen.getByTestId('doc-number')).getByRole<HTMLInputElement>('textbox')
+    await waitFor(() => expect(input.value).toBe('ORD-1'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+    await waitFor(() => expect(input.value).toBe('QUOTE-1'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Order' }))
+    await waitFor(() => expect(input.value).toBe('ORD-2'))
+  })
+
+  it('ignores an older number response after the user changes document type', async () => {
+    let resolveOrder = () => {}
+    const pendingOrder = new Promise((resolve) => {
+      resolveOrder = () => resolve({ ok: true, result: { number: 'ORD-1' } })
+    })
+    mockApiCall.mockImplementation((url: string, request?: RequestInit) => {
+      if (url !== '/api/sales/document-numbers') return Promise.resolve({ ok: true, result: { items: [] } })
+      return JSON.parse(String(request?.body)).kind === 'order'
+        ? pendingOrder
+        : Promise.resolve({ ok: true, result: { number: 'QUOTE-1' } })
+    })
+    render(<SalesDocumentForm onCreated={jest.fn()} initialKind="order" />)
+    const input = within(screen.getByTestId('doc-number')).getByRole<HTMLInputElement>('textbox')
+    expect(input.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+    await waitFor(() => expect(input.value).toBe('QUOTE-1'))
+    await act(async () => resolveOrder())
+
+    expect(input.value).toBe('QUOTE-1')
+    expect(input.disabled).toBe(false)
+  })
+
+  it('clears an obsolete number when generation fails and lets the user retry', async () => {
+    let quoteAttempts = 0
+    mockApiCall.mockImplementation((url: string, request?: RequestInit) => {
+      if (url !== '/api/sales/document-numbers') return Promise.resolve({ ok: true, result: { items: [] } })
+      if (JSON.parse(String(request?.body)).kind === 'order') {
+        return Promise.resolve({ ok: true, result: { number: 'ORD-1' } })
+      }
+      return Promise.resolve(++quoteAttempts === 1
+        ? { ok: false }
+        : { ok: true, result: { number: 'QUOTE-1' } })
+    })
+    render(<SalesDocumentForm onCreated={jest.fn()} initialKind="order" />)
+    const field = within(screen.getByTestId('doc-number'))
+    const input = field.getByRole<HTMLInputElement>('textbox')
+    await waitFor(() => expect(input.value).toBe('ORD-1'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+    expect(input.value).toBe('')
+    await field.findByText('Could not generate a document number.')
+
+    fireEvent.click(field.getByRole('button', { name: 'Generate' }))
+    await waitFor(() => expect(input.value).toBe('QUOTE-1'))
+  })
+
+  it('preserves a manually edited number when changing document type', async () => {
+    render(<SalesDocumentForm onCreated={jest.fn()} initialKind="order" />)
+    const input = within(screen.getByTestId('doc-number')).getByRole<HTMLInputElement>('textbox')
+    await waitFor(() => expect(input.value).toBe('ORD-001'))
+
+    fireEvent.change(input, { target: { value: 'MANUAL-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }))
+
+    expect(input.value).toBe('MANUAL-1')
+    expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/sales/document-numbers')).toHaveLength(1)
+  })
+
+  it('discards the previous organization’s private address draft when switching scope', async () => {
+    const form = () => <SalesDocumentForm onCreated={jest.fn()} initialKind="order" />
+    const view = render(form())
+    const memo = () => view.getByRole<HTMLInputElement>('textbox', { name: 'Shipping delivery instructions' })
+    fireEvent.change(memo(), { target: { value: 'Previous organization instructions' } })
+    expect(memo().value).toBe('Previous organization instructions')
+    mockScopeVersion++
+    view.rerender(form())
+    expect(memo().value).toBe('')
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
+  })
+
   it('renders the billing address section', async () => {
     render(<SalesDocumentForm onCreated={jest.fn()} initialKind="order" />)
 
@@ -308,6 +446,7 @@ describe('SalesDocumentForm lines error ownership (#5126)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockCapturedLinesField.current = null
+    mockInitialLinesError = LINES_FIELD_ERROR
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [], number: 'ORD-001' } })
   })
 
@@ -351,5 +490,40 @@ describe('SalesDocumentForm lines error ownership (#5126)', () => {
     // so SalesOrderDraftLines' own `role="alert"` node is the single renderer.
     expect(mockCapturedLinesField.current.type).toBe('custom')
     expect(mockCapturedLinesField.current.rendersOwnError).toBe(true)
+  })
+
+  it('focuses the missing-lines alert after each rejected submission', async () => {
+    mockInitialLinesError = undefined
+    const onCreated = jest.fn()
+    const form = () => <SalesDocumentForm onCreated={onCreated} initialKind="order" />
+    const { rerender } = render(form())
+    const message = 'Add at least one line item before creating the order.'
+    const numberInput = within(screen.getByTestId('doc-number')).getByRole('textbox')
+    await waitFor(() => expect(numberInput).toHaveValue('ORD-001'))
+    const submit = screen.getByRole('button', { name: 'Create' })
+    const clickCreate = async () => {
+      submit.focus()
+      await act(async () => { fireEvent.click(submit) })
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    }
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    await clickCreate()
+    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByRole('alert')).toHaveFocus()
+
+    const emailInput = screen.getByPlaceholderText('Email used for the document')
+    emailInput.focus()
+    rerender(form())
+    expect(document.activeElement).toBe(emailInput)
+
+    await clickCreate()
+    expect(screen.getByRole('alert')).toHaveFocus()
+    expect(onCreated).not.toHaveBeenCalled()
+
+    fireEvent.change(numberInput, { target: { value: '' } })
+    await clickCreate()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('Save rejected')).toHaveFocus()
   })
 })

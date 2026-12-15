@@ -69,7 +69,7 @@ export async function createStaffPerson(
 ): Promise<StaffPerson> {
   const suffix = uniqueSuffix()
   const email = `qa-support-${label}-${suffix}@acme.test`
-  const password = 'Valid1!Pass'
+  const password = 'QaValid1!Pass'
   const { organizationId } = getTokenContext(admin)
   const displayName = `QA ${label} ${suffix}`
   const userId = await createUserFixture(request, admin, { email, password, organizationId, roles, name: displayName })
@@ -274,6 +274,23 @@ export async function ensureFallback(
     'ensure fallback project',
   )
   return { ruleId: body.ruleId, timeProjectId: body.timeProjectId, created: body.created === true }
+}
+
+export async function createCustomerFreeProject(
+  request: APIRequestContext,
+  admin: string,
+  cleanup: Cleanup,
+  label: string,
+): Promise<TestTimeProjectFixture> {
+  const project = await createProject(request, admin, cleanup, label)
+  const detached = await setProjectFields(request, admin, project.id, {
+    customerId: null,
+    customerSnapshot: null,
+  })
+  expect(detached.ok(), `detach project customer failed: ${detached.status()}`).toBeTruthy()
+  const statuses = await listProjectStatuses(request, admin, project.id)
+  expect(statuses.length, 'customer-free support project should have task statuses').toBeGreaterThan(0)
+  return project
 }
 
 /**
@@ -486,6 +503,13 @@ export async function loginStaffInBrowser(page: BrowserPage, person: { email: st
     data: form.toString(),
   })
   expect(response.ok(), `staff login failed: ${response.status()}`).toBeTruthy()
+  const body = await readJsonSafe<{ token?: string }>(response)
+  if (typeof body?.token !== 'string') throw new Error('[internal] Staff browser login did not return a token')
+  const { tenantId, organizationId } = getTokenContext(body.token)
+  const cookies = []
+  if (tenantId) cookies.push({ name: 'om_selected_tenant', value: tenantId, url: baseUrl(), sameSite: 'Lax' as const })
+  if (organizationId) cookies.push({ name: 'om_selected_org', value: organizationId, url: baseUrl(), sameSite: 'Lax' as const })
+  if (cookies.length) await page.context().addCookies(cookies)
   await acknowledgeGlobalNotices(page)
   await page.goto('/backend', { waitUntil: 'domcontentloaded' })
   await page.waitForURL(/\/backend/, { timeout: 60_000 })

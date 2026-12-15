@@ -1,15 +1,15 @@
 "use client"
 
 import * as React from 'react'
-import { Phone, Mail, Trash2, Building2, Globe, Pencil, MapPin } from 'lucide-react'
+import { Phone, Mail, Trash2, Globe, Pencil, MapPin } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 import { CompanyTagsDialog } from './CompanyTagsDialog'
+import { CompanyDetailHeaderAvatar } from './DetailHeaderAvatar'
 import { ObjectHistoryButton } from './ObjectHistoryButton'
 import { invalidateCustomerDictionary, useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { renderDictionaryIcon } from '../../../dictionaries/components/dictionaryAppearance'
@@ -18,6 +18,7 @@ import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
 import type { CompanyOverview } from '../formConfig'
 import type { CustomerDictionaryMap } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { formatFallbackLabel } from './utils'
+import { CreatedByFact } from './CreatedByFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
 
@@ -27,9 +28,13 @@ type CompanyDetailHeaderProps = {
   tagsSectionControllerRef: React.RefObject<TagsSectionController | null>
   onSave: () => void
   onDelete: () => Promise<void>
+  canManageCompany?: boolean
+  canManageTags?: boolean
   isDirty: boolean
   isSaving: boolean
+  canEdit?: boolean
   actions?: React.ReactNode
+  createdByUserId?: string | null
   onFocusField?: (fieldName: string) => void
   onDataReload?: () => void
 }
@@ -58,7 +63,11 @@ export function CompanyDetailHeader({
   onDelete,
   isDirty,
   isSaving,
+  canEdit = true,
+  canManageCompany = true,
+  canManageTags = canManageCompany && canEdit,
   actions,
+  createdByUserId,
   onFocusField,
   onDataReload,
 }: CompanyDetailHeaderProps) {
@@ -79,7 +88,7 @@ export function CompanyDetailHeader({
 
   const industryLabel = profile?.industry ?? null
   const sizeLabel = profile?.sizeBucket ?? null
-  const subtitle = [industryLabel, sizeLabel ? t('customers.companies.detail.header.employees', '{count} employees', { count: sizeLabel }) : null].filter(Boolean).join(' \u00b7 ')
+  const subtitle = [industryLabel, sizeLabel ? t('customers.companies.detail.header.employees', '{count} employees', { count: sizeLabel }) : null].filter(Boolean).join(', ')
 
   // Primary address for header
   const primaryAddress = React.useMemo(() => {
@@ -102,16 +111,10 @@ export function CompanyDetailHeader({
   const { data: renewalQuarterDict } = useCustomerDictionary('renewal-quarters', 0, companyOrgId)
 
   return (
-    <div className="rounded-lg border bg-card">
+    <div className="rounded-lg border bg-card" data-testid="company-detail-header">
       {/* Top row: avatar + company info + account manager + actions */}
       <div className="flex flex-col gap-4 px-6 pt-6 pb-3 sm:flex-row sm:items-start sm:gap-5">
-        {/* Avatar */}
-        <Avatar
-          label=""
-          icon={<Building2 />}
-          size="xl"
-          variant="monochrome"
-        />
+        <CompanyDetailHeaderAvatar data={data} displayName={displayName} />
 
         {/* Company info */}
         <div className="min-w-0 flex-1">
@@ -147,6 +150,10 @@ export function CompanyDetailHeader({
               </span>
             )}
           </div>
+
+          <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-3">
+            <CreatedByFact createdByUserId={createdByUserId} />
+          </dl>
 
           {/* Status badges + temperature + renewal quarter + inline tags */}
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -185,16 +192,18 @@ export function CompanyDetailHeader({
                 +{hiddenCustomTagsCount} {t('customers.companies.detail.header.more', 'more')}
               </Badge>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-auto rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-              onClick={() => setManageTagsOpen(true)}
-            >
-              <Pencil className="mr-1 size-3" />
-              {t('customers.companies.detail.actions.manageTags', 'Edit tags')}
-            </Button>
+            {canManageTags ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                onClick={() => setManageTagsOpen(true)}
+              >
+                <Pencil className="mr-1 size-3" />
+                {t('customers.companies.detail.actions.manageTags', 'Edit tags')}
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -223,31 +232,36 @@ export function CompanyDetailHeader({
               resourceId={company.id}
               organizationId={company.organizationId ?? undefined}
             />
-            <IconButton
-              variant="outline"
-              size="sm"
-              type="button"
-              aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
-              onClick={() => {
-                void onDelete()
-              }}
-            >
-              <Trash2 className="size-4" />
-            </IconButton>
-            <Button
-              type="button"
-              size="sm"
-              onClick={onSave}
-              disabled={!isDirty || isSaving}
-            >
-              {t('customers.companies.detail.actions.save', 'Save')}
-            </Button>
+            {canManageCompany ? (
+              <>
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
+                  disabled={!canEdit}
+                  onClick={() => {
+                    void onDelete()
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                </IconButton>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={onSave}
+                  disabled={!canEdit || !isDirty || isSaving}
+                >
+                  {t('customers.companies.detail.actions.save', 'Save')}
+                </Button>
+              </>
+            ) : null}
           </div>
         </div>
       </div>
 
       <CompanyTagsDialog
-        open={manageTagsOpen}
+        open={canManageTags && manageTagsOpen}
         onClose={() => setManageTagsOpen(false)}
         entityId={company.id}
         companyOrganizationId={company.organizationId ?? null}

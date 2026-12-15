@@ -1,21 +1,18 @@
 "use client"
 import * as React from 'react'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { TagsInput } from '@open-mercato/ui/backend/inputs/TagsInput'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import type { ProductFormValues } from './productForm'
+import { CategorySuggestionCard } from './CategorySuggestionCard'
+import { formatCategoryLabel } from './categoryPickerLabel'
 
 export type ProductCategorizePickerOption = {
   value: string
   label: string
   description?: string | null
-}
-
-const formatCategoryLabel = (name: string | null | undefined, fallback: string, parentName?: string | null) => {
-  const base = typeof name === 'string' && name.trim().length ? name.trim() : fallback
-  const parent = typeof parentName === 'string' && parentName.trim().length ? parentName.trim() : null
-  return parent ? `${base} / ${parent}` : base
 }
 
 type ProductCategorizeSectionProps = {
@@ -25,6 +22,10 @@ type ProductCategorizeSectionProps = {
   initialCategoryOptions?: ProductCategorizePickerOption[]
   initialChannelOptions?: ProductCategorizePickerOption[]
   initialTagOptions?: ProductCategorizePickerOption[]
+  /** Product id; the AI category suggestion card is hidden for a not-yet-created (draft) product. */
+  productId?: string
+  /** Snapshot of categoryIds at load time, to disable Accept while the field is dirty. */
+  initialCategoryIds?: string[]
 }
 
 export function ProductCategorizeSection({
@@ -34,8 +35,11 @@ export function ProductCategorizeSection({
   initialCategoryOptions,
   initialChannelOptions,
   initialTagOptions,
+  productId,
+  initialCategoryIds,
 }: ProductCategorizeSectionProps) {
   const t = useT()
+  const { channelsPath } = useCatalogCommercialLookups()
   const [categoryOptionsMap, setCategoryOptionsMap] = React.useState<Record<string, ProductCategorizePickerOption>>({})
   const [channelOptionsMap, setChannelOptionsMap] = React.useState<Record<string, ProductCategorizePickerOption>>({})
   const [tagOptionsMap, setTagOptionsMap] = React.useState<Record<string, ProductCategorizePickerOption>>({})
@@ -78,6 +82,10 @@ export function ProductCategorizeSection({
     }
   }, [initialTagOptions, registerPickerOptions])
 
+  const registerCategoryOptions = React.useCallback(
+    (options: ProductCategorizePickerOption[]) => registerPickerOptions(setCategoryOptionsMap, options),
+    [registerPickerOptions],
+  )
   const resolveCategoryLabel = React.useCallback(
     (id: string) => categoryOptionsMap[id]?.label ?? id,
     [categoryOptionsMap],
@@ -138,11 +146,12 @@ export function ProductCategorizeSection({
 
   const loadChannelSuggestions = React.useCallback(
     async (term?: string) => {
+      if (!channelsPath) return []
       try {
         const params = new URLSearchParams({ pageSize: '100', isActive: 'true' })
         if (term && term.trim().length) params.set('search', term.trim())
         const payload = await readApiResultOrThrow<{ items?: Array<{ id?: string; name?: string; code?: string }> }>(
-          `/api/sales/channels?${params.toString()}`,
+          `${channelsPath}?${params.toString()}`,
           undefined,
           { errorMessage: t('catalog.products.filters.channelsLoadError', 'Failed to load channels') },
         )
@@ -171,7 +180,7 @@ export function ProductCategorizeSection({
         return []
       }
     },
-    [registerPickerOptions, t],
+    [channelsPath, registerPickerOptions, t],
   )
 
   const loadTagSuggestions = React.useCallback(
@@ -223,12 +232,23 @@ export function ProductCategorizeSection({
         {errors.categoryIds ? <p className="text-xs text-status-error-text">{errors.categoryIds}</p> : null}
       </div>
 
+      {productId ? (
+        <CategorySuggestionCard
+          productId={productId}
+          categoryIds={Array.isArray(values.categoryIds) ? values.categoryIds : []}
+          initialCategoryIds={initialCategoryIds ?? []}
+          setValue={setValue}
+          registerCategoryOptions={registerCategoryOptions}
+        />
+      ) : null}
+
       <div className="space-y-2">
         <Label>{t('catalog.products.create.organize.channelsLabel', 'Sales channels')}</Label>
         <TagsInput
           value={Array.isArray(values.channelIds) ? values.channelIds : []}
           onChange={(next) => setValue('channelIds', next)}
           suggestions={channelSuggestions}
+          disabled={!channelsPath}
           loadSuggestions={loadChannelSuggestions}
           allowCustomValues={false}
           resolveLabel={resolveChannelLabel}

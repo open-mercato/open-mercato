@@ -2,10 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslationsRouteContext, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { isValidIso639 } from '@open-mercato/shared/lib/i18n/iso639'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -30,7 +27,8 @@ async function PUT(req: Request) {
   try {
     const context = await resolveTranslationsRouteContext(req)
     const body = bodySchema.parse(await req.json())
-    const uniqueLocales = [...new Set(body.locales.map((l) => l.toLowerCase().trim()))]
+    const normalizeLocales = (locales: string[]) => [...new Set(locales.map((locale) => locale.toLowerCase().trim()))]
+    let uniqueLocales = normalizeLocales(body.locales)
 
     const configService = tryResolve<ModuleConfigService>(context.container, 'moduleConfigService')
     if (!configService) {
@@ -42,36 +40,33 @@ async function PUT(req: Request) {
     }
 
     const guardUserId = resolveTranslationsActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'translations.locales',
-      resourceId: 'supported_locales',
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { locales: uniqueLocales },
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'translations.locales',
+        resourceId: 'supported_locales',
+        operation: 'custom',
+        mutationPayload: { locales: uniqueLocales },
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+
+    if (guardResult.modifiedPayload) {
+      uniqueLocales = normalizeLocales(bodySchema.parse(guardResult.modifiedPayload).locales)
     }
 
     await configService.setValue('translations', 'supported_locales', uniqueLocales, { tenantId: context.tenantId })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'translations.locales',
-        resourceId: 'supported_locales',
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({ locales: uniqueLocales })
   } catch (err) {

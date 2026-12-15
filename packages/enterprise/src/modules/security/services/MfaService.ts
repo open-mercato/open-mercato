@@ -3,18 +3,32 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { compare, hash } from 'bcryptjs'
 import { ZodError } from 'zod'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { EnforcementScope, MfaEnforcementPolicy, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { EnforcementAudience, EnforcementScope, MfaEnforcementPolicy, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
-import type { MfaProviderConfirmResult, MfaProviderRuntimeContext } from '../lib/mfa-provider-interface'
+import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderUser } from '../lib/mfa-provider-interface'
+import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
+import {
+  audienceForPrincipal,
+  enrollmentLockKey,
+  isCustomerPrincipal,
+  principalFilter,
+  toMfaPrincipal,
+  type CustomerMfaPrincipalResolverLike,
+  type MfaPrincipal,
+} from '../lib/mfa-principal'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
+import { resolveEffectivePortalPolicy, type MfaEnforcementService } from './MfaEnforcementService'
 
 type SetupResult = {
   setupId: string
   clientData: Record<string, unknown>
 }
+
+type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
 
 type ProviderDisplay = {
   type: string
@@ -44,6 +58,8 @@ export class MfaService {
     private readonly em: EntityManager,
     private readonly mfaProviderRegistry: MfaProviderRegistry,
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
+    private readonly customerMfaPrincipalResolver: CustomerMfaPrincipalResolverLike | null = null,
+    private readonly mfaEnforcementService?: Pick<MfaEnforcementService, 'resolveEffectivePolicy'>,
   ) {}
 
   async setupMethod(
@@ -51,18 +67,35 @@ export class MfaService {
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
+  ): Promise<SetupResult>
+  async setupMethod(
+    principal: MfaPrincipal,
+    providerType: string,
+    payload: unknown,
+    context?: MfaProviderRuntimeContext,
+  ): Promise<SetupResult>
+  async setupMethod(
+    principalInput: string | MfaPrincipal,
+    providerType: string,
+    payload: unknown,
+    context?: MfaProviderRuntimeContext,
   ): Promise<SetupResult> {
+    const principal = toMfaPrincipal(principalInput)
+    const userId = principal.id
     const provider = this.mfaProviderRegistry.get(providerType)
     if (!provider) {
       throw new MfaServiceError(`MFA provider '${providerType}' is not registered`, 400)
     }
+    if (!mfaProviderSupportsAudience(provider, audienceForPrincipal(principal))) {
+      throw new MfaServiceError(`MFA provider '${providerType}' is not available for this account`, 400)
+    }
 
-    const user = await this.findUserById(userId)
+    const user = await this.findPrincipalUser(principal)
     if (!user?.tenantId) {
       throw new MfaServiceError('User not found', 404)
     }
 
-    await this.ensureProviderCanBeConfigured(userId, providerType, provider.allowMultiple)
+    await this.ensureProviderCanBeConfigured(principal, providerType, provider.allowMultiple)
 
     const resolvedPayload = provider.resolveSetupPayload
       ? await provider.resolveSetupPayload({
@@ -78,12 +111,13 @@ export class MfaService {
       : await provider.setup(userId, resolvedPayload)
     const now = new Date()
     const method = this.em.create(UserMfaMethod, {
-      userId,
+      ...principalFilter(principal),
       tenantId: user.tenantId,
       organizationId: user.organizationId ?? null,
       type: providerType,
       isActive: false,
       secret: result.setupId,
+      secretHash: hashForLookup(result.setupId),
       providerMetadata: null,
       createdAt: now,
       updatedAt: now,
@@ -100,60 +134,90 @@ export class MfaService {
     payload: unknown,
     providerType?: string,
     context?: MfaProviderRuntimeContext,
+  ): Promise<{ recoveryCodes?: string[] }>
+  async confirmMethod(
+    principal: MfaPrincipal,
+    setupId: string,
+    payload: unknown,
+    providerType?: string,
+    context?: MfaProviderRuntimeContext,
+  ): Promise<{ recoveryCodes?: string[] }>
+  async confirmMethod(
+    principalInput: string | MfaPrincipal,
+    setupId: string,
+    payload: unknown,
+    providerType?: string,
+    context?: MfaProviderRuntimeContext,
   ): Promise<{ recoveryCodes?: string[] }> {
-    const method = await this.em.findOne(UserMfaMethod, {
-      userId,
-      isActive: false,
-      deletedAt: null,
-      secret: setupId,
-    })
-    if (!method) {
-      throw new MfaServiceError('MFA setup session not found', 404)
+    const principal = toMfaPrincipal(principalInput)
+    const userId = principal.id
+    const user = await this.findPrincipalUser(principal)
+    if (!user?.tenantId) {
+      throw new MfaServiceError('User not found', 404)
     }
-    if (providerType && method.type !== providerType) {
-      throw new MfaServiceError('MFA setup session does not match the requested provider', 400)
-    }
-
-    const provider = this.mfaProviderRegistry.get(method.type)
-    if (!provider) {
-      throw new MfaServiceError(`MFA provider '${method.type}' is not registered`, 400)
-    }
-
-    await this.ensureProviderCanBeConfigured(userId, method.type, provider.allowMultiple)
-
-    let confirmation: MfaProviderConfirmResult
-    try {
-      confirmation = await provider.confirmSetup(userId, setupId, payload, context)
-    } catch (error) {
-      if (error instanceof ZodError) {
-        throw new MfaServiceError('Invalid payload', 400)
-      }
-      throw error
-    }
-    const resolvedLabel = this.getLabelFromMetadata(confirmation.metadata) ?? method.label ?? null
-
-    if (resolvedLabel && provider.allowMultiple) {
-      const duplicate = await this.em.findOne(UserMfaMethod, {
-        userId,
-        type: method.type,
-        label: resolvedLabel,
-        isActive: true,
+    const userScope = { tenantId: user.tenantId, organizationId: user.organizationId ?? null }
+    const method = await this.em.transactional(async (em) => {
+      await em.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [enrollmentLockKey(principal)])
+      const method = await findOneWithDecryption(em, UserMfaMethod, {
+        ...principalFilter(principal),
+        tenantId: userScope.tenantId,
+        organizationId: userScope.organizationId,
+        isActive: false,
         deletedAt: null,
-      })
-      if (duplicate) {
-        throw new MfaServiceError(`An MFA method with this name already exists`, 409)
+        $or: [{ secretHash: { $in: lookupHashCandidates(setupId) } }, { secretHash: null, secret: setupId }],
+      }, { refresh: true }, userScope)
+      if (!method) {
+        throw new MfaServiceError('MFA setup session not found', 404)
       }
-    }
+      if (providerType && method.type !== providerType) {
+        throw new MfaServiceError('MFA setup session does not match the requested provider', 400)
+      }
 
-    method.providerMetadata = confirmation.metadata
-    method.secret = confirmation.secret ?? null
-    method.label = resolvedLabel
-    method.isActive = true
-    method.updatedAt = new Date()
-    await this.em.flush()
+      const provider = this.mfaProviderRegistry.get(method.type)
+      if (!provider) {
+        throw new MfaServiceError(`MFA provider '${method.type}' is not registered`, 400)
+      }
+
+      await this.ensureProviderCanBeConfigured(principal, method.type, provider.allowMultiple, em)
+
+      let confirmation: MfaProviderConfirmResult
+      try {
+        confirmation = await provider.confirmSetup(userId, setupId, payload, context)
+      } catch (error) {
+        if (error instanceof ZodError) {
+          throw new MfaServiceError('Invalid payload', 400)
+        }
+        throw error
+      }
+      const resolvedLabel = this.getLabelFromMetadata(confirmation.metadata) ?? method.label ?? null
+
+      if (resolvedLabel && provider.allowMultiple) {
+        const duplicate = await findOneWithDecryption(em, UserMfaMethod, {
+          ...principalFilter(principal),
+          type: method.type,
+          label: resolvedLabel,
+          isActive: true,
+          deletedAt: null,
+        }, { refresh: true }, { tenantId: method.tenantId, organizationId: method.organizationId })
+        if (duplicate) {
+          throw new MfaServiceError(`An MFA method with this name already exists`, 409)
+        }
+      }
+
+      method.providerMetadata = confirmation.metadata
+      method.secret = confirmation.secret ?? null
+      method.secretHash = confirmation.secret ? hashForLookup(confirmation.secret) : null
+      method.label = resolvedLabel
+      method.isActive = true
+      method.updatedAt = new Date()
+      await em.flush()
+
+      return method
+    })
 
     await emitSecurityEvent('security.mfa.enrolled', {
       userId,
+      principalType: principal.type,
       tenantId: method.tenantId,
       organizationId: method.organizationId ?? null,
       methodType: method.type,
@@ -164,11 +228,15 @@ export class MfaService {
     return {}
   }
 
-  async getUserMethods(userId: string): Promise<UserMfaMethod[]> {
-    return this.em.find(
+  async getUserMethods(userId: string): Promise<UserMfaMethod[]>
+  async getUserMethods(principal: MfaPrincipal): Promise<UserMfaMethod[]>
+  async getUserMethods(principalInput: string | MfaPrincipal): Promise<UserMfaMethod[]> {
+    const principal = toMfaPrincipal(principalInput)
+    return findWithDecryption(
+      this.em,
       UserMfaMethod,
       {
-        userId,
+        ...principalFilter(principal),
         isActive: true,
         deletedAt: null,
       },
@@ -178,9 +246,19 @@ export class MfaService {
     )
   }
 
-  async getAvailableProviders(tenantId: string, orgId?: string): Promise<ProviderDisplay[]> {
-    const activePolicy = await this.resolveActiveEnforcementPolicy(tenantId, orgId)
-    const providers = this.mfaProviderRegistry.listAvailable(activePolicy?.allowedMethods ?? null)
+  async getAvailableProviders(
+    tenantId: string,
+    orgId?: string,
+    audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
+  ): Promise<ProviderDisplay[]> {
+    const policy = audience === EnforcementAudience.PORTAL
+      ? await this.resolvePortalPolicy(this.em, tenantId, orgId)
+      : await this.resolveActiveEnforcementPolicy(tenantId, orgId, audience)
+    return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
+  }
+
+  getProviderDisplays(audience: EnforcementAudience, allowedMethods: string[] | null): ProviderDisplay[] {
+    const providers = this.mfaProviderRegistry.listAvailable(allowedMethods, audience)
     return providers.map((provider) => ({
       type: provider.type,
       label: provider.label,
@@ -190,37 +268,92 @@ export class MfaService {
     }))
   }
 
-  async removeMethod(userId: string, methodId: string): Promise<void> {
-    const method = await this.em.findOne(UserMfaMethod, {
-      id: methodId,
-      userId,
-      isActive: true,
-      deletedAt: null,
-    })
-    if (!method) {
-      throw new MfaServiceError('MFA method not found', 404)
+  async removeMethod(userId: string, methodId: string): Promise<void>
+  async removeMethod(principal: MfaPrincipal, methodId: string, scope?: PortalMfaRemovalScope): Promise<void>
+  async removeMethod(
+    principalInput: string | MfaPrincipal,
+    methodId: string,
+    scope?: PortalMfaRemovalScope,
+  ): Promise<void> {
+    const principal = toMfaPrincipal(principalInput)
+    const userId = principal.id
+    const remove = async (em: EntityManager) => {
+      const method = await em.findOne(UserMfaMethod, {
+        ...principalFilter(principal),
+        isActive: true,
+        deletedAt: null,
+        id: methodId,
+        ...(scope ? { tenantId: scope.tenantId } : {}),
+      }, { refresh: true })
+      if (!method) {
+        throw new MfaServiceError('MFA method not found', 404)
+      }
+
+      if (isCustomerPrincipal(principal)) {
+        const policy = await this.resolvePortalPolicy(
+          em,
+          method.tenantId,
+          scope?.organizationId ?? method.organizationId,
+        )
+        if (policy?.isEnforced) {
+          const remaining = await em.count(UserMfaMethod, {
+            ...principalFilter(principal),
+            isActive: true,
+            deletedAt: null,
+            tenantId: method.tenantId,
+            id: { $ne: methodId },
+            ...(policy.allowedMethods?.length ? { type: { $in: policy.allowedMethods } } : {}),
+          })
+          if (remaining === 0) {
+            throw new MfaServiceError('Cannot remove the last MFA method while MFA is enforced.', 409)
+          }
+        }
+      }
+
+      method.isActive = false
+      method.deletedAt = new Date()
+      method.updatedAt = new Date()
+      await em.flush()
+      return method
     }
 
-    method.isActive = false
-    method.deletedAt = new Date()
-    method.updatedAt = new Date()
-    await this.em.flush()
+    const method = isCustomerPrincipal(principal)
+      ? await this.em.transactional(async (em) => {
+          await em.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [enrollmentLockKey(principal)])
+          return remove(em)
+        })
+      : await remove(this.em)
 
     await emitSecurityEvent('security.mfa.removed', {
       userId,
+      principalType: principal.type,
       methodId: method.id,
       methodType: method.type,
     })
   }
 
-  async generateRecoveryCodes(userId: string): Promise<string[]> {
-    const user = await this.findUserById(userId)
+  async generateRecoveryCodes(userId: string): Promise<string[]>
+  async generateRecoveryCodes(principal: MfaPrincipal): Promise<string[]>
+  async generateRecoveryCodes(principalInput: string | MfaPrincipal): Promise<string[]> {
+    const principal = toMfaPrincipal(principalInput)
+    const userId = principal.id
+    const user = await this.findPrincipalUser(principal)
     if (!user?.tenantId) {
       throw new MfaServiceError('User not found', 404)
     }
 
+    const activeMethodCount = await this.em.count(UserMfaMethod, {
+      ...principalFilter(principal),
+      tenantId: user.tenantId,
+      isActive: true,
+      deletedAt: null,
+    })
+    if (activeMethodCount === 0) {
+      throw new MfaServiceError('At least one active MFA method is required to generate recovery codes.', 409)
+    }
+
     const existingCodes = await this.em.find(MfaRecoveryCode, {
-      userId,
+      ...principalFilter(principal),
       isUsed: false,
     })
     const now = new Date()
@@ -234,7 +367,7 @@ export class MfaService {
       const code = this.createRecoveryCode()
       const codeHash = await hash(code, this.securityConfig.recoveryCodes.bcryptCost)
       const recoveryCode = this.em.create(MfaRecoveryCode, {
-        userId,
+        ...principalFilter(principal),
         tenantId: user.tenantId,
         codeHash,
         isUsed: false,
@@ -247,21 +380,40 @@ export class MfaService {
     await this.em.flush()
     await emitSecurityEvent('security.recovery.regenerated', {
       userId,
+      principalType: principal.type,
       total: plaintextCodes.length,
     })
     return plaintextCodes
   }
 
-  async verifyRecoveryCode(userId: string, code: string): Promise<boolean> {
+  async countRemainingRecoveryCodes(principal: MfaPrincipal, tenantId: string): Promise<number> {
+    return this.em.count(MfaRecoveryCode, {
+      ...principalFilter(toMfaPrincipal(principal)),
+      tenantId,
+      isUsed: false,
+    })
+  }
+
+  async verifyRecoveryCode(userId: string, code: string): Promise<boolean>
+  async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
+  async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
+    const principal = toMfaPrincipal(principalInput)
+    if (!(await this.claimRecoveryCode(principal, code))) return false
+    await this.emitRecoveryCodeUsed(principal)
+    return true
+  }
+
+  async claimRecoveryCode(principal: MfaPrincipal, code: string, em: EntityManager = this.em): Promise<boolean> {
+    const userId = principal.id
     const candidates = this.buildRecoveryCodeCandidates(code)
     if (candidates.length === 0) {
       return false
     }
 
-    const recoveryCodes = await this.em.find(
+    const recoveryCodes = await em.find(
       MfaRecoveryCode,
       {
-        userId,
+        ...principalFilter(principal),
         isUsed: false,
       },
       {
@@ -278,15 +430,19 @@ export class MfaService {
         }
       }
       if (!valid) continue
-      recoveryCode.isUsed = true
-      recoveryCode.usedAt = new Date()
-      await this.em.flush()
-      const remaining = await this.em.count(MfaRecoveryCode, { userId, isUsed: false })
-      await emitSecurityEvent('security.recovery.used', { userId, remaining })
-      return true
+      const claimed = await em.execute<Array<{ id: string }>>(
+        'UPDATE mfa_recovery_codes SET is_used = true, used_at = ? WHERE id = ? AND user_id = ? AND principal_type = ? AND tenant_id = ? AND is_used = false RETURNING id',
+        [new Date(), recoveryCode.id, userId, principalFilter(principal).principalType, recoveryCode.tenantId],
+      )
+      return claimed.length > 0
     }
 
     return false
+  }
+
+  async emitRecoveryCodeUsed(principal: MfaPrincipal): Promise<void> {
+    const remaining = await this.em.count(MfaRecoveryCode, { ...principalFilter(principal), isUsed: false })
+    await emitSecurityEvent('security.recovery.used', { userId: principal.id, principalType: principal.type, remaining })
   }
 
   private createRecoveryCode(): string {
@@ -308,20 +464,36 @@ export class MfaService {
   }
 
   private async ensureProviderCanBeConfigured(
-    userId: string,
+    principal: MfaPrincipal,
     providerType: string,
     allowMultiple: boolean,
+    em: EntityManager = this.em,
   ): Promise<void> {
     if (allowMultiple) return
 
-    const existingMethod = await this.em.findOne(UserMfaMethod, {
-      userId,
+    const existingMethod = await findOneWithDecryption(em, UserMfaMethod, {
+      ...principalFilter(principal),
       type: providerType,
       isActive: true,
       deletedAt: null,
-    })
+    }, { refresh: true }, {})
     if (existingMethod) {
       throw new MfaServiceError(`MFA provider '${providerType}' is already configured`, 409)
+    }
+  }
+
+  private async findPrincipalUser(principal: MfaPrincipal): Promise<MfaProviderUser | null> {
+    if (isCustomerPrincipal(principal)) {
+      if (!this.customerMfaPrincipalResolver) return null
+      return this.customerMfaPrincipalResolver.resolve(principal.id)
+    }
+    const user = await this.findUserById(principal.id)
+    if (!user?.tenantId) return null
+    return {
+      id: user.id,
+      email: user.email ?? null,
+      tenantId: user.tenantId,
+      organizationId: user.organizationId ?? null,
     }
   }
 
@@ -329,12 +501,19 @@ export class MfaService {
     return findOneWithDecryption(this.em, User, { id: userId, deletedAt: null }, undefined, {})
   }
 
+  private resolvePortalPolicy(em: EntityManager, tenantId: string, orgId?: string | null) {
+    return this.mfaEnforcementService?.resolveEffectivePolicy(tenantId, orgId, EnforcementAudience.PORTAL, em)
+      ?? resolveEffectivePortalPolicy(em, tenantId, orgId)
+  }
+
   private async resolveActiveEnforcementPolicy(
     tenantId: string,
-    orgId?: string,
+    orgId: string | undefined,
+    audience: EnforcementAudience,
   ): Promise<MfaEnforcementPolicy | null> {
     if (orgId) {
       const organizationPolicy = await this.em.findOne(MfaEnforcementPolicy, {
+        audience,
         scope: EnforcementScope.ORGANISATION,
         tenantId,
         organizationId: orgId,
@@ -345,6 +524,7 @@ export class MfaService {
     }
 
     const tenantPolicy = await this.em.findOne(MfaEnforcementPolicy, {
+      audience,
       scope: EnforcementScope.TENANT,
       tenantId,
       isEnforced: true,
@@ -353,6 +533,7 @@ export class MfaService {
     if (tenantPolicy) return tenantPolicy
 
     return this.em.findOne(MfaEnforcementPolicy, {
+      audience,
       scope: EnforcementScope.PLATFORM,
       isEnforced: true,
       deletedAt: null,

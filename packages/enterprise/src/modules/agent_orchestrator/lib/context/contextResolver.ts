@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import type { SearchViewer } from '@open-mercato/shared/modules/search'
 import { z } from 'zod'
 import { AgentContextBundle } from '../../data/entities'
 import {
@@ -17,7 +19,8 @@ import {
   type ContextSourceHit,
 } from './registry'
 import { estimateTokens, packCandidates, type PackCandidate } from './packer'
-import { readRetrievalSource } from './retrievalSource'
+import { DEFAULT_RETRIEVAL_LIMIT, readRetrievalSource, type RetrievalScope } from './retrievalSource'
+import { buildRetrievalSearchViewer, type ContextViewerInput } from './retrievalViewer'
 import type { DocumentExtraction } from '../../data/validators'
 import type { ContextRedactionApplied, UntrustedSpan, CitableSource } from '../../data/validators'
 import {
@@ -28,6 +31,43 @@ import {
 import type { DocumentIngestInput, DocumentIngestService } from './documentIngest'
 import { redactRecord, staticEncryptedFieldNames } from './redactor'
 import { defaultEncryptionMaps } from '../../encryption'
+import { withRuntimeAuditWrite } from '../identity/agentWriteScope'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  AGENT_TRACE_CONTENT_NAMESPACE,
+  ARTIFACT_REFS,
+  putArtifact,
+  type ArtifactScope,
+} from '../trace/artifactStore'
+import {
+  buildContextPayloadArtifact,
+  type ContextPayloadRecordInput,
+  type ContextPayloadRetrievalInput,
+} from '../trace/contentCapture'
+import type { RunManifestCaptureLevel } from '../trace/runManifest'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'context-resolver' })
+
+/** `agent_context_bundles.payload_ref` is a varchar(500); a longer key is never stored. */
+export const CONTEXT_PAYLOAD_REF_MAX_LENGTH = 500
+
+type ContentCaptureContainer = {
+  resolve<T = unknown>(name: string): T
+  hasRegistration?: (name: string) => boolean
+}
+
+/**
+ * Trace content capture for the assembled context. At `full` the packed records,
+ * the routed untrusted span text and the retrieval queries are offloaded
+ * (redacted and capped) to the trace content namespace and the storage key is
+ * stored as the bundle's `payloadRef`; any other level stores nothing.
+ */
+export type AssembleContentCapture = {
+  level: RunManifestCaptureLevel
+  redactPii: boolean
+  container?: ContentCaptureContainer
+}
 
 /**
  * Minimal slice of `TenantDataEncryptionService` the redactor consults — only the
@@ -41,6 +81,7 @@ export interface EncryptedFieldNameSource {
     entityId: string,
     tenantId: string | null | undefined,
     organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
   ): Promise<string[]>
 }
 
@@ -75,6 +116,12 @@ export type AssembleInput = z.infer<typeof assembleInputSchema> & {
   documentExtractions?: DocumentExtraction[]
   /** Facts below this confidence are excluded from routing (default 0.5). */
   documentMinConfidence?: number
+  /** Trace content capture; the packed payload is offloaded only at the `full` level. */
+  contentCapture?: AssembleContentCapture
+  /** Pre-built search viewer for visibility-filtered retrieval sources; overrides `viewerContext`. */
+  viewer?: SearchViewer
+  /** Run identity/ACL context from which the resolver builds a least-privilege `SearchViewer`. */
+  viewerContext?: ContextViewerInput
 }
 
 export type AssembleResult = {
@@ -103,6 +150,10 @@ export type RetrieveScope = {
   tenantId: string
   organizationId: string
   capability: string
+  /** Pre-built search viewer for visibility-filtered retrieval sources; overrides `viewerContext`. */
+  viewer?: SearchViewer
+  /** Run identity/ACL context from which the resolver builds a least-privilege `SearchViewer`. */
+  viewerContext?: ContextViewerInput
 }
 
 /**
@@ -208,6 +259,7 @@ export class ContextResolverImpl implements ContextResolver {
           entityType,
           scope.tenantId,
           scope.organizationId,
+          { ignoreRuntimeHealth: true },
         )
         for (const field of tenantFields) fields.add(field)
       } catch {
@@ -227,11 +279,13 @@ export class ContextResolverImpl implements ContextResolver {
       documentInputs: input.documentInputs,
       documentExtractions: input.documentExtractions,
       documentMinConfidence: input.documentMinConfidence,
+      viewer: input.viewer,
+      viewerContext: input.viewerContext,
     }
     const module = resolveContextModule(parsed.capability)
     if (!module) throw new ContextModuleNotFoundError(parsed.capability)
 
-    const { candidates, redactions } = await this.collectCandidates(module, parsed)
+    const { candidates, redactions, retrievalQueries } = await this.collectCandidates(module, parsed)
     const packed = packCandidates(candidates, parsed.budget)
 
     // Surface the UNTRUSTED (document/retrieval) spans that were actually ROUTED so
@@ -274,6 +328,14 @@ export class ContextResolverImpl implements ContextResolver {
     const sources = contextBundleSourcesSchema.parse(packed.sources)
     const redactionApplied = contextBundleRedactionAppliedSchema.parse(redactions)
 
+    const payloadRef = await this.offloadContextPayload(input.contentCapture, parsed, {
+      records: candidates
+        .filter((candidate) => routedKeys.has(`${candidate.kind}:${candidate.hit.ref}`))
+        .map((candidate) => toPayloadRecord(candidate)),
+      untrustedSpans,
+      retrieval: retrievalQueries,
+    })
+
     const bundle = em.create(AgentContextBundle, {
       tenantId: parsed.tenantId,
       organizationId: parsed.organizationId,
@@ -290,13 +352,58 @@ export class ContextResolverImpl implements ContextResolver {
       // Encrypted/PII values are removed from every routed record; this records
       // exactly what was withheld for the trace inspector + compliance lineage.
       redactionApplied: redactionApplied.length ? redactionApplied : null,
-      // P4 offloads the packed payload to storage-s3 and stores the ref here.
-      payloadRef: null,
+      payloadRef,
     })
     em.persist(bundle)
-    await em.flush()
+    await withRuntimeAuditWrite(() => em.flush())
 
     return { bundle, payloadRef: bundle.payloadRef ?? null, untrustedSpans, citableSources }
+  }
+
+  private async offloadContextPayload(
+    capture: AssembleContentCapture | undefined,
+    input: AssembleInput,
+    content: {
+      records: ContextPayloadRecordInput[]
+      untrustedSpans: UntrustedSpan[]
+      retrieval: ContextPayloadRetrievalInput[]
+    },
+  ): Promise<string | null> {
+    if (!capture || capture.level !== 'full') return null
+    const scope: ArtifactScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    try {
+      const artifact = buildContextPayloadArtifact(
+        { capability: input.capability, ...content },
+        { redactPii: capture.redactPii === true },
+      )
+      const key = await putArtifact(
+        capture.container ?? this.container,
+        scope,
+        ARTIFACT_REFS.contextPayload,
+        artifact.payload,
+        AGENT_TRACE_CONTENT_NAMESPACE,
+      )
+      if (!key) return null
+      if (key.length > CONTEXT_PAYLOAD_REF_MAX_LENGTH) {
+        logger.warn('context payload key exceeds the payload_ref column; not stored', {
+          capability: input.capability,
+          keyLength: key.length,
+        })
+        return null
+      }
+      return key
+    } catch (error) {
+      logger.warn('context payload offload failed; assembling without payloadRef', {
+        capability: input.capability,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'context_payload_offload_failed',
+        attributes: { capability: input.capability },
+      })
+      return null
+    }
   }
 
   /**
@@ -325,13 +432,21 @@ export class ContextResolverImpl implements ContextResolver {
     if (!module) throw new ContextModuleNotFoundError(scope.capability)
 
     const readScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+    const hasRetrievalSources = module.sources.some((source) => source.kind === 'retrieval')
+    const retrievalViewer = hasRetrievalSources
+      ? await this.resolveSearchViewer(scope.capability, readScope, scope)
+      : undefined
+    const retrievalScope: RetrievalScope = {
+      ...readScope,
+      ...(retrievalViewer ? { viewer: retrievalViewer } : {}),
+    }
     const snippets: RetrievedSnippet[] = []
 
     // Retrieval sources: RRF-ranked `searchService` hits (the primary grounding
     // surface). Every hit is citable by construction (locator + score).
     for (const source of module.sources) {
       if (source.kind !== 'retrieval') continue
-      const hits = await readRetrievalSource(this.container, source, query, readScope)
+      const hits = await readRetrievalSource(this.container, source, query, retrievalScope)
       for (const hit of hits) {
         if (!hit.locator || typeof hit.score !== 'number') continue
         snippets.push({
@@ -371,7 +486,11 @@ export class ContextResolverImpl implements ContextResolver {
   private async collectCandidates(
     module: ContextModule,
     input: AssembleInput,
-  ): Promise<{ candidates: PackCandidate[]; redactions: ContextRedactionApplied[] }> {
+  ): Promise<{
+    candidates: PackCandidate[]
+    redactions: ContextRedactionApplied[]
+    retrievalQueries: ContextPayloadRetrievalInput[]
+  }> {
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const candidates: PackCandidate[] = []
     const redactionByField = new Map<string, ContextRedactionApplied>()
@@ -415,13 +534,31 @@ export class ContextResolverImpl implements ContextResolver {
     // Retrieval records are PII-redacted by name (no per-entity encryption map is
     // known for a fused snippet) so a sensitive field can't ride in via search.
     const retrievalQuery = buildRetrievalQuery(candidates, input.capability)
+    const retrievalQueryHash = createHash('sha256').update(retrievalQuery).digest('hex')
+    const retrievalQueries: ContextPayloadRetrievalInput[] = []
+    const hasRetrievalSources = ordered.some((source) => source.kind === 'retrieval')
+    const retrievalViewer = hasRetrievalSources
+      ? await this.resolveSearchViewer(input.capability, scope, input)
+      : undefined
+    const retrievalScope: RetrievalScope = {
+      ...scope,
+      ...(retrievalViewer ? { viewer: retrievalViewer } : {}),
+    }
     for (const source of ordered) {
       if (source.kind !== 'retrieval') continue
-      const hits = await readRetrievalSource(this.container, source, retrievalQuery, scope)
-      for (const hit of hits) {
+      const requestedK = source.limit ?? DEFAULT_RETRIEVAL_LIMIT
+      if (retrievalQuery) {
+        retrievalQueries.push({ query: retrievalQuery, queryHash: retrievalQueryHash, k: requestedK })
+      }
+      const hits = await readRetrievalSource(this.container, source, retrievalQuery, retrievalScope)
+      for (const [index, hit] of hits.entries()) {
         const { record, redactions } = redactRecord(hit.record, [])
         recordRedactions(redactions)
-        const redactedHit = { ...hit, record }
+        const redactedHit = {
+          ...hit,
+          record,
+          retrieval: { queryHash: retrievalQueryHash, rank: index + 1, k: Math.max(requestedK, hits.length) },
+        }
         const provenance: ContextProvenance = source.provenance(redactedHit)
         candidates.push({
           kind: source.kind,
@@ -456,7 +593,7 @@ export class ContextResolverImpl implements ContextResolver {
       }
     }
 
-    return { candidates, redactions: [...redactionByField.values()] }
+    return { candidates, redactions: [...redactionByField.values()], retrievalQueries }
   }
 
   /**
@@ -485,6 +622,25 @@ export class ContextResolverImpl implements ContextResolver {
     return extractions
   }
 
+  private async resolveSearchViewer(
+    capability: string,
+    scope: { tenantId: string; organizationId: string },
+    input: { viewer?: SearchViewer; viewerContext?: ContextViewerInput },
+  ): Promise<SearchViewer | undefined> {
+    if (input.viewer) {
+      return input.viewer.container !== undefined
+        ? input.viewer
+        : { ...input.viewer, container: this.container }
+    }
+    if (!input.viewerContext) return undefined
+    return buildRetrievalSearchViewer(this.container, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      capability,
+      viewerContext: input.viewerContext,
+    })
+  }
+
   /**
    * Read a structured `entity` source via the `queryEngine` (`query_index`),
    * ALWAYS org+tenant scoped — cross-tenant reads are structurally impossible.
@@ -503,6 +659,16 @@ export class ContextResolverImpl implements ContextResolver {
       ref: String((record as { id?: unknown }).id ?? ''),
       record,
     }))
+  }
+}
+
+function toPayloadRecord(candidate: PackCandidate): ContextPayloadRecordInput {
+  return {
+    kind: candidate.kind,
+    ref: candidate.hit.ref,
+    ...(candidate.hit.locator ? { locator: candidate.hit.locator } : {}),
+    ...(candidate.hit.score !== undefined ? { score: candidate.hit.score } : {}),
+    record: candidate.hit.record,
   }
 }
 

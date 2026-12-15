@@ -1,3 +1,18 @@
+jest.mock('../../lib/outbound-routing', () => ({
+  resolveOutboundRouting: jest.fn(async (em, input) => {
+    const { findOneWithDecryption } = jest.requireMock('@open-mercato/shared/lib/encryption/find')
+    const { ChannelThreadMapping, CommunicationChannel } = jest.requireActual('../../data/entities')
+    const mapping = await findOneWithDecryption(em, ChannelThreadMapping, {
+      messageThreadId: input.message.threadId, ...input.scope,
+    }, undefined, input.scope)
+    if (!mapping) return null
+    const channel = await findOneWithDecryption(em, CommunicationChannel, {
+      id: mapping.channelId, deletedAt: null, ...input.scope,
+    }, undefined, input.scope)
+    return channel ? { mapping, channel } : null
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
@@ -26,6 +41,7 @@ import deliverOutboundMessageCommand, {
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { ExternalMessage } from '../../data/entities'
+import { buildBodyFooter } from '../../lib/thread-token'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
@@ -34,6 +50,7 @@ import {
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 const mockEmit = emitCommunicationChannelsEvent as jest.MockedFunction<typeof emitCommunicationChannelsEvent>
+const mockBuildBodyFooter = buildBodyFooter as jest.MockedFunction<typeof buildBodyFooter>
 
 describe('deliverOutboundMessageCommand metadata', () => {
   it('exports the canonical command id', () => {
@@ -143,7 +160,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
   type Created = { entity: unknown; data: Record<string, any> }
 
   function makeCtx(opts: {
-    sendResult?: { status: string; externalMessageId?: string; error?: string }
+    sendResult?: { status: string; externalMessageId?: string; error?: string; metadata?: Record<string, unknown> }
     channelStatus?: string
   }) {
     const created: Created[] = []
@@ -168,6 +185,7 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     }
     const adapter = {
       providerKey: 'gmail',
+      capabilities: {},
       convertOutbound: jest.fn(async () => ({ content: { raw: 'x' }, metadata: {} })),
       sendMessage: jest.fn(async () => opts.sendResult ?? { status: 'sent', externalMessageId: 'ext-1' }),
     }
@@ -288,9 +306,57 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     expect((link.channelMetadata as Record<string, unknown>).messageId).toBe('rfc-abc@example.com')
   })
 
+  it('preserves partial SMTP delivery details and a reply-matchable message ID on the failed link', async () => {
+    const error = 'SMTP_SEND_PARTIALLY_REJECTED: relay rejected 1 of 2 recipients'
+    const providerMetadata = {
+      accepted: ['accepted@example.com'],
+      rejected: ['rejected@example.com'],
+    }
+    const link = {
+      id: 'link-1',
+      deliveryStatus: 'pending',
+      channelPayload: null,
+      channelMetadata: { subject: 'Hello' },
+    }
+    const { ctx, channel, created } = makeCtx({
+      sendResult: {
+        status: 'failed',
+        error,
+        externalMessageId: '<smtp-1@example.com>',
+        metadata: { ...providerMetadata, rawMessage: Buffer.from('MIME-Version: 1.0') },
+      },
+    })
+    primeFinds(channel, link)
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } },
+      ctx,
+    )
+
+    expect(result).toMatchObject({ status: 'failed', error, transient: false, requiresReauth: false })
+    expect(link.deliveryStatus).toBe('failed')
+    expect(link.channelMetadata).toMatchObject({
+      subject: 'Hello',
+      externalMessageId: '<smtp-1@example.com>',
+      messageId: 'smtp-1@example.com',
+      lastError: error,
+    })
+    expect(link.channelMetadata).toHaveProperty('lastErrorMetadata', providerMetadata)
+    expect(created.some(({ entity }) => entity === ExternalMessage)).toBe(false)
+    expect(mockEmit).toHaveBeenCalledWith(
+      'communication_channels.message.delivery_failed',
+      expect.objectContaining({ error, transient: false }),
+      expect.anything(),
+    )
+  })
+
   it('flips the channel to requires_reauth and emits the event on a 401 (H2)', async () => {
-    const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
-    const { ctx, channel } = makeCtx({ sendResult: { status: 'failed', error: '401 Unauthorized' }, channelStatus: 'connected' })
+    const lastErrorMetadata = { response: 'Previous failure' }
+    const link = { id: 'link-1', deliveryStatus: 'failed', channelPayload: null, channelMetadata: { lastErrorMetadata } }
+    const { ctx, channel, adapter } = makeCtx({
+      sendResult: { status: 'failed', externalMessageId: '', error: '401 Unauthorized' },
+      channelStatus: 'connected',
+    })
     primeFinds(channel, link)
 
     const result = await deliverOutboundMessageCommand.execute(
@@ -301,6 +367,12 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     expect((result as any).status).toBe('failed')
     expect((result as any).requiresReauth).toBe(true)
     expect(channel.status).toBe('requires_reauth')
+    expect(adapter.convertOutbound).toHaveBeenCalledWith(expect.objectContaining({
+      channelMetadata: expect.not.objectContaining({ lastErrorMetadata }),
+    }))
+    expect(link.channelMetadata).not.toHaveProperty('lastErrorMetadata')
+    expect(link.channelMetadata).not.toHaveProperty('externalMessageId')
+    expect(link.channelMetadata).not.toHaveProperty('messageId')
     expect(mockEmit).toHaveBeenCalledWith(
       'communication_channels.channel.requires_reauth',
       expect.objectContaining({ channelId: 'ch-1' }),
@@ -360,7 +432,11 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
     em.fork = () => em
     const adapter = {
       providerKey: 'discord',
-      capabilities,
+      // Real Discord declares `recipientFormat: 'provider-native'` — merge it
+      // in so these threading tests stay realistic (and keep exercising the
+      // outbound footer gate in `deliver-outbound-message.ts`) even when a
+      // test only cares about overriding `threading`.
+      capabilities: { recipientFormat: 'provider-native', ...(capabilities ?? {}) },
       convertOutbound: jest.fn(async () => ({ content: { text: 'hi' }, metadata: {} })),
       sendMessage: jest.fn(async () => ({ status: 'sent', externalMessageId: 'discord-new-1' })),
     }
@@ -470,6 +546,37 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
 
     const converted = adapter.convertOutbound.mock.calls[0][0] as { channelMetadata: Record<string, unknown> }
     expect(converted.channelMetadata.replyToExternalId).toBeUndefined()
+  })
+
+  // Security (#9738): the email-threading footer/token is a visible, copyable
+  // body marker — a real Discord user could paste it into an unrelated
+  // conversation to graft that conversation onto this thread (see the inbound
+  // gate in `ingest-inbound-message.test.ts`). A provider-native channel must
+  // never have it appended to the outbound body in the first place.
+  it('never builds the email thread-token footer for a provider-native (Discord) send', async () => {
+    mockBuildBodyFooter.mockClear()
+    primeFinds(null)
+    const { ctx } = makeCtx({ threading: true })
+
+    await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      ctx,
+    )
+
+    expect(mockBuildBodyFooter).not.toHaveBeenCalled()
+  })
+
+  it('still builds the footer for an email-shaped adapter (control)', async () => {
+    mockBuildBodyFooter.mockClear()
+    primeFinds(null)
+    const { ctx } = makeCtx({ threading: true, recipientFormat: 'email' })
+
+    await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      ctx,
+    )
+
+    expect(mockBuildBodyFooter).toHaveBeenCalledWith('tok-1')
   })
 
   it('delivers unthreaded rather than failing when the parent lookup throws', async () => {
@@ -635,6 +742,7 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     em.transactional = (callback) => callback(em)
     const adapter = {
       providerKey: 'gmail',
+      capabilities: {},
       convertOutbound: jest.fn(async () => ({ content: { text: 'hi' }, metadata: convertedMetadata })),
       sendMessage: jest.fn(async () => sendResult),
     }
@@ -839,6 +947,7 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     parentEm.fork = jest.fn().mockReturnValueOnce(parentEm).mockReturnValueOnce(adoptionFork)
     const adapter = {
       providerKey: 'gmail',
+      capabilities: {},
       convertOutbound: jest.fn(async () => ({ content: { text: 'hi' }, metadata: {} })),
       sendMessage: jest.fn(async () => ({
         status: 'sent',

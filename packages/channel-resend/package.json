@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/channel-resend",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,6 +12,7 @@
   },
   "exports": {
     ".": "./dist/index.js",
+    "./modules/channel_resend/i18n/*.json": "./src/modules/channel_resend/i18n/*.json",
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"
