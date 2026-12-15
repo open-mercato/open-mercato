@@ -5,7 +5,7 @@ import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import { OcrService } from '@open-mercato/core/modules/attachments/lib/ocrService'
+import { resolveAttachmentOcrHost } from '@open-mercato/core/modules/attachments/lib/ocrHost'
 import { createAttachmentAccessContext } from '@open-mercato/core/modules/attachments/lib/access-runner'
 import { assertAttachmentOwnerAccess } from '@open-mercato/core/modules/attachments/lib/access-query'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -96,14 +96,15 @@ export async function stageAttachments(args: {
     if (entry.ocrText) {
       let text: string | null = attachment.content ?? null
       if (!text) {
-        const ocr = new OcrService()
-        if (ocr.available) {
+        const host = await resolveAttachmentOcrHost()
+        if (host.kind === 'ready') {
           try {
-            const result = await ocr.processFile({ filePath: destPath, mimeType })
+            const result = await host.processor.processFile({ filePath: destPath, mimeType })
             text = result?.content ?? null
           } catch (err) {
             logger.warn('OCR sidecar failed for attachment', {
               attachmentId: entry.attachmentId,
+              providerId: host.provenance.providerId,
               error: err instanceof Error ? err.message : String(err),
             })
           }

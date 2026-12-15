@@ -9,6 +9,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Line discounts on quantities above 1 must not be applied twice.
 - Header totals on a new document must not stay at 0.00.
 - Returns, and undo or redo of a return, must keep paid and refunded totals.
+- On invoiced recurring orders, check that the Returns tab explains the credit-memo refusal directly instead of showing an empty-lines return dialog, reopened accepted quote links show an unavailable state instead of a generic load error, and inline summary card editors (Status, Currency) stay inside their card at 1200 px.
 - A failed email on send must not leave the page stale or the status changed without notice.
 - Customer and contact changed in one save must not store unreadable values.
 

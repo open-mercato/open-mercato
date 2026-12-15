@@ -12,6 +12,12 @@ const serverRuntimeRoots = [
   'packages/search/src/modules',
   'packages/enterprise/src/modules',
   'packages/webhooks/src/modules',
+  'packages/cart/src/modules',
+  'packages/promotions/src/modules',
+  'packages/ecommerce/src/modules',
+  'packages/customer-groups/src/modules',
+  'packages/availability/src/modules',
+  'packages/assisted-selling/src/modules',
 ]
 
 const sharedAuthorizationRunners = [
@@ -115,6 +121,9 @@ describe('server feature-policy authorization coverage', () => {
       { cwd: repoRoot, absolute: true },
     )
     const violations: string[] = []
+    const scannedPaths = files.map((file) => relative(repoRoot, file).replaceAll('\\', '/'))
+    const rootsWithoutFiles = serverRuntimeRoots.filter((root) => !scannedPaths.some((path) => path.startsWith(`${root}/`)))
+    expect(rootsWithoutFiles).toEqual([])
 
     for (const file of files) {
       const path = relative(repoRoot, file).replaceAll('\\', '/')

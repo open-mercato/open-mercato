@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, request as playwrightRequest, test as base, type Page } from '@playwright/test'
+import { expect, request as playwrightRequest, test as base, type Locator, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import {
@@ -189,14 +189,38 @@ async function openProfile(page: Page, baseURL: string, token: string, locale: '
     { name: 'auth_token', value: token, url: baseURL },
     { name: 'locale', value: locale, url: baseURL },
   ])
-  await acknowledgeGlobalNotices(page)
-  await page.goto(profilePath)
+  await acknowledgeGlobalNotices(page, baseURL)
+  await page.goto(profilePath, { waitUntil: 'domcontentloaded' })
+}
+
+async function openRowActionsMenu(page: Page, trigger: Locator): Promise<Locator> {
+  await trigger.scrollIntoViewIfNeeded()
+  const menu = page.getByRole('menu').last()
+  const deadline = Date.now() + 8_000
+  while (Date.now() < deadline) {
+    if (await menu.isVisible().catch(() => false)) return menu
+    await trigger.focus()
+    const expanded = await trigger.getAttribute('aria-expanded').catch(() => null)
+    if (expanded !== 'true') {
+      await trigger.press('Enter').catch(() => {})
+    }
+    if (await expect(menu).toBeVisible({ timeout: 1_200 }).then(() => true).catch(() => false)) {
+      return menu
+    }
+    await trigger.click({ timeout: 1_500 }).catch(() => {})
+    if (await expect(menu).toBeVisible({ timeout: 1_200 }).then(() => true).catch(() => false)) {
+      return menu
+    }
+  }
+  await expect(menu).toBeVisible({ timeout: 5_000 })
+  return menu
 }
 
 test.describe('TC-CHANNEL-EMAIL-033: Gmail watch expiry in the profile', () => {
   test('serializes each stored state and offers re-registration for expired or failed watches', async ({ page, baseURL, watches }) => {
-    const list = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === channelsPath && response.request().method() === 'GET',
+    const list = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === channelsPath && response.request().method() === 'GET',
+      { timeout: 10_000 },
     )
     await openProfile(page, baseURL!, watches.ownerToken)
     const response = await list
@@ -216,33 +240,40 @@ test.describe('TC-CHANNEL-EMAIL-033: Gmail watch expiry in the profile', () => {
       }))
       const row = page.getByRole('row').filter({ hasText: watch.displayName })
       await expect(row.getByText(watch.label, { exact: true })).toBeVisible()
-      await row.getByRole('button', { name: 'Open actions' }).click()
-      const menu = page.getByRole('menu')
+      const menu = await openRowActionsMenu(page, row.getByRole('button', { name: 'Open actions', exact: true }))
       await expect(menu.getByRole('menuitem', { name: 'Disconnect', exact: true })).toBeVisible()
       await expect(menu.getByRole('menuitem', { name: 'Re-register push', exact: true })).toHaveCount(watch.canRegister ? 1 : 0)
       await page.keyboard.press('Escape')
-      await expect(menu).toBeHidden()
+      await expect(menu).toBeHidden({ timeout: 5_000 })
     }
   })
 
   test('keeps the Polish expiry label and row action usable on mobile', async ({ page, baseURL, watches }) => {
     await page.setViewportSize({ width: 390, height: 844 })
+    const list = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === channelsPath && response.request().method() === 'GET',
+      { timeout: 10_000 },
+    )
     await openProfile(page, baseURL!, watches.ownerToken, 'pl')
+    expect((await list).status()).toBe(200)
+
     const row = page.getByRole('row').filter({ hasText: watches.channels[0].displayName })
     const badge = row.getByText('Push wygasł — zarejestruj ponownie, aby wznowić dostarczanie', { exact: true })
     const documentOverflow = () => page.evaluate(() =>
       document.documentElement.scrollWidth - document.documentElement.clientWidth,
     )
+    await expect(badge).toBeVisible({ timeout: 10_000 })
     await badge.scrollIntoViewIfNeeded()
-    await expect(badge).toBeInViewport({ ratio: 1 })
-    await expect.poll(documentOverflow).toBeLessThanOrEqual(1)
+    await expect(badge).toBeInViewport({ ratio: 1, timeout: 5_000 })
+    await expect.poll(documentOverflow, { timeout: 5_000 }).toBeLessThanOrEqual(1)
 
-    await row.getByRole('button', { name: 'Otwórz akcje' }).click()
-    await expect(page.getByRole('menuitem', { name: 'Zarejestruj push ponownie', exact: true })).toBeInViewport({ ratio: 1 })
-    await expect.poll(documentOverflow).toBeLessThanOrEqual(1)
+    const trigger = row.getByRole('button', { name: 'Otwórz akcje', exact: true })
+    const menu = await openRowActionsMenu(page, trigger)
+    await expect(menu.getByRole('menuitem', { name: 'Zarejestruj push ponownie', exact: true })).toBeInViewport({ ratio: 1, timeout: 5_000 })
+    await expect.poll(documentOverflow, { timeout: 5_000 }).toBeLessThanOrEqual(1)
   })
 
-  test('keeps owner channels and their registration route private', async ({ page, baseURL, watches }) => {
+  test('keeps owner channels and their registration route private', async ({ browser, page, baseURL, watches }) => {
     const registerPath = `/api/communication_channels/channels/${watches.channels[0].id}/push/register`
     expect((await page.request.get(channelsPath)).status()).toBe(401)
 
@@ -257,8 +288,15 @@ test.describe('TC-CHANNEL-EMAIL-033: Gmail watch expiry in the profile', () => {
 
     await openProfile(page, baseURL!, watches.sameOrgToken)
     await expect(page.getByText('You have no connected channels yet.', { exact: false })).toBeVisible()
-    await openProfile(page, baseURL!, watches.noConnectToken)
-    await expect(page.getByText('Access Denied', { exact: true })).toBeVisible()
-    await expect(page.getByText(watches.channels[0].displayName, { exact: true })).toHaveCount(0)
+
+    const restrictedContext = await browser.newContext({ baseURL })
+    try {
+      const restrictedPage = await restrictedContext.newPage()
+      await openProfile(restrictedPage, baseURL!, watches.noConnectToken)
+      await expect(restrictedPage.getByText('Access Denied', { exact: true })).toBeVisible()
+      await expect(restrictedPage.getByText(watches.channels[0].displayName, { exact: true })).toHaveCount(0)
+    } finally {
+      await restrictedContext.close().catch(() => {})
+    }
   })
 })

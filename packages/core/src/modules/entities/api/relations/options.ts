@@ -36,6 +36,9 @@ const RECORD_POLICY_TARGETS = new Map([
   ['staff_time_tasks', 'staff:staff_time_task'],
 ])
 const DEFAULT_LABEL_FIELDS = ['name', 'title', 'code', 'email', 'id']
+const EXCLUDED_DEFAULT_LABEL_FIELDS_BY_TABLE = new Map<string, ReadonlySet<string>>([
+  ['checkout_transactions', new Set(['email'])],
+])
 
 const logger = createLogger('entities')
 
@@ -138,7 +141,11 @@ export async function GET(req: Request) {
   }, { orderBy: { tenantId: 'desc nulls last', organizationId: 'desc nulls last' } }, scope)
   const declaredLabel = declared?.labelField
   const configuredLabel = classification.kind === 'custom' ? customEntity?.labelField : undefined
-  const labelCandidates = [declaredLabel, configuredLabel, ...DEFAULT_LABEL_FIELDS]
+  const excludedDefaultLabels = registeredTable ? EXCLUDED_DEFAULT_LABEL_FIELDS_BY_TABLE.get(registeredTable) : undefined
+  const defaultLabelFields = excludedDefaultLabels
+    ? DEFAULT_LABEL_FIELDS.filter((field) => !excludedDefaultLabels.has(field))
+    : DEFAULT_LABEL_FIELDS
+  const labelCandidates = [declaredLabel, configuredLabel, ...defaultLabelFields]
     .filter((field): field is string => Boolean(field))
   const metadata = registeredTable
     ? listEntityMetadata(em).find((entry) => entry.tableName === registeredTable)

@@ -38,6 +38,7 @@ import {
   validateAddressCustomFields,
   type AddressCustomFieldStructure,
 } from '@open-mercato/ui/backend/detail/AddressCustomFields'
+import { RecurrenceFields, createRecurrenceDraft, resolveRecurrenceDraft, type RecurrenceDraft } from './RecurrenceFields'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -131,6 +132,7 @@ export type SalesDocumentFormValues = {
   billingAddressCustomValues?: AddressValues
   comments?: string | null
   lines?: SalesOrderLineDraft[]
+  recurrence?: RecurrenceDraft
 } & Record<string, unknown>
 
 type InboxPreFill = {
@@ -1548,6 +1550,23 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     },
     { id: 'channels-comments', title: '', column: 1, fields: channelsEnabled ? ['channelId', 'comments'] : ['comments'] },
     { id: 'currency', title: '', column: 2, fields: ['currencyCode'] },
+    {
+      id: 'recurrence',
+      title: '',
+      column: 2,
+      fields: [],
+      component: ({ values, setValue, errors }) => {
+        const draft = (values.recurrence as RecurrenceDraft | undefined) ?? createRecurrenceDraft()
+        const resolved = errors?.recurrence ? resolveRecurrenceDraft(draft) : null
+        return (
+          <RecurrenceFields
+            value={draft}
+            onChange={(next) => setValue('recurrence', next)}
+            errors={resolved && !resolved.ok ? resolved.fieldErrors : undefined}
+          />
+        )
+      },
+    },
     { id: 'lines', title: '', column: 1, fields: ['lines'] },
     { id: 'shipping', title: '', column: 2, fields: ['shippingAddressSection'] },
     { id: 'billing', title: '', column: 2, fields: ['billingAddressSection'] },
@@ -1589,6 +1608,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       useCustomShipping: false,
       useCustomBilling: false,
       sameAsShipping: true,
+      recurrence: createRecurrenceDraft(),
     }),
     [initialKind, inboxPreFill, defaultCurrency]
   )
@@ -1617,6 +1637,13 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         metadata: base.customerEmail ? { customerEmail: base.customerEmail } : undefined,
       }
       payload.channelId = base.channelId || undefined
+      const recurrence = resolveRecurrenceDraft(base.recurrence)
+      if (!recurrence.ok) {
+        const firstError = Object.values(recurrence.fieldErrors)[0] ?? 'sales.recurring.errors.invalidStartsOn'
+        const message = t(firstError, t('sales.recurring.errors.invalid', 'Check the recurring schedule.'))
+        throw createCrudFormError(message, { recurrence: message })
+      }
+      if (recurrence.recurrence) payload.recurrence = recurrence.recurrence
       if (canEditDocumentNumber) {
         const documentNumber = typeof base.documentNumber === 'string' ? base.documentNumber.trim() : ''
         if (!documentNumber) {

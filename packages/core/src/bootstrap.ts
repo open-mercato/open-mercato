@@ -46,6 +46,7 @@ import {
   getTelemetryRuntime,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
+  reportTelemetryError,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
@@ -292,8 +293,9 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
       // Fire-and-forget async init (only needed for Redis strategy;
       // memory strategy works synchronously, and Redis has an in-memory
       // insurance limiter so the first few requests are still protected)
-      service.initialize().catch((err) => {
-        logger.warn('Async initialization failed', { component: 'ratelimit', err })
+      service.initialize().catch(() => {
+        logger.warn('Async initialization failed', { component: 'ratelimit' })
+        reportTelemetryError(new Error('[internal] Async initialization failed'), { module: 'core', code: 'core.rate_limiter_init_failed' })
       })
       ;(globalThis as any)[RL_GLOBAL_KEY] = service
 
@@ -304,8 +306,9 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
         process.once('SIGINT', shutdown)
         ;(globalThis as any)[RL_SHUTDOWN_KEY] = true
       }
-    } catch (err) {
-      logger.warn('Failed to create rate limiter service', { component: 'ratelimit', err })
+    } catch {
+      logger.warn('Failed to create rate limiter service', { component: 'ratelimit' })
+      reportTelemetryError(new Error('[internal] Failed to create rate limiter service'), { module: 'core', code: 'core.rate_limiter_create_failed' })
     }
   }
   return service

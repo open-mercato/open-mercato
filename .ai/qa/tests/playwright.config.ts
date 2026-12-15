@@ -59,6 +59,12 @@ const filteredSpecPaths = filteredSpecs.map((entry) => entry.path);
 
 export default defineConfig({
   testDir: projectRoot,
+  // Playwright defaults `respectGitIgnore` to `false` whenever `testDir` is set, and
+  // `testIgnore` is only evaluated after `collectFiles` has walked every directory under
+  // `testDir`. Keeping `respectGitIgnore: true` prunes `.mercato/` (where the running
+  // app's local queue creates/removes `queue.lock` directories) and other ignored trees
+  // before `scandir` descends into them.
+  respectGitIgnore: true,
   testMatch: filteredSpecPaths.length > 0 ? filteredSpecPaths : ['.ai/qa/tests/__no_tests__/*.spec.ts'],
   testIgnore: [
     ...STATIC_TEST_IGNORES,

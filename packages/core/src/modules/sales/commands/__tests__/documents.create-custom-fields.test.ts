@@ -9,6 +9,7 @@ import { SalesOrder, SalesQuote } from '../../data/entities'
 import { CustomerAddress } from '../../../customers/data/entities'
 import { orderCreateSchema, quoteCreateSchema } from '../../data/validators'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
+import * as recurrenceStore from '../../lib/recurrenceStore'
 
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
@@ -184,9 +185,11 @@ describe('sales document create commands — customFields (GSM-296)', () => {
   }
 
   it.each([
-    ['order', 'sales.orders.create', SalesOrder],
-    ['quote', 'sales.quotes.create', SalesQuote],
-  ] as const)('freezes the original CRM copy in the %s create redo transaction', async (kind, command, Document) => {
+    ['order', 'sales.orders.create', SalesOrder, false],
+    ['quote', 'sales.quotes.create', SalesQuote, false],
+    ['order', 'sales.orders.create', SalesOrder, true],
+    ['quote', 'sales.quotes.create', SalesQuote, true],
+  ] as const)('freezes the original CRM copy and recurrence in the %s create redo transaction (case %#)', async (kind, command, Document, recurring) => {
     const { ctx, create, isInTransaction, userHasAllFeatures } = buildHarness()
     ctx.auth = { sub: 'staff-user', tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID }
     userHasAllFeatures.mockResolvedValue(true)
@@ -194,6 +197,27 @@ describe('sales document create commands — customFields (GSM-296)', () => {
     const sourceId = 'cccccccc-cccc-4ccc-accc-cccccccccccc'
     const customerId = 'dddddddd-dddd-4ddd-addd-dddddddddddd'
     const frozen = { note: 'Original copy' }
+    const schedule = { frequency: 'monthly' as const, startsOn: '2027-01-31', anchorDay: null, periodCount: 3 }
+    const recurrence = {
+      ...schedule,
+      endsOn: '2027-04-29',
+      nextPeriodIndex: 0,
+      nextInvoiceOn: schedule.startsOn,
+      status: 'scheduled' as const,
+      scheduleVersion: 1,
+      cancelRequestedAt: null,
+      cancelEffectiveOn: null,
+      cancelSettlement: null,
+      cancelledByUserId: null,
+      cancelIdempotencyKey: null,
+      cancelResult: null,
+    }
+    const writeRecurrence = jest.spyOn(recurrenceStore, kind === 'order' ? 'writeOrderRecurrence' : 'writeQuoteRecurrence')
+      .mockImplementation(async (_em, _document, input) => {
+        expect(isInTransaction()).toBe(true)
+        expect(input).toEqual(recurring ? schedule : undefined)
+        return recurring ? recurrence : undefined
+      })
     const findOne = jest.mocked(findOneWithDecryption)
     findOne.mockImplementation(async (_em, entity) => {
       if (entity === CustomerAddress) {
@@ -209,17 +233,22 @@ describe('sales document create commands — customFields (GSM-296)', () => {
     })
     try {
       const input = buildInput({ customerEntityId: customerId, customerSnapshot: {}, shippingAddressId: sourceId,
-        shippingAddressSnapshot: { addressLine1: '12 Elm' }, copyShippingAddressCustomValues: true })
+        shippingAddressSnapshot: { addressLine1: '12 Elm' }, copyShippingAddressCustomValues: true,
+        ...(recurring ? { recurrence: schedule } : {}) })
       const after = { [kind]: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID,
         shippingAddressId: sourceId, addressCustomValues: { shipping: frozen } } }
       const handler = getHandler(command)
       const result = await handler.redo!({ input, ctx, logEntry: { commandPayload: { undo: { after } } } })
       findOne.mockClear()
-      expect(await handler.captureAfter?.(input, result, ctx)).toMatchObject({ [kind]: { addressCustomValues: { shipping: frozen } } })
+      expect(await handler.captureAfter?.(input, result, ctx)).toMatchObject({
+        [kind]: { addressCustomValues: { shipping: frozen } }, recurrence: recurring ? recurrence : null,
+      })
+      if (recurring) expect(result).toMatchObject({ recurrence })
       expect(findOne).not.toHaveBeenCalled()
     } finally {
       findOne.mockReset().mockResolvedValue(null)
       toggle.mockRestore()
+      writeRecurrence.mockRestore()
     }
   })
 
