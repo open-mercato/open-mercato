@@ -9,6 +9,8 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { readStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
+import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
 
 const logger = createLogger('workflows').child({ component: 'event-trigger' })
 
@@ -31,7 +33,9 @@ const EXCLUDED_EVENT_PREFIXES = [
  * Check if an event should be excluded from trigger processing.
  */
 function isExcludedEvent(eventName: string): boolean {
-  return EXCLUDED_EVENT_PREFIXES.some(prefix => eventName.startsWith(prefix))
+  if (EXCLUDED_EVENT_PREFIXES.some(prefix => eventName.startsWith(prefix))) return true
+
+  return getDeclaredEvent(eventName)?.excludeFromTriggers === true
 }
 
 export default async function handle(
@@ -50,7 +54,7 @@ export default async function handle(
   }
 
   // Skip excluded events
-  if (isExcludedEvent(eventName)) {
+  if (isExcludedEvent(eventName) || readStaffSignInAttemptId(eventName, payload)) {
     return
   }
 

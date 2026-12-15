@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/export/route'
 import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 import {
@@ -6,7 +9,7 @@ import {
   redactCustomerAuditEntry,
 } from '@open-mercato/core/modules/customers/lib/auditRedaction'
 
-const mockRbac = { userHasAllFeatures: jest.fn() }
+const mockRbac = { userHasAllFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
 const mockActionLogs = { list: jest.fn() }
 const mockEm = {}
 // Mirrors the real DI registration in `customers/di.ts` against the generic
@@ -21,6 +24,7 @@ const mockActionLogRedactionProvider = {
 // Toggled by the "customers module disabled" test — mirrors Awilix throwing on
 // an unregistered token, which is exactly what `tryResolve` guards against.
 let customersModuleEnabled = true
+let mockActionLogRedactors: unknown = null
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -32,6 +36,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (token === 'rbacService') return mockRbac
       if (token === 'actionLogService') return mockActionLogs
       if (token === 'em') return mockEm
+      if (token === 'actionLogRedactors') return mockActionLogRedactors
       if (token === 'actionLogRedactionProvider') {
         if (!customersModuleEnabled) throw new Error('AwilixResolutionError: Could not resolve actionLogRedactionProvider')
         return mockActionLogRedactionProvider
@@ -56,7 +61,9 @@ function makeRequest(url: string) {
 describe('GET /api/audit_logs/audit-logs/actions/export', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     customersModuleEnabled = true
+    mockActionLogRedactors = null
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
       organizationId: 'org-1',
@@ -821,4 +828,98 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       actorUserId: undefined,
     }))
   })
+
+  describe('registered action-log redactors', () => {
+    const maskingRedactor = {
+      redact: jest.fn(async (entries: Array<Record<string, unknown>>) => entries.map((entry) => ({
+        ...entry,
+        snapshotAfter: entry.snapshotAfter ? { price: '••••' } : entry.snapshotAfter,
+        changesJson: { price: { from: '••••', to: '••••' } },
+      }))),
+    }
+
+    async function arrangeRedactableEntry() {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [{
+          id: 'action-r1',
+          commandId: 'cmd-r1',
+          actionLabel: 'Update product',
+          actorUserId: 'user-2',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          resourceKind: 'product',
+          resourceId: 'product-1',
+          createdAt: new Date('2024-06-19T12:00:00.000Z'),
+          contextJson: null,
+          snapshotBefore: null,
+          changesJson: { price: { from: 'SECRET-OLD-PRICE', to: 'SECRET-NEW-PRICE' } },
+        }],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+    }
+
+    it('masks values with a registered redactor', async () => {
+      await arrangeRedactableEntry()
+      mockActionLogRedactors = [maskingRedactor]
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text).not.toContain('SECRET-OLD-PRICE')
+      expect(text).not.toContain('SECRET-NEW-PRICE')
+      expect(text).toContain('••••')
+      expect(maskingRedactor.redact).toHaveBeenCalledWith(
+        [expect.objectContaining({ resourceKind: 'product' })],
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1', viewerUserId: 'user-1' }),
+      )
+    })
+
+    it('fails closed with a generic 500 when a redactor throws', async () => {
+      await arrangeRedactableEntry()
+      mockActionLogRedactors = [{ redact: jest.fn(async () => { throw new Error('provider down') }) }]
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(500)
+      const text = await res.text()
+      expect(text).not.toContain('SECRET-OLD-PRICE')
+      expect(text).not.toContain('provider down')
+      expect(JSON.parse(text)).toEqual({ error: expect.any(String), code: 'ACTION_LOG_REDACTION_FAILED' })
+    })
+
+    it('keeps the response unchanged without redactors', async () => {
+      await arrangeRedactableEntry()
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('SECRET-NEW-PRICE')
+    })
+  })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/actions/export',
+  handler: GET,
+  kind: 'actions',
+  path: 'actions/export',
+  service: mockActionLogs,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: actionLogListSchema,
+  respondsWithCsv: true,
 })

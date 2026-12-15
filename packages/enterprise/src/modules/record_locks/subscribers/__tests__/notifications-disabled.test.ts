@@ -17,6 +17,7 @@ jest.mock('../../lib/notificationHelpers', () => ({
 
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import incomingChanges from '../incoming-changes-notification'
 import participantJoined from '../participant-joined-notification'
 import participantLeft from '../participant-left-notification'
@@ -81,5 +82,22 @@ describe('record_locks notification subscribers and the optional notifications m
       expect.objectContaining({ recipientUserId: 'user-2' }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+  })
+
+  test.each(cases)('%s follows the enabled-modules registry over ORM metadata once bootstrapped', async (_name, handle) => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+    try {
+      const create = jest.fn()
+      jest.mocked(resolveNotificationService).mockReturnValue({ create } as never)
+
+      await expect(handle(basePayload, contextWithNotifications(true))).resolves.toBeUndefined()
+
+      expect(isModuleEnabled).toHaveBeenCalledWith('notifications')
+      expect(resolveNotificationService).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 })

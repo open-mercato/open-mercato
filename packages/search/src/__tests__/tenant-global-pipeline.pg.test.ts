@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import { retireScopedCatalogueRows } from '@open-mercato/core/modules/query_index/lib/stale'
@@ -50,14 +51,22 @@ type PipelineDatabase = {
 const describePostgres = PG_URL ? describe : describe.skip
 
 describePostgres('catalogue worker and hybrid search against PostgreSQL', () => {
-  let db: Kysely<PipelineDatabase>
-  let pool: Pool
+  let db!: Kysely<PipelineDatabase>
+  let pool!: Pool
+  let adminPool: Pool | undefined
+  let schemaName: string | undefined
   let service: SearchService
   const doc = { id: RECORD, name: TERM, active: true }
   const previousEntityIds = getEntityIds(false)
 
   beforeAll(async () => {
-    pool = new Pool({ connectionString: PG_URL })
+    schemaName = `om_test_tgp_${randomUUID().replace(/-/g, '')}`
+    adminPool = new Pool({ connectionString: PG_URL })
+    await adminPool.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName},public`].filter(Boolean).join(' '))
+    pool = new Pool({ connectionString: scopedUrl.toString() })
     db = new Kysely<PipelineDatabase>({ dialect: new PostgresDialect({ pool }) })
     await sql`create table entity_indexes (
       entity_type text, entity_id text, tenant_id uuid, organization_id uuid,
@@ -87,7 +96,7 @@ describePostgres('catalogue worker and hybrid search against PostgreSQL', () => 
     const driverIdentity = {}
     const manager = { getMetadata: () => registry, getDriver: () => driverIdentity, getKysely: () => db } as unknown as EntityManager
     jest.mocked(getOrm).mockResolvedValue({ em: manager } as unknown as Awaited<ReturnType<typeof getOrm>>)
-    const driver = createPgVectorDriver({ pool, dimension: 3 })
+    const driver = createPgVectorDriver({ pool, dimension: 3, schema: schemaName, applicationSchema: schemaName })
     const embedding = { available: true, createEmbedding: async () => [1, 0, 0] }
     service = new SearchService({ strategies: [new TokenSearchStrategy(db), new VectorSearchStrategy(embedding, driver)] })
     await driver.ensureReady()
@@ -97,15 +106,24 @@ describePostgres('catalogue worker and hybrid search against PostgreSQL', () => 
     resetTenantGlobalEntityTypes()
     registerEntityIds(previousEntityIds)
     if (db) {
-      await sql`drop table if exists search_tokens, entity_indexes, entity_index_coverage, vector_search, vector_search_migrations, custom_entities_storage, catalogue_source, private_source, scoped_source, organization_source`.execute(db)
       await db.destroy()
+    }
+    if (adminPool && schemaName) {
+      await adminPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await adminPool.end()
     }
   })
 
   beforeEach(async () => {
     resetTenantGlobalEntityTypes()
     registerEntityIds(fixtureEntityIds)
-    await sql`truncate search_tokens, entity_indexes, entity_index_coverage, vector_search, custom_entities_storage`.execute(db)
+    await sql`truncate
+      ${sql.id(schemaName!, 'search_tokens')},
+      ${sql.id(schemaName!, 'entity_indexes')},
+      ${sql.id(schemaName!, 'entity_index_coverage')},
+      ${sql.id(schemaName!, 'vector_search')},
+      ${sql.id(schemaName!, 'custom_entities_storage')}
+    `.execute(db)
   })
 
   async function projection(entityType: string, tenantId: string | null, organizationId: string | null) {
@@ -343,16 +361,17 @@ describePostgres('catalogue worker and hybrid search against PostgreSQL', () => 
   })
   it('refuses fallback that would discard the verified named-schema source identity', async () => {
     const original = await getOrm()
-    await sql`create schema review_fallback`.execute(db)
-    await sql`alter table entity_index_coverage add column indexed_count int`.execute(db)
-    await sql`create table review_fallback.catalogue_source (id uuid, name text)`.execute(db)
-    await sql`insert into review_fallback.catalogue_source values (${RECORD}::uuid, 'legitimate-catalogue')`.execute(db)
-    await sql`insert into public.catalogue_source values (${RECORD}::uuid, 'private-decoy-secret')`.execute(db)
-    await sql`create table custom_field_defs (entity_id text, tenant_id uuid, organization_id uuid, deleted_at timestamptz, is_active boolean, key text, kind text, config_json jsonb, updated_at timestamptz)`.execute(db)
+    const fallbackSchema = `${schemaName!}_fallback`
+    await sql`create schema ${sql.id(fallbackSchema)}`.execute(db!)
+    await sql`alter table entity_index_coverage add column indexed_count int`.execute(db!)
+    await sql`create table ${sql.id(fallbackSchema, 'catalogue_source')} (id uuid, name text)`.execute(db!)
+    await sql`insert into ${sql.id(fallbackSchema, 'catalogue_source')} values (${RECORD}::uuid, 'legitimate-catalogue')`.execute(db!)
+    await sql`insert into ${sql.id(schemaName!, 'catalogue_source')} values (${RECORD}::uuid, 'private-decoy-secret')`.execute(db!)
+    await sql`create table custom_field_defs (entity_id text, tenant_id uuid, organization_id uuid, deleted_at timestamptz, is_active boolean, key text, kind text, config_json jsonb, updated_at timestamptz)`.execute(db!)
     const metadata = [...original.em.getMetadata().getAll().values()].filter((entry) => entry.className !== 'FeatureToggle')
-    metadata.unshift({className: 'FeatureToggle', tableName: 'catalogue_source', schema: 'review_fallback', properties: {}})
+    metadata.unshift({className: 'FeatureToggle', tableName: 'catalogue_source', schema: fallbackSchema, properties: {}})
     const identity = {}
-    const manager = {getDriver: () => identity, getKysely: () => db, getMetadata: () => ({getAll: () => new Map(metadata.map((entry) => [entry.className, entry])), find: (name: string) => metadata.find((entry) => entry.className === name)})} as unknown as EntityManager
+    const manager = {getDriver: () => identity, getKysely: () => db!, getMetadata: () => ({getAll: () => new Map(metadata.map((entry) => [entry.className, entry])), find: (name: string) => metadata.find((entry) => entry.className === name)})} as unknown as EntityManager
     jest.mocked(getOrm).mockResolvedValue({em: manager} as unknown as Awaited<ReturnType<typeof getOrm>>)
     try {
       const {HybridQueryEngine} = await import('@open-mercato/core/modules/query_index/lib/engine')
@@ -361,15 +380,15 @@ describePostgres('catalogue worker and hybrid search against PostgreSQL', () => 
       await expect(engine.query(CATALOGUE, {tenantId: TENANT, fields: ['name', 'cf:missing'], filters: {id: RECORD}, page: {page: 1, pageSize: 1}})).rejects.toThrow('schema-qualified source identity')
       const named = await engine.query(CATALOGUE, {tenantId: TENANT, fields: ['name'], filters: {id: RECORD}, page: {page: 1, pageSize: 1}})
       expect(named.items[0]).toMatchObject({name: 'legitimate-catalogue'})
-      await sql`update public.catalogue_source set name = 'ordinary-unqualified' where id = ${RECORD}::uuid`.execute(db)
+      await sql`update ${sql.id(schemaName!, 'catalogue_source')} set name = 'ordinary-unqualified' where id = ${RECORD}::uuid`.execute(db!)
       const ordinary = new HybridQueryEngine(original.em, new BasicQueryEngine(original.em))
       const fallback = await ordinary.query(CATALOGUE, {tenantId: TENANT, fields: ['name', 'cf:missing'], filters: {id: RECORD}, page: {page: 1, pageSize: 1}})
       expect(fallback.items[0]).toMatchObject({name: 'ordinary-unqualified'})
     } finally {
       jest.mocked(getOrm).mockResolvedValue(original)
-      await sql`drop schema review_fallback cascade`.execute(db)
-      await sql`drop table custom_field_defs`.execute(db)
-      await sql`truncate catalogue_source`.execute(db)
+      await sql`drop schema if exists ${sql.id(fallbackSchema)} cascade`.execute(db!)
+      await sql`drop table if exists ${sql.id(schemaName!, 'custom_field_defs')}`.execute(db!)
+      await sql`truncate ${sql.id(schemaName!, 'catalogue_source')}`.execute(db!)
     }
   })
 })

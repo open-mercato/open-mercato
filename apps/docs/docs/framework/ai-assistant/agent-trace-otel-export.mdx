@@ -29,7 +29,7 @@ Tenant settings are stored in module config `agent_orchestrator/otel_export`: `e
 | `OM_AGENT_OTEL_EXPORT_CONTENT` | `deny` | `allow` lets tenants opt into prompt and response content export. |
 | `OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS` | `deny` | `allow` lets organizations export to their own endpoint through the `agent_orchestrator_otel_export` integration. |
 | `OM_AGENT_OTEL_EXPORT_PRIVATE_HOSTS` | none | Comma-separated hosts (exact or dot-boundary suffix) that tenant endpoints may resolve to private addresses, for example an in-cluster collector. Empty denies every private address. |
-| `OM_AGENT_OTEL_EXPORT_DELAY_MS` | `30000` | Delay between run completion and export, so late spans are included. Maximum 24 hours. |
+| `OM_AGENT_OTEL_EXPORT_DELAY_MS` | `30000` | Delay between run completion and export, so late spans are included. Also applied to the re-exports after a proposal decision or a judge result. Maximum 24 hours. |
 | `OM_AGENT_OTEL_SERVICE_NAME` | `open-mercato-agents` | `service.name` resource attribute. |
 | `OM_AGENT_OTEL_EXPORT_SOURCES` | `runtime,eval` | Run sources that may be exported. |
 | `OM_AGENT_OTEL_TRACE_URL_TEMPLATE` | none | Link template for the run page. Must contain the token `{traceId}`. |
@@ -73,7 +73,7 @@ Each LLM span carries `om.content.export_status`:
 | `over_budget` | The 4 MiB run budget was exhausted. |
 | `not_captured` | The span has no stored content. |
 
-Every artifact read for export is recorded in the content access log, like a manual read through the run page, including reads dropped for budget. Tool call arguments and results are exported only for tool spans that carry a `gen_ai.tool.call.id` matching the LLM content; native and OpenCode runs do not record that id yet, so tool spans currently export no content. The `otel:export --dry-run` backfill maps runs without content and never prints it.
+Every artifact read for export is recorded in the content access log, like a manual read through the run page, including reads dropped for budget. Tool call arguments and results are exported only for tool spans that carry a `gen_ai.tool.call.id` matching the LLM content. Native runs record that id on every tool span; OpenCode runs do not record it yet, so their tool spans export no content. The `otel:export --dry-run` backfill maps runs without content and never prints it.
 
 ## Protobuf
 
@@ -117,6 +117,13 @@ A persistent subscriber on `agent_orchestrator.run.completed` and `agent_orchest
 Failures are reported through the error reporter and recorded as export health; they never fail the run. Enqueueing is best-effort: if a subscriber cannot enqueue the job, it reports the error and carries on without failing the event, so other subscribers of the same event are not re-run. A queue outage at that moment can therefore drop an export; backfill the window with `otel:export`.
 
 The `invoke_workflow` root span is built only from the process instance, so every run of the execution exports the same span. It is included only once the process reaches a terminal status; runs exported earlier already point to its span id. Because a process can finish after its last run was exported (a user task, an approval or a non-agent step at the end), the subscribers that mark a workflow instance completed, failed or cancelled also enqueue a re-export of the latest exportable top-level run of that execution, scoped to its tenant and organization. Ids are deterministic, so the repeated run spans merge and the export now carries the root. A process without agent runs exports nothing.
+
+Two results usually arrive after a run was exported, so they trigger a re-export of that run too, through the same gate and delay:
+
+- **Proposal decisions.** A persistent subscriber on `agent_orchestrator.proposal.disposed` looks up the proposal's run, scoped to its tenant and organization, and re-exports it, so the trace gets the `om.proposal.disposition` span. A decision made before the run's first export is sent (an automatic approval right after the run, or a human decision within `OM_AGENT_OTEL_EXPORT_DELAY_MS` of completion) is already in that export and does not trigger another.
+- **Judge results.** When the sampled `llm_judge` worker has results for the run, it re-exports the run, so the trace gets those `gen_ai.evaluation.result` events. If the export cannot be queued, the judge job fails and its retry queues the export again, without judging the run twice. A judge that finishes inside the export delay can cause one redundant re-export.
+
+Each re-export sends the whole run again with the same ids (see [Delivery guarantees](#delivery-guarantees)).
 
 ## Health and test span
 
@@ -207,7 +214,7 @@ How a run appears in Agent Observability:
 - The `om.*` attributes, including `om.tenant.id`, `om.organization.id` and `om.run.id`, become span tags in both Agent Observability and APM.
 - The trace list shows the root span's input and output. The root is the `invoke_agent` span, which never carries run input or output (see [What is never exported](#what-is-never-exported)), so the list reads "No content"; prompts and completions are on the LLM spans inside the trace.
 
-Verified against Datadog (EU site) with both `http/json` and `http/protobuf`: a real agent run showed up in Agent Observability as an agent span with an LLM span carrying the prompt, completion, model and token usage (Datadog added a cost estimate), and tool spans carried their arguments and results. The contract test `otel-vendor-compat.test.ts` pins the fields this relies on.
+Verified against Datadog (EU site) with both `http/json` and `http/protobuf`: a real agent run showed up in Agent Observability as an agent span with an LLM span carrying the prompt, completion, model and token usage (Datadog added a cost estimate), and tool spans that record a tool call id carried their arguments and results. The contract test `otel-vendor-compat.test.ts` pins the fields this relies on.
 
 ## Integration tests
 
@@ -223,4 +230,4 @@ yarn test:integration:ephemeral:start
 
 ## Not included yet
 
-Live streaming, tool call content for native and OpenCode runs (no call id is recorded yet), and export of chat or copilot runs are not part of this release.
+Live streaming, tool call content for OpenCode runs (no call id is recorded yet), and export of chat or copilot runs are not part of this release.

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { useRouter } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Download, Bot, ShieldCheck, Pencil, Wallet } from 'lucide-react'
@@ -10,7 +11,6 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
@@ -22,6 +22,7 @@ import {
   mapAgent,
   mapAgentWindowMetrics,
   formatCostMinor,
+  formatDurationMs,
   formatNumber,
   type AgentView,
   type AgentRuntime,
@@ -29,8 +30,10 @@ import {
 } from '../../components/types'
 import { Chip, TYPE_ICON, AGENT_TYPE_ICON, RUNTIME_ICON, AUTONOMY_ICON, agentAvatarIcon } from '../../components/agentChips'
 import { isAgentPreviewUiEnabled } from '../../lib/featureFlags'
-import { AGENT_TYPE_UNDECLARED, collectAgentTagOptions, filterAgentRows } from './agentListFilters'
+import { AGENT_TYPE_UNDECLARED, collectAgentTagOptions, filterAgentRows, orderByActivity } from './agentListFilters'
+import { agentSpendFromMetrics, sumSpendByCurrency, type AgentSpendRow } from './agentSpend'
 import type { AgentType } from '../../data/validators'
+import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 
 const AGENT_TYPE_VALUES: readonly AgentType[] = ['researcher', 'decision_maker', 'action']
 
@@ -48,14 +51,14 @@ const HEALTH_VALUES: Health[] = ['good', 'watch', 'poor', 'new']
 type Autonomy = 'auto' | 'review' | 'gated'
 type Health = 'good' | 'watch' | 'poor' | 'new'
 
-type AgentRow = AgentView & {
+type AgentRow = AgentView & AgentSpendRow & {
   autonomy: Autonomy
   runs: number
   evalPass: number | null
   overrideRate: number | null
   costPerRun: number | null
-  costTotal: number
   currency: string | null
+  avgLatencyMs: number | null
   status: Health
 }
 
@@ -92,7 +95,7 @@ export default function AgentsRegistryPage() {
   const [error, setError] = React.useState<string | null>(null)
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const previewUi = isAgentPreviewUiEnabled()
   const codeOnly = t(
@@ -145,12 +148,13 @@ export default function AgentsRegistryPage() {
           evalPass: metrics?.evalPassRate ?? null,
           overrideRate,
           costPerRun: metrics?.avgCostMinor ?? null,
-          costTotal: metrics?.costMinorTotal ?? 0,
+          ...agentSpendFromMetrics(metrics),
           currency: metrics?.currency ?? null,
+          avgLatencyMs: metrics?.avgLatencyMs ?? null,
           status,
         }
       })
-      setRows(built)
+      setRows(orderByActivity(built))
       setIsLoading(false)
     }
     load()
@@ -176,6 +180,11 @@ export default function AgentsRegistryPage() {
             />
             <div className="min-w-0">
               <div className="truncate text-sm font-medium text-foreground">{agent.label || agent.id}</div>
+              {agent.description ? (
+                <div className="truncate text-xs text-muted-foreground" title={agent.description}>{agent.description}</div>
+              ) : (
+                <div className="truncate font-mono text-xs text-muted-foreground">{agent.id}</div>
+              )}
             </div>
           </div>
         )
@@ -241,6 +250,21 @@ export default function AgentsRegistryPage() {
       cell: ({ row }) => <div className="text-right text-sm tabular-nums">{formatNumber(row.original.runs, locale) ?? '0'}</div>,
     },
     {
+      id: 'tools',
+      accessorFn: (row) => row.tools.length,
+      header: t('agent_orchestrator.agents.list.col.tools', 'Tools'),
+      cell: ({ row }) => <div className="text-right text-sm tabular-nums text-muted-foreground">{row.original.tools.length}</div>,
+    },
+    {
+      accessorKey: 'avgLatencyMs',
+      header: t('agent_orchestrator.agents.list.col.avgLatency', 'Avg duration'),
+      cell: ({ row }) => {
+        const value = formatDurationMs(row.original.avgLatencyMs)
+        if (!value) return <PendingChip label={t('agent_orchestrator.agents.list.pending.noData', 'No data')} />
+        return <span className="text-sm tabular-nums text-muted-foreground">{value}</span>
+      },
+    },
+    {
       accessorKey: 'evalPass',
       header: t('agent_orchestrator.agents.list.col.evalPass', 'Eval pass'),
       cell: ({ row }) => {
@@ -270,6 +294,7 @@ export default function AgentsRegistryPage() {
       accessorKey: 'costPerRun',
       header: t('agent_orchestrator.agents.list.col.cost', 'Cost / run (est.)'),
       cell: ({ row }) => {
+        if (row.original.costMixed) return <span className="text-sm tabular-nums text-muted-foreground">—</span>
         const value = formatCostMinor(row.original.costPerRun, row.original.currency)
         if (!value) return <PendingChip label={t('agent_orchestrator.agents.list.pending.noData', 'No data')} />
         return <span className="text-sm tabular-nums text-muted-foreground">{value}</span>
@@ -389,9 +414,7 @@ export default function AgentsRegistryPage() {
   const avgEvalPass = evalRatedRows.length
     ? Math.round((evalRatedRows.reduce((sum, agent) => sum + (agent.evalPass ?? 0), 0) / evalRatedRows.length) * 100)
     : null
-  const spendMinorTotal = rows.reduce((sum, agent) => sum + agent.costTotal, 0)
-  const spendCurrency = rows.find((agent) => agent.currency)?.currency ?? null
-  const spendLabel = spendMinorTotal > 0 ? formatCostMinor(spendMinorTotal, spendCurrency) : null
+  const spendTotals = sumSpendByCurrency(rows)
 
   const total = filteredRows.length
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
@@ -453,16 +476,27 @@ export default function AgentsRegistryPage() {
             )}
           </StatCard>
           <StatCard icon={Wallet} label={t('agent_orchestrator.agents.kpi.spend', 'Spend (7d, est.)')}>
-            {spendLabel == null ? (
+            {spendTotals.length === 0 ? (
               <PendingChip label={t('agent_orchestrator.agents.list.pending.noData', 'No data')} />
+            ) : spendTotals.length === 1 ? (
+              <span className="text-3xl font-bold tabular-nums tracking-tight text-foreground">
+                {formatCostMinor(spendTotals[0].costMinor, spendTotals[0].currency)}
+              </span>
             ) : (
-              <span className="text-3xl font-bold tabular-nums tracking-tight text-foreground">{spendLabel}</span>
+              <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xl font-bold tabular-nums tracking-tight text-foreground">
+                {spendTotals.map((total, index) => (
+                  <React.Fragment key={total.currency}>
+                    {index > 0 ? <span aria-hidden className="text-muted-foreground">·</span> : null}
+                    <span className="whitespace-nowrap">{formatCostMinor(total.costMinor, total.currency)}</span>
+                  </React.Fragment>
+                ))}
+              </span>
             )}
           </StatCard>
         </div>
 
         {rows.length === 0 ? (
-          <EmptyState
+          <IllustratedEmptyState
             title={t('agent_orchestrator.agents.list.empty')}
             description={t('agent_orchestrator.agents.list.emptyDescription')}
           />
@@ -495,6 +529,7 @@ export default function AgentsRegistryPage() {
               onPageSizeChange: (next) => { setPageSize(next); setPage(1) },
             }}
             columnChooser={{ auto: true }}
+            stickyActionsColumn
             perspective={{ tableId: 'agent_orchestrator.agents.list', align: 'right' }}
             onRowClick={(row) => router.push(`/backend/agents/${encodeURIComponent(row.id)}`)}
             rowActions={(row) => (
@@ -546,4 +581,3 @@ function StatCard({ icon: Icon, label, sub, children }: { icon: React.ComponentT
     </div>
   )
 }
-

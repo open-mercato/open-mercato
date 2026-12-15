@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { TenantDataEncryptionService } from '../../tenantDataEncryptionService'
+import { parseEncryptionMapRead } from './encryptionMapsTable'
 
 type PolicyState = {
   exact: Array<{ field: string }>
@@ -35,12 +36,13 @@ let hasBlockedExactRead = false
 // One statement resolves a scope: `[entity, tenant]` is the tenant-wide read that also returns
 // every organization-scoped row for the all-organizations aggregate, `[entity, tenant, org]` the
 // exact read.
-const execute = async (_sql: string, params: readonly unknown[] = []) => {
+const execute = async (sql: string, params: readonly unknown[] = []) => {
   const state = await readPolicyState()
-  if (params.length === 2) {
+  const read = parseEncryptionMapRead(sql, params)
+  if (read.allOrganizations) {
     return [{ entity_id: entityId, tenant_id: tenantId, organization_id: 'org-aggregate', fields_json: state.aggregate }]
   }
-  if (params[2] === organizationId) {
+  if (read.organizationId === organizationId) {
     if (!hasBlockedExactRead && (await readFile(exactReadBlockPath, 'utf8')).trim() === 'blocked') {
       hasBlockedExactRead = true
       process.send?.({ exactReadBlocked: true })

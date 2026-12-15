@@ -59,6 +59,7 @@ import { Kbd, KbdShortcut } from '../primitives/kbd'
 import { useAiDock } from './AiDock'
 import { useAiChatSessions } from './AiChatSessions'
 import { useAiAssistantAvailable } from './useAiAssistantAvailable'
+import { fetchAiAssistantAgents } from './fetchAiAssistantAgents'
 import { ChatPaneTabs } from './ChatPaneTabs'
 import { ConversationShareButton } from './ConversationShareButton'
 import { AiIcon } from './AiIcon'
@@ -141,7 +142,6 @@ interface HealthResponse {
   status?: string | null
 }
 
-const DEFAULT_AGENTS_ENDPOINT = '/api/ai_assistant/ai/agents'
 const DEFAULT_HEALTH_ENDPOINT = '/api/ai_assistant/health'
 const AI_ASSISTANT_DOCS_URL = 'https://docs.openmercato.com/framework/ai-assistant/overview'
 const AI_ASSISTANT_SETTINGS_DOCS_URL = 'https://docs.openmercato.com/framework/ai-assistant/settings'
@@ -215,7 +215,7 @@ export function AiAssistantLauncher(props: AiAssistantLauncherProps) {
 
 function AiAssistantLauncherContent({
   variant: _variant = 'topbar',
-  agentsEndpoint = DEFAULT_AGENTS_ENDPOINT,
+  agentsEndpoint,
   healthEndpoint = DEFAULT_HEALTH_ENDPOINT,
   skipHealthCheck = false,
   disableGlobalShortcut = false,
@@ -329,10 +329,7 @@ function AiAssistantLauncherContent({
   React.useEffect(() => {
     if (agentsLoaded) return
     let cancelled = false
-    apiCall<AgentsResponse>(agentsEndpoint, {
-      credentials: 'same-origin',
-      headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
-    })
+    fetchAiAssistantAgents<AgentsResponse>(agentsEndpoint)
       .then((call) => {
         if (cancelled) return
         if (!call.ok) {
@@ -646,7 +643,7 @@ function AiAssistantLauncherContent({
                           {agent.description}
                         </span>
                       ) : null}
-                      <span className="block truncate font-mono text-[10px] text-muted-foreground/80">
+                      <span className="block truncate font-mono text-overline text-muted-foreground">
                         {agent.id}
                       </span>
                     </span>
@@ -655,14 +652,18 @@ function AiAssistantLauncherContent({
               })
             )}
           </div>
-          <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
-            <span className="flex items-center gap-2">
-              <KbdShortcut keys={['↑', '↓']} />{' '}
-              {t('ai_assistant.launcher.hint.navigate', 'Navigate')}
-              <span className="mx-1 text-border">·</span>
-              <Kbd>Enter</Kbd> {t('ai_assistant.launcher.hint.launch', 'Launch')}
-              <span className="mx-1 text-border">·</span>
-              <Kbd>Esc</Kbd> {t('ai_assistant.launcher.hint.close', 'Close')}
+          <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+              <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                <KbdShortcut keys={['↑', '↓']} />
+                {t('ai_assistant.launcher.hint.navigate', 'Navigate')}
+              </span>
+              <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                <Kbd>Enter</Kbd> {t('ai_assistant.launcher.hint.launch', 'Launch')}
+              </span>
+              <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                <Kbd>Esc</Kbd> {t('ai_assistant.launcher.hint.close', 'Close')}
+              </span>
             </span>
             <span className="hidden sm:inline-flex items-center gap-1">
               <KbdShortcut keys={['⌘', 'L']} />
@@ -670,7 +671,7 @@ function AiAssistantLauncherContent({
           </div>
           {agentsError ? (
             <div
-              className="border-t border-status-error-border bg-status-error-bg px-3 py-1.5 text-[11px] text-status-error-foreground"
+              className="border-t border-status-error-border bg-status-error-bg px-3 py-1.5 text-overline text-status-error-text"
               data-ai-launcher-error=""
             >
               <Loader2 className="mr-1 inline size-3 animate-spin" aria-hidden />

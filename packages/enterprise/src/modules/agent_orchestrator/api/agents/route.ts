@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../lib/requestOrganization'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { listAgentEntries, ensureAgentsLoaded } from '../../lib/sdk/defineAgent'
 import { resolveAgentDefinitionSource } from '../../lib/sdk/agentDefinitionSource'
@@ -101,13 +102,16 @@ export async function GET(req: Request) {
   // their initials fallback and no tags.
   let iconByAgent = new Map<string, string>()
   let tagsByAgent = new Map<string, string[]>()
-  if (auth.tenantId && auth.orgId) {
+  if (auth.tenantId) {
     try {
       const container = await createRequestContainer()
-      const em = (container.resolve('em') as EntityManager).fork()
-      const maps = await getAgentPresentationMaps(em, { tenantId: auth.tenantId, organizationId: auth.orgId })
-      iconByAgent = maps.icons
-      tagsByAgent = maps.tags
+      const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+      if (organizationId) {
+        const em = (container.resolve('em') as EntityManager).fork()
+        const maps = await getAgentPresentationMaps(em, { tenantId: auth.tenantId, organizationId })
+        iconByAgent = maps.icons
+        tagsByAgent = maps.tags
+      }
     } catch {
       iconByAgent = new Map()
       tagsByAgent = new Map()

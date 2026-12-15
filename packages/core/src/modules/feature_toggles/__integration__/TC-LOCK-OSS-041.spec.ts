@@ -11,6 +11,8 @@ import {
 import { fillControlledInput } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
+export const integrationMeta = { dependsOnModules: ['dictionaries'] }
+
 /**
  * TC-LOCK-OSS-041 — feature_toggles + dictionaries optimistic-lock conflict bar.
  *

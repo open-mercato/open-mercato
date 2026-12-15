@@ -260,6 +260,7 @@ export async function emitCatalogQueryIndexEvent(
     organizationId?: string | null
     tenantId?: string | null
     action: QueryIndexCrudAction
+    translationsHandled?: boolean
     coverageBaseDelta?: number
   },
 ): Promise<void> {
@@ -282,6 +283,7 @@ export async function emitCatalogQueryIndexEvent(
     tenantId: params.tenantId ?? null,
     crudAction: params.action,
   }
+  if (params.translationsHandled) payload.translationsHandled = true
   if (params.coverageBaseDelta !== undefined) {
     payload.coverageBaseDelta = params.coverageBaseDelta
   } else if (params.action === 'created') {

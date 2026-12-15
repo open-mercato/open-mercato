@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
 import { decimalToString, parseDecimal, toDecimal, type DecimalValue } from '@open-mercato/shared/lib/decimal'
 import { GatewayPaymentOperation, GatewayTransaction } from '../data/entities'
@@ -15,6 +16,7 @@ const DECIMAL_PATTERN = /^(-?)(\d*)(?:\.(\d*))?$/
  * Integer minor units at a fixed 4-decimal scale.
  * @deprecated The ledger now uses exact decimals (`@open-mercato/shared/lib/decimal`); amounts
  * are no longer limited to 4 decimals. Removal no earlier than 0.11.0.
+ * earliest-removal=0.11.0
  */
 export function parseAmountUnits(value: string | number | null | undefined): bigint {
   if (value === null || value === undefined) return 0n
@@ -32,7 +34,7 @@ export function parseAmountUnits(value: string | number | null | undefined): big
   return match[1] === '-' ? -units : units
 }
 
-/** @deprecated Use decimalToString for exact amounts. Removal no earlier than 0.11.0. */
+/** @deprecated Use decimalToString for exact amounts. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export function formatAmountUnits(units: bigint): string {
   const negative = units < 0n
   const absolute = negative ? -units : units
@@ -63,7 +65,7 @@ function captureConflict(code: string, message: string): CrudHttpError {
   return new CrudHttpError(409, { error: message, code })
 }
 
-/** @deprecated Use ExactCaptureAmounts. Removal no earlier than 0.11.0. */
+/** @deprecated Use ExactCaptureAmounts. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export type CaptureAmounts = {
   authorizedUnits: bigint
   capturedUnits: bigint
@@ -71,7 +73,7 @@ export type CaptureAmounts = {
   requestedUnits: bigint
 }
 
-/** @deprecated Use resolveCaptureAmountsExact. Removal no earlier than 0.11.0. */
+/** @deprecated Use resolveCaptureAmountsExact. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export function resolveCaptureAmounts(transaction: GatewayTransaction, amount: number | undefined): CaptureAmounts {
   const authorizedUnits = parseAmountUnits(transaction.amount)
   const capturedUnits = parseAmountUnits(transaction.capturedAmount)
@@ -84,7 +86,7 @@ export function resolveCaptureAmounts(transaction: GatewayTransaction, amount: n
   }
 }
 
-/** @deprecated Use assertCaptureWithinRemainingExact. Removal no earlier than 0.11.0. */
+/** @deprecated Use assertCaptureWithinRemainingExact. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export function assertCaptureWithinRemaining(
   transaction: GatewayTransaction,
   amount: number | undefined,
@@ -108,7 +110,7 @@ export function assertCaptureWithinRemaining(
   return amounts
 }
 
-/** @deprecated Use reserveCaptureAmountExact. Removal no earlier than 0.11.0. */
+/** @deprecated Use reserveCaptureAmountExact. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export async function reserveCaptureAmount(em: EntityManager, input: {
   transaction: GatewayTransaction
   operation: GatewayPaymentOperation
@@ -126,7 +128,7 @@ export async function reserveCaptureAmount(em: EntityManager, input: {
   return parseAmountUnits(reservedAmount)
 }
 
-/** @deprecated Use settleCapturedAmountExact. Removal no earlier than 0.11.0. */
+/** @deprecated Use settleCapturedAmountExact. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export function settleCapturedAmount(
   transaction: GatewayTransaction,
   reservedUnits: bigint,
@@ -140,7 +142,7 @@ export function settleCapturedAmount(
   transaction.capturedAmount = formatAmountUnits(settledUnits < 0n ? 0n : settledUnits)
 }
 
-/** @deprecated Use releaseCaptureAmountExact. Removal no earlier than 0.11.0. */
+/** @deprecated Use releaseCaptureAmountExact. Removal no earlier than 0.11.0. earliest-removal=0.11.0 */
 export async function releaseCaptureAmount(em: EntityManager, input: {
   transactionId: string
   operation: GatewayPaymentOperation
@@ -307,6 +309,26 @@ export function alignCapturedAmountWithStatus(
   const authorized = toLedgerAmount(transaction.amount)
   if (toLedgerAmount(transaction.capturedAmount).gte(authorized)) return
   transaction.capturedAmount = decimalToString(authorized)
+}
+
+/**
+ * A cancel voids what is still authorized, never what was already taken. Once part of the
+ * authorization is captured (`partially_captured` may come from a webhook that carries no amount)
+ * or a capture holds a reservation, the terminal `cancelled` status would leave that money with no
+ * refund path, so the cancel is refused and the payment stays refundable.
+ */
+export function assertNothingCapturedBeforeCancel(
+  transaction: GatewayTransaction,
+  translate: TranslateWithFallbackFn,
+): void {
+  if (transaction.unifiedStatus !== 'partially_captured' && toLedgerAmount(transaction.capturedAmount).lte(0)) return
+  throw captureConflict(
+    'payment_cancel_captured_funds',
+    translate(
+      'payment_gateways.errors.cancelCapturedFunds',
+      'This payment already has captured funds or a capture in progress, so it cannot be cancelled. To return the captured amount to the customer, refund it.',
+    ),
+  )
 }
 
 /**

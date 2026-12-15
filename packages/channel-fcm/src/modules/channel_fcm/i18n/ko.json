@@ -1,0 +1,6 @@
+{
+  "channel_fcm.credentials.appName.helpText": "Firebase 앱 인스턴스에 사용할 이름입니다. 비워 두면 자동으로 정해집니다.",
+  "channel_fcm.credentials.appName.label": "앱 이름(선택 사항)",
+  "channel_fcm.credentials.serviceAccountJson.helpText": "Firebase 콘솔의 프로젝트 설정 → 서비스 계정에서 새 비공개 키를 생성하세요. JSON 전체를 붙여 넣으세요. 데이터는 암호화되어 저장됩니다.",
+  "channel_fcm.credentials.serviceAccountJson.label": "서비스 계정 JSON"
+}
