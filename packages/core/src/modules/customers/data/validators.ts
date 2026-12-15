@@ -15,6 +15,7 @@ import {
   normalizeCompanyRelationshipToken,
 } from '../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
+import { COMPANY_IDENTIFIER_TYPE_PATTERN, isCompanyIdentifierCountry } from '../lib/companyIdentifierTypes'
 
 const uuid = () => z.string().uuid()
 
@@ -141,6 +142,33 @@ const personDetailsSchema = {
 const personFirstNameSchema = z.string().trim().min(1).max(120)
 const personLastNameSchema = z.string().trim().min(1).max(120)
 
+export const companyIdentifierDraftSchema = z.strictObject({
+  category: z.enum(['tax', 'registration']),
+  type: z.string().trim().max(64).regex(COMPANY_IDENTIFIER_TYPE_PATTERN),
+  country: z.string().trim().toUpperCase().refine(isCompanyIdentifierCountry),
+  value: z.string().min(1).max(128).refine((value) => value.trim().length > 0 && !value.includes('\u0000')),
+})
+
+export const companyIdentifierCreateSchema = companyIdentifierDraftSchema.extend({ companyEntityId: uuid() })
+export const companyIdentifierUpdateSchema = companyIdentifierDraftSchema.partial().extend({ id: uuid() })
+  .refine(({ id: _id, ...changes }) => Object.keys(changes).length > 0)
+export const companyIdentifierDeleteSchema = z.strictObject({ id: uuid() })
+export const companyIdentifierPreviewSchema = companyIdentifierDraftSchema.extend({ companyEntityId: uuid().optional() })
+export const companyIdentifierListSchema = z.object({
+  companyEntityId: uuid().optional(),
+  id: uuid().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).refine(({ companyEntityId, id }) => Boolean(companyEntityId || id))
+
+export type CompanyIdentifierDraft = z.infer<typeof companyIdentifierDraftSchema>
+export type CompanyIdentifierCreateInput = z.infer<typeof companyIdentifierCreateSchema>
+export type CompanyIdentifierUpdateInput = z.infer<typeof companyIdentifierUpdateSchema>
+export type CompanyIdentifierDeleteInput = z.infer<typeof companyIdentifierDeleteSchema>
+export type CompanyIdentifierPreviewInput = z.infer<typeof companyIdentifierPreviewSchema>
+
 export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
@@ -217,13 +245,14 @@ export const companyCreateSchema = scopedSchema.extend({
   ...baseEntitySchema,
   displayName: displayNameSchema,
   ...companyDetailsSchema,
+  identifiers: z.array(companyIdentifierDraftSchema).max(32).optional(),
 })
 
 export const companyUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(companyCreateSchema.partial())
+  .merge(companyCreateSchema.omit({ identifiers: true }).partial())
 
 const dealTypeErrorKey = 'customers.deals.form.dealType.invalid'
 const dealTypeSchema = z.preprocess(

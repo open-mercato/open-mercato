@@ -6,7 +6,7 @@ Give a company multiple country-qualified tax and registration identifiers, with
 
 ## Overview
 
-Status: proposed, design only, 2026-10-22. Read with the [Phase 1 decision record](2026-10-22-crm-field-model-phase-1.md), which defines shared architecture, frontend, validation and compatibility requirements. Baseline: `main` at `0c886d0a14c02106ff2abc9728be36c04c5a2ccd`. Existing company profiles and `CustomerAddress` remain the owners of company and address data. Neither provider lookup nor external network calls are included. Research and product-pattern sources were read on 2026-10-22; source dates, citations and limitations remain in the [research evidence](assets/crm-field-model-phase-1/research.md).
+Status: implementation in progress, 2026-12-15. Read with the [Phase 1 decision record](2026-10-22-crm-field-model-phase-1.md), which defines shared architecture, frontend, validation and compatibility requirements. Baseline: `main` at `0c886d0a14c02106ff2abc9728be36c04c5a2ccd`. Existing company profiles and `CustomerAddress` remain the owners of company and address data. Neither provider lookup nor external network calls are included. Research and product-pattern sources were read on 2026-10-22; source dates, citations and limitations remain in the [research evidence](assets/crm-field-model-phase-1/research.md).
 
 ## Resolved assumptions (autonomous defaults)
 
@@ -19,7 +19,7 @@ Status: proposed, design only, 2026-10-22. Read with the [Phase 1 decision recor
 
 ## 📝 Problem Statement
 
-The company profile has name/domain/industry and addresses but no normalized multi-identifier model. Domain/name matching alone cannot reliably distinguish branches, similarly named companies, or businesses without websites. The [research evidence](assets/crm-field-model-phase-1/research.md), including Odoo's corporate Tax ID pattern, motivates structured identity; it does not prescribe national validation or automatic enrichment.
+The company profile now has an optional VAT ID, name, domain, industry and addresses but no normalized multi-identifier model. Domain/name matching alone cannot reliably distinguish branches, similarly named companies, or businesses without websites. The [research evidence](assets/crm-field-model-phase-1/research.md), including Odoo's corporate Tax ID pattern, motivates structured identity; it does not prescribe national validation or automatic enrichment.
 
 ## 📝 Proposed Solution
 
@@ -46,19 +46,20 @@ Identifier entry has no hard dependency on integrations, catalog, sales, auth co
 | `id`, `tenant_id`, `organization_id`, `created_at`, `updated_at`, `deleted_at` | Standard UUID/scope/version/soft-delete columns; scope copied from company after authorization. |
 | `company_entity_id` | UUID of same-scope live `CustomerEntity(kind=company)`; same-module FK. |
 | `category` | `tax` or `registration`. |
-| `type`, `country` | Registry token ≤64 chars, ISO alpha-2 country; type-country compatibility validated when known. |
+| `type`, `country` | Registry token ≤64 chars and ISO alpha-2 country. Only a legacy `generic_tax` row may have no country. Known types must match their category and country. |
+| `is_primary` | At most one active primary tax identifier per company. Registration rows are never primary. |
 | `value`, `raw_value` | Normalized and entered text, 1–128 chars; encrypted. |
 | `value_hash`, `normalization_version` | Nullable keyed framework `v2:` blind equality digest of normalized value, plus descriptor version; never persist an unkeyed fallback hash or plaintext search token. |
 | `verified_at`, `verification_source` | Nullable timestamp and provider ID, set only from an accepted successful verification of this exact normalized value. |
 
-When a keyed lookup secret is available, equality lookup includes `(tenant_id, organization_id, category, type, country, value_hash)`; the partial active-row unique constraint adds `company_entity_id` and applies only where `value_hash IS NOT NULL`. Company listing index `(tenant_id, organization_id, company_entity_id, deleted_at, id)`. Normalize and encrypt through framework services; declare `value` and `raw_value` as encrypted fields in `customers/encryption.ts` **without an automatic `hashField` mapping**. The command computes the separate nullable `value_hash` using the canonical helper and accepts only its keyed `v2:` result. The current encryption service overwrites a configured hash field unconditionally, so configuring that automatic sibling mapping would reintroduce the unkeyed fallback; no shared crypto-service change is required. The current `hashForLookup` can return an unkeyed fallback when no secret exists: persist only a keyed `v2:` digest, otherwise store null. Do not implement custom crypto or persist that fallback.
+When a keyed lookup secret is available, equality lookup includes `(tenant_id, organization_id, category, type, country, value_hash)`; the partial active-row unique constraint adds `company_entity_id` and applies only where `value_hash IS NOT NULL`. Company listing index `(tenant_id, organization_id, company_entity_id, deleted_at, id)`. Normalize and encrypt through framework services; declare `value` and `raw_value` as encrypted fields in `customers/encryption.ts` **without an automatic `hashField` mapping**. The command computes the separate nullable `value_hash` using the canonical helper and accepts only its keyed `v2:` result. The current service supports `requireKeyedHash`, but its automatic lookup transformation does not use this identifier's organization context or preserve case. Pass a lossless hex encoding of the normalized UTF-8 bytes to the framework helper with the organization context. This keeps generic comparisons case-sensitive even though the helper lowercases its input. The current `hashForLookup` can return an unkeyed fallback when no secret exists: persist only a keyed `v2:` digest, otherwise store null. Do not implement custom crypto or persist that fallback.
 
 Always serialize create/update/restore on the authorized parent company before checking active same-company identifiers. With no keyed secret, compare normalized values after framework decryption within that locked parent to preserve deduplication despite nullable hashes; the same guard covers null-digest legacy rows when a key later becomes available. For cross-company warnings, scope and authorize candidate companies first, then compare decrypted values using bounded paged scans with early termination at the 20-match limit. Never issue an unscoped fallback scan or infer hidden matches. Include a truncated flag when the authorized scan bound is reached rather than claiming exhaustive absence. Key availability changes require an explicit digest backfill; do not change normalization or comparison semantics on read. Duplicate results never expose another organization or a hidden-match count. Do not make identifiers vector-searchable by default.
 
 
 ## 📝 API Contracts
 
-All routes export `metadata` and `openApi`; CRUD uses `makeCrudRoute` plus indexer, commands, custom-field handling where relevant and parent-scope validation. Listed routes are proposed additive contracts; existing companies/address routes are not renamed.
+All routes export `metadata` and `openApi`; CRUD uses `makeCrudRoute` plus indexer, commands, custom-field handling where relevant and parent-scope validation. Existing companies and address routes keep their names. Company creation accepts an optional `identifiers` list of up to 32 `{category,type,country,value}` drafts. Save these atomically with the company. Existing company updates cannot replace identifier collections. The preview may omit `companyEntityId` only before creation, in one authorized organization. A supplied parent must be readable in scope.
 
 | Route | Input / output | Authorization |
 |---|---|---|
@@ -66,7 +67,7 @@ All routes export `metadata` and `openApi`; CRUD uses `makeCrudRoute` plus index
 | `POST /api/customers/company-identifiers` | `{companyEntityId, category, type, country, value}` → existing create envelope with ID. | `customers.companies.manage`. |
 | `PUT /api/customers/company-identifiers` | `{id, category?, type?, country?, value?}`; standard child-version header → current success envelope. | Same manage feature. |
 | `DELETE /api/customers/company-identifiers?id=UUID` | Standard child-version header; soft delete. | Same manage feature. |
-| `POST /api/customers/company-identifiers/duplicates` | `{companyEntityId, category, type, country, value}` → `{matches:[{companyEntityId,displayName}],truncated}`; cap 20 accessible matches. | Company view + manage; no write despite POST body avoiding URL PII. |
+| `POST /api/customers/company-identifiers/duplicates` | `{companyEntityId?, category, type, country, value}` → `{matches:[{companyEntityId,displayName}],truncated}`; cap 20 accessible matches. | Company view + manage; no write despite POST body avoiding URL PII. |
 
 Standard error statuses: 400 invalid/schema/unknown type shape, 401 unauthenticated, 403 insufficient features, 404 inaccessible parent/child, 409 stale child or duplicate row, and 422 a known descriptor rejects the identifier. Unknown descriptor tokens use generic validation, not fabricated verification. Duplicate checks use POST bodies to avoid identifiers in URLs and are private/uncached.
 
@@ -76,6 +77,12 @@ Standard error statuses: 400 invalid/schema/unknown type shape, 401 unauthentica
 Reuse company detail's `SectionHeader`, `DataTable`, `CrudForm` and existing company create/detail composition. Identifier rows show type, country, entered value and nullable verification source/time; do not show a Fetch action until the enrichment capability is enabled. Use `Alert`'s current `status/style/size` API, semantic tokens and localized messages. Empty, loading, validation, duplicate-warning, read-only, save-failure and conflict states are distinct. Keyboard submission/cancel and accessible row controls follow the shared frontend contract.
 
 New client leaf `CompanyIdentifiersSection` owns row actions/versioned forms and is imported only by company route composition. No new page-root client directive, provider SDK, global provider or extra network calls on list render. Each leaf stays ≤300 LOC. All writes retain guard context and use each identifier's own `updatedAt`; never forward the company version as a child version.
+
+### Primary VAT ID and lifecycle
+
+A legacy VAT ID has priority when creating a company. Otherwise the first tax value representable in the existing 64-character VAT field becomes primary. Longer values can be secondary. Never truncate a value. Removing the primary or changing its category clears the mirror without choosing another company's tax identity or silently promoting a secondary. The next eligible tax entry can fill an empty mirror. Reject an oversized edit of the primary with a field error.
+
+Keep the company API's existing optional VAT field. Missing or unchanged values preserve the original spelling, descriptor and verification. A legacy write creates or changes only the primary, using `generic_tax` with null country for unqualified input. Preserve the exact existing value, including internal whitespace, when backfilling. Normalized structured values mirror into the company profile. A legacy clear soft-deletes the primary. Do not copy address tax IDs. Serialize on the parent, refresh the mirror version on change, and reject a company creation undo when the identifier set has drifted. Store full restore data only in the private command payload.
 
 ## Migration & Backward Compatibility
 
@@ -101,6 +108,8 @@ Undo identifier create/update/delete restores value and prior verification snaps
 Design review: additive identifier contracts, customers ownership, pure optional type descriptors, scoped encrypted lookup, commands/undo, child versions, mutation guards, OpenAPI and DS components specified. No runtime/provider dependency or local migration is introduced by this PR. Implementation remains gated on the integration matrix and shared validation sequence; no executed runtime tests are claimed.
 
 ## Changelog
+
+- 2026-12-15 — Reconcile the November VAT bridge, pre-create drafts, scoped duplicate preview, case-preserving lookup and parent replay with the [readiness review](analysis/ANALYSIS-2026-10-22-crm-company-identifiers.md).
 
 - 2026-10-22: Initial researched identifier model; retained normalization, deduplication, verification seam and conservative migration. Split optional enrichment into its own capability spec after scope review.
 
