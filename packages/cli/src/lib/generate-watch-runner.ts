@@ -58,6 +58,7 @@ export async function runGenerateWatchSuite(
   if (selected('ocr-providers')) record(await generators.generateOcrProviders({ resolver, quiet }))
   if (selected('queue-providers')) record(await generators.generateQueueProviders({ resolver, quiet }))
   if (selected('backup-storage-providers')) record(await generators.generateBackupStorageProviders({ resolver, quiet }))
+  if (selected('storage-providers')) record(await generators.generateStorageProviders({ resolver, quiet }))
   if (selected('search-token-providers')) record(await generators.generateSearchTokenProviders({ resolver, quiet }))
   if (selected('scheduler-providers')) record(await generators.generateSchedulerProviders({ resolver, quiet }))
   if (selected('rate-limit-admission-providers')) record(await generators.generateRateLimitAdmissionProviders({ resolver, quiet }))

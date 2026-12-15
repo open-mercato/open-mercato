@@ -1,3 +1,5 @@
+import type { Queue } from 'bullmq'
+import type { Redis } from 'ioredis'
 import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -87,6 +89,38 @@ export async function openCompatBullmqQueue(queueName = 'scheduler-execution'): 
   return new Queue(queueName, bullMQOptions({
     connection: resolveQueueRedisConnection(),
   })) as unknown as CompatBullQueue
+}
+
+export async function readActiveSchedulerQueueJobs(jobIds: string[]): Promise<Set<string>> {
+  let connection: Redis | undefined
+  let queue: Queue | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const [{ Queue }, { default: Redis }] = await Promise.all([import('bullmq'), import('ioredis')])
+    connection = new Redis({
+      ...resolveQueueRedisConnection(),
+      lazyConnect: true,
+      retryStrategy: () => null,
+      disconnectTimeout: 0,
+    })
+    queue = new Queue('scheduler-execution', bullMQOptions({ connection, skipMetasUpdate: true }))
+    queue.on('error', () => undefined)
+    const getState = queue.getJobState.bind(queue)
+    const read = Promise.all(jobIds.map(async (id) => {
+      return await getState(id) === 'active' ? id : null
+    }))
+    const deadline = new Promise<Array<string | null>>((resolve) => {
+      timer = setTimeout(() => resolve([]), 1_500)
+    })
+    const active = await Promise.race([read, deadline])
+    return new Set(active.filter((id) => id !== null))
+  } catch {
+    return new Set()
+  } finally {
+    clearTimeout(timer)
+    connection?.disconnect()
+    void queue?.close().catch(() => undefined)
+  }
 }
 
 export async function readTriggerProviderNextRun(
