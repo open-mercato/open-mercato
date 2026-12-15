@@ -7,6 +7,13 @@ import type { AttachmentAccessResolver } from '../lib/access-types'
 export const DOCUMENT_SECTIONS_REQUIRE_STRUCTURE_MESSAGE =
   'Document sections can only be indexed when document structure extraction is enabled.'
 
+const storageDriverKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/, 'Invalid storage driver identifier.')
+
 const partitionFieldsSchema = z.object({
   code: z
     .string()
@@ -19,8 +26,8 @@ const partitionFieldsSchema = z.object({
   isPublic: z.boolean().optional().describe('Whether partition is publicly accessible'),
   requiresOcr: z.boolean().optional().describe('Whether OCR should be performed on uploads'),
   ocrModel: z.string().max(50).nullable().optional().describe('OCR model to use'),
-  storageDriver: z.enum(['local', 's3']).optional().default('local').describe('Storage driver to use'),
-  configJson: z.record(z.string(), z.unknown()).nullable().optional().describe('Driver-specific configuration (e.g. S3 bucket, region, endpoint)'),
+  storageDriver: storageDriverKeySchema.optional().default('local').describe('Storage driver key or provider ID (default: local)'),
+  configJson: z.record(z.string(), z.unknown()).nullable().optional().describe('Driver-specific non-secret configuration (e.g. bucket, container, region, pathPrefix)'),
 })
 
 export type DocumentStructureFlags = {
@@ -60,6 +67,7 @@ export const partitionCreateSchema = partitionFieldsSchema
 export const partitionUpdateSchema = partitionFieldsSchema
   .extend({
     id: z.string().uuid().describe('Partition ID'),
+    storageDriver: storageDriverKeySchema.optional().describe('Storage driver key or provider ID; omitted keeps the current driver'),
     extractDocumentStructure: z
       .boolean()
       .optional()

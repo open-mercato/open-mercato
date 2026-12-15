@@ -85,6 +85,7 @@ type HandlerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
 export type DocumentStructureWorkerDeps = {
   em: EntityManager
   storageDriverFactory: Pick<StorageDriverFactory, 'resolveForPartition'>
+    & Partial<Pick<StorageDriverFactory, 'resolveForAttachmentRecord'>>
   registry?: Pick<DocumentStructureEngineRegistry, 'resolve'>
   ocrOptions?: OcrStructureOptions
   timeoutMs?: number
@@ -594,7 +595,12 @@ export async function runDocumentStructureExtraction(
     scope.tenantId && scope.organizationId
       ? { tenantId: scope.tenantId, organizationId: scope.organizationId }
       : undefined
-  const driver = await deps.storageDriverFactory.resolveForPartition(attachment.partitionCode, driverScope)
+  const driver = typeof deps.storageDriverFactory.resolveForAttachmentRecord === 'function'
+    ? await deps.storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+        driverScope,
+      )
+    : await deps.storageDriverFactory.resolveForPartition(attachment.partitionCode, driverScope)
   const { filePath, cleanup } = await driver.toLocalPath(attachment.partitionCode, attachment.storagePath)
   try {
     const { sha256: contentSha256, sizeBytes } = await hashFile(filePath)
