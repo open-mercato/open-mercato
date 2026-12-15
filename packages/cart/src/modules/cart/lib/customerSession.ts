@@ -1,3 +1,4 @@
+import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 
 /**
@@ -15,4 +16,13 @@ export async function resolveCustomerSessionUserId(request: Request | null | und
   const { getCustomerAuthFromRequest } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
   const auth = await getCustomerAuthFromRequest(request)
   return auth?.sub ?? null
+}
+
+export function assertCartBuyerIdentity(
+  cartCustomerUserId: string | null | undefined,
+  requesterCustomerUserId: string | null | undefined,
+): void {
+  if (cartCustomerUserId && cartCustomerUserId !== (requesterCustomerUserId ?? null)) {
+    throw notFound('[internal] cart not found')
+  }
 }
