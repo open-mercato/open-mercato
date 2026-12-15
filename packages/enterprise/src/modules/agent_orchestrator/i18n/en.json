@@ -2285,6 +2285,7 @@
   "agent_orchestrator.traces.detail.integrity.rawUnavailable": "The model's original output could not be stored, so the comparison is unavailable.",
   "agent_orchestrator.traces.detail.integrity.rawVsFinal": "Model output vs returned output",
   "agent_orchestrator.traces.detail.integrity.ruleId": "Integrity rule {ruleId}",
+  "agent_orchestrator.traces.detail.integrity.shadow": "Shadow mode",
   "agent_orchestrator.traces.detail.latency": "Latency",
   "agent_orchestrator.traces.detail.legend.llm": "LLM step",
   "agent_orchestrator.traces.detail.legend.tool": "Tool call",

@@ -26,17 +26,9 @@ import {
   runManifestExternalSpanId,
   type RunManifestCapture,
   type RunManifestCaptureLevel,
-  type RunManifestInvoker,
 } from './runManifest'
 
 type SpanAttributes = Record<string, unknown>
-
-export const INGEST_MANIFEST_INVOKER: RunManifestInvoker = {
-  kind: 'integration',
-  userId: null,
-  apiKeyId: null,
-  ownerUserId: null,
-}
 
 const SERVER_CONTENT_KEYS: readonly string[] = [
   OM_LLM_ATTRIBUTES.contentRequestKey,
@@ -257,10 +249,10 @@ export type IngestManifestSpanInput = {
 }
 
 /**
- * The `run.manifest` system span for an ingested run. The invoker is always
- * the HMAC-verified integration; the capture comes from the resolved policy.
- * Facts the adapter did not report (definition hash, agent source) are left
- * out rather than invented.
+ * The `run.manifest` system span for an ingested run: trace diagnostics only.
+ * The invoker (always the HMAC-verified integration), definition hash,
+ * correlation id and capture level live on the run columns. Facts the adapter
+ * did not report (agent source) are left out rather than invented.
  */
 export function buildIngestManifestSpan(input: IngestManifestSpanInput): TraceSpanIngest {
   const { manifest } = input
@@ -270,9 +262,7 @@ export function buildIngestManifestSpan(input: IngestManifestSpanInput): TraceSp
   const built = buildRunManifestAttributes({
     runtime: 'external',
     agentId: input.agentId,
-    definitionHash: manifest.definitionHash ?? '',
     agentSource: manifest.agentSource ?? 'code',
-    ctx: { userId: '' },
     promptOverride: manifest.promptOverride ?? null,
     systemPromptSha256: manifest.systemPromptSha256 ?? null,
     skills: manifest.skills ?? [],
@@ -282,18 +272,11 @@ export function buildIngestManifestSpan(input: IngestManifestSpanInput): TraceSp
     modelResolved: manifest.modelResolved ?? null,
     provider: manifest.provider ?? null,
     observation: knowledge ? { knowledge } : null,
-    invoker: INGEST_MANIFEST_INVOKER,
-    correlationId: manifest.correlationId ?? null,
     traceparent: manifest.traceparent ?? null,
     capture: input.capture,
   })
-  const {
-    'om.agent.definition_hash': definitionHash,
-    'om.agent.source': agentSource,
-    ...rest
-  } = built
+  const { 'om.agent.source': agentSource, ...rest } = built
   const attributes: SpanAttributes = { ...rest }
-  if (manifest.definitionHash) attributes['om.agent.definition_hash'] = definitionHash
   if (manifest.agentSource) attributes['om.agent.source'] = agentSource
   return {
     externalSpanId: runManifestExternalSpanId(input.runId),

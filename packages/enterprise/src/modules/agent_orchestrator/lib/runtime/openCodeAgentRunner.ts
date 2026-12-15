@@ -33,19 +33,21 @@ import {
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import { integrityOutcomeFromChecks, readCheckRuleId, type IntegrityOutcome } from '../guardrails/integrity/summary'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import { AgentGuardrailBlockedError } from './errors'
 import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   withRunAuditCorrelation,
   createRun,
   completeRun,
   failRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
 } from './persistence'
 import { deriveRunConfidence } from './runConfidence'
 import type { AgentRunSessionStore } from './agentRunSessionStore'
@@ -240,6 +242,8 @@ export class OpenCodeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 
@@ -338,7 +342,6 @@ export class OpenCodeAgentRunner {
     // leaving the debugger with no duration, no spans and no tool calls — the
     // exact evidence needed to see WHERE it broke.
     let startedAtMs: number | null = null
-    let integrityRawOutputKey: string | null = null
     let reconstructedRequest: TraceLlmRequestIngest | null = null
 
     try {
@@ -428,7 +431,9 @@ export class OpenCodeAgentRunner {
             sessionKeyId: sessionKey.keyId,
           })
         : null
-      integrityRawOutputKey = integrity?.rawOutputKey ?? null
+      const integrityStamp: RunIntegrityStamp = integrity
+        ? { integrityOutcome: integrity.integrityOutcome, rawOutputKey: integrity.rawOutputKey }
+        : {}
       const outputGuardResults =
         integrity?.guardResults ?? (await this.runOutputGuardrails({ entry, ctx, commandCtx, runId, capturedOutcome }))
 
@@ -437,7 +442,7 @@ export class OpenCodeAgentRunner {
       const parsed = entry.schema.safeParse(integrity ? integrity.finalOutput : capturedOutcome)
       if (!parsed.success) {
         const detail = parsed.error.message
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
         throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       }
 
@@ -446,7 +451,7 @@ export class OpenCodeAgentRunner {
         result = shapeResult(entry.resultKind, parsed.data, agentId)
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err)
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
         throw new OpenCodeRunFailedError(agentId, detail)
       }
 
@@ -455,6 +460,7 @@ export class OpenCodeAgentRunner {
         output: result,
         resultKind: entry.resultKind,
         confidence: deriveRunConfidence(result),
+        ...integrityStamp,
       })
 
       if (result.kind === 'proposal') {
@@ -530,11 +536,9 @@ export class OpenCodeAgentRunner {
           ? this.buildManifestSpan(
               runId,
               entry,
-              ctx,
               traceparent,
               startedAtMs,
               runCapture,
-              integrityRawOutputKey,
               observedMessages,
               toolObservations,
             )
@@ -668,6 +672,7 @@ export class OpenCodeAgentRunner {
     finalOutput: unknown
     guardResults: GuardResults
     rawOutputKey: string | null
+    integrityOutcome: IntegrityOutcome | null
     reviewRequest: OutputPipelineResult['reviewRequest']
     failureReport: OutputPipelineResult['failureReport']
   }> {
@@ -720,11 +725,13 @@ export class OpenCodeAgentRunner {
       proposalId: null,
     })
 
+    const rawOutputKey = rawOutputPointer?.key ?? null
+    const integrityOutcome = integrityOutcomeFromChecks(verdict.checks)
     if (verdict.result === 'block') {
       const blocked = verdict.blockedReason
       const parsed = entry.schema.safeParse(outcome.finalOutput)
       const detail = parsed.success ? 'guardrail block' : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, integrityOutcome, rawOutputKey })
       if (!blocked) throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       const blockingCheck = verdict.checks.find((check) => check.result === 'block')
       throw new AgentGuardrailBlockedError(agentId, detail, {
@@ -738,7 +745,8 @@ export class OpenCodeAgentRunner {
     return {
       finalOutput: outcome.finalOutput,
       guardResults,
-      rawOutputKey: rawOutputPointer?.key ?? null,
+      rawOutputKey,
+      integrityOutcome,
       reviewRequest: outcome.reviewRequest,
       failureReport: outcome.failureReport,
     }
@@ -747,22 +755,18 @@ export class OpenCodeAgentRunner {
   private buildManifestSpan(
     runId: string,
     entry: AgentRegistryEntry,
-    ctx: AgentRunCtx,
     traceparent: string | null,
     startedAtMs: number,
     capture: RunManifestCapture | null,
-    integrityRawOutputKey: string | null,
     observedMessages: readonly OpenCodeAssistantMessage[] = [],
     toolObservations: readonly ToolObservationRecord[] = [],
   ): TraceSpanIngest | null {
     try {
       const manifest = buildAgentRunManifestInput({
         entry,
-        ctx,
         runtime: 'opencode',
         traceparent,
         capture,
-        integrityRawOutputKey,
         observation: toolObservations.length > 0 ? mergeToolObservationKnowledge(toolObservations) : null,
       })
       const observedModel = resolveObservedModel(observedMessages)

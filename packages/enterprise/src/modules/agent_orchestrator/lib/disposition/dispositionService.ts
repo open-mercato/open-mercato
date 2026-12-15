@@ -3,7 +3,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { buildProposalAuditCorrelation } from './proposalAuditCorrelation'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentGuardrailCheck, AgentProposal, AgentSpan } from '../../data/entities'
 import type { AutoDispositionBlock, ProposalOption } from '../../data/validators'
 import { normalizeProposalEnvelope, rankProposalOptions } from '../../data/proposalEnvelope'
@@ -23,16 +22,6 @@ import {
 } from './autoApprovalPolicy'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'disposition-service' })
-
-/**
- * An integrity rule asks for a human by setting `holdsAutoApproval` on its `warn`
- * row. Shadow mode strips the flag before persisting, and legacy grounding and
- * injection warns never carry it, so neither holds a proposal.
- */
-function holdsAutoApproval(evidence: unknown): boolean {
-  if (!evidence || typeof evidence !== 'object') return false
-  return (evidence as { holdsAutoApproval?: unknown }).holdsAutoApproval === true
-}
 
 /**
  * Disposition config carried verbatim from the INVOKE_AGENT node's `onResult`.
@@ -165,18 +154,14 @@ export class DispositionServiceImpl implements DispositionService {
     let guardrailsPassed = false
     let traceComplete = false
     try {
-      const [blocked, warnRows, spanCount] = await Promise.all([
+      // An integrity rule asks for a human by marking its `warn` row
+      // `holds_auto_approval`. Shadow mode never sets it, and grounding and
+      // injection warns never carry it, so neither holds a proposal.
+      const [blocked, heldWarns, spanCount] = await Promise.all([
         em.count(AgentGuardrailCheck, { ...scope, agentRunId: proposal.runId, result: 'block' }),
-        findWithDecryption(
-          em,
-          AgentGuardrailCheck,
-          { ...scope, agentRunId: proposal.runId, result: 'warn' },
-          { fields: ['id', 'evidence'] },
-          scope,
-        ),
+        em.count(AgentGuardrailCheck, { ...scope, agentRunId: proposal.runId, result: 'warn', holdsAutoApproval: true }),
         em.count(AgentSpan, { ...scope, agentRunId: proposal.runId, kind: { $in: ['llm', 'tool'] } }),
       ])
-      const heldWarns = warnRows.filter((row) => holdsAutoApproval(row.evidence)).length
       guardrailsPassed = blocked === 0 && heldWarns === 0
       // A run that left no trace at all cannot be audited after the fact, and an
       // unauditable mutation is exactly what auto-approval must not produce.
