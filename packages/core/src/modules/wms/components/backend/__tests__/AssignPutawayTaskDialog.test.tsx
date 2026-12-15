@@ -131,6 +131,45 @@ describe('AssignPutawayTaskDialog', () => {
     expect(mockApiCall).not.toHaveBeenCalled()
   })
 
+  it('keeps assignment disabled until organization scope is ready and submits once hydrated', async () => {
+    mockLoadAssigneeOptions.mockResolvedValue({ canListUsers: false, options: [] })
+    mockApiCall.mockResolvedValueOnce({ ok: true, result: { ok: true } })
+
+    const { rerender } = render(
+      <AssignPutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={{ ...access, organizationId: null, tenantId: null, scopeReady: false }}
+        task={{ id: TASK_ID, assignedTo: OTHER_USER_ID, updatedAt: UPDATED_AT }}
+      />,
+    )
+
+    await screen.findByText('Only the current user can be assigned without user-directory access.')
+    const submit = screen.getByRole('button', { name: 'Assign' })
+    expect(submit.hasAttribute('disabled')).toBe(true)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', ctrlKey: true })
+    expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'error')
+    expect(mockApiCall).not.toHaveBeenCalled()
+
+    rerender(
+      <AssignPutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        task={{ id: TASK_ID, assignedTo: OTHER_USER_ID, updatedAt: UPDATED_AT }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Assign' }).hasAttribute('disabled')).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Assign' }))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toMatchObject({
+      organizationId: access.organizationId,
+      tenantId: access.tenantId,
+      assignedTo: USER_ID,
+    })
+  })
+
   it('keeps the dialog open on a 409 and retries with the refreshed token', async () => {
     const freshUpdatedAt = '2026-08-22T10:05:00.000Z'
     const onOpenChange = jest.fn()

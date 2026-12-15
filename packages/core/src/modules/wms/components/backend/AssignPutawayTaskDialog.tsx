@@ -101,7 +101,7 @@ export function AssignPutawayTaskDialog({
   } | null>(null)
   const canListUsers = directoryAccess?.scope === directoryScope ? directoryAccess.allowed : null
   const selectedAssignee = canListUsers ? assignedTo.trim() : assigneeFallback?.userId ?? ''
-  const canSubmit = canListUsers !== null && Boolean(selectedAssignee) && !submitting
+  const canSubmit = !submitting && !access.loading && access.scopeReady && canListUsers !== null && Boolean(selectedAssignee)
 
   const closeDialog = React.useCallback(() => {
     if (submitting) return
