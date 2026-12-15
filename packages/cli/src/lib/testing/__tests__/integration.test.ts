@@ -16,7 +16,11 @@ import {
   resolveBuildCacheTtlSeconds,
   resolveAppReadyTimeoutMs,
   resolveEphemeralPostgresImage,
+  isPreviewDeploymentEnvironment,
+  resolveEphemeralDerivedPassword,
   resolveEphemeralJwtSecret,
+  buildEphemeralInitializationEnvironment,
+  resolveEphemeralSecretValue,
   resolveEphemeralSuperadminPassword,
   ephemeralPostgresInitSql,
   shouldReuseBuildArtifacts,
@@ -28,7 +32,9 @@ import {
   killProcessTree,
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
+  createOnceAsync,
   withoutCoverageEnvironment,
+  buildCoverageReportEnvironment,
 } from '../integration'
 import type { CapturedOutputProcess, ShutdownProcessRef } from '../integration'
 import { resolveSpawnCommand } from '../../spawn'
@@ -72,8 +78,8 @@ const mockHealthyReadinessFetch = (
     }
     return { status: 401, ok: false, text: async () => '' } as unknown as Response
   }
-  if (url.includes('/api/customers/people?pageSize=1')) {
-    return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+  if (url.endsWith('/api/auth/profile')) {
+    return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
   }
   if (url.endsWith('/login')) {
     const response = overrides.loginPageResponse
@@ -155,7 +161,10 @@ describe('integration cache and options', () => {
     await restoreEphemeralStateFiles(originalEphemeralEnvState, originalEphemeralLegacyEnvState)
   })
 
-  it('reuses an existing reachable ephemeral environment state', async () => {
+  it.each([undefined, 'false', 'true'])('reuses a reachable environment with CRUD cache setting %s', async (cacheSetting) => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    if (cacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+    else process.env.ENABLE_CRUD_API_CACHE = cacheSetting
     const baseUrl = 'http://127.0.0.1:5001'
     delete process.env[CHECKOUT_TEST_INJECTION_FLAG]
     const fetchSpy = mockHealthyReadinessFetch()
@@ -186,6 +195,7 @@ describe('integration cache and options', () => {
         forceRebuild: false,
       })
 
+      expect(environment?.commandEnvironment.ENABLE_CRUD_API_CACHE).toBe(cacheSetting ?? 'true')
       expect(environment).not.toBeNull()
       expect(environment).toMatchObject({
         baseUrl,
@@ -204,7 +214,54 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? ' OFF ' : '1'
+      const equivalent = await tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })
+      expect(equivalent?.baseUrl).toBe(baseUrl)
+
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? 'true' : 'false'
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).rejects.toThrow('different ENABLE_CRUD_API_CACHE setting')
+      expect(await readEphemeralEnvironmentState()).toEqual(state)
     } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
+      fetchSpy.mockRestore()
+    }
+  }, REUSE_ENV_TEST_TIMEOUT_MS)
+
+  it('rebuilds an expired reachable environment even when its CRUD cache setting differs', async () => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    process.env[CACHE_TTL_ENV_VAR] = '60'
+    const fetchSpy = mockHealthyReadinessFetch()
+
+    try {
+      await writeEphemeralEnvironmentState({
+        baseUrl: 'http://127.0.0.1:5001',
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'integration',
+        captureScreenshots: true,
+        crudApiCache: 'false',
+      })
+      const state = await readEphemeralEnvironmentState()
+      await writeFile(ephemeralEnvFilePath, JSON.stringify({
+        ...state,
+        startedAt: new Date(Date.now() - 120_000).toISOString(),
+      }))
+
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).resolves.toBeNull()
+      expect(fetchSpy).toHaveBeenCalled()
+      expect(await readEphemeralEnvironmentState()).toBeNull()
+    } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
       fetchSpy.mockRestore()
     }
   }, REUSE_ENV_TEST_TIMEOUT_MS)
@@ -535,6 +592,69 @@ describe('integration cache and options', () => {
     )
   })
 
+  it('refuses published or missing credentials when OM_PREVIEW_DEPLOYMENT=1', () => {
+    const previewEnv = { OM_PREVIEW_DEPLOYMENT: '1' }
+    expect(isPreviewDeploymentEnvironment(previewEnv)).toBe(true)
+    expect(isPreviewDeploymentEnvironment({})).toBe(false)
+
+    expect(() => resolveEphemeralJwtSecret(previewEnv)).toThrow(/JWT_SECRET/)
+    expect(() =>
+      resolveEphemeralJwtSecret({ ...previewEnv, JWT_SECRET: 'om-ephemeral-integration-jwt-secret' }),
+    ).toThrow(/JWT_SECRET/)
+    expect(() =>
+      resolveEphemeralJwtSecret({ ...previewEnv, JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' }),
+    ).toThrow(/JWT_SECRET/)
+    expect(resolveEphemeralJwtSecret({ ...previewEnv, JWT_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6' })).toBe(
+      'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+    )
+
+    expect(() => resolveEphemeralSuperadminPassword(previewEnv)).toThrow(/OM_INIT_SUPERADMIN_PASSWORD/)
+    expect(() =>
+      resolveEphemeralSuperadminPassword({
+        ...previewEnv,
+        OM_INIT_SUPERADMIN_PASSWORD: 'Om-Ephemeral-Superadmin-2026!',
+      }),
+    ).toThrow(/OM_INIT_SUPERADMIN_PASSWORD/)
+    expect(
+      resolveEphemeralSuperadminPassword({
+        ...previewEnv,
+        OM_INIT_SUPERADMIN_PASSWORD: 'Preview-Super-Unique-94!',
+      }),
+    ).toBe('Preview-Super-Unique-94!')
+
+    expect(() => resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', previewEnv)).toThrow(
+      /OM_INIT_ADMIN_PASSWORD/,
+    )
+    expect(() =>
+      resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', {
+        ...previewEnv,
+        OM_INIT_ADMIN_PASSWORD: 'secret',
+      }),
+    ).toThrow(/OM_INIT_ADMIN_PASSWORD/)
+    expect(
+      resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', {
+        ...previewEnv,
+        OM_INIT_ADMIN_PASSWORD: 'Preview-Admin-Unique-94!',
+      }),
+    ).toBe('Preview-Admin-Unique-94!')
+    expect(resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', {})).toBe('secret')
+
+    expect(() =>
+      resolveEphemeralSecretValue(
+        'OM_SECURITY_MFA_SETUP_SECRET',
+        'om-ephemeral-integration-mfa-setup-secret',
+        { ...previewEnv, OM_SECURITY_MFA_SETUP_SECRET: 'om-ephemeral-integration-mfa-setup-secret' },
+      ),
+    ).toThrow(/OM_SECURITY_MFA_SETUP_SECRET/)
+    const generated = resolveEphemeralSecretValue(
+      'OM_SECURITY_MFA_SETUP_SECRET',
+      'om-ephemeral-integration-mfa-setup-secret',
+      previewEnv,
+    )
+    expect(generated).toMatch(/^[0-9a-f]{64}$/)
+    expect(generated).not.toBe('om-ephemeral-integration-mfa-setup-secret')
+  })
+
   it('creates the vector and pgcrypto extensions in the ephemeral init SQL', () => {
     const sql = ephemeralPostgresInitSql()
     expect(sql).toContain('CREATE EXTENSION IF NOT EXISTS vector')
@@ -652,6 +772,54 @@ describe('integration cache and options', () => {
     }
   })
 
+  it('disables the build cache when every Next.js BUILD_ID candidate disappears after a failed build', async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-cache-build-id-'))
+    try {
+      const sourceFile = path.join(tempRoot, 'src', 'index.ts')
+      const mercatoBuildId = path.join(tempRoot, '.mercato', 'next', 'BUILD_ID')
+      const legacyBuildId = path.join(tempRoot, '.next', 'BUILD_ID')
+      const cacheStatePath = path.join(tempRoot, 'cache.json')
+      await mkdir(path.dirname(sourceFile), { recursive: true })
+      await mkdir(path.dirname(mercatoBuildId), { recursive: true })
+      await writeFile(sourceFile, 'const value = 1')
+      await writeFile(mercatoBuildId, 'build-id')
+
+      const sourceFingerprint = await resolveBuildCacheFingerprint(tempRoot, sourceFile)
+      await writeFile(
+        cacheStatePath,
+        `${JSON.stringify({
+          version: 2,
+          builtAt: Date.now(),
+          sourceFingerprint,
+          environmentFingerprint: 'enterprise=off',
+          artifactPaths: [mercatoBuildId],
+          projectRoot: tempRoot,
+        }, null, 2)}\n`,
+        'utf8',
+      )
+      const cacheOptions = {
+        inputPaths: [sourceFile],
+        artifactRequirements: [
+          { label: 'Next.js build output (BUILD_ID)', anyOf: [mercatoBuildId, legacyBuildId] },
+        ],
+        cacheStatePath,
+        environmentFingerprint: 'enterprise=off',
+        projectRoot: tempRoot,
+      }
+
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+
+      await rm(mercatoBuildId, { force: true })
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(false)
+
+      await mkdir(path.dirname(legacyBuildId), { recursive: true })
+      await writeFile(legacyBuildId, 'build-id')
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
   it('prevents a second owned ephemeral run from acquiring the workspace runtime lock', async () => {
     const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-runtime-lock-'))
     const lockPath = path.join(tempRoot, 'ephemeral-runtime.lock')
@@ -704,6 +872,80 @@ describe('waitForApplicationReadiness', () => {
   const makeFakeProcess = (): ChildProcess => new EventEmitter() as unknown as ChildProcess
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+  const mockAppWithoutCustomersModule = (profileStatus: number) => {
+    const requestedUrls: string[] = []
+    let profileAuthorization: string | null = null
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : String(input)
+      requestedUrls.push(url)
+      if (url.endsWith('/api/auth/login')) {
+        return {
+          status: 200,
+          ok: true,
+          headers: makeSetCookieHeaders([
+            'auth_token=test-auth-token; Path=/; HttpOnly; SameSite=Lax',
+            'session_token=test-session-token; Path=/; HttpOnly; SameSite=Lax',
+          ]),
+          text: async () => JSON.stringify({ token: 'test-admin-token' }),
+        } as unknown as Response
+      }
+      if (url.endsWith('/api/auth/profile')) {
+        const headers = init?.headers as Record<string, string> | undefined
+        profileAuthorization = headers?.Authorization ?? null
+        return {
+          status: profileStatus,
+          ok: profileStatus === 200,
+          text: async () => (profileStatus === 200 ? JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) : ''),
+        } as unknown as Response
+      }
+      if (url.endsWith('/login')) {
+        return {
+          status: 200,
+          ok: true,
+          text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
+        } as unknown as Response
+      }
+      if (url.endsWith('/backend') || url.includes('/_next/static/')) {
+        return { status: 200, ok: true, text: async () => '' } as unknown as Response
+      }
+      return { status: 404, ok: false, text: async () => '' } as unknown as Response
+    })
+    return { fetchSpy, requestedUrls, getProfileAuthorization: () => profileAuthorization }
+  }
+
+  it('becomes ready without the customers module by probing the always-present auth profile route', async () => {
+    const { fetchSpy, requestedUrls, getProfileAuthorization } = mockAppWithoutCustomersModule(200)
+
+    try {
+      await waitForApplicationReadiness('http://127.0.0.1:5001', makeFakeProcess(), {
+        timeoutMs: 1_000,
+        intervalMs: 5,
+        stabilizationMs: 10,
+      })
+      expect(requestedUrls).toContain('http://127.0.0.1:5001/api/auth/profile')
+      expect(requestedUrls.some((url) => url.includes('/api/customers/'))).toBe(false)
+      expect(getProfileAuthorization()).toBe('Bearer test-admin-token')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('reports the auth profile probe status when the authenticated API check fails', async () => {
+    const { fetchSpy } = mockAppWithoutCustomersModule(401)
+
+    try {
+      await expect(
+        waitForApplicationReadiness('http://127.0.0.1:5001', makeFakeProcess(), {
+          timeoutMs: 50,
+          intervalMs: 5,
+          stabilizationMs: 10,
+        }),
+      ).rejects.toThrow(/Authenticated GET \/api\/auth\/profile returned 401/)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('verifies backend browser navigation with cookies returned by login', async () => {
     let backendCookieHeader: string | null = null
 
@@ -732,8 +974,8 @@ describe('waitForApplicationReadiness', () => {
           text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
         } as unknown as Response
       }
-      if (url.includes('/api/customers/people')) {
-        return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+      if (url.endsWith('/api/auth/profile')) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
       }
       if (url.endsWith('/backend')) {
         backendCookieHeader = typeof init?.headers === 'object'
@@ -785,8 +1027,8 @@ describe('waitForApplicationReadiness', () => {
           text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
         } as unknown as Response
       }
-      if (url.includes('/api/customers/people')) {
-        return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+      if (url.endsWith('/api/auth/profile')) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
       }
       if (url.endsWith('/backend')) {
         return {
@@ -864,8 +1106,8 @@ describe('waitForApplicationReadiness', () => {
           text: async () => '<!doctype html><script src="/_next/static/chunks/app.js"></script>',
         } as unknown as Response
       }
-      if (url.includes('/api/customers/people')) {
-        return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+      if (url.endsWith('/api/auth/profile')) {
+        return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
       }
       if (url.endsWith('/backend')) {
         return {
@@ -938,8 +1180,8 @@ describe('waitForApplicationReadiness', () => {
             text: async () => JSON.stringify({ token: 'token' }),
           } as unknown as Response
         }
-        if (url.includes('/api/customers/people')) {
-          return { status: 200, ok: true, text: async () => JSON.stringify({ items: [] }) } as unknown as Response
+        if (url.endsWith('/api/auth/profile')) {
+          return { status: 200, ok: true, text: async () => JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }) } as unknown as Response
         }
         if (url.endsWith('/backend')) {
           return { status: 200, ok: true, text: async () => '' } as unknown as Response
@@ -1213,6 +1455,35 @@ describe('withoutCoverageEnvironment', () => {
   })
 })
 
+describe('createOnceAsync', () => {
+  it('makes a concurrent second caller await the in-flight teardown instead of returning early', async () => {
+    let runCount = 0
+    let finishTeardown: () => void = () => {}
+    const stop = createOnceAsync(async () => {
+      runCount += 1
+      await new Promise<void>((resolve) => {
+        finishTeardown = resolve
+      })
+    })
+
+    const signalStop = stop()
+    let catchStopSettled = false
+    const catchStop = stop().then(() => {
+      catchStopSettled = true
+    })
+    await Promise.resolve()
+    expect(catchStopSettled).toBe(false)
+
+    finishTeardown()
+    await Promise.all([signalStop, catchStop])
+    expect(catchStopSettled).toBe(true)
+    expect(runCount).toBe(1)
+
+    await stop()
+    expect(runCount).toBe(1)
+  })
+})
+
 describe('registerEphemeralShutdownHandlers', () => {
   const makeProcessRef = () => {
     const listeners = new Map<string, Array<() => void>>()
@@ -1440,4 +1711,60 @@ describeOnPosix('terminateProcessTree against a real detached process tree', () 
       }
     }
   }, 20_000)
+})
+
+describe('isolated initialization password policy', () => {
+  it('validates historical fixtures against an explicit initialization-only policy', async () => {
+    const { buildPasswordSchema, getPasswordPolicy } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
+    const runtime = {
+      OM_INTEGRATION_TEST: 'true',
+      OM_PASSWORD_MIN_LENGTH: '12',
+      OM_PASSWORD_REQUIRE_DIGIT: 'true',
+      OM_PASSWORD_REQUIRE_UPPERCASE: 'true',
+      OM_PASSWORD_REQUIRE_SPECIAL: 'true',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(buildPasswordSchema({ policy: getPasswordPolicy(initialization) }).safeParse('secret').success).toBe(true)
+    expect(buildPasswordSchema({ policy: getPasswordPolicy(runtime) }).safeParse('secret').success).toBe(false)
+    expect(runtime.OM_PASSWORD_MIN_LENGTH).toBe('12')
+    expect(runtime.OM_PASSWORD_REQUIRE_DIGIT).toBe('true')
+  })
+
+  it('preserves isolated database and credential overrides without mutating runtime configuration', () => {
+    const runtime = { DATABASE_URL: 'isolated-fixture-database', OM_INIT_ADMIN_PASSWORD: 'Custom-Test-1!' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.DATABASE_URL).toBe(runtime.DATABASE_URL)
+    expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
+    expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
+  })
+
+  it('keeps initialize resource-usage snapshots out of the app directory traced by the concurrent next build', () => {
+    const initialization = buildEphemeralInitializationEnvironment({})
+    const snapshotDirectory = initialization.OM_MODULE_RESOURCE_USAGE_DIR ?? ''
+    expect(snapshotDirectory.split(path.sep).slice(-3)).toEqual(['.ai', 'qa', 'ephemeral-initialize-module-resource-usage'])
+    expect(snapshotDirectory.includes(`${path.sep}apps${path.sep}mercato${path.sep}`)).toBe(false)
+  })
+
+  it('keeps an explicitly configured resource-usage snapshot directory', () => {
+    const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
+    expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
+  })
+})
+
+describe('buildCoverageReportEnvironment', () => {
+  it('gives the coverage report an 8 GB heap', () => {
+    expect(buildCoverageReportEnvironment({ NODE_ENV: 'test' })).toEqual({
+      NODE_ENV: 'test',
+      NODE_OPTIONS: '--max-old-space-size=8192',
+    })
+  })
+
+  it('keeps existing NODE_OPTIONS and overrides an earlier heap limit', () => {
+    const environment = { NODE_ENV: 'test', NODE_OPTIONS: '--enable-source-maps --max-old-space-size=4096' } as const
+
+    expect(buildCoverageReportEnvironment(environment).NODE_OPTIONS).toBe(
+      '--enable-source-maps --max-old-space-size=4096 --max-old-space-size=8192',
+    )
+    expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=4096')
+  })
 })

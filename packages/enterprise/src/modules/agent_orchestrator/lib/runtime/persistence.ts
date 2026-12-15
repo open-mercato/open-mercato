@@ -8,8 +8,15 @@ import {
   type GuardResults,
 } from '../../data/validators'
 import type { AgentResultKind } from '../sdk/defineAgent'
-import { normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
+import { resolveRunAgentVersion } from '../trace/definitionHash'
+import type { RunManifestEntryPoint } from '../trace/runManifest'
+import type {
+  AiAgentCallSettings,
+  AiAgentRunChannel,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 
 /**
  * Shared persistence + scope helpers used by BOTH agent runtimes (in-process
@@ -81,7 +88,29 @@ export type AgentRunCtx = {
    * delegations inherit the tag automatically because they inherit this ctx.
    */
   source?: 'runtime' | 'eval'
+  /**
+   * The identity whose ACL decides whether this agent may be invoked, distinct
+   * from the execution identity. Absent ⇒ derived from `userId` as
+   * `{ kind: 'user' }` (BC for third-party callers of `agentRuntime.run`).
+   */
+  invoker?: AgentInvoker
+  /** Which door started the run; recorded for observability. */
+  entryPoint?: AgentEntryPoint
+  /** The ai-assistant door when the run came through it (`ai_assistant` / `tool`). */
+  channel?: AiAgentRunChannel
+  /** Shared correlation id across the run tree and its audit rows. */
+  correlationId?: string
+  /** Per-call model settings, forwarded to `runAiAgentObject` by the native runner. */
+  callSettings?: AiAgentCallSettings
 }
+
+export type AgentInvoker =
+  | { kind: 'user'; userId: string }
+  | { kind: 'api_key'; apiKeyId: string; ownerUserId: string | null }
+  | { kind: 'workflow'; actingUserId: string }
+  | { kind: 'agent_token'; agentUserId: string; onBehalfOfUserId: string | null; grantId: string }
+
+export type AgentEntryPoint = RunManifestEntryPoint
 
 export type AgentRunAs = {
   /** The provisioned agent principal's `auth.User` id — actor on every write. */
@@ -116,6 +145,46 @@ export function buildCommandContext(
           },
         }
       : {}),
+  }
+}
+
+/** Which agent, at which version, produced the run — stamped so an audit row names it without a join. */
+export type RunAuditAgent = {
+  agentId: string
+  agentVersion?: string | null
+}
+
+/**
+ * Correlation ids stamped on every action log a run's command context writes, so
+ * the audit trail can answer "what did this run change" and "which agent, at which
+ * version". Ids only, present values only; attached after `createRun` because the
+ * run id does not exist before it.
+ */
+export function buildRunAuditCorrelation(
+  ctx: AgentRunCtx,
+  runId: string,
+  agent?: RunAuditAgent | null,
+): Record<string, string> {
+  const correlation: Record<string, string> = { agentRunId: runId }
+  if (agent?.agentId) correlation.agentId = agent.agentId
+  if (agent?.agentVersion) correlation.agentVersion = agent.agentVersion
+  if (ctx.parentRunId) correlation.parentAgentRunId = ctx.parentRunId
+  if (ctx.workflowInstanceId) correlation.workflowInstanceId = ctx.workflowInstanceId
+  if (ctx.correlationId) correlation.correlationId = ctx.correlationId
+  if (ctx.invoker?.kind === 'api_key') correlation.apiKeyId = ctx.invoker.apiKeyId
+  if (ctx.invoker?.kind === 'agent_token') correlation.grantId = ctx.invoker.grantId
+  return correlation
+}
+
+export function withRunAuditCorrelation(
+  commandCtx: CommandRuntimeContext,
+  ctx: AgentRunCtx,
+  runId: string,
+  agent?: RunAuditAgent | null,
+): CommandRuntimeContext {
+  return {
+    ...commandCtx,
+    auditCorrelation: { ...(commandCtx.auditCorrelation ?? {}), ...buildRunAuditCorrelation(ctx, runId, agent) },
   }
 }
 
@@ -170,15 +239,24 @@ export async function createRun(
     source?: 'runtime' | 'eval'
     /** The agent's declared type (authoring fact); null when it declares none. */
     agentType?: AgentType | null
+    /** Explicit published agent version; wins over the definition-hash short version. */
+    agentVersion?: string | null
+    /** `sha256:<hex>` definition hash; stamped as `sha256:<first 16 hex>` when no explicit version is set. */
+    definitionHash?: string | null
   },
 ): Promise<string> {
+  const { definitionHash, agentVersion, ...runInput } = input
+  const commandInput = {
+    ...runInput,
+    agentVersion: resolveRunAgentVersion({ agentVersion, definitionHash }),
+  }
   // Audited-command scope (Phase 3, layer B-b): the agent's own AgentRun write
   // goes through the audited Command path, so it passes the flush-time no-bypass
   // guard while a raw `em.flush()` under the same agent actor would throw.
   const { result } = await withAuditedCommand(() =>
-    commandBus.execute<typeof input, { runId: string }>(
+    commandBus.execute<typeof commandInput, { runId: string }>(
       'agent_orchestrator.runs.create',
-      { input, ctx: commandCtx },
+      { input: commandInput, ctx: commandCtx },
     ),
   )
   return result.runId
@@ -195,6 +273,11 @@ export type RunUsageStamp = {
   outputTokens?: number | null
   costMinor?: number | null
   currency?: string | null
+  /** Sub-cent precise cost (micros), per-meter breakdown, usage split and pricing version (cost accounting spec). */
+  costMicros?: number | null
+  pricingVersionId?: string | null
+  usageDetail?: Record<string, unknown> | null
+  costBreakdown?: Record<string, unknown> | null
 }
 
 export async function completeRun(
@@ -254,6 +337,10 @@ function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {
   if (input.outputTokens !== undefined) stamp.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) stamp.costMinor = input.costMinor
   if (input.currency !== undefined) stamp.currency = input.currency
+  if (input.costMicros !== undefined) stamp.costMicros = input.costMicros
+  if (input.pricingVersionId !== undefined) stamp.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) stamp.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) stamp.costBreakdown = input.costBreakdown
   return stamp
 }
 
@@ -305,10 +392,15 @@ export function shapeResult(
       ? { kind: 'artifact', artifacts: parsed.data.artifacts, ...(parsed.data.summary ? { summary: parsed.data.summary } : {}) }
       : { kind: 'artifact', artifacts: [] }
   }
-  // An agent's OUTCOME schema is authored per agent and may still declare the
-  // pre-envelope `{ actions, confidence, rationale }` shape. Lifting it here — by the
-  // SAME rule the backfill migration applies — is what makes the option envelope the
-  // one persisted contract without rewriting every agent's declared OUTCOME.
-  const proposal = normalizeProposalEnvelope(record.proposal ?? data, agentId)
-  return { kind: 'proposal', proposal }
+  // The option envelope is the one proposal contract. An OUTCOME that still declares
+  // the retired `{ actions, confidence, rationale }` shape fails the run loudly rather
+  // than persisting as an empty option set the operator would read as "nothing proposed".
+  const raw = record.proposal ?? data
+  if (!hasProposalOptions(raw)) {
+    throw new AgentOutputInvalidError(
+      agentId ?? 'unknown',
+      'a proposal must be the { options[], rationale? } envelope; top-level `actions` is no longer accepted',
+    )
+  }
+  return { kind: 'proposal', proposal: normalizeProposalEnvelope(raw, agentId) }
 }

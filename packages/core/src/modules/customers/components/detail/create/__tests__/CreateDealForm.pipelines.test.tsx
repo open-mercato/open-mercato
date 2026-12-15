@@ -67,12 +67,15 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => '' }))
 
+jest.mock('../../DealTypeField', () => ({ DealTypeField: () => null }))
+
 jest.mock('../../DealForm', () => {
   const textField = z.preprocess((value) => (typeof value === 'string' ? value : ''), z.string())
   return {
-    dealFormSchema: z.object({
+    dealExactFormSchema: z.object({
       title: z.string().trim().min(1, 'customers.people.detail.deals.titleRequired'),
       status: textField,
+      dealType: textField.transform((value) => value || null),
       pipelineId: textField,
       pipelineStageId: textField,
       valueCurrency: textField,
@@ -329,6 +332,7 @@ describe('CreateDealForm pipeline defaults', () => {
 
     const createDeal = screen.getByRole('button', { name: 'Create deal' })
     expect(createDeal).toBeDisabled()
+    expect(createDeal.closest('[title]')).toHaveAttribute('title', 'Stages are still loading. Try again in a moment.')
     fireEvent.change(screen.getByLabelText('Deal title'), { target: { value: 'New deal' } })
     fireEvent.submit(document.getElementById(createDeal.getAttribute('form') as string) as HTMLFormElement)
     await waitFor(() => expect(flash).toHaveBeenCalledWith('Stages are still loading. Try again in a moment.', 'error'))

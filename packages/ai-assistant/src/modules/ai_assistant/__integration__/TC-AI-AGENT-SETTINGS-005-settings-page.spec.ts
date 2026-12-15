@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
+export const integrationMeta = { optionalModules: ['customers'] };
+
 /**
  * TC-AI-AGENT-SETTINGS-005: AI Agent settings page smoke (Step 4.5 / Phase 2 WS-B).
  *

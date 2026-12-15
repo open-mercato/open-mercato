@@ -75,6 +75,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
     }
 
     mockEm = {
+      transactional: jest.fn(async (write: (em: unknown) => Promise<unknown>) => write(mockEm)),
       findOne: jest.fn(),
       find: jest.fn(),
       count: jest.fn().mockResolvedValue(0),
@@ -142,6 +143,64 @@ describe('Workflow Definition customize/reset event emissions', () => {
         userId,
       })
       expect(options).toMatchObject({ tenantId, organizationId, persistent: true })
+    })
+
+    test.each(['customize', 'update'])('reauthorizes authority before %s changes a granted override', async (method) => {
+      const existing = Object.assign(new WorkflowDefinition(), {
+        id: 'existing',
+        workflowId: codeWorkflowId,
+        tenantId,
+        organizationId,
+        createdBy: 'original-author',
+        grantedFeatures: ['sales.orders.manage'],
+        definition: { steps: [], transitions: [] },
+        version: 1,
+        enabled: true,
+      })
+      mockEm.findOne.mockResolvedValueOnce(existing)
+      mockRbacService.userHasAllFeatures.mockImplementation(async (_actor, features) =>
+        !features.includes('workflows.definitions.grant_features'),
+      )
+      const isUpdate = method === 'update'
+      const url = `http://localhost/api/workflows/definitions/code:${codeWorkflowId}${isUpdate ? '' : '/customize'}`
+      const request = new NextRequest(url, isUpdate ? { method: 'PUT', body: '{}' } : { method: 'POST' })
+      const route = isUpdate ? updateDefinition : customizeDefinition
+      const response = await route(request, { params: Promise.resolve({ id: `code:${codeWorkflowId}` }) })
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+    })
+
+    test.each(['customize', 'update'])('reauthorizes %s when the only execution change is the minimum engine version', async (method) => {
+      const existing = Object.assign(new WorkflowDefinition(), {
+        id: 'existing',
+        workflowId: codeWorkflowId,
+        tenantId,
+        organizationId,
+        createdBy: 'original-author',
+        metadata: { minEngineVersion: 999 },
+        definition: {
+          steps: [
+            { stepId: 'start', stepName: 'Start', stepType: 'START' },
+            { stepId: 'end', stepName: 'End', stepType: 'END' },
+          ],
+          transitions: [{ transitionId: 't1', fromStepId: 'start', toStepId: 'end', trigger: 'auto' }],
+        },
+        version: 1,
+        enabled: true,
+      })
+      mockEm.findOne.mockResolvedValueOnce(existing)
+      const isUpdate = method === 'update'
+      const url = `http://localhost/api/workflows/definitions/code:${codeWorkflowId}${isUpdate ? '' : '/customize'}`
+      const request = new NextRequest(url, isUpdate ? { method: 'PUT', body: '{}' } : { method: 'POST' })
+      const route = isUpdate ? updateDefinition : customizeDefinition
+      const response = await route(request, { params: Promise.resolve({ id: `code:${codeWorkflowId}` }) })
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+      expect(mockEm.flush).not.toHaveBeenCalled()
     })
 
     test('emits workflows.definition.customized when reviving an existing override', async () => {
@@ -212,6 +271,68 @@ describe('Workflow Definition customize/reset event emissions', () => {
         }),
         expect.objectContaining({ tenantId, organizationId, persistent: true }),
       )
+    })
+  })
+
+  describe.each(['customize', 'put'] as const)('%s organization isolation', (operation) => {
+    test.each([false, true])('creates its own override without exposing or reviving a sibling (deleted=%s)', async (deleted) => {
+      const sibling = Object.assign(new WorkflowDefinition(), {
+        id: 'sibling-definition',
+        workflowId: codeWorkflowId,
+        workflowName: 'Private sibling workflow',
+        tenantId,
+        organizationId: 'sibling-org',
+        definition: { steps: [], transitions: [] },
+        deletedAt: deleted ? new Date('2026-01-01') : null,
+        enabled: false,
+      })
+      const original = { ...sibling }
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+        Object.entries(where).every(([key, value]) => Reflect.get(sibling, key) === value) ? sibling : null,
+      )
+      const context = { params: Promise.resolve({ id: `code:${codeWorkflowId}` }) }
+      const request = new NextRequest(`http://localhost/api/workflows/definitions/code:${codeWorkflowId}`, {
+        method: operation === 'put' ? 'PUT' : 'POST',
+        ...(operation === 'put' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) } : {}),
+      })
+      const response = operation === 'put'
+        ? await updateDefinition(request, context)
+        : await customizeDefinition(request, context)
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(body.data.id).toBe('def-new')
+      expect(body.data.organizationId).toBe(organizationId)
+      expect(sibling).toEqual(original)
+      expect(mockEm.create).toHaveBeenCalledWith(WorkflowDefinition, expect.objectContaining({ tenantId, organizationId }))
+      expect(mockEventBus.emitEvent).toHaveBeenCalledWith(
+        'workflows.definition.customized',
+        expect.objectContaining({ id: 'def-new', organizationId }),
+        expect.objectContaining({ tenantId, organizationId }),
+      )
+    })
+
+    test('revives only the caller organization override', async () => {
+      const own = Object.assign(new WorkflowDefinition(), {
+        id: 'own-definition', workflowId: codeWorkflowId, tenantId, organizationId,
+        deletedAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-01'),
+      })
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+        Object.entries(where).every(([key, value]) => Reflect.get(own, key) === value) ? own : null,
+      )
+      const context = { params: Promise.resolve({ id: `code:${codeWorkflowId}` }) }
+      const request = new NextRequest(`http://localhost/api/workflows/definitions/code:${codeWorkflowId}`, {
+        method: operation === 'put' ? 'PUT' : 'POST',
+        ...(operation === 'put' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) } : {}),
+      })
+      const response = operation === 'put'
+        ? await updateDefinition(request, context)
+        : await customizeDefinition(request, context)
+
+      expect(response.status).toBe(200)
+      expect(own.deletedAt).toBeNull()
+      expect(own.organizationId).toBe(organizationId)
+      expect(mockEm.create).not.toHaveBeenCalled()
     })
   })
 

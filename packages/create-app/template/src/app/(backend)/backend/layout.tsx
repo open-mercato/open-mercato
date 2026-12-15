@@ -1,16 +1,25 @@
+import { getRequestScopeContainer, runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
+import {
+  projectTenantBrandingToChromeBrand,
+  resolveTenantBranding,
+  type TenantBranding,
+} from '@open-mercato/shared/lib/branding/tenantBranding'
+import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
-import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { PageInjectionBoundary } from '@open-mercato/ui/backend/injection/PageInjectionBoundary'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrowserTelemetry } from '@open-mercato/telemetry/browser'
 import { resolveBrowserTelemetryConfig } from '@open-mercato/telemetry/browser/server'
 import { DemoFeedbackWidget } from '@/components/DemoFeedbackWidget'
@@ -32,16 +41,38 @@ function collectStaticSettingsPathPrefixes(): string[] {
   return Array.from(prefixes)
 }
 
-export default async function BackendLayout({
-  children,
-  params,
-}: {
+type BackendLayoutProps = {
   children: React.ReactNode
   params: Promise<{ slug?: string[] }>
-}) {
-  const auth = await getAuthFromCookies()
+}
+
+export default async function BackendLayout(props: BackendLayoutProps) {
+  return runInOwnedRequestScope(() => renderBackendLayout(props))
+}
+
+async function renderBackendLayout({ children, params }: BackendLayoutProps) {
+  const auth = await getStaffAuthForServerRender()
   const cookieStore = await cookies()
   const headerStore = await headers()
+  const nonce = headerStore.get('x-nonce') ?? undefined
+  const host = headerStore.get('host') ?? null
+
+  let tenantBranding: TenantBranding | null = null
+  if (auth?.tenantId) {
+    try {
+      const ownedContainer = getRequestScopeContainer() as AppContainer | null
+      const container = ownedContainer ?? await createRequestContainer()
+      tenantBranding = await resolveTenantBranding(container, {
+        tenantId: auth.tenantId,
+        organizationId: auth.orgId ?? null,
+        surface: 'backend',
+        host,
+      })
+    } catch (error) {
+      reportTelemetryError(error, { module: 'branding', code: 'branding.backend_resolve_failed' })
+    }
+  }
+  const initialBrand = projectTenantBrandingToChromeBrand(tenantBranding)
 
   let path = headerStore.get('x-next-url') ?? ''
   if (path.includes('?')) path = path.split('?')[0]
@@ -59,7 +90,7 @@ export default async function BackendLayout({
   // This layout mounts its own `I18nProvider` inside the root layout's, so it has
   // to resolve the served set itself: detecting against the process-wide set would
   // let the admin subtree render a locale the root layout already rejected.
-  const supportedLocales = await resolveSupportedLocalesForRequest()
+  const supportedLocales = await resolveSupportedLocalesForServerRender()
   const { translate, locale, dict } = await resolveTranslations({ supportedLocales })
   const embeddingConfigured = Boolean(
     process.env.OPENAI_API_KEY ||
@@ -89,13 +120,6 @@ export default async function BackendLayout({
   const demoModeEnabled = parseBooleanWithDefault(process.env.DEMO_MODE, true)
   const hideBackendFooter = parseBooleanWithDefault(process.env.OM_HIDE_BACKEND_FOOTER, false)
   const deployEnv = process.env.DEPLOY_ENV
-  const grantedFeatures = Array.isArray(auth?.features)
-    ? auth.features.filter((feature): feature is string => typeof feature === 'string')
-    : []
-  const canManageUpgradeActions = authorizeFeatures(['configs.manage'], {
-    grantedFeatures,
-    unrestricted: auth?.isSuperAdmin === true,
-  })
   const baseProductName = translate('appShell.productName', 'Open Mercato')
   const productName = deployEnv && deployEnv !== 'local'
     ? `${baseProductName} (${deployEnv.charAt(0).toUpperCase() + deployEnv.slice(1)})`
@@ -115,10 +139,11 @@ export default async function BackendLayout({
 
   return (
     <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
+      <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
       <AppShell
         productName={productName}
+        initialBrand={initialBrand}
         email={auth?.email}
-        canManageUpgradeActions={canManageUpgradeActions}
         groups={[]}
         currentTitle={currentTitle}
         breadcrumb={breadcrumb}

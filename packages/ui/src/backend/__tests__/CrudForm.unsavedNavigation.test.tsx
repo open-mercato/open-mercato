@@ -65,7 +65,7 @@ describe('CrudForm unsaved navigation guard', () => {
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )
@@ -83,7 +83,7 @@ describe('CrudForm unsaved navigation guard', () => {
     })
 
     expect(confirmDialogMock).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'You have unsaved changes. Are you sure you want to leave?' }),
+      expect.objectContaining({ title: 'Discard unsaved changes?', variant: 'destructive' }),
     )
     expect(window.location.pathname).toBe('/current')
   })
@@ -96,7 +96,7 @@ describe('CrudForm unsaved navigation guard', () => {
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )
@@ -119,7 +119,7 @@ describe('CrudForm unsaved navigation guard', () => {
     })
 
     expect(confirmDialogMock).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'You have unsaved changes. Are you sure you want to leave?' }),
+      expect.objectContaining({ title: 'Discard unsaved changes?' }),
     )
     expect(event.defaultPrevented).toBe(true)
 
@@ -140,7 +140,7 @@ describe('CrudForm unsaved navigation guard', () => {
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )
@@ -184,7 +184,7 @@ describe('CrudForm unsaved navigation guard', () => {
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )
@@ -227,7 +227,7 @@ describe('CrudForm unsaved navigation guard', () => {
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )
@@ -249,13 +249,81 @@ describe('CrudForm unsaved navigation guard', () => {
     expect(window.location.pathname).toBe('/products/abc/variants/create')
   })
 
+  it('lets an explicit cancel link navigate without the unsaved-changes prompt', async () => {
+    const { container } = renderWithProviders(
+      <CrudForm title="Form" fields={fields} initialValues={{ name: 'Alice' }} onSubmit={() => {}} />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
+        },
+      },
+    )
+
+    const input = container.querySelector('[data-crud-field-id="name"] input[type="text"]') as HTMLInputElement
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Alice edited' } })
+    })
+
+    const anchor = document.createElement('a')
+    anchor.href = '/backend/customers/companies'
+    anchor.setAttribute('data-crud-form-cancel', '')
+    document.body.appendChild(anchor)
+
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    await act(async () => {
+      anchor.dispatchEvent(event)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(confirmDialogMock).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+
+    anchor.remove()
+  })
+
+  it('keeps unsaved changes protected after Alt-clicking Cancel', async () => {
+    confirmDialogMock.mockResolvedValueOnce(false)
+    const { getByRole, getAllByRole } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{ name: 'Alice' }}
+        onSubmit={() => {}}
+        cancelHref="/backend/customers/companies"
+      />,
+      { dict: { 'ui.forms.actions.cancel': 'Cancel' } },
+    )
+    const input = getByRole('textbox', { name: 'Name' })
+    const [cancel] = getAllByRole('link', { name: 'Cancel' })
+    cancel.addEventListener('click', (event) => event.preventDefault())
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Alice edited' } })
+    })
+    await act(async () => {
+      fireEvent.click(cancel, { altKey: true })
+    })
+
+    expect(confirmDialogMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      window.history.pushState({}, '', '/other')
+    })
+
+    expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+    expect(window.location.pathname).toBe('/current')
+  })
+
   it('does not mark an untouched empty text field as dirty on blur before navigation', async () => {
     const { container } = renderWithProviders(
       <CrudForm title="Form" fields={fields} initialValues={{}} onSubmit={() => {}} />,
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )
@@ -294,7 +362,7 @@ describe('CrudForm unsaved navigation guard', () => {
       {
         dict: {
           'ui.forms.actions.save': 'Save',
-          'ui.forms.confirmUnsavedChanges': 'You have unsaved changes. Are you sure you want to leave?',
+          'ui.forms.unsavedChangesTitle': 'Discard unsaved changes?',
         },
       },
     )

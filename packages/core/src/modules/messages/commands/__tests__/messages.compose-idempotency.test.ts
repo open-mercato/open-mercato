@@ -12,6 +12,7 @@ const mockRegisterCommand = jest.fn((command: RegisteredCommand) => {
 const emitMessagesEventMock = jest.fn(async () => {})
 const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
+const assertExternalEmailBudgetMock = jest.fn(async () => {})
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand: (command: RegisteredCommand) => mockRegisterCommand(command),
@@ -24,6 +25,10 @@ jest.mock('@open-mercato/core/modules/messages/events', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/messages/lib/externalEmailBudget', () => ({
+  assertExternalEmailBudget: (...args: unknown[]) => assertExternalEmailBudgetMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/messages/lib/attachments', () => ({
@@ -162,6 +167,42 @@ describe('messages.messages.compose idempotency', () => {
     expect(emFork.transactional).toHaveBeenCalledTimes(1)
   })
 
+  it('runs the caller transaction guard first inside the compose transaction and writes nothing when it throws', async () => {
+    const { command, emFork, ctx } = createHarness()
+    const trx = { ...emFork, create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+    emFork.transactional.mockImplementation((async (callback: (transaction: unknown) => Promise<unknown>) => callback(trx)) as never)
+    const guard = jest.fn(async () => {
+      throw new Error('[internal] precondition failed')
+    })
+
+    await expect(
+      command.execute(composeInput({ idempotencyKey: undefined }), { ...ctx, composeTransactionGuard: guard }),
+    ).rejects.toThrow('precondition failed')
+
+    expect(guard).toHaveBeenCalledWith(trx)
+    expect(trx.create).not.toHaveBeenCalled()
+    expect(trx.persist).not.toHaveBeenCalled()
+    expect(trx.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects an external compose before opening a transaction when the budget rejects it', async () => {
+    const { command, emFork, ctx } = createHarness()
+    const rejection = new Error('budget exceeded')
+    assertExternalEmailBudgetMock.mockRejectedValueOnce(rejection)
+    findOneWithDecryptionMock.mockResolvedValue(null)
+
+    await expect(command.execute(composeInput({ sendViaEmail: true }), ctx)).rejects.toBe(rejection)
+
+    expect(assertExternalEmailBudgetMock).toHaveBeenCalledWith(
+      ctx.container,
+      { tenantId, userId: senderUserId },
+      'sender@example.com',
+    )
+    expect(emFork.transactional).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
   it('skips the audit log + undo entry on an idempotent replay (no spurious soft-delete handle)', async () => {
     const { command } = createHarness()
     const buildLog = (command as unknown as {
@@ -205,5 +246,27 @@ describe('messages.messages.compose idempotency', () => {
     })) as { actionLabel?: string; skipLog?: boolean }
     expect(freshEntry.skipLog).toBeUndefined()
     expect(freshEntry.actionLabel).toBe('Compose message')
+  })
+})
+
+describe('connected-mailbox budget boundary', () => {
+  beforeAll(() => { require('@open-mercato/core/modules/messages/commands/messages') })
+  beforeEach(() => { jest.clearAllMocks() })
+  it('reserves the complete recipient set even when platform email delivery is disabled', async () => {
+    const { command, emFork, ctx } = createHarness()
+    findOneWithDecryptionMock.mockResolvedValueOnce(null)
+    const rejected = new Error('budget rejected')
+    assertExternalEmailBudgetMock.mockRejectedValueOnce(rejected)
+    await expect(command.execute(composeInput({
+      idempotencyKey: undefined,
+      externalEmail: 'to@example.com',
+      externalEmailRecipients: ['to@example.com', 'cc@example.com', 'bcc@example.com'],
+      sendViaEmail: false,
+    }), ctx)).rejects.toBe(rejected)
+    expect(assertExternalEmailBudgetMock).toHaveBeenCalledWith(ctx.container,
+      { tenantId, userId: senderUserId },
+      ['to@example.com', 'to@example.com', 'cc@example.com', 'bcc@example.com'])
+    expect(emFork.transactional).not.toHaveBeenCalled()
+    expect(emFork.create).not.toHaveBeenCalled()
   })
 })

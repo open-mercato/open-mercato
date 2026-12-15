@@ -1,6 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
-import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
 import { resolveVisitService, visitAvailabilityInputSchema, type VisitAvailabilityInput } from './visitAvailability'
 
 export type VisitRow = Record<string, unknown>
@@ -40,6 +40,14 @@ const AVAILABILITY_INPUT_FIELDS = [
 ] as const
 
 export class VisitAvailabilityDataError extends Error {}
+
+export function visitWriteTenantId(context: {
+  auth?: { tenantId?: string | null } | null
+  organizationScope?: { tenantId?: string | null } | null
+}): string | null {
+  if (context.auth) return context.auth.tenantId ?? null
+  return context.organizationScope?.tenantId ?? null
+}
 
 export function visitTypeKey(value: unknown): string | null {
   return typeof value === 'string' ? value.trim().toLowerCase() : null

@@ -1,6 +1,13 @@
+import { z } from 'zod'
 import {
+  assertExactCustomAmountRange,
+  checkoutSessionCancelSchema,
+  checkoutSessionCreateSchema,
+  checkoutSessionUpdateSchema,
   createLinkSchema,
   createTemplateSchema,
+  priceListItemSchema,
+  publicSubmitSchema,
   updateLinkSchema,
   updateTemplateSchema,
 } from '../validators'
@@ -126,5 +133,147 @@ describe('checkout validators', () => {
         gatewayProviderKey: null,
       }),
     ).toThrow()
+  })
+
+  test('assertExactCustomAmountRange rejects a min above max that differs only beyond float precision', () => {
+    let caught: unknown = null
+    try {
+      assertExactCustomAmountRange({
+        pricingMode: 'custom_amount',
+        customAmountMinExact: '1.000000000000000002',
+        customAmountMaxExact: '1.000000000000000001',
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(z.ZodError)
+    expect((caught as z.ZodError).issues).toEqual([
+      expect.objectContaining({
+        code: 'custom',
+        message: 'checkout.validation.customAmount.range',
+        path: ['customAmountMax'],
+      }),
+    ])
+  })
+
+  test('assertExactCustomAmountRange accepts ordered, equal, partial or non custom amount ranges', () => {
+    expect(() => assertExactCustomAmountRange({
+      pricingMode: 'custom_amount',
+      customAmountMinExact: '1.000000000000000001',
+      customAmountMaxExact: '1.000000000000000002',
+    })).not.toThrow()
+    expect(() => assertExactCustomAmountRange({
+      pricingMode: 'custom_amount',
+      customAmountMinExact: '1.000000000000000001',
+      customAmountMaxExact: '1.0000000000000000010',
+    })).not.toThrow()
+    expect(() => assertExactCustomAmountRange({
+      pricingMode: 'custom_amount',
+      customAmountMinExact: '1.000000000000000002',
+    })).not.toThrow()
+    expect(() => assertExactCustomAmountRange({
+      pricingMode: 'fixed',
+      customAmountMinExact: '1.000000000000000002',
+      customAmountMaxExact: '1.000000000000000001',
+    })).not.toThrow()
+  })
+
+  describe('money fields beyond the decimal size caps', () => {
+    const oversizedValues = [1e305, '1e305', `0.${'1'.repeat(1001)}`]
+    const fixedTemplate = {
+      name: 'QA template',
+      pricingMode: 'fixed' as const,
+      fixedPriceCurrencyCode: 'USD',
+      gatewayProviderKey: 'mock',
+    }
+
+    test.each(['fixedPriceAmount', 'fixedPriceOriginalAmount', 'customAmountMin', 'customAmountMax'] as const)(
+      'createTemplateSchema rejects an oversized %s instead of storing 0',
+      (field) => {
+        for (const value of oversizedValues) {
+          const result = createTemplateSchema.safeParse({ ...fixedTemplate, fixedPriceAmount: 10, [field]: value })
+          expect(result.success).toBe(false)
+          if (!result.success) {
+            expect(result.error.issues).toEqual(expect.arrayContaining([
+              expect.objectContaining({ path: [field], message: 'checkout.validation.common.invalidNumber' }),
+            ]))
+          }
+        }
+      },
+    )
+
+    test('priceListItemSchema rejects an oversized amount and keeps coercing in-range values', () => {
+      const item = { id: 'general', description: 'General admission', currencyCode: 'USD' }
+      for (const value of oversizedValues) {
+        expect(priceListItemSchema.safeParse({ ...item, amount: value }).success).toBe(false)
+      }
+      expect(priceListItemSchema.parse({ ...item, amount: '25.125' }).amount).toBe(25.125)
+      expect(priceListItemSchema.parse({ ...item, amount: null }).amount).toBe(0)
+    })
+
+    test('publicSubmitSchema rejects an oversized amount and keeps a null amount for fixed pricing', () => {
+      for (const value of oversizedValues) {
+        expect(publicSubmitSchema.safeParse({ customerData: {}, amount: value }).success).toBe(false)
+      }
+      expect(publicSubmitSchema.parse({ customerData: {}, amount: '12.5' }).amount).toBe(12.5)
+      expect(publicSubmitSchema.parse({ customerData: {}, amount: null }).amount).toBe(0)
+      expect(publicSubmitSchema.parse({ customerData: {} }).amount).toBeUndefined()
+    })
+  })
+})
+
+describe('checkout session schemas', () => {
+  const address = {
+    addressLine1: ' Main St 1 ',
+    city: 'Warsaw',
+    postalCode: '00-001',
+    country: 'pl',
+  }
+
+  it('accepts only the cart source on create and rejects unknown keys', () => {
+    expect(checkoutSessionCreateSchema.parse({ source: 'cart' })).toEqual({ source: 'cart' })
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: 'promo' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'cart', cartId: 'cart-1' }).success).toBe(false)
+  })
+
+  it('accepts an empty cancel body only', () => {
+    expect(checkoutSessionCancelSchema.parse({})).toEqual({})
+    expect(checkoutSessionCancelSchema.safeParse({ reason: 'merchant' }).success).toBe(false)
+  })
+
+  it('parses a contact, address, consent and terms patch', () => {
+    const parsed = checkoutSessionUpdateSchema.parse({
+      email: ' buyer@example.com ',
+      phone: '',
+      shippingAddress: { ...address, name: ' Jan ', region: ' ' },
+      billingAddress: null,
+      billingSameAsShipping: true,
+      locale: 'pl-PL',
+      consentFlags: { marketing: true },
+      termsAccepted: true,
+    })
+
+    expect(parsed).toEqual({
+      email: 'buyer@example.com',
+      phone: null,
+      shippingAddress: { addressLine1: 'Main St 1', city: 'Warsaw', postalCode: '00-001', country: 'PL', name: 'Jan' },
+      billingAddress: null,
+      billingSameAsShipping: true,
+      locale: 'pl-PL',
+      consentFlags: { marketing: true },
+      termsAccepted: true,
+    })
+    expect(checkoutSessionUpdateSchema.parse({})).toEqual({})
+  })
+
+  it('rejects unknown keys, lines, prices and malformed addresses', () => {
+    expect(checkoutSessionUpdateSchema.safeParse({ status: 'completed' }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ lines: [] }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, street: 'x' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, country: 'POL' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, city: ' ' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ consentFlags: { marketing: 'yes' } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ locale: null }).success).toBe(false)
   })
 })

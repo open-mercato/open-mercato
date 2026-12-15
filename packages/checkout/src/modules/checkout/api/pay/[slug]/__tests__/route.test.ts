@@ -2,7 +2,10 @@ import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fiel
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { CheckoutLink } from '../../../../data/entities'
+import polishCheckout from '../../../../i18n/pl.json'
 import { resolveCheckoutPublicCustomFields } from '../../../../lib/customFields'
 import { serializeTemplateOrLink, signCheckoutAccessToken } from '../../../../lib/utils'
 import { readCheckoutAccessCookie, requirePreviewContext } from '../../../helpers'
@@ -18,6 +21,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(),
 }))
 
 jest.mock('../../../../lib/customFields', () => ({
@@ -90,18 +97,22 @@ function expectedPublicResponse(link: CheckoutLink) {
     subtitle: null,
     description: null,
     logoUrl: 'https://merchant.example/logo.png',
-    logoPreviewUrl: '/api/attachments/image/22222222-2222-4222-8222-222222222222?width=640&height=240&cropType=contain',
+    logoPreviewUrl: '/api/checkout/pay/donate/logo',
     primaryColor: null,
     secondaryColor: null,
     backgroundColor: null,
     themeMode: 'auto',
     pricingMode: 'fixed',
     fixedPriceAmount: 49.99,
+    fixedPriceAmountExact: '49.99',
     fixedPriceCurrencyCode: 'USD',
     fixedPriceIncludesTax: true,
     fixedPriceOriginalAmount: 69.99,
+    fixedPriceOriginalAmountExact: '69.99',
     customAmountMin: 10,
+    customAmountMinExact: '10',
     customAmountMax: 100,
+    customAmountMaxExact: '100',
     customAmountCurrencyCode: 'EUR',
     priceListItems: link.priceListItems,
     gatewayProviderKey: 'mock',
@@ -118,6 +129,7 @@ function expectedPublicResponse(link: CheckoutLink) {
     status: link.status,
     checkoutType: 'pay_link',
     publicCustomFields: [{ key: 'campaign', label: 'Campaign', value: 'Community', kind: 'text', multi: false }],
+    legalEntity: null,
     available: true,
     remainingUses: 7,
     requiresPassword: false,
@@ -159,11 +171,49 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
     else process.env.AUTH_SECRET = originalAuthSecret
   })
 
+  it.each([
+    { locale: 'pl', dict: polishCheckout, expected: 'Nie znaleziono linku płatności' },
+    { locale: 'en', dict: {}, expected: 'Payment link not found' },
+  ] as const)('returns a readable $locale error for a missing payment link', async ({ locale, dict, expected }) => {
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale,
+      dict,
+      t: createTranslator(dict),
+      translate: createFallbackTranslator(dict),
+    })
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: expected })
+  })
+
   it('returns only the public allowlist for an unauthenticated payer', async () => {
     const response = await readPayPage()
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(expectedPublicResponse(link))
+  })
+
+  it('includes additive legalEntity name when configured for the link tenant', async () => {
+    const resolveLegalEntity = jest.fn(async () => ({
+      identity: { name: 'Merchant GmbH' },
+      source: 'tenant',
+    }))
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      hasRegistration: (key: string) => key === 'legalEntityService' || key === 'em',
+      resolve: (key: string) => (key === 'legalEntityService' ? { resolve: resolveLegalEntity } : {}),
+    } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ...expectedPublicResponse(link),
+      legalEntity: { name: 'Merchant GmbH' },
+    })
+    expect(resolveLegalEntity).toHaveBeenCalledWith({ scope: { tenantId: link.tenantId } })
   })
 
   it('keeps the password challenge minimal and does not load custom fields', async () => {
@@ -209,7 +259,24 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
 
     expect(requirePreviewContext).toHaveBeenCalled()
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ...expectedPublicResponse(link), available: false, preview: true })
+    expect(await response.json()).toEqual({
+      ...expectedPublicResponse(link),
+      logoPreviewUrl: '/api/checkout/pay/donate/logo?preview=true',
+      available: false,
+      preview: true,
+    })
+  })
+
+  it('falls back to the external logo URL when no logo attachment is set', async () => {
+    link.logoAttachmentId = null
+    link.logoUrl = 'https://merchant.example/logo.png'
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      logoPreviewUrl: 'https://merchant.example/logo.png',
+    })
   })
 
   it('still requires admin authorization for previews', async () => {

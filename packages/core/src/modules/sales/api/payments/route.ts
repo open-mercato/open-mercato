@@ -8,12 +8,14 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesPayment, SalesPaymentMethod } from '../../data/entities'
 import { paymentCreateSchema, paymentUpdateSchema } from '../../data/validators'
 import { withScopedPayload } from '../utils'
+import { withExactPaymentInput } from '../../lib/exactAmountFields'
 import {
   createPagedListResponseSchema,
   createSalesCrudOpenApi,
 } from '../openapi'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_payment'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -97,14 +99,16 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const { base, custom } = splitCustomFieldPayload(scoped)
-        return paymentCreateSchema.parse({
+        const payload = {
           ...base,
           ...(Object.keys(custom).length ? { customFields: custom } : {}),
-        })
+        }
+        return withExactPaymentInput(paymentCreateSchema.parse(payload), payload)
       },
       response: ({ result }) => ({
         id: result?.paymentId ?? null,
         orderTotals: result?.orderTotals ?? null,
+        ...(result?.duplicate ? { duplicate: true } : {}),
       }),
       status: 201,
     },
@@ -115,10 +119,11 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const { base, custom } = splitCustomFieldPayload(scoped)
-        return paymentUpdateSchema.parse({
+        const payload = {
           ...base,
           ...(Object.keys(custom).length ? { customFields: custom } : {}),
-        })
+        }
+        return withExactPaymentInput(paymentUpdateSchema.parse(payload), payload)
       },
       response: ({ result }) => ({
         id: result?.paymentId ?? null,
@@ -155,6 +160,16 @@ const crud = makeCrudRoute({
     afterList: async (payload, ctx) => {
       const items = Array.isArray(payload.items) ? payload.items : []
       if (!items.length) return
+      const tenantId = ctx.auth?.tenantId
+      if (!tenantId) return
+      const referenceScope = {
+        tenantId,
+        ...(ctx.organizationIds
+          ? { organizationId: { $in: ctx.organizationIds } }
+          : ctx.organizationScope?.allowedIds === null
+            ? {}
+            : { organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null }),
+      }
       const em = ctx.container.resolve('em') as EntityManager
       const methodIds: string[] = Array.from(
         new Set(
@@ -179,8 +194,8 @@ const crud = makeCrudRoute({
         )
       )
       const [methods, statusEntries] = await Promise.all([
-        methodIds.length ? em.find(SalesPaymentMethod, { id: { $in: methodIds } }) : [],
-        statusIds.length ? em.find(DictionaryEntry, { id: { $in: statusIds } }) : [],
+        methodIds.length ? findWithDecryption(em, SalesPaymentMethod, { id: { $in: methodIds }, ...referenceScope }, {}, { tenantId }) : [],
+        statusIds.length ? findWithDecryption(em, DictionaryEntry, { id: { $in: statusIds }, ...referenceScope }, {}, { tenantId }) : [],
       ])
       const methodMap = new Map(methods.map((method) => [method.id, method]))
       const statusMap = new Map(
@@ -227,10 +242,10 @@ const paymentSchema = z.object({
   status_entry_id: z.string().uuid().nullable().optional(),
   status: z.string().nullable().optional(),
   status_label: z.string().nullable().optional(),
-  amount: z.number(),
+  amount: z.string(),
   currency_code: z.string(),
-  captured_amount: z.number().nullable().optional(),
-  refunded_amount: z.number().nullable().optional(),
+  captured_amount: z.string().nullable().optional(),
+  refunded_amount: z.string().nullable().optional(),
   received_at: z.string().nullable().optional(),
   captured_at: z.string().nullable().optional(),
   custom_field_set_id: z.string().uuid().nullable().optional(),
@@ -246,13 +261,17 @@ const paymentSchema = z.object({
 
 const orderTotalsSchema = z.object({
   paidTotalAmount: z.number().nullable().optional(),
+  paidTotalAmountExact: z.string().nullable().optional(),
   refundedTotalAmount: z.number().nullable().optional(),
+  refundedTotalAmountExact: z.string().nullable().optional(),
   outstandingAmount: z.number().nullable().optional(),
+  outstandingAmountExact: z.string().nullable().optional(),
 })
 
 const paymentActionResponseSchema = z.object({
   id: z.string().uuid().nullable(),
   orderTotals: orderTotalsSchema.nullable().optional(),
+  duplicate: z.boolean().optional().describe('Set on a create replayed with an already-recorded operationKey: the existing payment id, nothing written.'),
 })
 
 export const openApi = createSalesCrudOpenApi({

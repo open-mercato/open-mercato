@@ -25,6 +25,7 @@ import {
 import {
   DictionaryValue,
   ICON_SUGGESTIONS,
+  dictionaryValueAppearance,
   renderDictionaryColor,
   renderDictionaryIcon,
   type CustomerDictionaryKind,
@@ -304,10 +305,7 @@ export function InlineDictionaryEditor({
               value={currentValue}
               map={dictionaryMap}
               fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-              className="text-sm"
-              iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
-              iconClassName="h-4 w-4"
-              colorClassName="h-3 w-3 rounded-full"
+              appearance={dictionaryValueAppearance(kind)}
             />
           )
         }
@@ -679,7 +677,6 @@ export function InlineNextInteractionEditor({
                   <div className="flex-1">
                     <span className="block">{formatDateTime(valueAt)}</span>
                     {valueName ? <span className="text-xs text-muted-foreground">{valueName}</span> : null}
-                    {valueRefId ? <span className="text-xs text-muted-foreground">#{valueRefId}</span> : null}
                   </div>
                   {valueColor ? renderDictionaryColor(valueColor, 'h-3 w-3 rounded-full border border-border') : null}
                 </div>

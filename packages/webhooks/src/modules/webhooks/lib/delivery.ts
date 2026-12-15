@@ -13,6 +13,7 @@ import {
   safeWebhookFetch,
   UnsafeWebhookUrlError,
 } from './url-safety'
+import { readWebhookResponseBody, WEBHOOK_RESPONSE_BODY_LIMIT_BYTES } from './response-body'
 import {
   invalidateWebhookSubscriptionCacheFor,
   type WebhookCacheDependencyResolver,
@@ -29,6 +30,7 @@ export interface CreateWebhookDeliveryInput {
   webhook: WebhookEntity
   eventId: string
   payload: Record<string, unknown>
+  messageId?: string
 }
 
 const logger = createLogger('webhooks')
@@ -60,7 +62,7 @@ export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): 
   const delivery = input.em.create(WebhookDeliveryEntity, {
     webhookId: input.webhook.id,
     eventType: input.eventId,
-    messageId: generateMessageId(),
+    messageId: input.messageId ?? generateMessageId(),
     payload: bodyPayload,
     status: 'pending',
     attemptNumber: 0,
@@ -182,6 +184,9 @@ async function processClaimedWebhookDelivery(
   delivery.status = 'sending'
   delivery.lastAttemptAt = claimedAt
   delivery.errorMessage = null
+  delivery.responseStatus = null
+  delivery.responseHeaders = null
+  delivery.responseBody = null
   await em.flush()
 
   const body = JSON.stringify(bodyPayload)
@@ -201,6 +206,7 @@ async function processClaimedWebhookDelivery(
     const timeoutId = setTimeout(() => controller.abort(), webhook.timeoutMs)
 
     let response: Response
+    let responseBody: string
     try {
       response = await safeWebhookFetch(webhook.url, {
         method: webhook.httpMethod,
@@ -213,14 +219,18 @@ async function processClaimedWebhookDelivery(
         body,
         signal: controller.signal,
       })
+      delivery.responseStatus = response.status
+      delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+      responseBody = await readWebhookResponseBody(response, {
+        maxBytes: WEBHOOK_RESPONSE_BODY_LIMIT_BYTES,
+        signal: controller.signal,
+      })
     } finally {
       clearTimeout(timeoutId)
     }
 
     delivery.attemptNumber += 1
-    delivery.responseStatus = response.status
-    delivery.responseBody = (await response.text()).slice(0, 4096)
-    delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+    delivery.responseBody = responseBody
     delivery.durationMs = Date.now() - delivery.enqueuedAt.getTime()
     delivery.lastAttemptAt = new Date()
 
@@ -338,6 +348,35 @@ async function claimWebhookDelivery(
     { status: 'sending', lastAttemptAt: claimedAt, errorMessage: null, updatedAt: claimedAt },
   )
   return affected > 0
+}
+
+export async function resetWebhookDeliveryForRetry(
+  em: EntityManager,
+  delivery: WebhookDeliveryEntity,
+  webhookTimeoutMs: number,
+): Promise<boolean> {
+  const resetAt = new Date()
+  const staleSendingBefore = new Date(resetAt.getTime() - (webhookTimeoutMs + SENDING_LEASE_GRACE_MS))
+  const affected = await em.nativeUpdate(
+    WebhookDeliveryEntity,
+    {
+      id: delivery.id,
+      tenantId: delivery.tenantId,
+      organizationId: delivery.organizationId,
+      $or: [
+        { status: { $ne: 'sending' } },
+        { status: 'sending', lastAttemptAt: null },
+        { status: 'sending', lastAttemptAt: { $lt: staleSendingBefore } },
+      ],
+    },
+    { status: 'pending', nextRetryAt: null, errorMessage: null, updatedAt: resetAt },
+  )
+  if (affected === 0) return false
+  delivery.status = 'pending'
+  delivery.nextRetryAt = null
+  delivery.errorMessage = null
+  delivery.updatedAt = resetAt
+  return true
 }
 
 async function releaseWebhookDeliveryClaim(

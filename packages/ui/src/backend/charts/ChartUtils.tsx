@@ -112,7 +112,10 @@ export function ChartTooltipContent({
       <div className="flex flex-col gap-1">
         {payload.map((item, index) => {
           const rawName = nameKey && item.payload ? String(item.payload[nameKey]) : item.name
-          const name = categoryLabels?.[rawName] ?? rawName
+          // Cartesian series carry their stable key in `dataKey`; their `name` may
+          // already be the display label, which can collide with another series' key.
+          const lookupKey = !nameKey && typeof item.dataKey === 'string' ? item.dataKey : rawName
+          const name = categoryLabels?.[lookupKey] ?? categoryLabels?.[rawName] ?? rawName
           return (
             <div key={index} className="flex items-center justify-between gap-8">
               <div className="flex items-center gap-2">
@@ -172,9 +175,16 @@ export function getChartColor(index: number): string {
   return CHART_COLORS[index % CHART_COLORS.length]
 }
 
+function isRawCssColor(color: string): boolean {
+  return color.startsWith('#') || color.startsWith('var(') || /^(rgb|hsl|oklch|oklab|color)\(/.test(color)
+}
+
 export function resolveChartColor(color: string | undefined, index: number): string {
   if (color && NAMED_COLORS[color]) {
     return NAMED_COLORS[color]
+  }
+  if (color && isRawCssColor(color)) {
+    return color
   }
   return CHART_COLORS[index % CHART_COLORS.length]
 }

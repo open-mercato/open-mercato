@@ -1,5 +1,6 @@
 "use client";
 
+import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
 import Link from "next/link";
@@ -116,6 +117,7 @@ import { ProductUomSection } from "@open-mercato/core/modules/catalog/components
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
 import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import {
+  applyProductMarkdownPreference,
   UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
   parseNumericInput,
@@ -144,6 +146,7 @@ import {
 } from "@open-mercato/ui/primitives/dialog";
 import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog.tsx";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -328,6 +331,7 @@ export default function EditCatalogProductPage({
 }) {
   const productId = params?.id ? String(params.id) : null;
   const t = useT();
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
   const pathname = usePathname();
   const productSubpathPrefix = productId
@@ -370,10 +374,11 @@ export default function EditCatalogProductPage({
 
   const fetchTaxRateById = React.useCallback(
     async (taxRateId: string): Promise<TaxRateSummary | null> => {
+      if (!taxRatesPath) return null;
       const payload = await readApiResultOrThrow<{
         items?: Array<Record<string, unknown>>;
       }>(
-        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
+        `${taxRatesPath}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
         undefined,
         {
           errorMessage: t(
@@ -391,7 +396,7 @@ export default function EditCatalogProductPage({
         null
       );
     },
-    [parseTaxRateSummary, t],
+    [parseTaxRateSummary, t, taxRatesPath],
   );
 
   const loadVariants = React.useCallback(async (id: string) => {
@@ -558,11 +563,12 @@ export default function EditCatalogProductPage({
   );
 
   React.useEffect(() => {
+    if (!taxRatesPath) return;
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{
           items?: Array<Record<string, unknown>>;
-        }>("/api/sales/tax-rates?pageSize=100", undefined, {
+        }>(`${taxRatesPath}?pageSize=100`, undefined, {
           errorMessage: t(
             "catalog.products.create.taxRates.error",
             "Failed to load tax rates.",
@@ -576,12 +582,13 @@ export default function EditCatalogProductPage({
             .filter((item): item is TaxRateSummary => item !== null),
         );
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err });
+        logger.error('catalog.tax-rates.fetch failed', { err });
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([]);
       }
     };
     loadTaxRates().catch(() => {});
-  }, [parseTaxRateSummary, t]);
+  }, [parseTaxRateSummary, t, taxRatesPath]);
 
   React.useEffect(() => {
     const taxRateId = initialValues?.taxRateId
@@ -1026,6 +1033,10 @@ export default function EditCatalogProductPage({
             initialCategoryOptions={categorizeOptions.categories}
             initialChannelOptions={categorizeOptions.channels}
             initialTagOptions={categorizeOptions.tags}
+            productId={productId ?? ""}
+            initialCategoryIds={
+              Array.isArray(initialValues?.categoryIds) ? (initialValues.categoryIds as string[]) : []
+            }
           />
         ),
       },
@@ -1039,6 +1050,7 @@ export default function EditCatalogProductPage({
     [
       categorizeOptions,
       handleVariantDeleted,
+      initialValues,
       priceKinds,
       productId,
       refreshVariants,
@@ -1163,6 +1175,8 @@ export default function EditCatalogProductPage({
         orderQtyIncrement: parsed.data.orderQtyIncrement?.toString() ?? "",
         requiresShipping: parsed.data.requiresShipping ?? true,
         isQuoteOnly: parsed.data.isQuoteOnly ?? false,
+        omnibusExempt: parsed.data.omnibusExempt ?? false,
+        firstListedAt: parsed.data.firstListedAt ?? "",
         seoTitle: parsed.data.seoTitle ?? "",
         seoDescription: parsed.data.seoDescription ?? "",
         canonicalUrl: parsed.data.canonicalUrl ?? "",
@@ -1309,8 +1323,7 @@ export default function EditCatalogProductPage({
         handle,
         sku: values.sku?.trim() || null,
         productType: values.productType || "simple",
-        taxRateId: values.taxRateId ?? null,
-        taxRate: productTaxRateValue ?? null,
+        ...(taxRatesPath ? { taxRateId: values.taxRateId ?? null, taxRate: productTaxRateValue ?? null } : {}),
         isConfigurable: isConfigurableProductType(
           values.productType || "simple",
         ),
@@ -1332,7 +1345,7 @@ export default function EditCatalogProductPage({
         unitPriceBaseQuantity: unitPriceEnabled
           ? unitPriceBaseQuantity
           : undefined,
-        ...buildComplianceProductPayload(values),
+        ...buildComplianceProductPayload(values, initialValues?.firstListedAt),
         customFieldsetCode: values.customFieldsetCode?.trim().length
           ? values.customFieldsetCode
           : undefined,
@@ -1533,7 +1546,7 @@ export default function EditCatalogProductPage({
         );
       }
     },
-    [locale, productId, t, taxRates, variants],
+    [initialValues?.firstListedAt, locale, productId, t, taxRates, taxRatesPath, variants],
   );
 
   if (!productId) {
@@ -1579,6 +1592,8 @@ export default function EditCatalogProductPage({
     <Page>
       <PageBody>
         <CrudForm<ProductFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t("catalog.commercialLookups.error")} /> : undefined}
           title={t("catalog.products.edit.title", "Edit product")}
           titleHeadingLevel={1}
           backHref="/backend/catalog/products"
@@ -1607,9 +1622,9 @@ export default function EditCatalogProductPage({
             [E.catalog.catalog_product]: { valueKey: "customFieldsetCode" },
           }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading}
+          isLoading={loading || lookupLoading}
           disableInitialFocus
-          loadingMessage={t("catalog.products.edit.loading", "Loading product")}
+          loadingMessage={lookupLoading ? t("catalog.commercialLookups.loading") : t("catalog.products.edit.loading", "Loading product")}
           submitLabel={t("catalog.products.edit.save", "Save changes")}
           cancelHref="/backend/catalog/products"
           onSubmit={handleSubmit}
@@ -2636,6 +2651,7 @@ function ProductMetaSection({
   isLoadingProduct = false,
 }: ProductMetaSectionProps) {
   const t = useT();
+  const { taxSettingsHref } = useCatalogCommercialLookups();
   const handleValue = typeof values.handle === "string" ? values.handle : "";
   const titleSource = typeof values.title === "string" ? values.title : "";
   const autoHandleEnabledRef = React.useRef(handleValue.trim().length === 0);
@@ -2800,33 +2816,35 @@ function ProductMetaSection({
           <Label>
             {t("catalog.products.create.taxRates.label", "Tax class")}
           </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                window.open(
-                  "/backend/config/sales?section=tax-rates",
-                  "_blank",
-                  "noopener,noreferrer",
-                );
-              }
-            }}
-            title={t(
-              "catalog.products.create.taxRates.manage",
-              "Manage tax classes",
-            )}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Layers className="h-4 w-4" />
-            <span className="sr-only">
-              {t(
+          {taxSettingsHref ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.open(
+                    taxSettingsHref,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }
+              }}
+              title={t(
                 "catalog.products.create.taxRates.manage",
                 "Manage tax classes",
               )}
-            </span>
-          </Button>
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Layers className="h-4 w-4" />
+              <span className="sr-only">
+                {t(
+                  "catalog.products.create.taxRates.manage",
+                  "Manage tax classes",
+                )}
+              </span>
+            </Button>
+          ) : null}
         </div>
         <Select
           value={values.taxRateId || undefined}
@@ -3203,8 +3221,10 @@ function extractUomFields(record: Record<string, unknown>) {
 function buildMetadataPayload(
   values: ProductFormValues,
 ): Record<string, unknown> {
-  const metadata = normalizeMetadata(values.metadata);
-  metadata.__useMarkdown = values.useMarkdown ?? false;
+  const metadata = applyProductMarkdownPreference(
+    normalizeMetadata(values.metadata),
+    values.useMarkdown,
+  );
   delete metadata.optionSchema;
   delete metadata.option_schema;
   delete metadata.dimensions;

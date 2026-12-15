@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mockup 03 — Saved Reports Library & Share Dialog</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #fafafa;
+    --fg: #171717;
+    --muted: #f5f5f5;
+    --muted-fg: #6b7280;
+    --border: #e5e5e5;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --accent-indigo: #6366f1;
+    --accent-indigo-bg: rgba(99, 102, 241, 0.06);
+    --status-success-bg: #f0fdf4;
+    --status-success-text: #14532d;
+    --status-success-border: #bbf7d0;
+    --status-info-bg: #eef2ff;
+    --status-info-text: #312e81;
+    --status-info-border: #c7d2fe;
+    --status-neutral-bg: #f5f5f5;
+    --status-neutral-text: #404040;
+    --status-neutral-border: #e5e5e5;
+    --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+    --shadow-xl: 0 20px 40px rgba(16, 24, 40, 0.22);
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: #f3f4f6; color: var(--fg); padding: 20px; font-size: 14px; line-height: 1.45; }
+  .doc-header { max-width: 1400px; margin: 0 auto 14px; }
+  .doc-title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .doc-sub { font-size: 13px; color: var(--muted-fg); margin-top: 2px; }
+  .tag-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .meta-tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: #fff; border: 1px solid var(--border); color: var(--muted-fg); }
+
+  .browser-frame {
+    max-width: 1400px; margin: 0 auto; background: #fff; border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; box-shadow: var(--shadow-md); position: relative;
+  }
+  .browser-bar {
+    height: 36px; background: #f8f9fa; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 14px; gap: 10px;
+  }
+  .dots { display: flex; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #d4d4d8; }
+  .url-pill { background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-family: var(--font-mono); font-size: 11px; color: #52525b; }
+
+  .shell { display: grid; grid-template-columns: 224px 1fr; min-height: 760px; position: relative; }
+  .sidebar { background: #fafafa; border-right: 1px solid var(--border); padding: 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px; font-weight: 700; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 999px; background: #0c0c0c; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .nav-item { padding: 7px 10px; border-radius: 8px; font-size: 13px; color: #404040; display: flex; justify-content: space-between; }
+  .nav-item.active { background: #efefef; font-weight: 600; color: var(--fg); }
+
+  .main-area { padding: 22px 26px; background: var(--bg-subtle); display: flex; flex-direction: column; gap: 16px; }
+  .page-top { display: flex; justify-content: space-between; align-items: center; }
+  .tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--border); }
+  .tab { padding: 8px 2px; font-size: 13px; font-weight: 600; color: var(--muted-fg); display: flex; align-items: center; gap: 6px; }
+  .tab.active { color: var(--fg); border-bottom: 2px solid var(--accent-indigo); }
+  .tab-count { font-size: 11px; background: var(--muted); padding: 1px 6px; border-radius: 999px; }
+
+  .table-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-fg); padding: 10px 14px; border-bottom: 1px solid var(--border); background: #fff; }
+  td { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  tr:last-child td { border-bottom: 0; }
+
+  .badge { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge-info { background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border); }
+  .badge-success { background: var(--status-success-bg); color: var(--status-success-text); border-color: var(--status-success-border); }
+  .badge-neutral { background: var(--status-neutral-bg); color: var(--status-neutral-text); border-color: var(--status-neutral-border); }
+
+  /* Centered Modal Dialog */
+  .modal-backdrop {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45);
+    display: flex; align-items: center; justify-content: center; z-index: 30; padding: 24px;
+  }
+  .modal {
+    width: 560px; max-width: 100%; background: #fff; border-radius: 12px;
+    border: 1px solid var(--border); box-shadow: var(--shadow-xl); overflow: hidden;
+  }
+  .modal-head {
+    padding: 18px 22px 14px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: flex-start;
+  }
+  .modal-title { font-size: 16px; font-weight: 700; }
+  .modal-sub { font-size: 12px; color: var(--muted-fg); margin-top: 2px; }
+  .modal-body { padding: 18px 22px; display: flex; flex-direction: column; gap: 16px; }
+  .radio-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .radio-card {
+    border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .radio-card.selected {
+    border-color: var(--accent-indigo); background: var(--accent-indigo-bg);
+  }
+  .radio-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
+  .radio-desc { font-size: 11px; color: var(--muted-fg); }
+  .picker-label { font-size: 12px; font-weight: 600; margin-bottom: 6px; display: block; }
+  .chip-input {
+    min-height: 40px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: #fff;
+  }
+  .sel-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 6px;
+    background: var(--status-info-bg); border: 1px solid var(--status-info-border);
+    color: var(--status-info-text); font-size: 12px; font-weight: 600;
+  }
+  .sel-chip-user {
+    background: var(--muted); border-color: var(--border); color: var(--fg);
+  }
+  .alert-info {
+    background: var(--status-info-bg); border: 1px solid var(--status-info-border);
+    color: var(--status-info-text); border-radius: 10px; padding: 11px 13px; font-size: 12px;
+    display: flex; gap: 8px; align-items: flex-start;
+  }
+  .modal-footer {
+    padding: 14px 22px; border-top: 1px solid var(--border); background: var(--bg-subtle);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .btn {
+    height: 36px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: #fff; color: var(--fg);
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
+  .kbd { font-family: var(--font-mono); font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,0.18); }
+
+  .footnotes { max-width: 1400px; margin: 14px auto 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #3f3f46; }
+  .fn { display: flex; align-items: baseline; gap: 8px; }
+  .fn-num { width: 18px; height: 18px; border-radius: 999px; background: #171717; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+</style>
+</head>
+<body>
+  <div class="doc-header">
+    <div class="doc-title">3. Saved Reports Library & Role/User Sharing Dialog</div>
+    <div class="doc-sub">Standard &lt;DataTable entityId="dashboards:saved_report"&gt; with visibility tabs and a DS &lt;Dialog&gt; for sharing reports with roles or individual users under strict dataset RBAC.</div>
+    <div class="tag-row">
+      <span class="meta-tag">Proposal Mockup</span>
+      <span class="meta-tag">/backend/dashboards/reports</span>
+      <span class="meta-tag">Phase 2 — Sharing & Library</span>
+      <span class="meta-tag">Cmd/Ctrl+Enter / Esc</span>
+    </div>
+  </div>
+
+  <div class="browser-frame">
+    <div class="browser-bar">
+      <div class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="url-pill">/backend/dashboards/reports</div>
+    </div>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand"><div class="brand-mark">OM</div><span>Open Mercato</span></div>
+        <div class="nav-item"><span>🏠 Dashboard</span></div>
+        <div class="nav-item active"><span>📊 Reports</span><span>6</span></div>
+        <div class="nav-item"><span>📦 Orders</span></div>
+        <div class="nav-item"><span>🏢 Companies</span></div>
+      </aside>
+
+      <div class="main-area">
+        <div class="page-top">
+          <div>
+            <div style="font-size:22px;font-weight:700;letter-spacing:-0.02em;">Reports</div>
+            <div style="font-size:13px;color:var(--muted-fg);">Create, share, and pin self-service analytics reports on registered datasets.</div>
+          </div>
+          <div class="btn btn-primary">+ New report</div>
+        </div>
+
+        <div class="tabs">
+          <div class="tab active">All reports <span class="tab-count">6</span></div>
+          <div class="tab">My reports <span class="tab-count">3</span></div>
+          <div class="tab">Shared with me <span class="tab-count">3</span></div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Report Name</th>
+                <th>Dataset</th>
+                <th>View</th>
+                <th>Visibility</th>
+                <th>Owner</th>
+                <th>Updated</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Order Value by Account Owner — Germany (MoM)</strong></td>
+                <td><span class="badge badge-neutral">Sales Orders</span></td>
+                <td>Bar (MoM)</td>
+                <td><span class="badge badge-info">Shared — 2 roles, 1 user</span></td>
+                <td>Piotr Karwatka</td>
+                <td style="color:var(--muted-fg);">Just now</td>
+                <td>⋯</td>
+              </tr>
+              <tr>
+                <td><strong>DACH Avg Quote Value by Sales Channel</strong></td>
+                <td><span class="badge badge-neutral">Sales Quotes</span></td>
+                <td>Table</td>
+                <td><span class="badge badge-success">Organization</span></td>
+                <td>Klara Novak</td>
+                <td style="color:var(--muted-fg);">2 hours ago</td>
+                <td>⋯</td>
+              </tr>
+              <tr>
+                <td><strong>Open Deal Pipeline by Stage (Q4)</strong></td>
+                <td><span class="badge badge-neutral">Deals</span></td>
+                <td>Donut</td>
+                <td><span class="badge badge-info">Shared — Sales Leads</span></td>
+                <td>Anna Nowak</td>
+                <td style="color:var(--muted-fg);">Yesterday</td>
+                <td>⋯</td>
+              </tr>
+              <tr>
+                <td><strong>Weekly Order Count Trend</strong></td>
+                <td><span class="badge badge-neutral">Sales Orders</span></td>
+                <td>Line</td>
+                <td><span class="badge badge-neutral">Private</span></td>
+                <td>Piotr Karwatka</td>
+                <td style="color:var(--muted-fg);">Dec 4, 2026</td>
+                <td>⋯</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Share Report Dialog -->
+      <div class="modal-backdrop">
+        <div class="modal" role="dialog" aria-label="Share report">
+          <div class="modal-head">
+            <div>
+              <div class="modal-title">Share report</div>
+              <div class="modal-sub">Order Value by Account Owner — Germany (MoM)</div>
+            </div>
+            <span style="color:var(--muted-fg);font-size:18px;cursor:pointer;">×</span>
+          </div>
+
+          <div class="modal-body">
+            <div>
+              <span class="picker-label">Who can view & run this report</span>
+              <div class="radio-grid">
+                <div class="radio-card">
+                  <div class="radio-head"><span>Private</span><span>○</span></div>
+                  <div class="radio-desc">Only you (and report admins)</div>
+                </div>
+                <div class="radio-card selected">
+                  <div class="radio-head"><span>People & roles</span><span style="color:var(--accent-indigo);">●</span></div>
+                  <div class="radio-desc">Selected users or roles</div>
+                </div>
+                <div class="radio-card">
+                  <div class="radio-head"><span>Organization</span><span>○</span></div>
+                  <div class="radio-desc">All members in Mercato EU</div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <span class="picker-label">Shared with roles</span>
+              <div class="chip-input">
+                <span class="sel-chip">🛡 Sales Leads ×</span>
+                <span class="sel-chip">🛡 DACH Operations ×</span>
+                <span style="font-size:12px;color:var(--muted-fg);padding-left:4px;">Search roles…</span>
+              </div>
+            </div>
+
+            <div>
+              <span class="picker-label">Shared with people</span>
+              <div class="chip-input">
+                <span class="sel-chip sel-chip-user">👤 Klara Novak ×</span>
+                <span style="font-size:12px;color:var(--muted-fg);padding-left:4px;">Search users in Mercato EU…</span>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);font-size:12px;">
+              <span><strong>Recipient access (v1):</strong> View, execute, drill down & Save a copy</span>
+              <span class="badge badge-neutral">Read-only definition</span>
+            </div>
+
+            <div class="alert-info">
+              <span>🔒</span>
+              <div><strong>Dataset permissions still apply.</strong> Sharing grants visibility to this report definition only—never data elevation. Viewers still need <code>analytics.view</code>, <code>sales.orders.view</code>, and <code>customers.view</code> to execute it.</div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <span style="font-size:12px;color:var(--muted-fg);">Undoable via command history</span>
+            <div style="display:flex;gap:8px;">
+              <div class="btn">Cancel</div>
+              <div class="btn btn-primary">Save sharing <span class="kbd">⌘↵</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footnotes">
+    <div class="fn"><span class="fn-num">1</span><span><strong>Zero privilege escalation (Q6):</strong> Sharing persists <code>SavedReportShare</code> rows (FK UUIDs to <code>roles</code> / <code>users</code>, decrypted on read via <code>findWithDecryption</code>); query execution always checks the executing caller's own ACL grants against the dataset and every traversed relation.</span></div>
+    <div class="fn"><span class="fn-num">2</span><span><strong>Optimistic locking & undo:</strong> Saving share changes submits <code>updatedAt</code> via <code>useGuardedMutation</code> + <code>withScopedApiRequestHeaders</code> and executes through <code>dashboards.report.update</code> with full before/after undo.</span></div>
+  </div>
+</body>
+</html>

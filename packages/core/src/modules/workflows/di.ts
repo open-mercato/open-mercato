@@ -1,9 +1,11 @@
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 /**
  * Workflows Module - Dependency Injection
  *
  * Register workflow engine services in the DI container.
  */
 
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { asFunction } from 'awilix'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
@@ -18,10 +20,16 @@ import * as signalHandler from './lib/signal-handler'
 import * as timerHandler from './lib/timer-handler'
 import * as conditionHandler from './lib/condition-handler'
 import * as taskHandler from './lib/task-handler'
+import * as taskCompletionGuards from './lib/task-completion-guards'
 import * as workInboxService from './lib/work-inbox/service'
+import { sqlWorkInboxReadSession } from './lib/work-inbox/read-session'
 import { createWorkflowDefinitionAuthoring } from './lib/owned-definition'
+import { createWorkflowExampleAuthoring } from './lib/example-definition-authoring'
+import { createWorkflowDeferredAgentCompletion } from './lib/invoke-agent-deferred-completion'
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
+import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 // Register the `workflows.definition` optimistic-lock reader at module-DI load
 // time (top-level, like sales/customers) so it is present in the global reader
@@ -61,9 +69,29 @@ export function register(container: AwilixContainer): void {
     timerHandler: asFunction(() => timerHandler).scoped(),
     conditionHandler: asFunction(() => conditionHandler).scoped(),
     taskHandler: asFunction(() => taskHandler).scoped(),
+    // Host modules register completion vetoes here; `completeUserTask` and the
+    // task detail affordances consult them — see lib/task-completion-guards.ts.
+    taskCompletionGuards: asFunction(() => taskCompletionGuards).scoped(),
     workInboxService: asFunction(() => workInboxService).scoped(),
+    // The bounded Work Inbox selects pages through this seam (#8165).
+    workInboxReadSession: asFunction(() => sqlWorkInboxReadSession).scoped(),
     // Lets another module own a real workflow definition instead of building a
     // second executor for its simple case — see lib/owned-definition.ts.
-    workflowDefinitionAuthoring: asFunction(() => createWorkflowDefinitionAuthoring(container)).scoped(),
+    workflowDefinitionAuthoring: asScopedService((scope) => createWorkflowDefinitionAuthoring(scope)),
+    workflowExampleAuthoring: asScopedService((scope) => createWorkflowExampleAuthoring(scope)),
+    // An external agent runtime reports a deferred INVOKE_AGENT outcome here —
+    // see lib/invoke-agent-deferred-completion.ts.
+    workflowDeferredAgentCompletion: asScopedService((scope) => createWorkflowDeferredAgentCompletion(scope)),
+    workflowsActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    workflowsPrivacyHandler: asScopedService((scope) =>
+      createWorkflowsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    workflowPrivacyService: asScopedService((scope) =>
+      createWorkflowPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
+
+defineProcessDiRegistrar(register)

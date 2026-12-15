@@ -5,6 +5,14 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 jest.mock('remark-gfm', () => ({ __esModule: true, default: {} }))
+jest.mock('@open-mercato/core/modules/dictionaries/components/hooks/useDictionaryEntries', () => ({
+  ensureDictionaryEntries: async () => ({
+    map: {
+      alpha: { value: 'alpha', label: 'Alpha', color: '#16a34a', icon: 'lucide:check' },
+      beta: { value: 'beta', label: 'Beta', color: null, icon: null },
+    },
+  }),
+}))
 
 import * as React from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
@@ -38,6 +46,42 @@ describe('CustomDataSection relation display', () => {
     delete (window as WindowWithOriginalFetch).__omOriginalFetch
     jest.useRealTimers()
     jest.restoreAllMocks()
+  })
+
+  it('localizes the detail label and edit help while keeping untranslated fields intact', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const fields: CrudField[] = [
+      { id: 'cf_birth_date', type: 'date', label: 'Birth date', description: 'Used for birthdays.', displayFormat: 'yyyy-MM-dd' },
+      { id: 'cf_notes', type: 'text', label: 'My notes' },
+    ]
+    const definitions: CustomFieldDefDto[] = [
+      { entityId, key: 'birth_date', kind: 'date' },
+      { entityId, key: 'notes', kind: 'text' },
+    ]
+    const prefix = `entities.customFieldText.${entityId}.birth_date`
+
+    renderWithProviders(
+      <CustomDataSection
+        entityIds={['customers:customer_entity', entityId]}
+        values={{ cf_birth_date: '2000-06-15', cf_notes: 'Keep this value' }}
+        onSubmit={jest.fn()}
+        title="Custom fields"
+        loadFields={async () => ({ fields, definitions })}
+        labels={{ loading: 'Loading', emptyValue: 'Empty', noFields: 'No fields', saveShortcut: 'Save', edit: 'Edit' }}
+      />,
+      {
+        locale: 'pl',
+        dict: { [`${prefix}.label`]: 'Data urodzenia', [`${prefix}.description`]: 'Używana w kampaniach urodzinowych.' },
+      },
+    )
+
+    expect(await screen.findByText('Data urodzenia')).toBeInTheDocument()
+    expect(screen.getByText('My notes')).toBeInTheDocument()
+    expect(screen.getByText('Keep this value')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByText('Używana w kampaniach urodzinowych.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Data urodzenia' })).toHaveTextContent('2000-06-15')
   })
 
   it('resolves relation UUIDs into linked labels in read-only mode', async () => {
@@ -237,6 +281,43 @@ describe('CustomDataSection relation display', () => {
     const notesContent = await screen.findByText('**Bold note**')
     expect(notesContent).toBeInTheDocument()
     expect(notesContent.className).toContain('text-sm')
+  })
+
+  it('renders dictionary values as quiet pills when multi-valued and as plain labels otherwise', async () => {
+    const fields: CrudField[] = [
+      { id: 'cf_segments', label: 'Segments', type: 'select', multiple: true },
+      { id: 'cf_tier', label: 'Tier', type: 'select' },
+    ]
+    const definitions: CustomFieldDefDto[] = [
+      { key: 'segments', kind: 'dictionary', label: 'Segments', dictionaryId: 'dictionary-1', multi: true },
+      { key: 'tier', kind: 'dictionary', label: 'Tier', dictionaryId: 'dictionary-1' },
+    ]
+
+    const { container } = renderWithProviders(
+      <CustomDataSection
+        entityIds={['customers:customer_company_profile']}
+        values={{ segments: ['alpha', 'beta'], tier: 'beta' }}
+        onSubmit={async () => {}}
+        title="Custom fields"
+        loadFields={async () => ({ fields, definitions })}
+        labels={{
+          loading: 'Loading custom data\u2026',
+          emptyValue: 'No value',
+          noFields: 'No fields',
+          saveShortcut: 'Save now',
+          edit: 'Edit',
+          cancel: 'Cancel',
+        }}
+      />,
+    )
+
+    const alphaPill = (await screen.findByText('Alpha')).closest('[data-slot="badge"]')
+    expect(alphaPill).toHaveAttribute('data-variant', 'secondary')
+    expect(alphaPill).not.toHaveClass('rounded-full', 'bg-card')
+    expect(container.querySelectorAll('[data-slot="badge"]')).toHaveLength(2)
+    expect(container.querySelector('span[style*="background-color"]')).toBeNull()
+    expect(container.querySelector('svg.lucide-check')).toBeNull()
+    expect(screen.getAllByText('Beta')).toHaveLength(2)
   })
 
   it('renders select values from bare custom-field response keys', async () => {

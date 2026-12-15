@@ -23,6 +23,7 @@ const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const publicKeyDer = publicKey.export({ type: 'spki', format: 'der' })
 const publicKeyHex = publicKeyDer.subarray(publicKeyDer.length - 32).toString('hex')
 const credentialsResolve = jest.fn()
+const credentialsResolveById = jest.fn()
 const entityManager = { fork: jest.fn() }
 const containerResolve = jest.fn()
 const encoder = new TextEncoder()
@@ -68,7 +69,7 @@ describe('Discord interaction request body limits', () => {
     entityManager.fork.mockReturnValue(entityManager)
     containerResolve.mockImplementation((name: string) => {
       if (name === 'em') return entityManager
-      if (name === 'integrationCredentialsService') return { resolve: credentialsResolve }
+      if (name === 'integrationCredentialsService') return { resolve: credentialsResolve, resolveById: credentialsResolveById }
       throw new Error(`[internal] Unexpected service ${name}`)
     })
     jest.mocked(createRequestContainer).mockResolvedValue({ resolve: containerResolve } as never)
@@ -77,9 +78,11 @@ describe('Discord interaction request body limits', () => {
     } as never)
     jest.mocked(findWithDecryption).mockResolvedValue([{
       id: 'channel-1', channelType: 'discord', tenantId: 'tenant-1', organizationId: null,
-      credentialsRef: 'discord', userId: null,
+      credentialsRef: 'discord', userId: null, providerKey: 'discord',
     }] as never)
-    credentialsResolve.mockResolvedValue({ botToken: 'test-bot-token', applicationId: 'app-1', publicKey: publicKeyHex })
+    const credentials = { botToken: 'test-bot-token', applicationId: 'app-1', publicKey: publicKeyHex }
+    credentialsResolve.mockResolvedValue(credentials)
+    credentialsResolveById.mockResolvedValue(credentials)
   })
 
   afterAll(() => {
@@ -166,11 +169,11 @@ describe('Discord interaction request body limits', () => {
     ['modal', 5, 'different-user'],
   ])('rejects an ambiguous signed %s before any queue work (%s, %s)', async (_name, type, scope) => {
     const first = {
-      id: 'channel-1', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1',
-      credentialsRef: 'discord', userId: 'user-1',
+      id: 'channel-1', providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1',
+      credentialsRef: 'row-1', userId: 'user-1',
     }
     const second = {
-      ...first, id: 'channel-2', tenantId: scope === 'different-tenant' ? 'tenant-2' : 'tenant-1', userId: 'user-2',
+      ...first, id: 'channel-2', credentialsRef: 'row-2', tenantId: scope === 'different-tenant' ? 'tenant-2' : 'tenant-1', userId: 'user-2',
     }
     const rawBody = JSON.stringify({
       type, id: 'interaction-1', application_id: 'app-1', token: 'test-interaction-token',
@@ -186,10 +189,10 @@ describe('Discord interaction request body limits', () => {
       expect(await response.json()).toEqual({ error: 'ambiguous_signature' })
       expect(getInteractionDispatchQueue).not.toHaveBeenCalled()
     }
-    expect(credentialsResolve).toHaveBeenCalledWith('channel_discord', {
+    expect(credentialsResolveById).toHaveBeenCalledWith('row-1', 'channel_discord', {
       tenantId: first.tenantId, organizationId: first.organizationId, userId: first.userId,
     })
-    expect(credentialsResolve).toHaveBeenCalledWith('channel_discord', {
+    expect(credentialsResolveById).toHaveBeenCalledWith('row-2', 'channel_discord', {
       tenantId: second.tenantId, organizationId: second.organizationId, userId: second.userId,
     })
   })
@@ -198,8 +201,8 @@ describe('Discord interaction request body limits', () => {
     const enqueue = jest.fn().mockResolvedValue(undefined)
     jest.mocked(getInteractionDispatchQueue).mockReturnValue({ enqueue } as never)
     jest.mocked(findWithDecryption).mockResolvedValue([
-      { id: 'unrelated-channel', channelType: 'discord', tenantId: 'other-tenant', organizationId: null, credentialsRef: 'discord', userId: null },
-      { id: 'channel-1', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1', credentialsRef: 'discord', userId: 'user-1' },
+      { id: 'unrelated-channel', providerKey: 'discord', channelType: 'discord', tenantId: 'other-tenant', organizationId: null, credentialsRef: 'discord', userId: null },
+      { id: 'channel-1', providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1', credentialsRef: 'row-1', userId: 'user-1' },
     ] as never)
     credentialsResolve.mockImplementation(async (_integration: string, scope: { tenantId: string }) => ({
       botToken: 'test-bot-token', applicationId: 'app-1',
@@ -221,6 +224,27 @@ describe('Discord interaction request body limits', () => {
       credentialScope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
       interaction: expect.objectContaining({ id: 'interaction-1', type }),
     }))
+  })
+
+  it('verifies each user-owned channel against its own credentials row', async () => {
+    const otherKey = '11'.repeat(32)
+    const resolveById = jest.fn(async (rowId: string) => ({
+      botToken: `token-${rowId}`, applicationId: 'app-1', publicKey: rowId === 'row-b' ? publicKeyHex : otherKey,
+    }))
+    containerResolve.mockImplementation((name: string) => {
+      if (name === 'em') return entityManager
+      return { resolve: credentialsResolve, resolveById }
+    })
+    jest.mocked(findWithDecryption).mockResolvedValue(['row-a', 'row-b'].map((rowId) => ({
+      id: `channel-${rowId}`, providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1',
+      organizationId: null, credentialsRef: rowId, userId: 'user-1',
+    })) as never)
+    const rawBody = JSON.stringify({ type: 1, application_id: 'app-1' })
+    const { request } = streamingRequest([encoder.encode(rawBody)], signedHeaders(rawBody))
+
+    expect((await POST(request)).status).toBe(200)
+    expect(resolveById.mock.calls.map((call) => call[0])).toEqual(['row-a', 'row-b'])
+    expect(credentialsResolve).not.toHaveBeenCalled()
   })
 
   it('propagates a stream failure without calling the interaction handler', async () => {

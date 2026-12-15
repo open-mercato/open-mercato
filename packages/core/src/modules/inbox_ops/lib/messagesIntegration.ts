@@ -151,6 +151,7 @@ export async function createMessageRecordForEmail(
       ctx: {
         container: asContainer(ctx.container),
         auth: null,
+        tenantId: ctx.scope.tenantId,
         organizationScope: null,
         selectedOrganizationId: ctx.scope.organizationId,
         organizationIds: [ctx.scope.organizationId],
@@ -213,6 +214,7 @@ export async function createMessageRecordForReply(
       ctx: {
         container: asContainer(ctx.container),
         auth: null,
+        tenantId: ctx.scope.tenantId,
         organizationScope: null,
         selectedOrganizationId: ctx.scope.organizationId,
         organizationIds: [ctx.scope.organizationId],

@@ -8,13 +8,18 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: jest.fn(),
   loadCustomFieldDefinitionIndex: jest.fn(),
 }))
 
-jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner', () => {
-  const actual = jest.requireActual('@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner')
+jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/ai/api-operation-runner')
   return {
     ...actual,
     createAiApiOperationRunner: (...args: unknown[]) => createRunnerMock(...args),

@@ -468,9 +468,14 @@ recorded in the hub inbox and answered in Discord — see § Interactions dispat
 
 ### 4. Connect the channel in Open Mercato
 
-In `/backend/integrations`, find **Discord**, and connect a channel with the credential fields
-(`botToken`, `applicationId`, `publicKey`, `guildId`, `defaultChannelId`). `validateCredentials`
-calls authenticated `GET /oauth2/applications/@me` to confirm the token owns the supplied application ID and public key before persisting.
+In **Profile → My communication channels → Connect channel → Connect Discord**, connect a channel
+with the credential fields (`botToken`, `applicationId`, `publicKey`, `guildId`, `defaultChannelId`).
+The dialog is an embedded `CrudForm` that shows the same per-field hints as the integration
+credentials form and validates required fields and the public-key format client-side.
+`validateCredentials` calls authenticated `GET /oauth2/applications/@me` to verify the token owns the supplied application ID and public key before persisting. The
+**Integrations → Discord** credentials form stores a separate, organization-wide credential that
+creates no channel; it backs the health probe, `register-slash-commands`, and any channel without
+its own credential (user guide § Integrations → Discord vs. Connect Discord).
 
 Optional env preconfiguration (provider-owned, applied from `setup.ts`, rerunnable via a provider
 CLI command — same pattern as other providers):
@@ -659,6 +664,7 @@ up in teardown, no reliance on seeded/demo data). Discord REST + Gateway are stu
 | TC-CHANNEL-DISCORD-012 | AI reply send path | An approved reply on a channel whose sender has no address completes through `messages.messages.compose`. |
 | TC-CHANNEL-DISCORD-013 | Forged AI reply proposals | Client-filed cards remain generic 500 refusals; authenticated proposals with a source outside the organization return 404 without sending. |
 | TC-CHANNEL-DISCORD-014 | Localized approval refusals | Admin-created system-marked proposals preserve English/Polish 403/404 errors, release claims for repeated refusals and dismissal, and never insert replies. |
+| TC-CHANNEL-DISCORD-015 | Connect Discord dialog | The profile-page Connect Discord dialog validates required fields and the public-key format inline before any request, shows each field's help text, and lands server field errors on their fields. |
 
 Unit tests (provider package, jest): `convertOutbound`/`normalizeInbound` mapping, Ed25519 verify,
 gateway identify/resume/backoff state machine, bot-self-message filter.
@@ -720,7 +726,7 @@ and 007's guard cases need no fixture and run unconditionally.
 
 Connect-time validation uses Discord's authenticated [Get Current Bot Application Information](https://github.com/discord/discord-api-docs/blob/main/developers/topics/oauth2.mdx#get-current-bot-application-information) endpoint, through the existing timeout/retry transport. The returned application ID and 32-byte hexadecimal verification key must match the entered credentials; hexadecimal letter case is ignored. Missing, malformed or unavailable application metadata fails closed. No credential field, configuration structure, startup procedure, database schema, dependency, route URL, HTTP method or existing exported signature changes.
 
-`DiscordRestClient.getCurrentApplication` is an additive **optional** method, so existing implementations remain structurally compatible. A custom REST override must implement the authenticated lookup to validate credentials successfully; a missing method must never fall back to token-only validation. Existing `getCurrentUser` callers (including health/gateway checks) remain unchanged. The service behavior and ambiguous-interaction HTTP behavior intentionally narrow stable contracts. Retaining token-only validation or first-match routing through a bridge would preserve the vulnerability. The emergency security exception for steps 1–3 of `BACKWARD_COMPATIBILITY.md` requires named human maintainer approval before merge; none is assumed. Client and operator migration instructions are recorded in `UPGRADE_NOTES.md`, with a dated compatibility record in `BACKWARD_COMPATIBILITY.md`.
+`DiscordRestClient.getCurrentApplication` is an additive **optional** method, so existing implementations remain structurally compatible. A custom REST override must implement the authenticated lookup to validate credentials successfully; a missing method must never fall back to token-only validation. Existing `getCurrentUser` callers (including health/gateway checks) remain unchanged. The service behavior and ambiguous-interaction HTTP behavior intentionally narrow stable contracts. Retaining token-only validation or first-match routing through a bridge would preserve the vulnerability. The emergency security exception for steps 1–3 of `BACKWARD_COMPATIBILITY.md` requires named human maintainer approval before merge; none is assumed. The [emergency compatibility record](../../upgrade-notes/security-exceptions/2026-11-13-discord-credential-ownership.md) tracks the pending approval.
 
 The interactions endpoint already specifies fail-closed verification against exactly one candidate. It now enforces that invariant for existing stored records too: multiple signature-valid channels receive `401 { error: 'ambiguous_signature' }`, with no selected tenant, no PONG/deferred acknowledgement and no queued work. Operators must audit affected connections and remove or deactivate duplicate active channels for the same application before routing resumes. A single valid channel retains the existing PING, command, component and modal responses. Reconnect mismatched credentials using the token, application ID and public key from the same Discord application. Existing unique valid connections need no migration; existing suspicious tuples are not silently rewritten or repaired.
 
@@ -1218,6 +1224,16 @@ rule 3), and no variant should be considered done without it.
 ### 2026-10-25 — Integrate approval refusals with authenticated proposals (#7356)
 
 - Preserved current proposal-origin and organization guards while applying localized source refusals. Kept forged-card TC-CHANNEL-DISCORD-013, moved refusal coverage to unused TC-CHANNEL-DISCORD-014, and authenticated its admin-created fixtures with `stampSystemProposalFixture`.
+
+### 2026-10-23 — Connect Discord dialog on CrudForm with field hints (issue #5592)
+
+- Rebuilt the profile-page Connect Discord dialog on an embedded `CrudForm` with a client-side
+  schema (`lib/connect-form.ts`), mirroring the IMAP dialog: required fields and the 64-hex public
+  key are checked inline before any request, server field errors land on their fields.
+- Each field shows the same help text as the `integration.ts` credential fields; a unit test keeps
+  the two in sync. TC-CHANNEL-DISCORD-015 covers the dialog in the browser.
+- Corrected § 4 above and documented in the user guide how the Integrations → Discord credential
+  differs from a connected channel. No API, schema or credential-shape change.
 
 ### 2026-10-13 — Proposal approval refusals (#7310)
 

@@ -7,14 +7,17 @@
  * access-audit row.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { buildJsonExportDisposition } from '../../../../lib/export-filename'
 import { ExportService, ExportServiceError, isExportServiceError } from '../../../../services/export-service'
 import {
+  resolveAccessAuditActorId,
   FormsAccessAuditLogger,
   type AccessAuditLogger,
 } from '../../../../services/access-audit-logger'
@@ -61,7 +64,7 @@ export async function GET(
       await auditor.log(em, {
         organizationId: auth.orgId,
         submissionId: accessedId,
-        accessedBy: auth.sub,
+        accessedBy: resolveAccessAuditActorId(auth),
         accessPurpose: 'export',
         ip: req.headers.get('x-forwarded-for') ?? null,
         ua: req.headers.get('user-agent') ?? null,
@@ -72,17 +75,19 @@ export async function GET(
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
-        'content-disposition': `attachment; filename="${filename}"`,
+        'content-disposition': buildJsonExportDisposition(filename),
       },
     })
   } catch (error) {
     if (isExportServiceError(error)) {
       return NextResponse.json({ error: error.code, message: error.message }, { status: 404 })
     }
-    return NextResponse.json(
-      { error: 'forms.errors.internal', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.submission_export_failed',
+      body: (message) => ({ error: 'forms.errors.internal', message }),
+    })
   }
 }
 

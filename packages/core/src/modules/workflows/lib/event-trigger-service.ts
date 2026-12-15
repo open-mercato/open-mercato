@@ -22,9 +22,12 @@ import {
   type WorkflowDefinitionTrigger,
 } from '../data/entities'
 import { startWorkflow, executeWorkflow } from './workflow-executor'
+import { scheduleBackgroundWorkflow } from './background-execution'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { getAllCodeWorkflows } from './code-registry'
 import { codeWorkflowUuid } from './find-definition'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('workflows').child({ component: 'event-trigger' })
 
@@ -64,13 +67,6 @@ export interface UnifiedTrigger {
   source: 'legacy' | 'embedded' | 'code'
   tenantId: string
   organizationId: string
-}
-
-function readEventActorUserId(payload: Record<string, unknown>): string | null {
-  const candidate = payload.userId ?? payload.actorUserId
-  if (typeof candidate !== 'string') return null
-  const trimmed = candidate.trim()
-  return trimmed.length > 0 && !trimmed.startsWith('trigger:') ? trimmed : null
 }
 
 // ============================================================================
@@ -794,7 +790,6 @@ export async function processEventTriggers(
       // Extract entity info from payload for metadata
       const payloadId = context.payload?.id as string | undefined
       const payloadEntityType = context.payload?.entityType as string | undefined
-      const actorUserId = readEventActorUserId(context.payload)
 
       // Include event metadata and payload in context
       const initialContext = {
@@ -818,7 +813,7 @@ export async function processEventTriggers(
         version: trigger.workflowVersion,
         initialContext,
         metadata: {
-          initiatedBy: actorUserId ?? `trigger:${trigger.id}`,
+          initiatedBy: `trigger:${trigger.id}`,
           // Include entityId and entityType for widget discovery
           entityId: payloadId,
           entityType: payloadEntityType || trigger.config?.entityType,
@@ -831,23 +826,21 @@ export async function processEventTriggers(
         },
         tenantId: context.tenantId,
         organizationId: context.organizationId,
-      })
+      }, container)
 
       startedWorkflow = true
+      if (isDatabaseRuntimeEnabled()) {
+        await scheduleBackgroundWorkflow(instance.id, context.tenantId)
+      } else {
+        void executeWorkflow(em.fork(), container, instance.id, undefined).catch(err => {
+          logger.error('Error executing workflow', { instanceId: instance.id, err })
+          reportTelemetryError(err, { module: 'workflows', code: 'workflows.background_execution_failed' })
+        })
+      }
       result.triggered++
       result.instances.push({
         triggerId: trigger.id,
         instanceId: instance.id,
-      })
-
-      // Execute workflow asynchronously (don't wait)
-      executeWorkflow(
-        em.fork(),
-        container,
-        instance.id,
-        actorUserId ? { userId: actorUserId } : undefined
-      ).catch(err => {
-        logger.error('Error executing workflow', { instanceId: instance.id, err })
       })
 
     } catch (error) {

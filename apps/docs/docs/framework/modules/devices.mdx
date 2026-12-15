@@ -105,7 +105,7 @@ Writes go through the command bus with undo support: `devices.user_devices.regis
 
 ## Response shape
 
-Responses are camelCase (`userId`, `deviceId`, `pushProvider`, `lastSeenAt`, …). Every snake_case key is retained alongside its camelCase counterpart as a **deprecated alias for one minor version** — see `UPGRADE_NOTES.md`. Write new clients against the camelCase keys.
+Responses are camelCase (`userId`, `deviceId`, `pushProvider`, `lastSeenAt`, …). Every snake_case key is retained alongside its camelCase counterpart as a **deprecated alias for one minor version** — see `upgrade-notes/versions/0.9.0-to-0.10.0.md`. Write new clients against the camelCase keys.
 
 ## Related
 

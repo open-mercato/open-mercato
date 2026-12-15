@@ -273,6 +273,8 @@ jobs:
       - resolve-pr
       - snapshot
     if: needs.snapshot.outputs.snapshot_version != ''
+    env:
+      NPM_PROPAGATION_VERSION: ${{ needs.snapshot.outputs.snapshot_version }}
     services:
       postgres:
         image: postgres:17
@@ -462,7 +464,7 @@ jobs:
           exit 1
 
       - name: Install Playwright
-        run: npx playwright install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
 
       - name: Run integration tests
         env:

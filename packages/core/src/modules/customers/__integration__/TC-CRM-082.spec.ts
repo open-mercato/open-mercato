@@ -9,7 +9,7 @@ import {
   deleteEntityByBody,
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures';
-import { randomUUID } from 'node:crypto';
+import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures';
 
 /**
  * TC-CRM-082: Deals KPI summary endpoint (`GET /api/customers/deals/summary`).
@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
  *
  * Verified-against-source contract (`api/deals/summary/route.ts`):
  * - Returns the four KPI cards (pipelineValue, activeDeals, wonThisQuarter, winRate) with
- *   quarter-over-quarter deltas, a per-stage open-pipeline breakdown, top owners, and a
+ *   period-over-period deltas (`?range=quarter|3m|6m|12m`, default quarter), a per-stage open-pipeline breakdown, top owners, and a
  *   6-month win-rate series. All money is converted to the tenant base currency where rates
  *   are available; partial conversions are disclosed via `convertedAll` / `missingRateCurrencies`.
  * - `activeDeals.value` / `pipelineValue.value` aggregate OPEN deals (status ∈ {open, in_progress}
@@ -39,6 +39,7 @@ const SUMMARY_PATH = '/api/customers/deals/summary';
 type SummaryDelta = { value: number; direction: 'up' | 'down' | 'unchanged' };
 
 type DealsSummaryResponse = {
+  range: 'quarter' | '3m' | '6m' | '12m';
   baseCurrencyCode: string | null;
   convertedAll: boolean;
   missingRateCurrencies: string[];
@@ -46,16 +47,18 @@ type DealsSummaryResponse = {
     value: number;
     delta: SummaryDelta;
     stages: { stage: string | null; count: number; value: number }[];
+    series: { period: string; value: number }[];
   };
   activeDeals: {
     value: number;
     delta: SummaryDelta;
+    series: { period: string; count: number }[];
     ownersCount: number;
     needAttention: number;
     owners: { id: string; count: number }[];
     ownersOverflow: number;
   };
-  wonThisQuarter: { value: number; delta: SummaryDelta; dealsClosed: number; avgDeal: number };
+  wonThisQuarter: { value: number; delta: SummaryDelta; dealsClosed: number; avgDeal: number; series: { period: string; value: number }[] };
   winRate: {
     value: number;
     deltaPp: number;
@@ -65,15 +68,17 @@ type DealsSummaryResponse = {
   };
 };
 
-async function fetchSummary(request: APIRequestContext, token: string): Promise<DealsSummaryResponse> {
-  const response = await apiRequest(request, 'GET', SUMMARY_PATH, { token });
-  expect(response.ok(), `GET ${SUMMARY_PATH} returned ${response.status()}`).toBeTruthy();
+async function fetchSummary(request: APIRequestContext, token: string, query = ''): Promise<DealsSummaryResponse> {
+  const path = `${SUMMARY_PATH}${query}`;
+  const response = await apiRequest(request, 'GET', path, { token });
+  expect(response.ok(), `GET ${path} returned ${response.status()}`).toBeTruthy();
   const body = await readJsonSafe<DealsSummaryResponse>(response);
   expect(body, 'summary response body should parse').toBeTruthy();
   return body as DealsSummaryResponse;
 }
 
 function assertSummaryShape(summary: DealsSummaryResponse): void {
+  expect(summary.range, 'an absent range keeps the calendar quarter contract').toBe('quarter');
   expect(typeof summary.convertedAll).toBe('boolean');
   expect(Array.isArray(summary.missingRateCurrencies)).toBe(true);
 
@@ -96,6 +101,13 @@ function assertSummaryShape(summary: DealsSummaryResponse): void {
   expect(typeof summary.winRate.deltaPp).toBe('number');
   expect(['up', 'down', 'unchanged']).toContain(summary.winRate.direction);
   expect(Array.isArray(summary.winRate.series)).toBe(true);
+
+  // Trailing-month series behind the metric tabs (#7494 follow-up, deals KPI redesign).
+  expect(summary.pipelineValue.series.length, 'pipelineValue.series should have 6 trailing-month points').toBe(6);
+  expect(summary.activeDeals.series.length, 'activeDeals.series should have 6 trailing-month points').toBe(6);
+  expect(summary.wonThisQuarter.series.length, 'wonThisQuarter.series should have 6 trailing-month points').toBe(6);
+  for (const point of summary.pipelineValue.series) expect(typeof point.value).toBe('number');
+  for (const point of summary.activeDeals.series) expect(typeof point.count).toBe('number');
 }
 
 test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
@@ -129,6 +141,7 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
       // Baseline first so the base currency is known before seeding.
       const before = await fetchSummary(request, token);
       assertSummaryShape(before);
+      const before3m = await fetchSummary(request, token, '?range=3m');
       const cur = before.baseCurrencyCode; // string | null
       const seedCurrency = cur ?? undefined; // when null, omit so deals use the system default
 
@@ -236,6 +249,23 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
         expect(stageValueDelta, 'the seeded stage value should be > 0 when seeds use the base currency').toBeGreaterThan(0);
       }
 
+      // --- Explicit trailing range: one point per month, the seeded won deal lands in the current month ---
+      const after3m = await fetchSummary(request, token, '?range=3m');
+      expect(after3m.range).toBe('3m');
+      expect(after3m.pipelineValue.series.length, 'pipelineValue.series should have 3 points for range=3m').toBe(3);
+      expect(after3m.activeDeals.series.length, 'activeDeals.series should have 3 points for range=3m').toBe(3);
+      expect(after3m.wonThisQuarter.series.length, 'wonThisQuarter.series should have 3 points for range=3m').toBe(3);
+      expect(after3m.winRate.series.length, 'winRate.series should have 3 points for range=3m').toBe(3);
+      const currentMonthWon = after3m.wonThisQuarter.series[2]!;
+      const baselineMonthWon = before3m.wonThisQuarter.series.find((point) => point.period === currentMonthWon.period);
+      expect(baselineMonthWon, 'the baseline series should cover the current month').toBeTruthy();
+      if (cur) {
+        const monthDelta = currentMonthWon.value - baselineMonthWon!.value;
+        expect(Math.abs(monthDelta - WON), `current month of wonThisQuarter.series should increase by ~${WON} (got delta ${monthDelta})`).toBeLessThanOrEqual(1);
+      } else {
+        expect(currentMonthWon.value, 'current month of wonThisQuarter.series should include the seeded won deal').toBeGreaterThan(baselineMonthWon!.value);
+      }
+
       // --- Scoping / auth: the endpoint must reject unauthenticated access ---
       const noTokenResponse = await request.fetch(
         (process.env.BASE_URL?.trim() || '') + SUMMARY_PATH,
@@ -260,33 +290,25 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
   // A deal whose `organization_id` is a DIFFERENT org of the same tenant therefore lies outside
   // the admin's filter set and MUST NOT move the admin's KPIs.
   //
-  // Seeding a foreign-org deal — pure-API and ephemeral-env-safe:
-  //   - The deal create route (`makeCrudRoute` + `withScopedPayload`) resolves the new record's
-  //     org from `body.organizationId ?? ctx.selectedOrganizationId ?? auth.orgId`, and
-  //     `parseScopedCommandInput` only constrains the TENANT (a non-super-admin must target their
-  //     own tenant) — it does NOT require the organization to be the caller's home org or even to
-  //     pre-exist. So POSTing a deal with an explicit synthetic `organizationId` (a fresh UUID in
-  //     the admin's tenant) lands it in a "second org" the admin's summary scope excludes.
-  //   - This avoids the raw-DB org insert used by TC-CRM-072 (`createOrganizationInDb`), which
-  //     targets `apps/mercato/.env`'s DATABASE_URL and FK-fails against the ephemeral app's
-  //     separate database. A synthetic-org-id deal needs no `organizations` row.
-  // Self-contained: the foreign deal is soft-deleted in `finally`.
   test('excludes a second-org open deal from the admin org summary', async ({ request }) => {
     test.slow();
 
     const stamp = Date.now();
     const FOREIGN_OPEN = 999_777; // a large, unmistakable value so any leak into the totals shows.
-    // A synthetic "second org" in the admin's tenant — distinct from the admin's home org.
-    const foreignOrgId = randomUUID();
-
     let token: string | null = null;
+    let rootToken: string | null = null;
+    let foreignOrgId: string | null = null;
     let foreignDealId: string | null = null;
 
     try {
       token = await getAuthToken(request, 'admin');
       const scope = getTokenScope(token);
       expect(scope.tenantId, 'admin token should carry a tenant id').toBeTruthy();
-      expect(foreignOrgId, 'synthetic foreign org must differ from the admin home org').not.toBe(scope.organizationId);
+      rootToken = await getAuthToken(request, 'superadmin');
+      foreignOrgId = await createOrganizationFixture(request, rootToken, {
+        name: `TC-CRM-082 Sibling ${stamp}`, tenantId: scope.tenantId,
+      });
+      expect(foreignOrgId, 'sibling organization must differ from the admin home org').not.toBe(scope.organizationId);
 
       // Baseline: the admin org's KPIs BEFORE the foreign deal exists.
       const before = await fetchSummary(request, token);
@@ -325,7 +347,16 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
         'a second-org open deal must NOT increase the admin org pipeline value',
       ).toBe(before.pipelineValue.value);
     } finally {
-      await deleteEntityIfExists(request, token, '/api/customers/deals', foreignDealId);
+      try {
+        if (token && foreignOrgId && foreignDealId) {
+          const deleted = await apiRequest(request, 'DELETE', '/api/customers/deals', {
+            token, headers: { Cookie: `om_selected_org=${foreignOrgId}` }, data: { id: foreignDealId },
+          });
+          expect(deleted.ok(), 'delete the test-owned sibling deal').toBe(true);
+        }
+      } finally {
+        await deleteOrganizationIfExists(request, rootToken, foreignOrgId);
+      }
     }
   });
 

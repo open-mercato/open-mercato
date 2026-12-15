@@ -11,6 +11,8 @@ import {
   UnauthorizedError,
 } from '../../../routeHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('inbox_ops').child({ component: 'email-reprocess' })
 
@@ -92,6 +94,7 @@ export async function POST(req: Request) {
     if (err instanceof ReprocessConflictError) {
       return NextResponse.json({ error: err.message }, { status: 409 })
     }
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
 
     logger.error('Reprocess failed', { err })
     return NextResponse.json({ error: 'Failed to reprocess email' }, { status: 500 })

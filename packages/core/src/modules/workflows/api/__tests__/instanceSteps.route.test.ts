@@ -85,7 +85,7 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body.data).toEqual(steps)
+    expect(body.data).toEqual(steps.map((step) => ({ ...step, deferredAgent: null })))
     expect(body.pagination).toEqual({
       total: 1,
       limit: STEP_INSTANCE_PAGE_SIZE_MAX,
@@ -99,7 +99,7 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
         tenantId: testTenantId,
       }),
       expect.objectContaining({
-        orderBy: [{ enteredAt: 'ASC' }, { createdAt: 'ASC' }],
+        orderBy: [{ enteredAt: 'ASC' }, { createdAt: 'ASC' }, { id: 'ASC' }],
       })
     )
   })
@@ -182,5 +182,79 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
 
     expect(body.pagination.hasMore).toBe(true)
     expect(body.pagination.total).toBe(250)
+  })
+
+  test.each([100001, 100050, 999999999])('rejects offset %i before reading step instances', async (offset) => {
+    const response = await listSteps(
+      new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/steps?offset=${offset}&limit=10`),
+      makeContext(),
+    )
+    expect(response.status).toBe(400)
+    expect(await response.json()).toHaveProperty('error', 'WORKFLOW_LIST_OFFSET_EXCEEDED')
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('accepts the maximum offset before reading step instances', async () => {
+    const response = await listSteps(
+      new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/steps?offset=100000&limit=10`),
+      makeContext(),
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(mockEm.findAndCount).toHaveBeenCalledWith(
+      StepInstance,
+      expect.objectContaining({ tenantId: testTenantId, organizationId: { $in: [testOrgId] } }),
+      expect.objectContaining({ limit: 10, offset: 100000 }),
+    )
+    expect(body.pagination).toMatchObject({ limit: 10, offset: 100000, hasMore: false })
+  })
+
+  test('never returns the deferred INVOKE_AGENT envelope and summarises it instead', async () => {
+    const envelope = {
+      version: 1,
+      state: 'pending',
+      runId: 'run-42',
+      job: { kind: 'invoke_agent', stepInstanceId: 'step-instance-2', agentId: 'voice.caller', userId: 'user-1', subject: { id: 'secret' } },
+    }
+    mockEm.findAndCount.mockResolvedValue([
+      [
+        {
+          id: 'step-instance-2',
+          workflowInstanceId: testInstanceId,
+          stepId: 'call_customer',
+          stepName: 'Call customer',
+          stepType: 'AUTOMATED',
+          status: 'ACTIVE',
+          outputData: { deferredInvokeAgent: envelope },
+          retryCount: 0,
+        },
+        {
+          id: 'step-instance-3',
+          workflowInstanceId: testInstanceId,
+          stepId: 'other',
+          stepName: 'Other',
+          stepType: 'AUTOMATED',
+          status: 'ACTIVE',
+          outputData: { kept: true, deferredInvokeAgent: { ...envelope, state: 'invoking', runId: undefined } },
+          retryCount: 0,
+        },
+      ],
+      2,
+    ])
+
+    const response = await listSteps(
+      new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/steps`),
+      makeContext()
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(JSON.stringify(body)).not.toContain('deferredInvokeAgent')
+    expect(JSON.stringify(body)).not.toContain('secret')
+    expect(body.data[0].outputData).toBeNull()
+    expect(body.data[0].deferredAgent).toEqual({ state: 'pending', runId: 'run-42' })
+    expect(body.data[1].outputData).toEqual({ kept: true })
+    expect(body.data[1].deferredAgent).toEqual({ state: 'invoking', runId: null })
   })
 })

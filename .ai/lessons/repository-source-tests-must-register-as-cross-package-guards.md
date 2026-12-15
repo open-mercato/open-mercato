@@ -1,8 +1,8 @@
 ---
 title: "Repository-source tests must register as cross-package guards"
-modules: ["cli","catalog"]
+modules: ["cli","catalog","staff"]
 areas: ["testing"]
-topics: ["testing","module-boundaries","generated-files"]
+topics: ["testing","module-boundaries","generated-files","source-guards","sorting"]
 ---
 
 # Repository-source tests must register as cross-package guards
@@ -14,3 +14,5 @@ topics: ["testing","module-boundaries","generated-files"]
 **Rule**: When a test starts reading repository files outside its own workspace, add its path and scan scope to `REPO_WIDE_GUARDS` in `scripts/repo-wide-guards.mjs`. Run the manifest classification test and the registered audit. Do not weaken the detector or use an exception for a regression that must follow its external source.
 
 **Evidence**: PR #6823 failed `no test that audits other packages is left unclassified` for `module-subset.test.ts`; registering that audit restores the existing CI coverage contract.
+
+**Validation selection**: A focused behavioral suite does not replace registered repository-source audits. When adding a canonical sort, use an explicit code-unit comparator and run the existing explicit-sort-comparators guard along with the affected feature tests. PR #11886 passed 147 focused tests before that guard caught a new bare `.sort()` in a Staff query-scope cache key.

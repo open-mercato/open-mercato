@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -10,7 +10,15 @@ export const integrationMeta = { dependsOnModules: ['customers', 'example'] }
 test.use({ timezoneId: 'UTC' })
 test.setTimeout(60_000)
 
-type Interaction = { id: string; scheduledAt: string; timezone: string | null; title: string; recurrenceRule: string | null }
+type Interaction = {
+  id: string
+  scheduledAt: string
+  timezone: string | null
+  allDay: boolean | null
+  location: string | null
+  title: string
+  recurrenceRule: string | null
+}
 
 async function readInteraction(request: APIRequestContext, token: string, personId: string, interactionId: string): Promise<Interaction> {
   const response = await apiRequest(request, 'GET', `/api/customers/interactions?entityId=${personId}&limit=100`, { token })
@@ -19,6 +27,17 @@ async function readInteraction(request: APIRequestContext, token: string, person
   const interaction = body.items.find((item) => item.id === interactionId)
   expect(interaction).toBeTruthy()
   return interaction!
+}
+
+// The click can scroll the grid to reach a block, and the scroll closes a peek that just opened,
+// so opening the peek and pressing Edit are retried together until the editor shows.
+async function openEventEditor(page: Page, title: string) {
+  const timeZone = page.getByRole('dialog').getByRole('combobox', { name: 'Time zone', exact: true })
+  await expect(async () => {
+    await page.getByRole('button', { name: gridBlockName(title) }).click({ timeout: 5_000 })
+    await page.getByRole('button', { name: 'Edit', exact: true }).click({ timeout: 3_000 })
+    await expect(timeZone).toBeVisible({ timeout: 3_000 })
+  }).toPass({ timeout: 30_000 })
 }
 
 test.describe('TC-CAL-014: explicit event timezone persistence and calendar rendering', () => {
@@ -101,8 +120,7 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
       await page.goto('/backend/calendar')
       await waitForCalendarLoaded(page)
       await page.locator('[data-calendar-search]').fill(title)
-      await page.getByRole('button', { name: gridBlockName(title) }).click()
-      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      await openEventEditor(page, title)
       const editor = page.getByRole('dialog')
       await expect(editor.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveText('Europe/Warsaw')
       await expect(editor.getByRole('combobox', { name: 'Starts', exact: true })).toContainText('09:15')
@@ -114,10 +132,47 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
       expect(await readInteraction(request, token, personId, interactionId)).toMatchObject({
         scheduledAt: '2026-09-29T09:15:00.000Z', timezone: 'UTC',
       })
-      await page.getByRole('button', { name: gridBlockName(title) }).click()
-      await page.getByRole('button', { name: 'Edit', exact: true }).click()
+      await openEventEditor(page, title)
       await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Time zone', exact: true })).toHaveText('UTC')
       await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Starts', exact: true })).toContainText('09:15')
+    } finally {
+      await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
+      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+    }
+  })
+
+  test('preserves null timezone and all-day values when editing only location', async ({ page, request }) => {
+    let token: string | null = null
+    let personId: string | null = null
+    let interactionId: string | null = null
+    const title = `QA legacy calendar edit ${Date.now()}`
+    const scheduledAt = '2026-09-29T09:15:00.000Z'
+    try {
+      token = await getAuthToken(request, 'admin')
+      personId = await createPersonFixture(request, token, { firstName: 'LegacyCalendar', lastName: String(Date.now()), displayName: 'QA legacy calendar contact' })
+      const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
+        token,
+        data: { entityId: personId, interactionType: 'meeting', title, scheduledAt, durationMinutes: 60, timezone: null, allDay: null },
+      })
+      expect(created.status(), await created.text()).toBe(201)
+      interactionId = (await created.json() as { id: string }).id
+      expect(await readInteraction(request, token, personId, interactionId)).toMatchObject({ scheduledAt, timezone: null, allDay: null })
+
+      await page.clock.install({ time: new Date('2026-09-28T12:00:00Z') })
+      await login(page, 'admin')
+      await page.goto('/backend/calendar')
+      await waitForCalendarLoaded(page)
+      await page.locator('[data-calendar-search]').fill(title)
+      await openEventEditor(page, title)
+      const editor = page.getByRole('dialog')
+      const location = 'Boardroom B'
+      await editor.getByRole('textbox', { name: 'Location', exact: true }).fill(location)
+      await editor.getByRole('button', { name: 'Save event', exact: true }).click()
+      await expect(editor).toBeHidden()
+
+      expect(await readInteraction(request, token, personId, interactionId)).toMatchObject({
+        scheduledAt, location, timezone: null, allDay: null,
+      })
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)
