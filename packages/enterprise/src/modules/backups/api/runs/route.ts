@@ -311,6 +311,7 @@ export async function POST(req: Request) {
           status: 'pending',
           trigger: 'manual',
           triggeredByUserId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+          executionContext: { tenantId: ctx.tenantId, verifyAfter: false },
           label,
           progressJobId: null,
           recipientSetFingerprint: config.recipientSetFingerprint,

@@ -111,7 +111,7 @@ export function BackupScheduleDialog({
     return defaultDestinationId ?? firstConfigured ?? destinations[0]?.id ?? 'default'
   }, [defaultDestinationId, destinations])
 
-  const { runMutation } = useGuardedMutation({ contextId: 'backups:schedules' })
+  const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'backups:schedules' })
   const [destinationId, setDestinationId] = React.useState(fallbackDestId)
   const [label, setLabel] = React.useState('')
   const [enabled, setEnabled] = React.useState(true)
@@ -258,6 +258,7 @@ export function BackupScheduleDialog({
               ),
           ),
         context: {
+          retryLastMutation,
           resourceKind: 'backups.schedule',
           resourceId: editingSchedule?.id ?? 'new',
         },
@@ -322,6 +323,7 @@ export function BackupScheduleDialog({
     onOpenChange,
     onSaved,
     preset,
+    retryLastMutation,
     runMutation,
     submitting,
     t,

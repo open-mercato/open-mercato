@@ -98,6 +98,7 @@ export class BackupRun {
     | 'storageTargetFingerprint'
     | 'storageProviderId'
     | 'storageDestinationId'
+    | 'executionContext'
     | 'enqueueSequence'
     | 'progress'
     | 'lastHeartbeatAt'
@@ -177,6 +178,9 @@ export class BackupRun {
 
   @Property({ name: 'storage_destination_id', type: 'text', nullable: true })
   storageDestinationId?: string | null
+
+  @Property({ name: 'execution_context', type: 'jsonb', nullable: true })
+  executionContext?: { tenantId: string | null; verifyAfter: boolean } | null
 
   @Property({ name: 'enqueue_sequence', type: 'bigint', nullable: true })
   enqueueSequence?: string | null

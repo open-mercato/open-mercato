@@ -212,8 +212,8 @@ export async function kickNextPendingFifoBackupRun(
     })
     if (!nextRun) return null
 
-    let verifyAfter = false
-    if (nextRun.scheduleId && typeof container.hasRegistration === 'function' && container.hasRegistration('schedulerService')) {
+    let verifyAfter = nextRun.executionContext?.verifyAfter ?? false
+    if (!nextRun.executionContext && nextRun.scheduleId && typeof container.hasRegistration === 'function' && container.hasRegistration('schedulerService')) {
       try {
         const scheduler = container.resolve<{
           findByModule?: (mod: string, limit?: number) => Promise<Array<{ id: string; targetPayload?: Record<string, unknown> | null }>>
@@ -240,6 +240,7 @@ export async function kickNextPendingFifoBackupRun(
       scheduleId: nextRun.scheduleId ?? null,
       destinationId: nextRun.storageDestinationId ?? null,
       label: nextRun.label ?? null,
+      tenantId: nextRun.executionContext?.tenantId ?? null,
       userId: nextRun.triggeredByUserId ?? null,
       verifyAfter,
       ...(isPendingResume
@@ -931,11 +932,6 @@ export async function executeBackupRun(
   let shouldKickNextFifo = false
 
   try {
-    const eventAudience = buildEventAudience({
-      tenantId: payload.tenantId,
-      userId: payload.userId,
-    })
-
     const scheduled = !payload.runId && (payload.trigger ?? 'schedule') === 'schedule'
     const schedulerKey = typeof payload._idempotencyKey === 'string' && payload._idempotencyKey.length > 0
       ? payload._idempotencyKey
@@ -1007,6 +1003,7 @@ export async function executeBackupRun(
             trigger: 'schedule',
             scheduleId: payload.scheduleId ?? null,
             scheduleDeliveryKey,
+            executionContext: { tenantId: payload.tenantId ?? null, verifyAfter: payload.verifyAfter === true },
             triggeredByUserId: payload.userId ?? null,
             label: payload.label ?? null,
             storageDestinationId: dest.id,
@@ -1057,6 +1054,7 @@ export async function executeBackupRun(
             status: 'pending',
             trigger: payload.trigger ?? 'manual',
             scheduleId: payload.scheduleId ?? null,
+            executionContext: { tenantId: payload.tenantId ?? null, verifyAfter: payload.verifyAfter === true },
             triggeredByUserId: payload.userId ?? null,
             label: payload.label ?? null,
             storageDestinationId: dest.id,
@@ -1173,6 +1171,10 @@ export async function executeBackupRun(
       logger.warn('Backup run record not found after claim', { runId: claimResult.runId })
       return { status: 'skipped', runId: null }
     }
+    const execution = run.executionContext
+      ? { ...run.executionContext, userId: run.triggeredByUserId ?? null }
+      : payload
+    const eventAudience = buildEventAudience(execution)
 
     const runId = run.id
     const ownershipAbort = new AbortController()
@@ -1466,7 +1468,7 @@ export async function executeBackupRun(
         completedRow.resumable = false
         completedRow.errorCode = null
         completedRow.progress = finalProgress
-        const verificationAttempt = payload.verifyAfter ? reserveBackupVerification(completedRow, finishedAt) : null
+        const verificationAttempt = execution.verifyAfter ? reserveBackupVerification(completedRow, finishedAt) : null
         return { completedRow, verificationAttempt }
       })
       if (!completion) return { status: 'skipped', runId }
@@ -1494,8 +1496,8 @@ export async function executeBackupRun(
 
       if (completedRow.trigger === 'manual') {
         await notifyManualOutcome(container, {
-          userId: completedRow.triggeredByUserId ?? payload.userId,
-          tenantId: payload.tenantId,
+          userId: completedRow.triggeredByUserId ?? execution.userId,
+          tenantId: execution.tenantId,
           runId,
           succeeded: true,
         })
@@ -1507,8 +1509,8 @@ export async function executeBackupRun(
           await enqueueVerifyFn({
             runId,
             attemptId: verificationAttempt,
-            tenantId: payload.tenantId ?? null,
-            userId: payload.userId ?? null,
+            tenantId: execution.tenantId ?? null,
+            userId: execution.userId ?? null,
           })
         } catch (error) {
           reportBackupSideEffect('verify_enqueue_failed', runId)(error)
@@ -1580,8 +1582,8 @@ export async function executeBackupRun(
 
       if (failedRow?.trigger === 'manual') {
         await notifyManualOutcome(container, {
-          userId: failedRow.triggeredByUserId ?? payload.userId,
-          tenantId: payload.tenantId,
+          userId: failedRow.triggeredByUserId ?? execution.userId,
+          tenantId: execution.tenantId,
           runId,
           succeeded: false,
           errorCode: mapped.code,

@@ -80,7 +80,7 @@ export function BackupSchedulesPanel({
   const t = useT()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
-  const { runMutation } = useGuardedMutation({ contextId: 'backups:schedules' })
+  const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'backups:schedules' })
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [editingSchedule, setEditingSchedule] = React.useState<BackupScheduleDto | null>(null)
   const [busyScheduleId, setBusyScheduleId] = React.useState<string | null>(null)
@@ -122,6 +122,7 @@ export function BackupSchedulesPanel({
                 ),
             ),
           context: {
+            retryLastMutation,
             resourceKind: 'backups.schedule',
             resourceId: targetSchedule.id,
           },
@@ -170,7 +171,7 @@ export function BackupSchedulesPanel({
         setBusyScheduleId(null)
       }
     },
-    [onConflictReload, onSaved, runMutation, schedules, t],
+    [onConflictReload, onSaved, retryLastMutation, runMutation, schedules, t],
   )
 
   const handleToggleEnabled = React.useCallback(

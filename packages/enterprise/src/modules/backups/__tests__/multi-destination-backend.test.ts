@@ -69,6 +69,7 @@ jest.mock('../lib/runService', () => {
   }
 })
 
+import { emitBackupEvent } from '../events'
 import { GET as getRuns, POST as postRuns } from '../api/runs/route'
 import { DELETE as deleteRun } from '../api/runs/[id]/route'
 import { GET as getManifest } from '../api/runs/[id]/manifest/route'
@@ -78,6 +79,7 @@ import { resolveBackupConfig } from '../lib/config'
 import { executeBackupRetention } from '../lib/retentionService'
 import {
   BackupQueueDeferredError,
+  type BackupRunJobPayload,
   BACKUPS_RUN_QUEUE,
   claimBackupResume,
   enqueueBackupRun,
@@ -750,6 +752,9 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     expect(body.progressJobId).toBeNull()
     expect(body.runs.map((r) => r.destinationId)).toEqual(['local-nvme', 'archive-disk'])
     expect(enqueueBackupRun).toHaveBeenCalledTimes(2)
+    for (const runId of body.runIds) {
+      expect(em.rows.get(runId)?.executionContext).toEqual({ tenantId: mockAuth.tenantId, verifyAfter: false })
+    }
 
     // Duplicate trigger for same destination -> 409 backup_running
     const conflict = await postRuns(
@@ -1175,28 +1180,35 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
       storageTargetFingerprint: archiveFp,
       storageProviderId: 'open-mercato/directory',
       enqueueSequence: '11',
+      triggeredByUserId: mockAuth.sub,
+      executionContext: { tenantId: mockAuth.tenantId, verifyAfter: false },
       createdAt: new Date(baseTs + 1000),
       updatedAt: new Date(baseTs + 1000),
     })
     const runC = Object.assign(new BackupRun(), {
       id: '30000000-0000-4000-8000-000000000003',
       status: 'pending' as const,
-      trigger: 'manual' as const,
+      trigger: 'schedule' as const,
       storageDestinationId: 'local-nvme',
       storageTargetFingerprint: localFp,
       storageProviderId: 'open-mercato/directory',
       enqueueSequence: '12',
+      scheduleId: BACKUPS_DEFAULT_SCHEDULE_ID,
+      executionContext: { tenantId: null, verifyAfter: true },
       createdAt: new Date(baseTs + 2000),
       updatedAt: new Date(baseTs + 2000),
     })
 
     const em = createRichInMemoryEm([runA, runB, runC])
+    const notify = jest.fn()
+    const enqueueVerify = jest.fn()
+    const services = { em, notificationService: { create: notify } }
     const container = {
-      resolve: (key: string) => (key === 'em' ? em : undefined),
-      hasRegistration: (key: string) => key === 'em',
+      resolve: (key: keyof typeof services) => services[key],
+      hasRegistration: (key: string) => key in services,
     } as unknown as AppContainer
 
-    const kickedQueue: Array<{ runId?: string; destinationId?: string | null }> = []
+    const kickedQueue: BackupRunJobPayload[] = []
     const executionOrder: string[] = []
     let releaseRunA!: () => void
     const runAStarted = new Promise<void>((resolve) => {
@@ -1268,12 +1280,13 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     const resA = await runAPromise
     expect(resA.status).toBe('completed')
     expect(kickedQueue.map((p) => p.runId)).toEqual([runB.id])
-    kickedQueue.length = 0
+    const kickedB = kickedQueue.shift()!
+    expect(kickedB).toMatchObject({ tenantId: mockAuth.tenantId, userId: mockAuth.sub })
 
     // Execute kicked Run B -> completion hook kicks Run C
     const resB = await executeBackupRun(
       container,
-      { runId: runB.id, trigger: 'manual', destinationId: 'archive-disk' },
+      kickedB,
       {
         env: multiEnv,
         sourceFactory: makeSourceFactory('runB'),
@@ -1282,19 +1295,29 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     )
     expect(resB.status).toBe('completed')
     expect(kickedQueue.map((p) => p.runId)).toEqual([runC.id])
-    kickedQueue.length = 0
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserId: mockAuth.sub, sourceEntityId: runB.id }),
+      { tenantId: mockAuth.tenantId, organizationId: null },
+    )
+    expect(emitBackupEvent).toHaveBeenCalledWith('backups.run.completed', expect.objectContaining({
+      tenantId: mockAuth.tenantId, recipientUserId: mockAuth.sub, runId: runB.id,
+    }))
+    const kickedC = kickedQueue.shift()!
+    expect(kickedC).toMatchObject({ trigger: 'schedule', verifyAfter: true })
 
     // Execute kicked Run C -> queue drains completely
     const resC = await executeBackupRun(
       container,
-      { runId: runC.id, trigger: 'manual', destinationId: 'local-nvme' },
+      kickedC,
       {
         env: multiEnv,
+        enqueueVerify,
         sourceFactory: makeSourceFactory('runC'),
         enqueueRun: async (p) => { kickedQueue.push(p) },
       },
     )
     expect(resC.status).toBe('completed')
+    expect(enqueueVerify).toHaveBeenCalledWith(expect.objectContaining({ runId: runC.id }))
     expect(kickedQueue).toEqual([])
     expect(executionOrder).toEqual(['runA', 'runB', 'runC'])
   })
