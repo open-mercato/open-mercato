@@ -8,7 +8,7 @@ import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCaseRun, AgentEvalSuiteRun } from '../../../data/entities'
 import { evalCaseRunListQuerySchema } from '../../../data/validators'
-import { stripEvalSetBody } from '../../../lib/eval/manifest'
+import { loadEvalSetSnapshotRef } from '../../../lib/eval/manifest'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -47,7 +47,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const em = (container.resolve('em') as EntityManager).fork()
   const scope = { tenantId: auth.tenantId, organizationId }
 
-  // `summary` is encrypted (it can carry evidence excerpts quoting agent output).
+  // `summary` and `mock_summary` are encrypted (they can quote agent output and tool calls).
   const suiteRun = await findOneWithDecryption(
     em,
     AgentEvalSuiteRun,
@@ -75,6 +75,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   )
 
   const last = caseRuns.at(-1)
+  const evalSet = suiteRun.evalSetSnapshotId
+    ? await loadEvalSetSnapshotRef(em, scope, suiteRun.evalSetSnapshotId)
+    : null
 
   return NextResponse.json({
     run: {
@@ -95,11 +98,29 @@ export async function GET(req: Request, ctx: RouteContext) {
       // The run this one was compared against. Without it the UI can show THAT a
       // regression happened but not what it regressed from.
       baseline_suite_run_id: suiteRun.baselineSuiteRunId ?? null,
-      summary: stripEvalSetBody(suiteRun.summary ?? null),
+      summary: suiteRun.summary ?? null,
+      eval_set_snapshot_id: suiteRun.evalSetSnapshotId ?? null,
+      manifest_hash: suiteRun.manifestHash ?? null,
+      eval_set: evalSet
+        ? {
+            id: evalSet.id,
+            version: evalSet.version,
+            label: evalSet.label,
+            source: evalSet.source,
+            case_count: evalSet.caseCount,
+            assertion_count: evalSet.assertionCount,
+          }
+        : null,
+      agent_version: suiteRun.agentVersion ?? null,
+      call_settings: suiteRun.callSettings ?? null,
+      tool_summary: suiteRun.toolSummary ?? null,
+      mock_summary: suiteRun.mockSummary ?? null,
+      model_mode: suiteRun.modelMode ?? null,
       triggered_by: suiteRun.triggeredBy ?? null,
       started_at: suiteRun.startedAt?.toISOString() ?? null,
       finished_at: suiteRun.finishedAt?.toISOString() ?? null,
       created_at: suiteRun.createdAt.toISOString(),
+      updated_at: suiteRun.updatedAt?.toISOString() ?? null,
     },
     caseRuns: caseRuns.map((caseRun) => ({
       id: caseRun.id,
@@ -126,7 +147,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Suite run detail plus a keyset page of its case runs',
       description:
-        'Returns the suite run and up to `pageSize` (max 100) case runs ordered by created_at, with `nextCursor` for the next page. `summary.__evalSet` carries only the frozen eval-set pointer; the manifest body is never returned. Assertion results are NOT inlined — fetch them per case run from /eval-runs/:id/case-runs/:caseRunId/results. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
+        'Returns the suite run and up to `pageSize` (max 100) case runs ordered by created_at, with `nextCursor` for the next page. `summary` holds only per-assertion metrics and judge deltas. `eval_set` is the frozen eval-set snapshot the run replayed (id, version, label, source, case_count, assertion_count; the manifest body is never returned), next to `manifest_hash`, `agent_version`, `call_settings`, `tool_summary`, `mock_summary` and `model_mode`. Assertion results are NOT inlined — fetch them per case run from /eval-runs/:id/case-runs/:caseRunId/results. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'Suite run + paged case runs' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
