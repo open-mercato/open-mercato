@@ -611,12 +611,20 @@ export class NativeAgentRunner {
     }
 
     const settleTimedOut = async (): Promise<never> => {
-      await failRun(this.commandBus, commandCtx, {
-        runId,
-        errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
-        ...(await buildUsageStamp()),
-      })
-      await captureTrace()
+      try {
+        await failRun(this.commandBus, commandCtx, {
+          runId,
+          errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
+          ...(await buildUsageStamp()),
+        })
+      } catch (failRunError) {
+        reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
+      }
+      try {
+        await captureTrace()
+      } catch (captureError) {
+        reportSettleFailure(captureError, 'agent_orchestrator.native_trace_capture_failed', runId)
+      }
       throw new AgentRunTimeoutError(agentId, runTimeoutMs)
     }
 
@@ -795,9 +803,11 @@ export class NativeAgentRunner {
         const repairModelCalls = createNativeModelCallCollector({ retainContent: runCapture?.level === 'full' })
         const repairObserver =
           runCapture?.level === 'off'
-            ? promptObserver
+            ? undefined
             : {
-                ...promptObserver,
+                onPromptResolved(event: AiAgentPromptResolvedEvent): void {
+                  if (!promptResolved) promptResolved = event
+                },
                 onModelCallStart(event: AiAgentModelCallStartEvent): void {
                   repairModelCalls.observer.onModelCallStart(event)
                 },
@@ -854,7 +864,7 @@ export class NativeAgentRunner {
                       trace: { persist: false },
                       abortSignal: runAbort.signal,
                       ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
-                      ...(traceEnabled ? { observe: repairObserver } : {}),
+                      ...(traceEnabled && repairObserver ? { observe: repairObserver } : {}),
                     })
                     if (repairResult.mode === 'stream') {
                       return await repairResult.object
@@ -892,9 +902,7 @@ export class NativeAgentRunner {
           }
           recordRepairStep('stop')
           rawObject = entry.normalizeModelOutput ? entry.normalizeModelOutput(repairRaced) : repairRaced
-          if (entry.schema.safeParse(rawObject).success) {
-            structuredFailure = null
-          }
+          structuredFailure = null
         } catch (repairErr) {
           if (repairErr instanceof AgentRunCancelledError || repairErr instanceof AgentRunTimeoutError) {
             throw repairErr
