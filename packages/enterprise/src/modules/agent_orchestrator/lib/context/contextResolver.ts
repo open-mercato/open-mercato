@@ -313,14 +313,56 @@ export class ContextResolverImpl implements ContextResolver {
     // Derive the citable sources (grounding cite target) from the routed set:
     // every routed source with a locator, carrying its score (a routed entity read
     // has a certain score of 1; retrieval/document carry their ranked score).
+    // Attach the already-redacted candidate text in memory only (never persisted
+    // to `agent_context_bundles`) so `evidence_quote` (`fromCitableSources`) can
+    // verify quotes without re-reading tenant data. Mirror `packCandidates` order
+    // (mandatory first, optional by descending score) so multiple facts sharing a
+    // `(kind, ref, locator)` keep their own text in exact 1:1 order.
+    const orderedCandidates = [
+      ...candidates.filter((candidate) => candidate.tier === 'mandatory'),
+      ...candidates
+        .filter((candidate) => candidate.tier === 'optional')
+        .sort((left, right) => (right.hit.score ?? 0) - (left.hit.score ?? 0)),
+    ]
+    const textsByLocator = new Map<string, string[]>()
+    const textsByRef = new Map<string, string[]>()
+    for (const candidate of orderedCandidates) {
+      if (!routedKeys.has(`${candidate.kind}:${candidate.hit.ref}`)) continue
+      const text =
+        typeof candidate.hit.record.snippet === 'string'
+          ? candidate.hit.record.snippet
+          : JSON.stringify(candidate.hit.record)
+      if (candidate.hit.locator) {
+        const locatorKey = `${candidate.kind}:${candidate.hit.ref}:${candidate.hit.locator}`
+        const bucket = textsByLocator.get(locatorKey) ?? []
+        bucket.push(text)
+        textsByLocator.set(locatorKey, bucket)
+      }
+      const refKey = `${candidate.kind}:${candidate.hit.ref}`
+      const refBucket = textsByRef.get(refKey) ?? []
+      refBucket.push(text)
+      textsByRef.set(refKey, refBucket)
+    }
     const citableSources: CitableSource[] = packed.routedSources
       .filter((source) => typeof source.locator === 'string' && source.locator.length > 0)
-      .map((source) => ({
-        sourceKind: source.kind,
-        sourceRef: source.ref,
-        locator: source.locator as string,
-        score: typeof source.score === 'number' ? source.score : 1,
-      }))
+      .map((source) => {
+        const locator = source.locator as string
+        const locatorBucket = textsByLocator.get(`${source.kind}:${source.ref}:${locator}`)
+        const refBucket = textsByRef.get(`${source.kind}:${source.ref}`)
+        const text =
+          locatorBucket && locatorBucket.length > 0
+            ? locatorBucket.shift()
+            : refBucket && refBucket.length > 0
+              ? refBucket.shift()
+              : undefined
+        return {
+          sourceKind: source.kind,
+          sourceRef: source.ref,
+          locator,
+          score: typeof source.score === 'number' ? source.score : 1,
+          ...(text !== undefined ? { text } : {}),
+        }
+      })
 
     // Validate the jsonb shapes at the Zod boundary before persisting.
     const routedSources = contextBundleRoutedSourcesSchema.parse(packed.routedSources)

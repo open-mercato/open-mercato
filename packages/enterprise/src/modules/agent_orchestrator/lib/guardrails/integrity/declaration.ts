@@ -52,6 +52,15 @@ function validateRulePaths(agentId: string, rule: IntegrityRule, schema: ZodType
       checks.push({ field: 'offsets.start', path: rule.offsets.start }, { field: 'offsets.end', path: rule.offsets.end })
     }
     if ('fromItem' in rule.source) checks.push({ field: 'source.fromItem', path: rule.source.fromItem })
+    if ('fromToolResult' in rule.source && rule.source.fromToolResult.match) {
+      checks.push({ field: 'source.fromToolResult.match.itemPath', path: rule.source.fromToolResult.match.itemPath })
+    }
+    if ('fromCitableSources' in rule.source && rule.source.fromCitableSources.match) {
+      checks.push({
+        field: 'source.fromCitableSources.match.itemPath',
+        path: rule.source.fromCitableSources.match.itemPath,
+      })
+    }
     requireOnItems(agentId, rule, itemSchemas, checks)
     return
   }

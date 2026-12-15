@@ -354,7 +354,13 @@ export class NativeAgentRunner {
     let integrityRawOutputKey: string | null = null
     const parentToolCallSink = getCurrentRunToolCallSink()
     const collectSubRunToolCalls =
-      integrityRules?.some((rule) => rule.kind === 'tool_consulted' && rule.includeSubRuns) ?? false
+      integrityRules?.some(
+        (rule) =>
+          (rule.kind === 'tool_consulted' && rule.includeSubRuns) ||
+          (rule.kind === 'evidence_quote' &&
+            'fromToolResult' in rule.source &&
+            rule.source.fromToolResult.includeSubRuns),
+      ) ?? false
     const subRunToolCalls: IntegrityToolCall[] = []
     const runToolCallSink: RunToolCallSink | undefined =
       collectSubRunToolCalls || parentToolCallSink
