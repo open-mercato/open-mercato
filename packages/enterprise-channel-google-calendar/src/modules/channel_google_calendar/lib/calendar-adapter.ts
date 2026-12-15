@@ -476,8 +476,8 @@ export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
     } catch (err) {
       if (err instanceof GoogleCalendarApiError && err.status === 409) {
         const existing = await this.getEvent(ctx, clientEventId)
-        if (existing && !('minimal' in existing && existing.minimal)) {
-          return existing
+        if (existing && !('minimal' in existing && existing.minimal === true)) {
+          return existing as NormalizedCalendarEvent
         }
       }
       throw err

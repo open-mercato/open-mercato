@@ -121,7 +121,7 @@ export default async function handle(
   // 2. Pending setups eligible for retry
   const setups = await em.find(CalendarChannelSetup, {})
   for (const setup of setups) {
-    if (isSetupAttemptEligible(setup, now, config.discoveryMaxAttempts)) {
+    if (isSetupAttemptEligible(setup, now, config)) {
       await enqueueLifecycleReconcile({ channelId: setup.channelId, tenantId: setup.tenantId })
     }
   }
@@ -187,5 +187,5 @@ export default async function handle(
     }
   }
 
-  logger.debug({ connections: connections.length, setups: setups.length }, 'Completed calendar_sync poll-tick')
+  logger.debug('Completed calendar_sync poll-tick', { connections: connections.length, setups: setups.length })
 }

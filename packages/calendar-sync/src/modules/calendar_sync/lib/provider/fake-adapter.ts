@@ -186,13 +186,13 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
   ) {
     const all = (this.seriesInstances.get(input.seriesExternalId) ?? [])
       .filter((inst) => {
-        if ('minimal' in inst && inst.minimal) return true
-        const startMs = new Date(inst.start).getTime()
+        if ('minimal' in inst && inst.minimal === true) return true
+        const startMs = new Date((inst as NormalizedCalendarEvent).start).getTime()
         return startMs < input.to.getTime()
       })
       .sort((a, b) => {
-        const aMs = 'minimal' in a && a.minimal ? 0 : new Date(a.start).getTime()
-        const bMs = 'minimal' in b && b.minimal ? 0 : new Date(b.start).getTime()
+        const aMs = 'minimal' in a && a.minimal === true ? 0 : new Date((a as NormalizedCalendarEvent).start).getTime()
+        const bMs = 'minimal' in b && b.minimal === true ? 0 : new Date((b as NormalizedCalendarEvent).start).getTime()
         return aMs - bMs
       })
 
@@ -210,7 +210,7 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
     const hasMore = nextOffset < all.length
     const last = page[page.length - 1]
     const coveredUntil = hasMore
-      ? (last && !('minimal' in last && last.minimal) ? new Date(last.start) : input.from)
+      ? (last && !('minimal' in last && last.minimal === true) ? new Date((last as NormalizedCalendarEvent).start) : input.from)
       : input.to
 
     return {
@@ -237,8 +237,8 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
     const existingId = this.idempotencyIndex.get(input.idempotencyKey)
     if (existingId) {
       const existing = this.events.get(existingId)
-      if (existing && !('minimal' in existing && existing.minimal)) {
-        return existing
+      if (existing && !('minimal' in existing && existing.minimal === true)) {
+        return existing as NormalizedCalendarEvent
       }
     }
     const externalId = this.predictExternalId(input.idempotencyKey)
@@ -296,10 +296,11 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
       notifyAttendees: boolean
     },
   ): Promise<NormalizedCalendarEvent> {
-    const existing = this.events.get(input.externalId)
-    if (!existing || ('minimal' in existing && existing.minimal)) {
+    const existingRaw = this.events.get(input.externalId)
+    if (!existingRaw || ('minimal' in existingRaw && existingRaw.minimal === true)) {
       throw new CalendarVersionConflictError('Event not found or minimal')
     }
+    const existing = existingRaw as NormalizedCalendarEvent
     if (existing.version !== input.expectedVersion) {
       throw new CalendarVersionConflictError(`Expected version ${input.expectedVersion}, got ${existing.version}`)
     }
@@ -327,10 +328,11 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
     _ctx: unknown,
     input: { externalId: string; notifyAttendees: boolean },
   ): Promise<NormalizedCalendarEvent | null> {
-    const existing = this.events.get(input.externalId)
-    if (!existing || ('minimal' in existing && existing.minimal)) {
+    const existingRaw = this.events.get(input.externalId)
+    if (!existingRaw || ('minimal' in existingRaw && existingRaw.minimal === true)) {
       return null
     }
+    const existing = existingRaw as NormalizedCalendarEvent
     const cancelled: NormalizedCalendarEvent = {
       ...existing,
       status: 'cancelled',

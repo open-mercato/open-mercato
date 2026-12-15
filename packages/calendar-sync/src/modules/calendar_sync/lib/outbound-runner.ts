@@ -502,10 +502,6 @@ export async function runOutboundSync(
         externalId: link.externalEventId,
         expectedVersion: link.externalVersion ?? '',
         event: outboundPayload,
-        requestConference:
-          link.conferenceRequested &&
-          !row.meetingUrl &&
-          Boolean(adapter.capabilities.conference),
         notifyAttendees: link.notifyAttendees,
       })
 

@@ -10,7 +10,8 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { EmptyState, ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -249,14 +250,13 @@ export function CalendarConnectionsSettings() {
             'calendar_sync.connections.emptyDescription',
             'Connect Google Calendar or another calendar provider from My communication channels to start syncing meetings and availability.',
           )}
-          action={
-            <Button asChild size="sm">
-              <Link href="/backend/profile/communication-channels">
-                {t('calendar_sync.connections.connectAction', 'Go to communication channels')}
-              </Link>
-            </Button>
-          }
-        />
+        >
+          <Button asChild size="sm">
+            <Link href="/backend/profile/communication-channels">
+              {t('calendar_sync.connections.connectAction', 'Go to communication channels')}
+            </Link>
+          </Button>
+        </EmptyState>
       ) : null}
 
       {setups.map((setup) => (

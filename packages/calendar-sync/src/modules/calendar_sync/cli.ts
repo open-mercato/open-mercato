@@ -10,10 +10,7 @@ import { enqueueLifecycleReconcile } from './lib/queues'
 const retryCleanup: ModuleCli = {
   command: 'retry-cleanup',
   async run(rest: string[]) {
-    const opts = parseModuleCliOptions(rest, {
-      tenant: 'string',
-      connection: 'string',
-    })
+    const opts = parseModuleCliOptions(rest)
     const tenantId = typeof opts.tenant === 'string' ? opts.tenant.trim() : ''
     const connectionId = typeof opts.connection === 'string' ? opts.connection.trim() : ''
     if (!tenantId || !connectionId) {

@@ -5,7 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CalendarConnection, CalendarEventLink } from '../../../../data/entities'
@@ -194,22 +194,24 @@ export async function PUT(
   })
   if (denial) return denial
 
-  const guardOutcome = await runMutationGuards({
+  const guardOutcome = await runRouteMutationGuards({
     container,
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'calendar_sync.event_link',
-    resourceId: parsedParams.data.interactionId,
-    operation: 'update',
-    requestMethod: 'PUT',
-    requestHeaders: req.headers,
-    mutationPayload: parsedBody.data as Record<string, unknown>,
+    req,
+    auth: {
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      organizationId,
+      organizationScope: scope,
+    },
+    input: {
+      resourceKind: 'calendar_sync.event_link',
+      resourceId: parsedParams.data.interactionId,
+      operation: 'update',
+      mutationPayload: parsedBody.data as Record<string, unknown>,
+    },
   })
   if (!guardOutcome.ok) {
-    return NextResponse.json(guardOutcome.body ?? { error: 'Blocked by mutation guard' }, {
-      status: guardOutcome.status ?? 422,
-    })
+    return guardOutcome.response
   }
 
   const commandBus = container.resolve<CommandBus>('commandBus')

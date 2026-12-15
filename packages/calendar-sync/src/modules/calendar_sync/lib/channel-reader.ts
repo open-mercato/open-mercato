@@ -21,6 +21,7 @@ export type ChannelRowSnapshot = {
   providerKey: string
   channelType: string
   externalIdentifier: string | null
+  credentialsRef?: string | null
   status: string
   isActive: boolean
   lifecycleGeneration: string
@@ -37,6 +38,7 @@ function toSnapshot(row: CommunicationChannel): ChannelRowSnapshot {
     providerKey: row.providerKey,
     channelType: row.channelType,
     externalIdentifier: row.externalIdentifier ?? null,
+    credentialsRef: row.credentialsRef ?? null,
     status: row.status,
     isActive: row.isActive,
     lifecycleGeneration: String(row.lifecycleGeneration ?? '0'),
@@ -117,8 +119,13 @@ export async function resolveUserHomeOrganizationId(
 export async function markBackingChannelRequiresReauth(
   em: EntityManager,
   input: { channelId: string; tenantId: string; organizationId: string | null; reason: string },
-): Promise<{ updated: boolean; generation: string | null }> {
-  return markChannelRequiresReauth(em, input)
+): Promise<{ updated: boolean; matched: boolean; emitAfterCommit: () => Promise<void> }> {
+  const result = await markChannelRequiresReauth(em, input)
+  return {
+    updated: result.matched,
+    matched: result.matched,
+    emitAfterCommit: result.emitAfterCommit,
+  }
 }
 
 export type CredentialsServiceLike = {
@@ -151,43 +158,42 @@ export async function buildCalendarProviderAuthContext(params: {
   const config = readCalendarSyncConfig()
   const timeoutMs = params.timeoutMs ?? config.adapterCallTimeoutMs
   const channelAdapter = getChannelAdapter(channel.providerKey)
-  const integrationId = channelAdapter?.integrationId ?? `channel_${channel.providerKey}`
+  const integrationId = `channel_${channel.providerKey}`
   const credScope = {
     tenantId: channel.tenantId,
-    organizationId: channel.organizationId,
+    organizationId: channel.organizationId ?? channel.tenantId,
     userId: channel.userId,
   }
 
   let credentials: Record<string, unknown> = {}
   let accessToken: string | null = null
 
-  if (channelAdapter?.authType === 'oauth2') {
+  const resolved = await credentialsService.resolve(integrationId, credScope)
+  if (resolved && typeof resolved === 'object') {
+    credentials = resolved
+  }
+
+  if (channelAdapter && typeof channelAdapter.refreshCredentials === 'function') {
     const refreshed = await refreshCredentialsIfNeeded(
-      credentialsService as never,
-      channelAdapter,
       {
-        tenantId: channel.tenantId,
-        organizationId: channel.organizationId ?? '',
-        userId: channel.userId,
+        adapter: channelAdapter,
         channelId: channel.id,
-      } as never,
-      em,
+        credentialsRef: channel.credentialsRef,
+        credentials,
+        scope: credScope,
+      },
+      { credentialsService: credentialsService as never },
     )
-    if (refreshed && typeof refreshed === 'object') {
-      credentials = refreshed as Record<string, unknown>
-      accessToken = typeof credentials.accessToken === 'string'
-        ? credentials.accessToken
-        : typeof credentials.access_token === 'string'
-          ? credentials.access_token
-          : null
-    }
-  } else {
-    const resolved = await credentialsService.resolve(integrationId, credScope)
-    if (resolved && typeof resolved === 'object') {
-      credentials = resolved
-      accessToken = typeof resolved.accessToken === 'string' ? resolved.accessToken : null
+    if (refreshed?.credentials && typeof refreshed.credentials === 'object') {
+      credentials = refreshed.credentials
     }
   }
+
+  accessToken = typeof credentials.accessToken === 'string'
+    ? credentials.accessToken
+    : typeof credentials.access_token === 'string'
+      ? credentials.access_token
+      : null
 
   const credentialsUpdatedAt = typeof credentialsService.resolveUpdatedAt === 'function'
     ? await credentialsService.resolveUpdatedAt(integrationId, credScope)
@@ -254,14 +260,22 @@ export async function ensureCalendarPushRegistered(params: {
   if (pushStatus === 'active') return
 
   try {
-    await pushRegister(
-      { em, credentialsService: credentialsService as never },
-      {
-        channelId: channel.id,
+    const miniContainer = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'integrationCredentialsService') return credentialsService
+        throw new Error(`Unregistered dependency in calendar push helper: ${name}`)
+      },
+    }
+    await pushRegister({
+      container: miniContainer as never,
+      scope: {
         tenantId: channel.tenantId,
         organizationId,
+        userId: channel.userId,
       },
-    )
+      input: { channelId: channel.id },
+    })
   } catch (err) {
     logger.warn('Calendar push registration failed (polling remains active)', {
       channelId: channel.id,

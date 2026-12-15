@@ -1,15 +1,25 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type {
+  BuildOAuthAuthorizeUrlInput,
+  BuildOAuthAuthorizeUrlResult,
   ChannelAdapter,
   ChannelCapabilities,
-  OAuthAuthorizeInput,
-  OAuthExchangeInput,
-  OAuthExchangeResult,
-  OAuthRefreshInput,
-  OAuthRefreshResult,
+  ChannelNativeContent,
+  ConvertOutboundInput,
+  ExchangeOAuthCodeInput,
+  ExchangeOAuthCodeResult,
+  GetMessageStatusInput,
+  InboundMessage,
+  MessageStatus,
+  NormalizedInboundMessage,
   PushRegistration,
+  RefreshCredentialsInput,
+  RefreshedCredentials,
   RegisterPushInput,
+  SendMessageInput,
+  SendMessageResult,
   UnregisterPushInput,
+  VerifyWebhookInput,
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import { buildCalendarSyncWebhookUrl } from '@open-mercato/calendar-sync/modules/calendar_sync/lib/config'
 import {
@@ -21,6 +31,7 @@ import {
 import {
   fetchGoogleUserInfo,
   getGoogleOAuthClient,
+  googleClientCredentialsSchema,
   GoogleHttpError,
   googleUserCredentialsSchema,
   isInsufficientScope403,
@@ -42,20 +53,30 @@ const PUSH_STATE_KEYS = [
 export class GoogleCalendarChannelAdapter implements ChannelAdapter {
   readonly providerKey = 'google_calendar'
   readonly channelType = 'calendar' as const
-  readonly integrationId = 'channel_google_calendar'
-  readonly label = 'Google Calendar'
   readonly oauthClientFallbackProviderKeys = ['gmail'] as const
   readonly pushStateKeys = PUSH_STATE_KEYS
-  readonly userCredentialsSchema = googleUserCredentialsSchema
   readonly capabilities: ChannelCapabilities = {
-    sendMessage: false,
-    receiveMessage: false,
-    attachments: false,
     threading: false,
-    typingIndicator: false,
+    richText: false,
+    fileSharing: false,
     readReceipts: false,
-    realtimePush: true,
+    deliveryReceipts: false,
+    typingIndicators: false,
+    reactions: false,
+    multiReactionPerUser: false,
+    editMessage: false,
     deleteMessage: false,
+    presence: false,
+    richBlocks: false,
+    interactiveComponents: false,
+    inlineImages: false,
+    conversationHistory: false,
+    contactCards: false,
+    locationSharing: false,
+    voiceNotes: false,
+    stickers: false,
+    supportedBodyFormats: ['text'],
+    realtimePush: true,
   }
 
   private readonly transport?: CalendarProviderTransport
@@ -67,25 +88,29 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
     this.client = new GoogleCalendarClient({ transport: options?.transport })
   }
 
-  async getOAuthAuthorizeUrl(input: OAuthAuthorizeInput): Promise<string> {
+  async buildOAuthAuthorizeUrl(input: BuildOAuthAuthorizeUrlInput): Promise<BuildOAuthAuthorizeUrlResult> {
+    const client = googleClientCredentialsSchema.parse(input.credentials)
     const cfg = readGoogleCalendarConfig()
     const oauth = getGoogleOAuthClient()
-    return oauth.buildAuthorizeUrl({
-      clientId: input.clientId,
+    const scopes = [...GOOGLE_CALENDAR_SCOPES]
+    const authorizeUrl = oauth.buildAuthorizeUrl({
+      clientId: client.clientId,
       redirectUri: input.redirectUri,
       state: input.state,
-      scopes: [...GOOGLE_CALENDAR_SCOPES],
+      scopes,
       loginHint: input.loginHint,
       authorizeUrl: cfg.oauthAuthorizeUrl,
     })
+    return { authorizeUrl, extra: { scopes } }
   }
 
-  async exchangeOAuthCode(input: OAuthExchangeInput): Promise<OAuthExchangeResult> {
+  async exchangeOAuthCode(input: ExchangeOAuthCodeInput): Promise<ExchangeOAuthCodeResult> {
+    const client = googleClientCredentialsSchema.parse(input.credentials)
     const cfg = readGoogleCalendarConfig()
     const oauth = getGoogleOAuthClient()
     const token = await oauth.exchangeCode({
-      clientId: input.clientId,
-      clientSecret: input.clientSecret,
+      clientId: client.clientId,
+      clientSecret: client.clientSecret,
       redirectUri: input.redirectUri,
       code: input.code,
       tokenUrl: cfg.oauthTokenUrl,
@@ -134,13 +159,20 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
     }
   }
 
-  async refreshOAuthToken(input: OAuthRefreshInput): Promise<OAuthRefreshResult> {
+  async refreshCredentials(input: RefreshCredentialsInput): Promise<RefreshedCredentials> {
+    const current = googleUserCredentialsSchema.parse(input.credentials)
+    if (!current.refreshToken) {
+      throw new Error('requires_reauth')
+    }
+    if (!input.oauthClient?.clientId) {
+      throw new Error('Google Calendar OAuth client configuration is missing')
+    }
     const cfg = readGoogleCalendarConfig()
     const oauth = getGoogleOAuthClient()
     const token = await oauth.refreshToken({
-      clientId: input.clientId,
-      clientSecret: input.clientSecret,
-      refreshToken: input.refreshToken,
+      clientId: input.oauthClient.clientId,
+      clientSecret: input.oauthClient.clientSecret ?? '',
+      refreshToken: current.refreshToken,
       tokenUrl: cfg.oauthTokenUrl,
       errorLabel: 'Google Calendar OAuth token refresh failed',
     })
@@ -148,8 +180,10 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
     return {
       credentials: {
         accessToken: token.access_token,
-        refreshToken: token.refresh_token ?? input.refreshToken,
+        refreshToken: token.refresh_token ?? current.refreshToken,
         ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
+        ...(current.scopes ? { scopes: current.scopes } : {}),
+        ...(current.email ? { email: current.email } : {}),
       },
       ...(expiresAt ? { expiresAt } : {}),
     }
@@ -163,6 +197,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
     const webhookUrl = input.notificationUrl || this.resolvePushNotificationUrl()
     if (!webhookUrl) {
       return {
+        providerKey: this.providerKey,
         status: 'failed',
         channelStatePatch: { pushStatus: 'failed' },
         error: { code: 'push_not_configured', message: 'OM_CALENDAR_SYNC_WEBHOOK_BASE_URL is not configured' },
@@ -199,6 +234,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
         : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
 
       return {
+        providerKey: this.providerKey,
         status: 'active',
         channelStatePatch: {
           pushStatus: 'active',
@@ -211,6 +247,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
       }
     } catch (err) {
       return {
+        providerKey: this.providerKey,
         status: 'failed',
         channelStatePatch: { pushStatus: 'failed' },
         error: {
@@ -243,11 +280,25 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
     }
   }
 
-  async sendMessage(): Promise<never> {
+  async sendMessage(_input: SendMessageInput): Promise<SendMessageResult> {
     throw new Error('[internal] Google Calendar channel does not support sendMessage')
   }
 
-  async normalizeInbound(): Promise<never> {
+  async verifyWebhook(_input: VerifyWebhookInput): Promise<InboundMessage> {
+    // Calendar webhooks are handled exclusively by /api/calendar_sync/webhook/google_calendar;
+    // fail closed if ever routed through the messaging webhook path.
+    throw new Error('[internal] Google Calendar webhooks are served by /api/calendar_sync/webhook/google_calendar')
+  }
+
+  async getStatus(_input: GetMessageStatusInput): Promise<MessageStatus> {
+    throw new Error('[internal] Google Calendar channel does not support getStatus')
+  }
+
+  async convertOutbound(_input: ConvertOutboundInput): Promise<ChannelNativeContent> {
+    throw new Error('[internal] Google Calendar channel does not support convertOutbound')
+  }
+
+  async normalizeInbound(_raw: InboundMessage): Promise<NormalizedInboundMessage> {
     throw new Error('[internal] Google Calendar channel does not support normalizeInbound')
   }
 }

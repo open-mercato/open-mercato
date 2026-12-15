@@ -44,6 +44,7 @@ const widget: InjectionWidgetModule & {
     title: 'Synced external calendar source',
     features: ['calendar_sync.view'],
   },
+  Widget: () => null,
   source: {
     id: 'calendar_sync',
     labelKey: 'calendar_sync.connections.pageTitle',

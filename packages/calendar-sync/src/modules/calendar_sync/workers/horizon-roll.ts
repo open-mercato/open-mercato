@@ -76,5 +76,5 @@ export default async function handle(
     await enqueueInboundSync({ connectionId: conn.id, tenantId: conn.tenantId })
   }
 
-  logger.debug({ activeConnections: activeConnections.length, rolled }, 'Completed calendar_sync horizon-roll')
+  logger.debug('Completed calendar_sync horizon-roll', { activeConnections: activeConnections.length, rolled })
 }

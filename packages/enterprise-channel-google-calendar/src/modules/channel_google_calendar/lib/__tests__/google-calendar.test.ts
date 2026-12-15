@@ -451,14 +451,13 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     })
 
     expect(channelAdapter.oauthClientFallbackProviderKeys).toEqual(['gmail'])
-    const authUrl = new URL(
-      await channelAdapter.getOAuthAuthorizeUrl({
-        clientId: 'cid',
-        redirectUri: 'https://app.example.com/cb',
-        state: 'st',
-        scope: { tenantId: 't1', organizationId: 'o1' },
-      }),
-    )
+    const authRes = await channelAdapter.buildOAuthAuthorizeUrl({
+      credentials: { clientId: 'cid', clientSecret: 'csec' },
+      redirectUri: 'https://app.example.com/cb',
+      state: 'st',
+      scope: { tenantId: 't1', organizationId: 'o1' },
+    })
+    const authUrl = new URL(authRes.authorizeUrl)
     expect(authUrl.searchParams.get('scope')?.split(' ')).toEqual([...GOOGLE_CALENDAR_SCOPES])
 
     const reg = await channelAdapter.registerPush({

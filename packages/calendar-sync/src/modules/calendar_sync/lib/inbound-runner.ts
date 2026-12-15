@@ -37,7 +37,7 @@ import {
   CalendarRateLimitError,
 } from './provider/errors'
 import { getCalendarProviderAdapter } from './provider/registry'
-import type { CalendarProviderAdapter, CalendarProviderContext } from './provider/types'
+import type { CalendarProviderAdapter, CalendarProviderContext, NormalizedCalendarEvent } from './provider/types'
 import {
   enqueueInboundSync,
   enqueueInboundWork,
@@ -190,7 +190,7 @@ async function releaseLease(em: EntityManager, fence: LeaseFenceSpec): Promise<v
       }
     })
   } catch (err) {
-    logger.warn({ connectionId: fence.connectionId, err }, 'Failed to release calendar sync lease')
+    logger.warn('Failed to release calendar sync lease', { connectionId: fence.connectionId, err })
   }
 }
 
@@ -426,15 +426,12 @@ export async function runInboundSync(
           lastRenewedMs = tickNow.getTime()
         }
 
+        const fullItem = 'minimal' in item && item.minimal === true ? null : (item as NormalizedCalendarEvent)
         // Identity-pending check: occurrence with seriesExternalId and null icalUid
-        if (
-          !('minimal' in item && item.minimal) &&
-          item.seriesExternalId &&
-          !item.icalUid
-        ) {
-          const resolvedUid = await resolveOrQueueSeriesIdentity(deps, conn, item.seriesExternalId, fence, tickNow, enqueueWorkFn)
+        if (fullItem && fullItem.seriesExternalId && !fullItem.icalUid) {
+          const resolvedUid = await resolveOrQueueSeriesIdentity(deps, conn, fullItem.seriesExternalId, fence, tickNow, enqueueWorkFn)
           if (!resolvedUid) continue
-          item.icalUid = resolvedUid
+          fullItem.icalUid = resolvedUid
         }
 
         try {
@@ -448,7 +445,7 @@ export async function runInboundSync(
           eventsApplied += 1
 
           // Series master fan-out (if provider-owned recurring master & budget remains)
-          if (!('minimal' in item && item.minimal) && item.isSeriesMaster && item.status !== 'cancelled') {
+          if (fullItem && fullItem.isSeriesMaster && fullItem.status !== 'cancelled') {
             if (pagesProcessed < config.pageBudget) {
               const masterLink = await deps.em.fork().findOne(CalendarEventLink, {
                 connection: conn.id,
@@ -464,7 +461,7 @@ export async function runInboundSync(
                   accountIdentifier: lease.accountIdentifier,
                   windowFrom: traversal.horizonFrom,
                   windowTo: traversal.horizonTo,
-                  masterVersion: item.version,
+                  masterVersion: fullItem.version ?? '',
                   runMode: traversal.mode,
                   fence,
                   enqueueWork: enqueueWorkFn,

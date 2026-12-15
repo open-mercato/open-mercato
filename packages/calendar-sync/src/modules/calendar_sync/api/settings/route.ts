@@ -6,7 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CalendarSyncSettings } from '../../data/entities'
@@ -73,20 +73,24 @@ export async function PUT(req: Request) {
       throw new CrudHttpError(400, { error: 'Organization scope is required' })
     }
 
-    const guardResult = await runMutationGuards({
+    const guardResult = await runRouteMutationGuards({
       container,
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'calendar_sync.settings',
-      resourceId: organizationId,
-      operation: 'update',
-      requestMethod: 'PUT',
-      requestHeaders: req.headers,
-      mutationPayload: parsed,
+      req,
+      auth: {
+        userId: auth.sub,
+        tenantId: auth.tenantId,
+        organizationId,
+        organizationScope: scope,
+      },
+      input: {
+        resourceKind: 'calendar_sync.settings',
+        resourceId: organizationId,
+        operation: 'update',
+        mutationPayload: parsed as Record<string, unknown>,
+      },
     })
     if (!guardResult.ok) {
-      throw new CrudHttpError(guardResult.status ?? 403, guardResult.body ?? { error: guardResult.message ?? 'Blocked' })
+      throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
     const commandBus = container.resolve<CommandBus>('commandBus')

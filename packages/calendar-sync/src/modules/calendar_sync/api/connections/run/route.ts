@@ -6,7 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
-import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CalendarConnection } from '../../../data/entities'
 import { calendarConnectionRunSchema } from '../../../data/validators'
 import { readChannelRow } from '../../../lib/channel-reader'
@@ -41,20 +41,23 @@ export async function POST(req: Request) {
     const parsed = calendarConnectionRunSchema.parse(await req.json())
     const container = await createRequestContainer()
 
-    const guardResult = await runMutationGuards({
+    const guardResult = await runRouteMutationGuards({
       container,
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
-      userId: auth.sub,
-      resourceKind: 'calendar_sync.connection',
-      resourceId: parsed.id,
-      operation: 'update',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      mutationPayload: parsed,
+      req,
+      auth: {
+        userId: auth.sub,
+        tenantId: auth.tenantId,
+        organizationId: auth.orgId ?? null,
+      },
+      input: {
+        resourceKind: 'calendar_sync.connection',
+        resourceId: parsed.id,
+        operation: 'update',
+        mutationPayload: parsed as Record<string, unknown>,
+      },
     })
     if (!guardResult.ok) {
-      throw new CrudHttpError(guardResult.status ?? 403, guardResult.body ?? { error: guardResult.message ?? 'Blocked' })
+      throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
     const em = (container.resolve('em') as EntityManager).fork()

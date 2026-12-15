@@ -191,10 +191,10 @@ export default async function handle(
 
       if (payload.kind === 'identity' && payload.seriesExternalId) {
         const masterEvent = await adapter.getEvent(providerCtx, payload.seriesExternalId)
-        if (!masterEvent || ('minimal' in masterEvent && masterEvent.minimal)) {
+        if (!masterEvent || ('minimal' in masterEvent && masterEvent.minimal === true)) {
           return
         }
-        const resolvedUid = masterEvent.icalUid
+        const resolvedUid = (masterEvent as { icalUid: string | null }).icalUid
         if (!resolvedUid) return
         await runHubReadCommittedTx(em.fork(), async (trx) => {
           await checkHubFence(trx, fence)
@@ -389,6 +389,6 @@ export default async function handle(
         )
         .catch(() => {})
     }
-    logger.error({ connectionId: conn.id, kind: payload.kind, err }, 'Inbound work job given up after max attempts')
+    logger.error('Inbound work job given up after max attempts', { connectionId: conn.id, kind: payload.kind, err })
   }
 }

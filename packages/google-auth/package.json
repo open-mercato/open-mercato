@@ -33,6 +33,7 @@
   "devDependencies": {
     "@open-mercato/core": "workspace:*",
     "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
     "esbuild": "^0.28.2",
     "glob": "^14.0.6",
     "jest": "^30.4.2",

@@ -53,9 +53,9 @@ export function deriveDesiredConnectionState(
   channel: ChannelRowSnapshot | null,
   current: {
     status: CalendarConnectionStatus
-    pausedReason: CalendarConnectionPausedReason | null
-    lastError: string | null
-    organizationId: string | null
+    pausedReason?: CalendarConnectionPausedReason | null
+    lastError?: string | null
+    organizationId?: string | null
   },
 ): DesiredConnectionTransition {
   const isOrgLess = !current.organizationId
@@ -107,7 +107,7 @@ export function deriveDesiredConnectionState(
       return {
         status: 'error',
         pausedReason: null,
-        lastError: current.lastError,
+        lastError: current.lastError ?? null,
       }
     }
     return {
@@ -130,8 +130,8 @@ export function deriveDesiredConnectionState(
 export function isSetupAttemptEligible(
   setup: {
     attempts: number
-    lastAttemptAt: Date | null | undefined
-    retryAfterAt: Date | null | undefined
+    lastAttemptAt?: Date | null
+    retryAfterAt?: Date | null
   },
   now: Date = new Date(),
   config: Pick<CalendarSyncConfig, 'discoveryMaxAttempts'> = readCalendarSyncConfig(),
@@ -160,8 +160,8 @@ export function deriveSetupState(
   channel: Pick<ChannelRowSnapshot, 'status' | 'lifecycleGeneration'> | null,
   setup: {
     attempts: number
-    lastError: string | null | undefined
-    channelGenerationSeen: string | null | undefined
+    lastError?: string | null
+    channelGenerationSeen?: string | null
   },
   config: Pick<CalendarSyncConfig, 'discoveryMaxAttempts'> = readCalendarSyncConfig(),
 ): DerivedSetupState {

@@ -222,7 +222,7 @@ export function createRuntimeEventEmitter(resolver: ResolverLike): HubEventEmitt
       try {
         await eventBus.emit(event, payload)
       } catch (err) {
-        logger.warn({ event, err }, 'Failed to emit calendar_sync event')
+        logger.warn('Failed to emit calendar_sync event', { event, err })
       }
     },
   }

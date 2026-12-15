@@ -10,7 +10,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { isAutomaticSyncAvailable } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
-import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CalendarConnection, CalendarEventLink } from '../../data/entities'
 import { calendarConnectionUpdateSchema } from '../../data/validators'
 import { readChannelRowsByIds } from '../../lib/channel-reader'
@@ -158,20 +158,24 @@ export async function PUT(req: Request) {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-    const guardResult = await runMutationGuards({
+    const guardResult = await runRouteMutationGuards({
       container,
-      tenantId: auth.tenantId,
-      organizationId: rbacOrganizationId ?? auth.orgId ?? null,
-      userId: auth.sub,
-      resourceKind: 'calendar_sync.connection',
-      resourceId: parsed.id,
-      operation: 'update',
-      requestMethod: 'PUT',
-      requestHeaders: req.headers,
-      mutationPayload: parsed,
+      req,
+      auth: {
+        userId: auth.sub,
+        tenantId: auth.tenantId,
+        organizationId: rbacOrganizationId ?? auth.orgId ?? null,
+        organizationScope: scope,
+      },
+      input: {
+        resourceKind: 'calendar_sync.connection',
+        resourceId: parsed.id,
+        operation: 'update',
+        mutationPayload: parsed as Record<string, unknown>,
+      },
     })
     if (!guardResult.ok) {
-      throw new CrudHttpError(guardResult.status ?? 403, guardResult.body ?? { error: guardResult.message ?? 'Blocked' })
+      throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
     const commandBus = container.resolve<CommandBus>('commandBus')
