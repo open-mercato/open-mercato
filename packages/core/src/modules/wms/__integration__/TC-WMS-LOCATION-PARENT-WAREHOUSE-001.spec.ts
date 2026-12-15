@@ -81,6 +81,10 @@ test.describe('TC-WMS-LOCATION-PARENT-WAREHOUSE-001: parent location from anothe
             headers: expected.headers,
             data: attempt.data,
           })
+          if (response.ok() && attempt.method === 'POST') {
+            const createdId = (await readJsonSafe<{ id?: string }>(response))?.id
+            if (createdId) locationIds.push(createdId)
+          }
           expect(response.status(), `${attempt.method} ${expected.headers.Cookie}`).toBe(422)
           expect(await readJsonSafe<ErrorBody>(response)).toMatchObject({
             error: expected.message,

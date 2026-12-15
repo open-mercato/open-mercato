@@ -161,6 +161,13 @@ export const openApi = createWmsCrudOpenApi({
   create: {
     schema: warehouseLocationCreateSchema,
     description: 'Creates a storage location within a warehouse hierarchy.',
+    errors: [
+      {
+        status: 422,
+        description: 'The parent location belongs to another warehouse (code `location_parent_warehouse_mismatch`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_parent_warehouse_mismatch']) }),
+      },
+    ],
   },
   update: {
     schema: warehouseLocationUpdateSchema,
@@ -171,6 +178,11 @@ export const openApi = createWmsCrudOpenApi({
         status: 409,
         description: 'Location code already exists in the warehouse or the location was moved concurrently (code `location_moved`).',
         schema: z.object({ error: z.string(), code: z.enum(['location_moved']).optional() }),
+      },
+      {
+        status: 422,
+        description: 'The parent location belongs to another warehouse (code `location_parent_warehouse_mismatch`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_parent_warehouse_mismatch']) }),
       },
     ],
   },

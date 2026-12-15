@@ -49,56 +49,24 @@ type StoredLocation = {
   warehouse: StoredWarehouse
   parent: StoredLocation | null
   code: string
-  type: string
-  isActive: boolean
-  capacityUnits: string | null
-  capacityWeight: string | null
-  constraints: Record<string, unknown> | null
-  metadata: Record<string, unknown> | null
-  createdAt: Date
-  updatedAt: Date
   deletedAt: Date | null
 }
 
-function makeWarehouse(id: string): StoredWarehouse {
-  return { id, organizationId: ORG, tenantId: TENANT, deletedAt: null }
-}
-
-function makeLocation(id: string, code: string, warehouse: StoredWarehouse): StoredLocation {
-  return {
-    id,
-    organizationId: ORG,
-    tenantId: TENANT,
-    warehouse,
-    parent: null,
-    code,
-    type: 'bin',
-    isActive: true,
-    capacityUnits: null,
-    capacityWeight: null,
-    constraints: null,
-    metadata: null,
-    createdAt: new Date('2026-04-15T00:00:00.000Z'),
-    updatedAt: new Date('2026-04-16T00:00:00.000Z'),
-    deletedAt: null,
-  }
-}
-
 function createHarness() {
-  const mainWarehouse = makeWarehouse(WH_MAIN)
-  const otherWarehouse = makeWarehouse(WH_OTHER)
+  const scope = { organizationId: ORG, tenantId: TENANT, deletedAt: null }
+  const mainWarehouse: StoredWarehouse = { id: WH_MAIN, ...scope }
+  const otherWarehouse: StoredWarehouse = { id: WH_OTHER, ...scope }
   const warehouses = new Map([mainWarehouse, otherWarehouse].map((warehouse) => [warehouse.id, warehouse]))
-  const mainLocation = makeLocation(LOC_MAIN, 'BIN-MAIN', mainWarehouse)
-  const otherLocation = makeLocation(LOC_OTHER, 'RACK-OTHER', otherWarehouse)
+  const mainLocation: StoredLocation = { id: LOC_MAIN, ...scope, warehouse: mainWarehouse, parent: null, code: 'BIN-MAIN' }
+  const otherLocation: StoredLocation = { id: LOC_OTHER, ...scope, warehouse: otherWarehouse, parent: null, code: 'RACK-OTHER' }
   const locations = new Map([mainLocation, otherLocation].map((location) => [location.id, location]))
   const em = {
     isInTransaction: () => false,
     begin: jest.fn(async () => undefined),
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
-    getConnection: () => ({ execute: jest.fn(async () => []) }),
-    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'created-location', ...data })),
-    persist: jest.fn(() => em),
+    create: jest.fn(),
+    persist: jest.fn(),
     flush: jest.fn(async () => undefined),
     find: jest.fn(async () => []),
     findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>) => {
@@ -114,13 +82,6 @@ function createHarness() {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return { fork: () => em }
-        if (name === 'dataEngine') {
-          return {
-            setCustomFields: jest.fn(async () => undefined),
-            markOrmEntityChange: jest.fn(),
-            flushOrmEntityChanges: jest.fn(async () => undefined),
-          }
-        }
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`unexpected resolve: ${name}`)
       },
