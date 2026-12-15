@@ -10,7 +10,7 @@ import { getCurrentRunId } from './runContext'
 import { acquireAgentRunSlot, type AgentRunSlotRelease } from './admission'
 import { withAgentActor } from '../identity/agentWriteScope'
 import { registerAgentKindNoBypassSubscriber } from '../identity/agentNoBypassSubscriber'
-import { AgentCallSettingsUnsupportedError, AgentNotFoundError } from './errors'
+import { AgentCallSettingsUnsupportedError, AgentNotFoundError, AgentRunCancelledError } from './errors'
 import { enforceAgentInvocable } from '../access/agentInvokeAccess'
 import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
 import type { AgentRunCtx } from './persistence'
@@ -78,6 +78,10 @@ export class AgentRuntimeService {
       return runner.run(agentId, entry, input, runCtx)
     }
 
+    if (ctx.abortSignal?.aborted) {
+      throw new AgentRunCancelledError(agentId, ctx.abortSignal.reason)
+    }
+
     // Admission gate (performance hardening Phase 2): bounded global +
     // per-tenant semaphore, acquired BEFORE any DB write so a rejected run
     // leaves no `running` row. Top-level runs only — a nested run (a parent run
@@ -85,9 +89,17 @@ export class AgentRuntimeService {
     // parent's admitted budget; gating it too would livelock `delegate_agent`
     // fan-out at saturation. Covers BOTH runtimes dispatched below.
     const isNestedRun = Boolean(ctx.parentRunId ?? getCurrentRunId())
-    const releaseRunSlot: AgentRunSlotRelease | null = isNestedRun
-      ? null
-      : await acquireAgentRunSlot(ctx.tenantId)
+    let releaseRunSlot: AgentRunSlotRelease | null = null
+    if (!isNestedRun) {
+      try {
+        releaseRunSlot = await acquireAgentRunSlot(ctx.tenantId, ctx.abortSignal)
+      } catch (err) {
+        if (ctx.abortSignal?.aborted) {
+          throw new AgentRunCancelledError(agentId, ctx.abortSignal.reason)
+        }
+        throw err
+      }
+    }
 
     try {
       if (runAs) {
