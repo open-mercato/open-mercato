@@ -100,11 +100,8 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
     expect(unknownLocation.status()).toBe(404)
 
     const oldLineId = await createFixture(linePath, { ...line, asnId, targetStagingLocationId: stagingId })
-    const oldLineEdit = await apiRequest(request, 'PUT', linePath, {
-      token, data: { id: oldLineId, expectedQty: 2 },
-    })
-    expect(oldLineEdit.ok()).toBe(true)
-    await deleteGeneralEntityIfExists(request, token, linePath, oldLineId)
+    const deletedLine = await apiRequest(request, 'DELETE', `${linePath}?id=${oldLineId}`, { token })
+    expect(deletedLine.ok()).toBe(true)
 
     const rejectedEdit = await apiRequest(request, 'PUT', linePath, {
       token,
@@ -131,8 +128,8 @@ test('TC-WMS-ASN-STAGING-001 validates planned locations on ASN and receiving-li
 
     if (!undoTestsDisabled()) {
       const undoMove = expectOperation(moved, 'ASN warehouse move')
-      const undoLineEdit = expectOperation(oldLineEdit, 'receiving-line quantity edit')
-      for (const operation of [undoMove, undoLineEdit]) {
+      const undoLineDelete = expectOperation(deletedLine, 'receiving-line deletion')
+      for (const operation of [undoMove, undoLineDelete]) {
         const response = await undoByToken(request, token, operation.undoToken)
         expect(response.status()).toBe(422)
         expect(await readJsonSafe(response)).toMatchObject({ error: 'invalid_location' })
