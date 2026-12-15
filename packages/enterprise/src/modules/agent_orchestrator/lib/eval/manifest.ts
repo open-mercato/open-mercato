@@ -26,7 +26,6 @@ import type { Json } from './types'
 
 export const EVAL_SET_FORMAT = 'open-mercato.agent-eval-set' as const
 export const EVAL_SET_FORMAT_VERSION = 1 as const
-export const EVAL_SET_SUMMARY_KEY = '__evalSet' as const
 export const EVAL_SET_ID_NAMESPACE = 'bbeef26f-47cc-4b5a-8611-f45015ced67e'
 export const DEFAULT_EVAL_SET_MAX_BYTES = 5242880
 export const EVAL_SET_UNRESOLVED = 'eval_set_unresolved' as const
@@ -91,16 +90,6 @@ export type EvalSetManifest = z.infer<typeof evalSetManifestSchema>
 export type EvalSetManifestAssertion = z.infer<typeof evalSetManifestAssertionSchema>
 export type EvalSetManifestCase = z.infer<typeof evalSetManifestCaseSchema>
 export type EvalSetManifestToolMock = z.infer<typeof evalSetManifestToolMockSchema>
-
-export type EvalSetPointer = {
-  version: string
-  label: string | null
-  source: 'db' | 'file'
-  caseCount: number
-  assertionCount: number
-  carrierSuiteRunId: string | null
-  body?: unknown
-}
 
 export type ManifestScope = { tenantId: string; organizationId: string }
 
@@ -302,23 +291,6 @@ export async function resolveSnapshotPin(
   return { manifest, version: snapshot }
 }
 
-export function readEvalSetPointer(summary: unknown): EvalSetPointer | null {
-  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null
-  const raw = (summary as Record<string, unknown>)[EVAL_SET_SUMMARY_KEY]
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const pointer = raw as Record<string, unknown>
-  if (typeof pointer.version !== 'string') return null
-  return {
-    version: pointer.version,
-    label: typeof pointer.label === 'string' ? pointer.label : null,
-    source: pointer.source === 'file' ? 'file' : 'db',
-    caseCount: typeof pointer.caseCount === 'number' ? pointer.caseCount : 0,
-    assertionCount: typeof pointer.assertionCount === 'number' ? pointer.assertionCount : 0,
-    carrierSuiteRunId: typeof pointer.carrierSuiteRunId === 'string' ? pointer.carrierSuiteRunId : null,
-    ...(pointer.body !== undefined ? { body: pointer.body } : {}),
-  }
-}
-
 function verifiedBody(body: unknown, agentId: string, version: string): EvalSetManifest | null {
   const parsed = evalSetManifestSchema.safeParse(body)
   if (!parsed.success) return null
@@ -435,46 +407,6 @@ export async function loadSnapshotManifest(
   snapshotId: string,
 ): Promise<EvalSetManifest | null> {
   return verifiedSnapshotManifest(em, scope, { ...scope, id: snapshotId, agentDefinitionId: agentId }, agentId)
-}
-
-export function buildEvalSetPointer(options: {
-  manifest: EvalSetManifest
-  version: string
-  suiteRunId: string
-  carrierSuiteRunId: string | null
-}): EvalSetPointer {
-  const { manifest, version, suiteRunId, carrierSuiteRunId } = options
-  const pointer: EvalSetPointer = {
-    version,
-    label: manifest.label,
-    source: manifest.source,
-    caseCount: manifest.cases.length,
-    assertionCount: manifest.assertions.length,
-    carrierSuiteRunId: carrierSuiteRunId ?? suiteRunId,
-  }
-  return carrierSuiteRunId ? pointer : { ...pointer, body: manifest }
-}
-
-export function stripEvalSetBody(summary: unknown): unknown {
-  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return summary
-  const record = summary as Record<string, unknown>
-  const entry = record[EVAL_SET_SUMMARY_KEY]
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !('body' in entry)) return summary
-  const pointer = { ...(entry as Record<string, unknown>) }
-  delete pointer.body
-  return { ...record, [EVAL_SET_SUMMARY_KEY]: pointer }
-}
-
-export function mergeSuiteSummary(
-  existing: unknown,
-  aggregate: Record<string, unknown>,
-  reservedUpdates: Record<string, unknown> = {},
-): Record<string, unknown> {
-  const base = existing && typeof existing === 'object' && !Array.isArray(existing)
-    ? (existing as Record<string, unknown>)
-    : {}
-  const reserved = Object.fromEntries(Object.entries(base).filter(([key]) => key.startsWith('__')))
-  return { ...base, ...aggregate, ...reserved, ...reservedUpdates }
 }
 
 export type ResolvedManifestAssertion = {

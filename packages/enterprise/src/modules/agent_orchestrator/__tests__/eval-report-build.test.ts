@@ -4,6 +4,7 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentEvalSuiteRun,
   AgentRun,
 } from '../data/entities'
@@ -406,21 +407,25 @@ describe('buildEvalReport', () => {
     }
   })
 
-  it('fills the eval set from the frozen manifest pointer without the body', async () => {
+  it('fills the eval set from the snapshot metadata without the body', async () => {
     const seed = baseSeed()
     const suite = (seed.get(AgentEvalSuiteRun) as Row[])[0]
     suite.evalSetVersion = 'sha256:frozen-one'
-    suite.summary = {
-      __evalSet: {
+    suite.evalSetSnapshotId = 'snap-1'
+    suite.manifestHash = 'sha256:frozen-one'
+    seed.set(AgentEvalSetSnapshot, [
+      {
+        id: 'snap-1',
+        ...SCOPE,
+        agentDefinitionId: 'agent-a',
         version: 'sha256:frozen-one',
         label: null,
         source: 'file',
         caseCount: 7,
         assertionCount: 3,
-        carrierSuiteRunId: 'suite-1',
-        body: { cases: ['secret manifest body'] },
+        manifest: { cases: ['secret manifest body'] },
       },
-    }
+    ])
     const { em } = createFakeEm(seed)
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
 
@@ -437,11 +442,11 @@ describe('buildEvalReport', () => {
     expect(JSON.stringify(report)).not.toContain('secret manifest body')
   })
 
-  it('reports a label pin hash from the pointer and keeps the label', async () => {
+  it('reports a label pin hash from the manifest_hash column and keeps the label', async () => {
     const seed = baseSeed()
-    ;(seed.get(AgentEvalSuiteRun) as Row[])[0].summary = {
-      __evalSet: { version: 'sha256:label-run', label: 'release-1', source: 'db', caseCount: 2, assertionCount: 2, carrierSuiteRunId: null },
-    }
+    const suite = (seed.get(AgentEvalSuiteRun) as Row[])[0]
+    suite.evalSetSnapshotId = 'snap-missing'
+    suite.manifestHash = 'sha256:label-run'
     const { em } = createFakeEm(seed)
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
 
@@ -451,15 +456,11 @@ describe('buildEvalReport', () => {
 
   function seedWithBaseline(currentHash: string | null, baselineHash: string | null, evalSetVersion: string | null) {
     const seed = baseSeed()
-    const pointerSummary = (hash: string | null) =>
-      hash
-        ? { __evalSet: { version: hash, label: null, source: 'db', caseCount: 2, assertionCount: 2, carrierSuiteRunId: null } }
-        : null
     const runs = seed.get(AgentEvalSuiteRun) as Row[]
     runs[0].evalSetVersion = evalSetVersion
     runs[0].baselineSuiteRunId = 'suite-0'
-    runs[0].summary = pointerSummary(currentHash)
-    runs.push(suiteRun('suite-0', { evalSetVersion, summary: pointerSummary(baselineHash) }))
+    runs[0].manifestHash = currentHash
+    runs.push(suiteRun('suite-0', { evalSetVersion, manifestHash: baselineHash }))
     return seed
   }
 
@@ -496,7 +497,7 @@ describe('buildEvalReport', () => {
     expect(report?.baseline.warnings).toEqual([expect.stringContaining('eval_set_unresolved')])
   })
 
-  it('leaves sameDataset null when the legacy baseline has no manifest pointer', async () => {
+  it('leaves sameDataset null when the legacy baseline has no manifest hash', async () => {
     const { em } = createFakeEm(seedWithBaseline('sha256:current', null, 'release-1'))
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
 
@@ -525,10 +526,27 @@ describe('buildEvalReport', () => {
     ],
   })
 
-  function seedWithFrozenCase(summary: Row | null): Map<unknown, Row[]> {
+  type FrozenState = 'stored' | 'missing' | 'legacy'
+
+  function seedWithFrozenCase(state: FrozenState): Map<unknown, Row[]> {
     const version = hashManifest(FROZEN_MANIFEST)
+    const pinned = state === 'legacy' ? {} : { evalSetSnapshotId: 'snap-frozen', manifestHash: version }
+    const snapshots: Row[] = state === 'stored'
+      ? [{
+          id: 'snap-frozen',
+          ...SCOPE,
+          agentDefinitionId: 'agent-a',
+          version,
+          label: null,
+          source: 'db',
+          caseCount: 1,
+          assertionCount: 0,
+          manifest: FROZEN_MANIFEST,
+        }]
+      : []
     return new Map<unknown, Row[]>([
-      [AgentEvalSuiteRun, [suiteRun('suite-1', { evalSetVersion: version, summary })]],
+      [AgentEvalSuiteRun, [suiteRun('suite-1', { evalSetVersion: version, ...pinned })]],
+      [AgentEvalSetSnapshot, snapshots],
       [AgentEvalCaseRun, [caseRun('cr-1', 'suite-1', FROZEN_CASE_ID)]],
       [AgentEvalResult, [result('cr-1', 'a-exact', 'exact', true)]],
       [AgentEvalAssertion, ASSERTIONS],
@@ -540,22 +558,8 @@ describe('buildEvalReport', () => {
     ])
   }
 
-  function frozenPointer(withBody: boolean): Row {
-    return {
-      __evalSet: {
-        version: hashManifest(FROZEN_MANIFEST),
-        label: null,
-        source: 'db',
-        caseCount: 1,
-        assertionCount: 0,
-        carrierSuiteRunId: 'suite-1',
-        ...(withBody ? { body: FROZEN_MANIFEST } : {}),
-      },
-    }
-  }
-
   it('shows the frozen case content of a pinned run even after the live case was edited', async () => {
-    const { em } = createFakeEm(seedWithFrozenCase(frozenPointer(true)))
+    const { em } = createFakeEm(seedWithFrozenCase('stored'))
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {}, includePayloads: true })
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
@@ -569,7 +573,7 @@ describe('buildEvalReport', () => {
   })
 
   it('keeps frozen payloads opt-in for a pinned run', async () => {
-    const { em } = createFakeEm(seedWithFrozenCase(frozenPointer(true)))
+    const { em } = createFakeEm(seedWithFrozenCase('stored'))
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
 
     expect(report?.cases[0].name).toBe('Original name')
@@ -578,7 +582,7 @@ describe('buildEvalReport', () => {
   })
 
   it('falls back to live case content with a warning when the frozen eval set cannot be resolved', async () => {
-    const { em } = createFakeEm(seedWithFrozenCase(frozenPointer(false)))
+    const { em } = createFakeEm(seedWithFrozenCase('missing'))
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {}, includePayloads: true })
 
     expect(() => evalReportSchema.parse(report)).not.toThrow()
@@ -591,7 +595,7 @@ describe('buildEvalReport', () => {
   })
 
   it('shows live case content for a legacy run without a frozen eval set', async () => {
-    const { em } = createFakeEm(seedWithFrozenCase(null))
+    const { em } = createFakeEm(seedWithFrozenCase('legacy'))
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {}, includePayloads: true })
 
     expect(report?.cases[0]).toMatchObject({

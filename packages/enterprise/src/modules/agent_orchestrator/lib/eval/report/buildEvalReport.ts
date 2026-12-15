@@ -11,8 +11,8 @@ import {
 import { compareToBaseline, resolveBaselineSuiteRun, type EvalScope } from '../evalReplayService'
 import {
   EVAL_SET_UNRESOLVED,
-  readEvalSetPointer,
-  resolveManifest,
+  loadEvalSetSnapshotRef,
+  loadSnapshotManifest,
   type EvalSetManifest,
   type EvalSetManifestCase,
 } from '../manifest'
@@ -156,9 +156,10 @@ export async function buildEvalReport(
       : null
   const baseline = baselineRun ? await loadSuite(em, scope, baselineRun.id) : null
 
-  const pointer = readEvalSetPointer(suiteRun.summary)
-  const manifest = pointer
-    ? await resolveManifest(em, scope, suiteRun.agentDefinitionId, pointer.version)
+  const snapshotId = suiteRun.evalSetSnapshotId ?? null
+  const snapshot = snapshotId ? await loadEvalSetSnapshotRef(em, scope, snapshotId) : null
+  const manifest = snapshotId
+    ? await loadSnapshotManifest(em, scope, suiteRun.agentDefinitionId, snapshotId)
     : null
 
   const assertionsById = await loadAssertions(
@@ -326,14 +327,14 @@ export async function buildEvalReport(
     current.caseRuns.filter((entry) => entry.status === target).length
   const evalSetVersion = suiteRun.evalSetVersion ?? null
   const pinKind = pinKindOf(evalSetVersion)
-  const manifestHash = pointer?.version ?? null
-  const baselineManifestHash = baselineRun ? readEvalSetPointer(baselineRun.summary)?.version ?? null : null
+  const manifestHash = suiteRun.manifestHash ?? null
+  const baselineManifestHash = baselineRun?.manifestHash ?? null
   const sameDataset = manifestHash !== null && baselineManifestHash !== null ? manifestHash === baselineManifestHash : null
   const baselineWarnings =
     pinKind === 'label' && evalSetVersion !== null && sameDataset === false && manifestHash !== null && baselineManifestHash !== null
       ? [datasetDriftWarning(evalSetVersion, baselineManifestHash, manifestHash)]
       : []
-  if (pointer && !manifest) baselineWarnings.push(evalSetUnresolvedWarning(pointer.version))
+  if (manifestHash !== null && !manifest) baselineWarnings.push(evalSetUnresolvedWarning(manifestHash))
 
   return {
     schema: EVAL_REPORT_SCHEMA,
@@ -357,10 +358,10 @@ export async function buildEvalReport(
       version: evalSetVersion,
       pinKind,
       manifestHash,
-      label: pointer?.label ?? (pinKind === 'label' ? evalSetVersion : null),
-      source: pointer?.source ?? 'db',
-      caseCount: pointer?.caseCount ?? caseIds.length,
-      assertionCount: pointer?.assertionCount ?? Object.keys(currentBuckets).length,
+      label: snapshot?.label ?? (pinKind === 'label' ? evalSetVersion : null),
+      source: snapshot?.source ?? 'db',
+      caseCount: snapshot?.caseCount ?? caseIds.length,
+      assertionCount: snapshot?.assertionCount ?? Object.keys(currentBuckets).length,
     },
     baseline: {
       suiteRunId: baselineRun?.id ?? null,

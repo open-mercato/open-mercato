@@ -17,10 +17,8 @@ import { manifestFromFile, parseEvalSetFile, type EvalSetFile } from '../lib/eva
 import { buildEvalReport } from '../lib/eval/report/buildEvalReport'
 import {
   EVAL_SET_FORMAT,
-  EVAL_SET_SUMMARY_KEY,
   deterministicAssertionId,
   deterministicCaseId,
-  readEvalSetPointer,
 } from '../lib/eval/manifest'
 import { emitAgentOrchestratorEvent } from '../events'
 
@@ -326,17 +324,9 @@ describe('report of a file-sourced suite run', () => {
             passScore: 1,
             scoreVariance: null,
             baselineSuiteRunId: null,
-            summary: {
-              [EVAL_SET_SUMMARY_KEY]: {
-                version,
-                label: manifest.label,
-                source: 'file',
-                caseCount: 2,
-                assertionCount: 1,
-                carrierSuiteRunId: 'suite-1',
-                body: manifest,
-              },
-            },
+            evalSetSnapshotId: 'snap-1',
+            manifestHash: version,
+            summary: null,
             startedAt: createdAt,
             finishedAt: createdAt,
             createdAt,
@@ -381,6 +371,22 @@ describe('report of a file-sourced suite run', () => {
         ],
       ],
       [AgentEvalAssertion, []],
+      [
+        AgentEvalSetSnapshot,
+        [
+          {
+            id: 'snap-1',
+            ...SCOPE,
+            agentDefinitionId: AGENT,
+            version,
+            label: manifest.label,
+            source: 'file',
+            caseCount: 2,
+            assertionCount: 1,
+            manifest,
+          },
+        ],
+      ],
     ])
 
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
