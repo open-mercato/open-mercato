@@ -2,7 +2,7 @@ export type GenerateWatchCategory =
   | 'api-route' | 'frontend-page' | 'backend-page' | 'commands' | 'di' | 'entities'
   | 'search' | 'events' | 'subscribers' | 'workers' | 'dashboard-widgets'
   | 'injection-widgets' | 'cli' | 'i18n' | 'registry-convention' | 'extension'
-  | 'openapi' | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'event-transport-providers' | 'generator-plugin' | 'configuration' | 'unknown'
+  | 'openapi' | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'event-transport-providers' | 'vector-providers' | 'generator-plugin' | 'configuration' | 'unknown'
 
 export type GenerateWatchRecord = {
   key: string
@@ -29,7 +29,7 @@ export type GenerateWatchChange = {
 
 export type GenerateWatchGroup =
   | 'entity-ids' | 'registry' | 'entities' | 'di' | 'package-sources'
-  | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'event-transport-providers' | 'openapi'
+  | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'event-transport-providers' | 'vector-providers' | 'openapi'
 
 export type GenerateWatchPlan = {
   mode: 'full' | 'incremental' | 'none'
@@ -40,7 +40,7 @@ export type GenerateWatchPlan = {
 }
 
 const GROUP_ORDER: readonly GenerateWatchGroup[] = [
-  'entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'openapi',
+  'entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi',
 ]
 
 const REGISTRY_ORDER = [
@@ -97,6 +97,7 @@ export function planGenerateWatchChanges(
       case 'rate-limit-admission-providers':
       case 'rate-limit-providers':
       case 'event-transport-providers':
+      case 'vector-providers':
         groups.add(change.category)
         break
       case 'kms-drivers':

@@ -30,3 +30,4 @@ export {
 } from './rate-limit-admission-providers'
 export { generateRateLimitProviders, type RateLimitProvidersOptions } from './rate-limit-providers'
 export { generateEventTransportProviders, type EventTransportProvidersOptions } from './event-transport-providers'
+export { generateVectorProviders, type VectorProvidersOptions } from './vector-providers'
