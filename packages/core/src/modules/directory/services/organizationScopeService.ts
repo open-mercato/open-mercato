@@ -5,6 +5,7 @@ import type {
   OrganizationScopeRequest,
 } from '@open-mercato/shared/lib/auth/principal-service'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   resolveFeatureCheckContext,
@@ -92,20 +93,28 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
     auth: NonNullable<AuthContext>
     request: Request
     requiredFeatures: string[]
+    legacyFeatureSets?: string[][]
   }): Promise<boolean> {
-    const { scope, organizationId, allowedOrganizationIds } = await resolveFeatureCheckContext({
+    const { scope, organizationId, allowedOrganizationIds, outsideScope } = await resolveFeatureCheckContext({
       container: this.container,
       ...input,
     })
+    if (outsideScope) return false
     if (allowedOrganizationIds?.length === 0 || scope.filterIds?.length === 0) return false
 
-    return this.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService').userHasAllFeatures(
-      input.auth.sub,
+    const rbac = this.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+    const effectiveOrganizationId = scope.selectedId
+      ?? (organizationId && (!Array.isArray(allowedOrganizationIds) || allowedOrganizationIds.includes(organizationId))
+        ? organizationId
+        : allowedOrganizationIds?.[0] ?? organizationId)
+    const featureScope = {
+      tenantId: scope.tenantId ?? input.auth.tenantId ?? null,
+      organizationId: effectiveOrganizationId,
+    }
+    return checkFeatureSetsWithLegacy(
       input.requiredFeatures,
-      {
-        tenantId: scope.tenantId ?? input.auth.tenantId,
-        organizationId: scope.selectedId ?? allowedOrganizationIds?.[0] ?? organizationId,
-      },
+      input.legacyFeatureSets,
+      (features) => rbac.userHasAllFeatures(input.auth.sub, features, featureScope),
     )
   }
 }

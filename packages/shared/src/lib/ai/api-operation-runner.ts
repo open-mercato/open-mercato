@@ -85,6 +85,7 @@ type FeatureReadAuthorization = {
     auth: NonNullable<AuthContext>
     request: Request
     requiredFeatures: string[]
+    legacyFeatureSets?: string[][]
   }): Promise<boolean>
 }
 
@@ -367,6 +368,9 @@ export function createAiApiOperationRunner(
             auth,
             request: syntheticRequest,
             requiredFeatures: routeFeatures,
+            ...(methodMetadata?.legacyRequireFeatures?.length
+              ? { legacyFeatureSets: methodMetadata.legacyRequireFeatures }
+              : {}),
           })
           if (!allowed) return failure(403, 'Forbidden') as AiApiOperationResponse<T>
         } catch (error) {
