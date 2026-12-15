@@ -403,7 +403,17 @@ test('every emitted root states the ordered spec-first gate exactly once', () =>
     assert.match(
       root,
       /Then `om-module-scaffold` starts at `src\/modules\/example\/README\.md`/,
-      `${label} must hand approved module work to om-module-scaffold at the canonical example README`,
+      `${label} must keep the canonical example README for new module work`,
+    )
+    assert.match(
+      root,
+      /`architecture` \| Find, scaffold a module starter, publish, or link an app module \| [^\n]*new code loads `om-module-scaffold`/,
+      `${label} must route new module work to om-module-scaffold`,
+    )
+    assert.match(
+      root,
+      /CrudForm section policy: `umes` → `extension-branches` → `form-sections\.ts`\. Hide\/default\/mask only: `umes`\./,
+      `${label} must send existing form-policy changes to the section policy reference`,
     )
     assert.doesNotMatch(
       root,

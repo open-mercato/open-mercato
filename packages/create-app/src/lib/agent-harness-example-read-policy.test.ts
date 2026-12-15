@@ -1071,7 +1071,9 @@ test('path normalization accepts Windows-style separators and rejects every esca
 // declaring case must be a deliberate edit here, not a silent catalog drift.
 // ---------------------------------------------------------------------------------------------
 
-const DECLARING_CASE_IDS = ['OMH-181', 'OMH-203', 'OMH-219', 'OMH-220', 'OMH-221', 'OMH-222', 'OMH-223', 'OMH-225', 'OMH-226', 'OMH-238']
+const RELEASE_DECLARING_CASE_IDS = ['OMH-181', 'OMH-203', 'OMH-219', 'OMH-220', 'OMH-221', 'OMH-222', 'OMH-223', 'OMH-225', 'OMH-226', 'OMH-238']
+const CRUD_FORM_POLICY_CASE_IDS = Array.from({ length: 12 }, (_, index) => `OMH-${243 + index}`)
+const DECLARING_CASE_IDS = [...RELEASE_DECLARING_CASE_IDS, ...CRUD_FORM_POLICY_CASE_IDS]
 
 /**
  * The exact capability set each declaring case may read.
@@ -1105,6 +1107,7 @@ const DECLARED_CAPABILITY_IDS: Record<string, string[]> = {
   'OMH-225': ['runtime.bulk-operation-progress'],
   'OMH-226': ['ai.agent', 'ai.agent-extension', 'ai.tool-pack'],
   'OMH-238': ['umes.customers.calendar-event-types'],
+  ...Object.fromEntries(CRUD_FORM_POLICY_CASE_IDS.map((id, index) => [id, [`example.crud-form-extensions.c${index + 1}`]])),
 }
 const REFERENCE_SHEET = '.ai/guides/reference-modules/example/index.md'
 
@@ -1130,6 +1133,11 @@ function undeclaringShippedCases() {
     && entry.context.installedVersionFallback === undefined)
 }
 
+function declaredEntrypoints(entry: CaseRecord): string[] {
+  const roots = entry.context.exampleRoots as Array<{ entrypoints: string[] }>
+  return roots.flatMap((declaration) => declaration.entrypoints)
+}
+
 function declaredCapabilityIds(entry: { context: Record<string, unknown> }): string[] {
   const roots = entry.context.exampleRoots as Array<{ allowedCapabilityIds: string[] }>
   return roots.flatMap((declaration) => declaration.allowedCapabilityIds)
@@ -1153,7 +1161,7 @@ test('reachability: exactly the pinned shipped cases declare an example root, an
       // Entrypoints, the inventory, and every mapped capability source — and nothing else.
       const expected = [
         `${EXAMPLE_ROOT}/references/surface-inventory.json`,
-        ...ENTRYPOINTS.map((entrypoint) => `${EXAMPLE_ROOT}/${entrypoint}`),
+        ...declaredEntrypoints(entry).map((entrypoint) => `${EXAMPLE_ROOT}/${entrypoint}`),
         ...declaredCapabilityIds(entry).flatMap((id) => capability(id).sourcePaths),
         ...((entry.context.sourceReferenceIds as string[] | undefined) ?? [])
           .map((referenceId) => recordIn(projectedInventory().records, referenceId).resolvedPath),
@@ -1218,12 +1226,15 @@ test('reachability: the specialist routing case can use the documented reason-ga
   }
 })
 
-test('reachability: AGENT-HARNESS.md names exactly the declaring case set, which no count guard covers', () => {
+test('reachability: the release baseline and Todo policy declaring sets are documented', () => {
   const doc = fs.readFileSync(fileURLToPath(new URL('../../AGENT-HARNESS.md', import.meta.url)), 'utf8')
-  const stated = /(\w+) cases,\s+`(OMH-\d{3})`, `(OMH-\d{3})`…`(OMH-\d{3})` and `(OMH-\d{3})`, declare it today/.exec(doc)
+  const stated = /(\w+) cases,\s+`(OMH-\d{3})`, `(OMH-\d{3})`…`(OMH-\d{3})` and `(OMH-\d{3})`/.exec(doc)
   assert.ok(stated, 'AGENT-HARNESS.md must state the example-root declaring set')
   assert.equal(stated[1], 'Ten')
-  assert.equal(DECLARING_CASE_IDS.length, 10)
+  assert.equal(RELEASE_DECLARING_CASE_IDS.length, 10)
+  const emittedDoc = fs.readFileSync(path.join(sourceHarness, 'README.md'), 'utf8')
+  assert.match(emittedDoc, /OMH-243–254 route the twelve Todo showcase cases/)
+  assert.equal(DECLARING_CASE_IDS.length, RELEASE_DECLARING_CASE_IDS.length + CRUD_FORM_POLICY_CASE_IDS.length)
   assert.deepEqual([stated[2], stated[3], stated[4], stated[5]], ['OMH-181', 'OMH-203', 'OMH-226', 'OMH-238'])
   // The read-only/writable split is the reviewable half of that sentence: a writable declarer is
   // exactly what immutability precedence has to defend against, so the doc names it by ID.
@@ -1256,18 +1267,18 @@ test('reachability: every shipped declaring case reads its own capability set en
   try {
     for (const entry of declaringShippedCases()) {
       const allowed = declaredCapabilityIds(entry)
+      const entrypoints = declaredEntrypoints(entry)
+      const owners = declaredReferenceOwners(entry).map((owner) => ({ path: owner }))
+      const entrypointFiles = entrypoints.map((relative) => ({ path: `${EXAMPLE_ROOT}/${relative}` }))
+      const entryReads = [...owners, ...entrypointFiles]
       const reads: PolicyRead[] = [
-        ...entrypointReads(),
-        // A case that declares source references must read the owners rendering those links
-        // before it may follow them, so the reachability sequence includes them — exactly the
-        // order a real run produces. Owners are routed context and are not charged to the root.
-        ...declaredReferenceOwners(entry).map((owner) => ({ path: owner })),
+        ...entryReads,
         ...allowed.flatMap((id) => capability(id).sourcePaths.map((source) => ({ path: source }))),
       ]
       const trace = evaluator.evaluateExampleReadPolicy({ caseRecord: entry, appRoot: root, reads })
       assert.equal(trace.firstViolation, null, `${entry.id} must be able to read its own declared capabilities`)
       assert.equal(trace.roots.length, 1, `${entry.id} must account exactly one root`)
-      assert.deepEqual(trace.roots[0].entrypoints, ENTRYPOINTS, `${entry.id} must record both entrypoints`)
+      assert.deepEqual(trace.roots[0].entrypoints, entrypoints, `${entry.id} must record its declared entrypoints`)
       // Only in-root reads are charged to the root budget; a routed owner is ordinary context
       // and is governed by the case's own context budgets instead.
       const inRoot = new Set(reads.map((read) => read.path).filter((read) => read.startsWith(`${EXAMPLE_ROOT}/`)))
@@ -1289,7 +1300,7 @@ test('reachability: every shipped declaring case reads its own capability set en
       const refused = evaluator.evaluateExampleReadPolicy({
         caseRecord: entry,
         appRoot: root,
-        reads: [...entrypointReads(), { path: outside.sourcePaths.find((source) => source.startsWith(`${EXAMPLE_ROOT}/`))! }],
+        reads: [...entryReads, { path: outside.sourcePaths.find((source) => source.startsWith(`${EXAMPLE_ROOT}/`))! }],
       })
       assert.match(refused.firstViolation ?? '', /maps to a capability the case did not declare/, `${entry.id} must refuse ${outside.capabilityId}`)
     }
@@ -1308,21 +1319,27 @@ test('reachability: every shipped declaring case can afford the entire surface i
   const evaluator = await loadEvaluator()
   const root = stageExampleApp()
   try {
+    const template = fileURLToPath(new URL('../../template/', import.meta.url))
     for (const entry of declaringShippedCases() as unknown as HarnessBudgets[]) {
       const declaration = entry.context.exampleRoots[0]
       const files = evaluator.exampleReadAllowlist(entry, root)
-      const bytes = files.reduce((total, relative) => total + fs.statSync(path.join(root, relative)).size, 0)
+      const bytes = files.reduce((total, relative) => {
+        const source = relative.startsWith(`${EXAMPLE_ROOT}/`) ? template : root
+        return total + fs.statSync(path.join(source, relative)).size
+      }, 0)
       assert.ok(files.length <= declaration.maxFiles, `${entry.id} declares ${files.length} files against maxFiles ${declaration.maxFiles}`)
       assert.ok(bytes <= declaration.maxBytes, `${entry.id} declares ${bytes} bytes against maxBytes ${declaration.maxBytes}`)
 
       const initial = files.filter((relative) => !relative.includes('/references/'))
       const instruction = [...entry.context.required, ...(entry.context.allowedExtra ?? [])]
-      const initialFiles = initial.length + instruction.filter((relative) => !relative.includes('/references/')).length
+      const initialFiles = new Set([...initial, ...instruction.filter((relative) => !relative.includes('/references/'))]).size
       assert.ok(
         initialFiles <= entry.maxContextFiles,
         `${entry.id} needs ${initialFiles} initial context files against maxContextFiles ${entry.maxContextFiles}`,
       )
-      const initialBytes = initial.reduce((total, relative) => total + fs.statSync(path.join(root, relative)).size, 0)
+      const initialBytes = initial
+        .filter((relative) => relative.startsWith(`${EXAMPLE_ROOT}/`))
+        .reduce((total, relative) => total + fs.statSync(path.join(template, relative)).size, 0)
       assert.ok(
         initialBytes < entry.maxInitialContextBytes,
         `${entry.id} spends ${initialBytes} example bytes of its ${entry.maxInitialContextBytes} initial budget before any instruction`,
