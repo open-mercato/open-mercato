@@ -1,9 +1,10 @@
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { NextResponse } from 'next/server'
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 import { z } from 'zod'
 import { Webhook } from 'svix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -34,6 +35,8 @@ import {
 import { checkRateLimit } from '../../lib/rateLimiter'
 import { emitInboxOpsEvent } from '../../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import {
   readBoundedRequestBody,
   resolveWebhookBodyLimitBytes,
@@ -300,15 +303,20 @@ export async function POST(req: Request) {
   const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
   let admissionBucketKey = 'webhook:resend'
   if (verified.data.kind === 'custom') {
-    const globallySigned = verifyHmacSignature(
+    const limiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
+    const clientIp = getClientIp(req, limiter?.trustProxyDepth)
+    if (clientIp && isIP(clientIp)) {
+      admissionBucketKey = `webhook:admission:custom:ip:${clientIp}`
+    } else if (verifyHmacSignature(
       rawBody,
       verified.data.signature,
       verified.data.timestamp,
       globalSecret,
-    )
-    admissionBucketKey = globallySigned
-      ? `webhook:admission:custom:global:${secretFingerprint(globalSecret)}`
-      : 'webhook:admission:custom:unverified'
+    )) {
+      admissionBucketKey = `webhook:admission:custom:global:${secretFingerprint(globalSecret)}`
+    } else {
+      admissionBucketKey = 'webhook:admission:custom:unverified'
+    }
   }
   const admissionRateCheck = await checkRateLimit(cache, admissionBucketKey)
   if (!admissionRateCheck.allowed) {
@@ -348,10 +356,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
     }
 
-    const verifiedRateCheck = await checkRateLimit(
-      cache,
-      `webhook:verified:custom:${secretFingerprint(globalSecret)}`,
-    )
+    const verifiedBucketKey = settings
+      ? `webhook:verified:custom:inbox:${settings.id}`
+      : `webhook:verified:custom:${secretFingerprint(globalSecret)}`
+    const verifiedRateCheck = await checkRateLimit(cache, verifiedBucketKey, settings?.tenantId)
     if (!verifiedRateCheck.allowed) {
       return rateLimitedResponse(verifiedRateCheck.retryAfterSeconds)
     }
