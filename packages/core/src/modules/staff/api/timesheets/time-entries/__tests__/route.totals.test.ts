@@ -93,12 +93,13 @@ function buildCtx(query: Record<string, unknown>, world: World) {
     organizationScope: null,
     query,
     container: {
-      resolve: (name: string) => {
+      resolve: (name: string, options?: { allowUnregistered?: boolean }) => {
         if (name === 'em') return em
         if (name === 'queryEngine') return queryEngine
         if (name === 'rbacService') {
           return { userHasAllFeatures: async () => world.canSeeRates }
         }
+        if (options?.allowUnregistered) return undefined
         throw new Error('[internal] unexpected resolve')
       },
     },
