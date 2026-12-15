@@ -300,4 +300,95 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
       await deleteScheduleJob(request, token, scheduleId)
     }
   })
+
+  test('recovers from an incidents load failure and surfaces an optimistic-lock conflict without overwriting', async ({ page, request }) => {
+    test.setTimeout(120_000)
+    const token = await getAuthToken(request, 'superadmin')
+    const scheduleName = uniqueScheduleName('Scheduler incident conflict QA')
+    const incidentId = randomUUID()
+    const scheduleId = await createScheduleJob(request, token, {
+      name: scheduleName, scopeType: 'tenant', scheduleType: 'interval', scheduleValue: '30m',
+    })
+    let incidentGetCount = 0
+
+    try {
+      await withClient((client) => client.query(
+        `insert into scheduled_job_occurrences (
+           id, scheduled_job_id, tenant_id, scope_type, trigger_revision, scheduled_at,
+           delivery_state, execution_state, attempt_count, attention_reason
+         )
+         select $1::uuid, id, tenant_id, 'tenant', trigger_revision, now(),
+           'accepted', 'attention_required', 1, 'publish_confirmation_unknown'
+         from scheduled_jobs where id = $2`,
+        [incidentId, scheduleId],
+      ))
+
+      await login(page, 'superadmin')
+      await page.route('**/api/scheduler/trigger-status*', async (route) => {
+        await route.fulfill({ json: {
+          provider: 'open-mercato/postgres',
+          mode: 'explicit',
+          state: 'degraded',
+          observedAt: new Date().toISOString(),
+          reasonCode: 'attention_required',
+        } })
+      })
+      await page.route('**/api/scheduler/incidents*', async (route) => {
+        if (route.request().method() === 'GET' && incidentGetCount === 0) {
+          incidentGetCount += 1
+          await route.fulfill({ status: 500, json: { error: 'Temporary incidents read error' } })
+          return
+        }
+        if (route.request().method() === 'GET') incidentGetCount += 1
+        await route.continue()
+      })
+
+      await page.goto(SCHEDULED_JOBS_PAGE, { waitUntil: 'domcontentloaded' })
+      const panel = page.getByTestId('scheduler-trigger-status-panel')
+      await panel.getByRole('button', { name: 'Review scheduler incidents' }).click()
+      await expect(panel.getByText('Unable to load scheduler incidents')).toBeVisible()
+      await maybeCaptureScreenshot(page, 'postgres-incidents-load-error.png')
+
+      await panel.getByRole('button', { name: 'Retry', exact: true }).click()
+      const incident = panel.getByRole('listitem').filter({ hasText: incidentId })
+      await expect(incident.getByText('Queue acceptance could not be confirmed')).toBeVisible()
+
+      // A second operator resolves the incident concurrently while this UI holds the stale updatedAt.
+      const concurrentRes = await apiRequest(request, 'PUT', INCIDENTS_PATH, {
+        token,
+        data: { id: incidentId, outcome: 'confirmed_completed' },
+      })
+      expect(concurrentRes.status()).toBe(200)
+      expect(await concurrentRes.json()).toMatchObject({ ok: true, changed: true })
+
+      // Stale UI attempt submits the old updatedAt header -> 409 -> conflict banner -> Refresh clears row.
+      await incident.getByRole('button').click()
+      await page.getByRole('menuitem', { name: 'Confirmed no effect' }).click()
+      const staleResponse = page.waitForResponse((response) =>
+        response.request().method() === 'PUT' && new URL(response.url()).pathname === INCIDENTS_PATH,
+      )
+      await page.getByRole('button', { name: 'Resolve incident' }).click()
+      expect((await staleResponse).status()).toBe(409)
+
+      const conflictBanner = page.getByTestId('record-conflict-banner')
+      await expect(conflictBanner).toBeVisible()
+      await maybeCaptureScreenshot(page, 'postgres-incident-stale-conflict.png')
+
+      await conflictBanner.getByRole('button', { name: 'Refresh' }).click()
+      await expect(incident).toHaveCount(0)
+
+      // Confirm PostgreSQL retained the first operator's resolution and did not overwrite it.
+      const audit = await withClient((client) => client.query(
+        'select resolution_outcome, resolved_by_user_id from scheduled_job_occurrences where id = $1',
+        [incidentId],
+      ))
+      expect(audit.rows[0]).toMatchObject({
+        resolution_outcome: 'confirmed_completed',
+        resolved_by_user_id: expect.any(String),
+      })
+    } finally {
+      await withClient((client) => client.query('delete from scheduled_job_occurrences where id = $1', [incidentId]))
+      await deleteScheduleJob(request, token, scheduleId)
+    }
+  })
 })
