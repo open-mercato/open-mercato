@@ -395,7 +395,7 @@ describe('trace ingest — llm content at full', () => {
 })
 
 describe('trace ingest — manifest', () => {
-  it('appends one run.manifest system span with the integration invoker and the resolved capture', async () => {
+  it('appends one run.manifest system span with the resolved capture policy and the run facts on the run row', async () => {
     const { em, storeFor } = createFakeEm()
     const manifest = {
       definitionHash: HASH,
@@ -419,14 +419,17 @@ describe('trace ingest — manifest', () => {
     expect(attributes).toMatchObject({
       'om.runtime': 'external',
       'om.agent.id': 'support.triage',
-      'om.agent.definition_hash': HASH,
       'om.tools.names': ['customers.get', 'search.query'],
       'om.model.declared': 'gpt-5-mini',
       'om.knowledge': { 'rules.rule_set': '2026-10-20.3' },
-      'om.invoker': { kind: 'integration', userId: null, apiKeyId: null, ownerUserId: null },
-      'om.capture': FULL_CAPTURE,
+      'om.capture': { source: 'tenant', retentionDays: 14, redactPii: true },
     })
+    expect(attributes['om.capture']).not.toHaveProperty('level')
     expect(attributes['om.agent.source']).toBeUndefined()
+    for (const key of ['om.agent.definition_hash', 'om.invoker', 'om.correlation_id']) {
+      expect(attributes).not.toHaveProperty([key])
+    }
+    expect(storeFor(AgentRun)[0]).toMatchObject({ invokerKind: 'integration', captureLevel: 'full', definitionHash: HASH })
   })
 
   it('omits facts the adapter did not report and om.capture when no capture was resolved', async () => {

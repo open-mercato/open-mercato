@@ -942,7 +942,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   <RunFilesCard runId={run.id} />
                   <RunActionsCard runId={run.id} />
                   {detail.contextBundle ? <ContextAssembledCard bundle={detail.contextBundle} /> : null}
-                  <RunManifestCard spans={detail.spans} agentVersion={run.agentVersion} userNames={detail.manifestUserNames} />
+                  <RunManifestCard spans={detail.spans} agentVersion={run.agentVersion} run={run} userNames={detail.manifestUserNames} />
                 </div>
                 {/* Absence is still stated — it just no longer costs a card each.
                     The copy was right; the footprint was not. */}

@@ -355,7 +355,6 @@ export class NativeAgentRunner {
     const effectiveTools = resolveAgentEffectiveTools(entry)
     const collectToolCalls = integrityRules !== null || effectiveTools.length > 0
     const integrityToolCalls: IntegrityToolCall[] = []
-    let integrityRawOutputKey: string | null = null
     const parentToolCallSink = getCurrentRunToolCallSink()
     const collectSubRunToolCalls =
       integrityRules?.some(
@@ -530,12 +529,10 @@ export class NativeAgentRunner {
       try {
         return buildAgentRunManifestInput({
           entry,
-          ctx,
           runtime: 'native',
           promptResolved,
           observation: runObservation.snapshot(),
           traceparent,
-          integrityRawOutputKey,
           capture: runCapture,
           toolAcl: toolAclRecord,
         })
@@ -774,7 +771,6 @@ export class NativeAgentRunner {
     const rawOutputPointer = integrityOutcome?.changed
       ? await storeRunRawOutput(this.container, ctx, runId, integrityOutcome.rawOutput)
       : null
-    integrityRawOutputKey = rawOutputPointer?.key ?? null
     const verdict = integrityOutcome
       ? rawOutputPointer
         ? attachRawOutputPointer(integrityOutcome.verdict, integrityOutcome.changedCheckIndexes, rawOutputPointer)
@@ -792,7 +788,7 @@ export class NativeAgentRunner {
     const guardScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId, agentRunId: runId }
     const integrityStamp: RunIntegrityStamp = {
       integrityOutcome: integrityOutcomeFromChecks(verdict.checks),
-      rawOutputKey: integrityRawOutputKey,
+      rawOutputKey: rawOutputPointer?.key ?? null,
     }
 
     const parsed = entry.schema.safeParse(integrityOutcome ? integrityOutcome.finalOutput : rawObject)

@@ -342,7 +342,6 @@ export class OpenCodeAgentRunner {
     // leaving the debugger with no duration, no spans and no tool calls — the
     // exact evidence needed to see WHERE it broke.
     let startedAtMs: number | null = null
-    let integrityRawOutputKey: string | null = null
     let reconstructedRequest: TraceLlmRequestIngest | null = null
 
     try {
@@ -432,7 +431,6 @@ export class OpenCodeAgentRunner {
             sessionKeyId: sessionKey.keyId,
           })
         : null
-      integrityRawOutputKey = integrity?.rawOutputKey ?? null
       const integrityStamp: RunIntegrityStamp = integrity
         ? { integrityOutcome: integrity.integrityOutcome, rawOutputKey: integrity.rawOutputKey }
         : {}
@@ -538,11 +536,9 @@ export class OpenCodeAgentRunner {
           ? this.buildManifestSpan(
               runId,
               entry,
-              ctx,
               traceparent,
               startedAtMs,
               runCapture,
-              integrityRawOutputKey,
               observedMessages,
               toolObservations,
             )
@@ -759,22 +755,18 @@ export class OpenCodeAgentRunner {
   private buildManifestSpan(
     runId: string,
     entry: AgentRegistryEntry,
-    ctx: AgentRunCtx,
     traceparent: string | null,
     startedAtMs: number,
     capture: RunManifestCapture | null,
-    integrityRawOutputKey: string | null,
     observedMessages: readonly OpenCodeAssistantMessage[] = [],
     toolObservations: readonly ToolObservationRecord[] = [],
   ): TraceSpanIngest | null {
     try {
       const manifest = buildAgentRunManifestInput({
         entry,
-        ctx,
         runtime: 'opencode',
         traceparent,
         capture,
-        integrityRawOutputKey,
         observation: toolObservations.length > 0 ? mergeToolObservationKnowledge(toolObservations) : null,
       })
       const observedModel = resolveObservedModel(observedMessages)

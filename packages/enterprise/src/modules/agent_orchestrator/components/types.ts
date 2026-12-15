@@ -136,6 +136,23 @@ export type RunView = {
   workflowInstanceId: string | null
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
   rerunOfRunId?: string | null
+} & RunFactsView
+
+/** Run-level facts promoted onto `agent_runs` columns (invoker, principal, entry point, capture, integrity). */
+export type RunFactsView = {
+  invokerKind?: string | null
+  invokerUserId?: string | null
+  invokerApiKeyId?: string | null
+  invokerOwnerUserId?: string | null
+  principalId?: string | null
+  principalUserId?: string | null
+  onBehalfOfUserId?: string | null
+  entryPoint?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  definitionHash?: string | null
+  captureLevel?: string | null
+  integrityOutcome?: string | null
 }
 
 export type SpanView = {
@@ -644,6 +661,19 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
+    invokerKind: asString(item.invoker_kind) ?? asString(item.invokerKind),
+    invokerUserId: asString(item.invoker_user_id) ?? asString(item.invokerUserId),
+    invokerApiKeyId: asString(item.invoker_api_key_id) ?? asString(item.invokerApiKeyId),
+    invokerOwnerUserId: asString(item.invoker_owner_user_id) ?? asString(item.invokerOwnerUserId),
+    principalId: asString(item.principal_id) ?? asString(item.principalId),
+    principalUserId: asString(item.principal_user_id) ?? asString(item.principalUserId),
+    onBehalfOfUserId: asString(item.on_behalf_of_user_id) ?? asString(item.onBehalfOfUserId),
+    entryPoint: asString(item.entry_point) ?? asString(item.entryPoint),
+    channel: asString(item.channel),
+    correlationId: asString(item.correlation_id) ?? asString(item.correlationId),
+    definitionHash: asString(item.definition_hash) ?? asString(item.definitionHash),
+    captureLevel: asString(item.capture_level) ?? asString(item.captureLevel),
+    integrityOutcome: asString(item.integrity_outcome) ?? asString(item.integrityOutcome),
   }
 }
 

@@ -517,7 +517,6 @@ describe('post-run trace capture', () => {
       runtime: 'native',
       agentId: 'native.manifest_agent',
       agentSource: 'code',
-      ctx: { userId: 'user-1' },
       promptOverride: { id: 'override-7', version: 2 },
       systemPromptSha256: computeManifestSha256('system prompt body'),
       modelResolved: 'test-model',
@@ -530,9 +529,10 @@ describe('post-run trace capture', () => {
     expect((manifestSpans[0].attributes as Record<string, unknown>)['om.knowledge']).toEqual({
       'rules.rule_set': '2026-10-20.3',
     })
+    expect(traceInput.manifest).not.toHaveProperty('ctx')
   })
 
-  it('records the invoker, entry point and correlation id from the run context in the manifest', async () => {
+  it('stamps the invoker, entry point and correlation id from the run context on the run, not the manifest', async () => {
     registerNativeAgent('native.manifest_identity_agent')
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
 
@@ -543,13 +543,19 @@ describe('post-run trace capture', () => {
       correlationId: 'corr-1',
     })
 
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.invocation).toMatchObject({
+      invokerKind: 'workflow',
+      entryPoint: 'workflow',
+      correlationId: 'corr-1',
+    })
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
     const payload = buildNativeTracePayload(traceInput)
     const manifest = (payload.spans ?? []).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
     const attributes = manifest?.attributes as Record<string, unknown>
-    expect(attributes['om.invoker']).toEqual({ kind: 'workflow', userId: 'user-1', apiKeyId: null, ownerUserId: null })
-    expect(attributes['om.entry_point']).toBe('workflow')
-    expect(attributes['om.correlation_id']).toBe('corr-1')
+    expect(attributes).not.toHaveProperty(['om.invoker'])
+    expect(attributes).not.toHaveProperty(['om.entry_point'])
+    expect(attributes).not.toHaveProperty(['om.correlation_id'])
   })
 
   type ModelCallObserverArg = {
@@ -644,8 +650,8 @@ describe('post-run trace capture', () => {
     expect(traceInput.captureLevel).toBe('metadata')
     const payload = buildNativeTracePayload(traceInput)
     const manifest = (payload.spans ?? []).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
+    expect((createRunMock.mock.calls[0][2] as Record<string, unknown>).captureLevel).toBe('metadata')
     expect((manifest?.attributes as Record<string, unknown>)['om.capture']).toEqual({
-      level: 'metadata',
       source: 'deployment',
       retentionDays: 30,
       redactPii: false,
@@ -1346,7 +1352,7 @@ describe('output pipeline wiring', () => {
     return traceInput.manifest
   }
 
-  it('stores the raw output before completing the run and points the changed check and manifest at it', async () => {
+  it('stores the raw output before completing the run and points the changed check and run at it', async () => {
     registerIntegrityAgent('native.integrity_raw_store_agent', 'drop')
     mockModelWithToolCall()
     putArtifactMock.mockResolvedValue('agent-trace-artifacts/raw-1.json')
@@ -1365,7 +1371,10 @@ describe('output pipeline wiring', () => {
       key: 'agent-trace-artifacts/raw-1.json',
       status: 'stored',
     })
-    expect(capturedManifest().integrityRawOutputKey).toBe('agent-trace-artifacts/raw-1.json')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey).toBe(
+      'agent-trace-artifacts/raw-1.json',
+    )
+    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
   })
 
   it('stores nothing when the integrity rules leave the output unchanged', async () => {
@@ -1380,7 +1389,7 @@ describe('output pipeline wiring', () => {
 
     expect(putArtifactMock).not.toHaveBeenCalled()
     expect(persistedQuoteCheck()?.evidence).not.toHaveProperty('rawOutput')
-    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey ?? null).toBeNull()
   })
 
   it('records storage_unavailable and still completes the run when the store returns no key', async () => {
@@ -1392,7 +1401,7 @@ describe('output pipeline wiring', () => {
     expect(result.kind).toBe('proposal')
     expect(completeRunMock).toHaveBeenCalledTimes(1)
     expect(persistedQuoteCheck()?.evidence?.rawOutput).toEqual({ status: 'storage_unavailable' })
-    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey ?? null).toBeNull()
   })
 
   it('records storage_unavailable and still completes the run when the store throws', async () => {
