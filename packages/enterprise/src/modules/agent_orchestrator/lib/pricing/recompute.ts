@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, AgentSpan } from '../../data/entities'
 import { costMicrosToColumns, type CostCurrencyResolver } from './costMoney'
-import { GEN_AI_ATTRIBUTES, LEGACY_LLM_ATTRIBUTES } from '../trace/genAiAttributes'
+import { GEN_AI_ATTRIBUTES } from '../trace/genAiAttributes'
 import { computeRunCost } from './runCost'
 import { normalizeAiSdkUsage, normalizeTotalsUsage } from './usageNormalizer'
 import type { NormalizedUsage } from './types'
@@ -41,8 +41,8 @@ export function requestsFromSpans(spans: Array<{ attributes?: Record<string, unk
   const requests: NormalizedUsage[] = []
   for (const span of spans) {
     const attributes = span.attributes ?? {}
-    const inputTokens = readNumber(attributes, GEN_AI_ATTRIBUTES.usageInputTokens) ?? readNumber(attributes, LEGACY_LLM_ATTRIBUTES.inputTokens)
-    const outputTokens = readNumber(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens) ?? readNumber(attributes, LEGACY_LLM_ATTRIBUTES.outputTokens)
+    const inputTokens = readNumber(attributes, GEN_AI_ATTRIBUTES.usageInputTokens)
+    const outputTokens = readNumber(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens)
     if (inputTokens === undefined && outputTokens === undefined) continue
     const cachedInputTokens = readNumber(attributes, GEN_AI_ATTRIBUTES.usageCacheReadInputTokens)
     const reasoningTokens = readNumber(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens)

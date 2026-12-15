@@ -127,7 +127,7 @@ export type NativeAgentRunnerDeps = {
  * validates the structured output against the agent's result schema, persists a
  * thin AgentRun (and, for proposal results, an AgentProposal) through the
  * audited Command path, and returns the typed AgentResult union. Dispatch
- * target for BOTH `runtime: 'native'` and the legacy `'in-process'` alias.
+ * target for `runtime: 'native'`.
  *
  * Native additions over the pre-extraction `runInProcess`:
  * - `createRun` stamps `runtime: 'native'` + `externalRunId = runId`, so the
@@ -354,7 +354,13 @@ export class NativeAgentRunner {
     let integrityRawOutputKey: string | null = null
     const parentToolCallSink = getCurrentRunToolCallSink()
     const collectSubRunToolCalls =
-      integrityRules?.some((rule) => rule.kind === 'tool_consulted' && rule.includeSubRuns) ?? false
+      integrityRules?.some(
+        (rule) =>
+          (rule.kind === 'tool_consulted' && rule.includeSubRuns) ||
+          (rule.kind === 'evidence_quote' &&
+            'fromToolResult' in rule.source &&
+            rule.source.fromToolResult.includeSubRuns),
+      ) ?? false
     const subRunToolCalls: IntegrityToolCall[] = []
     const runToolCallSink: RunToolCallSink | undefined =
       collectSubRunToolCalls || parentToolCallSink

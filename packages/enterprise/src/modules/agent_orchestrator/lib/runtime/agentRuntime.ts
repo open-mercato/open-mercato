@@ -16,18 +16,6 @@ import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
 import type { AgentRunCtx } from './persistence'
 
 export type { AgentRunCtx } from './persistence'
-// Error classes moved to `./errors` (native-runtime Phase 1 extraction);
-// re-exported so every existing `from './agentRuntime'` import keeps working.
-export {
-  AgentNotFoundError,
-  AgentInvokeDeniedError,
-  AgentPrincipalMissingError,
-  AgentRunTimeoutError,
-  AgentOutputInvalidError,
-  AgentGuardrailBlockedError,
-  AgentCallSettingsUnsupportedError,
-} from './errors'
-export { DEFAULT_CONTEXT_TOKEN_BUDGET } from './nativeAgentRunner'
 
 export type AgentRuntimeDeps = {
   container: AwilixContainer
@@ -38,9 +26,9 @@ export type AgentRuntimeDeps = {
  * Runtime dispatch service: resolves the registered agent entry, applies the
  * cross-runtime protections (admission gate, agent-actor no-bypass scope), and
  * dispatches on `entry.runtime` — `'opencode'` to the OpenCode runner (file
- * agents, deprecation planned), everything else (`'native'` and its accepted
- * legacy alias `'in-process'`) to the {@link NativeAgentRunner}, the extracted
- * in-process engine (lightweight-agent-runtime spec Phase 1).
+ * agents, deprecation planned), everything else (`'native'`) to the
+ * {@link NativeAgentRunner}, the extracted in-process engine
+ * (lightweight-agent-runtime spec Phase 1).
  *
  * The call surface (`agentRuntime.run(agentId, input, ctx)`) is unchanged —
  * callers stay runtime-agnostic.
