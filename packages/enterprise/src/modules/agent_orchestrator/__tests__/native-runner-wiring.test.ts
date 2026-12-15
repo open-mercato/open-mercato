@@ -925,7 +925,10 @@ describe('confidence + usage/cost stamping (data-honesty §3.2)', () => {
       })
       return {
         mode: 'generate',
-        object: { kind: 'proposal', proposal: { confidence: 0.83 } },
+        object: {
+          kind: 'proposal',
+          proposal: { options: [{ actions: [{ type: 'test_action', payload: {} }], confidence: 0.83 }] },
+        },
         usage: { inputTokens: 1, outputTokens: 1 },
       }
     })

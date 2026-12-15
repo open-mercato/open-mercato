@@ -441,7 +441,14 @@ export class OpenCodeAgentRunner {
         throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       }
 
-      const result = shapeResult(entry.resultKind, parsed.data, agentId)
+      let result: AgentResult
+      try {
+        result = shapeResult(entry.resultKind, parsed.data, agentId)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        throw new OpenCodeRunFailedError(agentId, detail)
+      }
 
       await completeRun(this.commandBus, commandCtx, {
         runId,
