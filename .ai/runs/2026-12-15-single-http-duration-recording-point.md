@@ -61,5 +61,5 @@ Consolidate all 12 manual `getTelemetryRuntime()?.recordHttpDuration(...)` call 
 
 ### Phase 3: Validation and review readiness
 
-- [ ] 3.1 Run targeted dispatcher, template parity, CLI telemetry-init, and typecheck checks
-- [ ] 3.2 Run full configured validation gate
+- [x] 3.1 Run targeted dispatcher, template parity, CLI telemetry-init, and typecheck checks — 4467b5a862
+- [x] 3.2 Run configured validation checks (scoped to touched packages under lean mode; full-repo test/build deferred to CI) — 4467b5a862
