@@ -48,25 +48,25 @@ Close the operational review loop for Agent Orchestrator traces in the `needs-re
 
 ### Phase 1: Schema, Privacy & Core Notification Helper
 
-- [ ] 1.1 Add AgentRunReview entity, stacked migration, encryption map, and privacy coverage
-- [ ] 1.2 Add additive deleteByGroupKey helper to core NotificationService
+- [x] 1.1 Add AgentRunReview entity, stacked migration, encryption map, and privacy coverage — `029fac8e6d`
+- [x] 1.2 Add additive deleteByGroupKey helper to core NotificationService — `029fac8e6d`
 
 ### Phase 2: Command, API Routes, Queue Filters & Notification Clearing
 
-- [ ] 2.1 Add validators, review query helpers, and update reviewRequestedRuns filters
-- [ ] 2.2 Implement acknowledgeReview command, event, POST /runs/[id]/review, and GET /runs(+/[id]) wiring
-- [ ] 2.3 Add run-review-acknowledged notification clearing subscriber
+- [x] 2.1 Add validators, review query helpers, and update reviewRequestedRuns filters — `92c195689e`
+- [x] 2.2 Implement acknowledgeReview command, event, POST /runs/[id]/review, and GET /runs(+/[id]) wiring — `92c195689e`
+- [x] 2.3 Add run-review-acknowledged notification clearing subscriber — `92c195689e`
 
 ### Phase 3: Traces UI & 5 Locales
 
-- [ ] 3.1 Add ReviewAcknowledgementDialog and update trace types and URL filters
-- [ ] 3.2 Wire Traces list Show reviewed toggle and Trace detail Mark reviewed action & badge
-- [ ] 3.3 Add translations across all 5 locales (en, de, es, pl, ko)
+- [x] 3.1 Add ReviewAcknowledgementDialog and update trace types and URL filters — `a0bbcbe418`
+- [x] 3.2 Wire Traces list Show reviewed toggle and Trace detail Mark reviewed action & badge — `a0bbcbe418`
+- [x] 3.3 Add translations across all 5 locales (en, de, es, pl, ko) — `a0bbcbe418`
 
 ### Phase 4: Unit & Integration Tests
 
-- [ ] 4.1 Add unit tests for command, queue filters, encryption, and notification clearing
-- [ ] 4.2 Add integration test for trace review acknowledgement API and UI
+- [x] 4.1 Add unit tests for command, queue filters, encryption, and notification clearing — `041551e337`
+- [x] 4.2 Add integration test for trace review acknowledgement API and UI — `041551e337`
 
 ### Phase 5: Validation, Review Pass & Browser QA
 
