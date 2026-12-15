@@ -3,6 +3,8 @@ import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
 import { buildRecordAccessState } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { companyIdentifierDraftSchema } from '../../data/validators'
 
+export const identifierResource = 'customers/company-identifiers'
+
 const draft = companyIdentifierDraftSchema.shape
 const timestamp = z.string().datetime({ offset: true }).refine((value) => Number.isFinite(Date.parse(value)))
 const itemSchema = z.object({

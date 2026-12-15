@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { getCurrentOrganizationScopeVersion, readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
-import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 
@@ -12,7 +12,8 @@ export type PreviewCheck = {
 
 export function useIdentifierPreviews(enabled = true) {
   const scopeVersion = useOrganizationScopeVersion()
-  const requestScope = React.useMemo(() => ({ version: scopeVersion, selection: readRequestOrganizationScope() }), [scopeVersion])
+  const selection = useOrganizationScopeDetail()
+  const requestScope = React.useMemo(() => readRequestOrganizationScope() ?? selection, [selection])
   const latest = React.useRef(0)
   const [revision, setRevision] = React.useState(0)
   const previews = React.useMemo(() => {
@@ -71,10 +72,10 @@ export function useIdentifierPreviews(enabled = true) {
   }, [enabled])
 
   function assertCurrent(t: TranslateFn) {
-    const current = readRequestOrganizationScope()
-    if (requestScope.version !== getCurrentOrganizationScopeVersion()
-      || requestScope.selection?.organizationId !== current?.organizationId
-      || requestScope.selection?.tenantId !== current?.tenantId) {
+    const current = readRequestOrganizationScope() ?? selection
+    if (scopeVersion !== getCurrentOrganizationScopeVersion()
+      || requestScope.organizationId !== current.organizationId
+      || requestScope.tenantId !== current.tenantId) {
       throw createCrudFormError(t('customers.identifiers.errors.scopeChanged'))
     }
     if (revision !== latest.current) throw createCrudFormError(t('customers.identifiers.errors.draftChanged'))

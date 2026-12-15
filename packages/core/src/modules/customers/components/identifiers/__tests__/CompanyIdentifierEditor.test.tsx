@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, fireEvent, screen } from '@testing-library/react'
-import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { act, fireEvent, renderHook, screen } from '@testing-library/react'
+import { emitOrganizationScopeChanged, getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
 import type { CompanyIdentifierDraft } from '../../../data/validators'
@@ -52,6 +52,24 @@ describe('Company identifier fields', () => {
   afterAll(() => {
     if (scrollDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor)
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  })
+
+  it('accepts the initial organization when the switcher persists the server selection after the form mounts', () => {
+    const initial = { organizationId: 'company-org', tenantId: 'company-tenant' }
+    const version = getCurrentOrganizationScopeVersion()
+    const { result } = renderHook(() => useIdentifierPreviews())
+    try {
+      document.cookie = 'om_selected_org=company-org'
+      document.cookie = 'om_selected_tenant=company-tenant'
+      act(() => emitOrganizationScopeChanged(initial, initial))
+      expect(getCurrentOrganizationScopeVersion()).toBe(version)
+      expect(() => result.current.assertCurrent(t)).not.toThrow()
+      document.cookie = 'om_selected_org=another-org'
+      expect(() => result.current.assertCurrent(t)).toThrow('customers.identifiers.errors.scopeChanged')
+    } finally {
+      document.cookie = 'om_selected_org=; max-age=0'
+      document.cookie = 'om_selected_tenant=; max-age=0'
+    }
   })
 
   it('lets users select a localized descriptor, add another row and remove it without losing the first value', async () => {
