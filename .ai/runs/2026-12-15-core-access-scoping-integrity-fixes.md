@@ -83,11 +83,11 @@ Every included fix was verified directly against `origin/main` source and its li
 
 ### Phase 2: Backoffice Module Scoping, Visibility & Policy Enforcement
 
-- [ ] 2.1 Allow WMS putaway self-assignment without user-directory access (#12588)
-- [ ] 2.2 Protect stocked warehouses across organizations during archive/undo (#12011)
-- [ ] 2.3 Align staff timesheet totals with intercepted list visibility (#11397)
-- [ ] 2.4 Enforce project access on staff timer start commands (#10969)
-- [ ] 2.5 Honor outbound email delivery policy in communication channels (#12593)
+- [x] 2.1 Allow WMS putaway self-assignment without user-directory access (#12588) — 7254d3c06e
+- [x] 2.2 Protect stocked warehouses across organizations during archive/undo (#12011) — 665eff4c13
+- [x] 2.3 Align staff timesheet totals with intercepted list visibility (#11397) — 4b34537395, df0b0cd8e7
+- [x] 2.4 Enforce project access on staff timer start commands (#10969) — 11edfd7f92
+- [x] 2.5 Honor outbound email delivery policy in communication channels (#12593) — b03c769733
 
 ### Phase 3: Data Integrity, Expiry, Search & Viewer Permissions
 
