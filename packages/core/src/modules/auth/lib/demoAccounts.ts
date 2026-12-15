@@ -18,6 +18,10 @@ export type LocalDevLoginGuidance = {
 export type LocalDevContextOptions = {
   host?: string | null
   forwardedHost?: string | null
+  forwardedFor?: string | null
+  realIp?: string | null
+  cfConnectingIp?: string | null
+  forwarded?: string | null
   requestUrl?: string | null
   isMonorepo?: boolean
 }
@@ -74,6 +78,149 @@ export function isLoopbackHostname(rawHost?: string | null): boolean {
   )
 }
 
+function isLoopbackIpv4(value: string): boolean {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value)
+  if (!match) return false
+  for (let i = 1; i <= 3; i += 1) {
+    const part = match[i]
+    if (part.length > 1 && part.startsWith('0')) return false
+    const num = Number(part)
+    if (!Number.isInteger(num) || num < 0 || num > 255) return false
+  }
+  return true
+}
+
+function isLoopbackIpValue(raw: string): boolean {
+  let candidate = raw.trim()
+  if (!candidate) return false
+
+  if (candidate.startsWith('[')) {
+    const closing = candidate.indexOf(']')
+    if (closing <= 1) return false
+    const remainder = candidate.slice(closing + 1)
+    if (remainder.length > 0 && !/^:\d+$/.test(remainder)) return false
+    candidate = candidate.slice(1, closing)
+  } else {
+    const colonCount = (candidate.match(/:/g) ?? []).length
+    if (colonCount === 1) {
+      const [hostPart, portPart] = candidate.split(':')
+      if (!hostPart || !/^\d+$/.test(portPart ?? '')) return false
+      candidate = hostPart
+    }
+  }
+
+  const lower = candidate.toLowerCase()
+  if (isLoopbackIpv4(lower)) return true
+  if (lower === '::1' || lower === '0:0:0:0:0:0:0:1') return true
+  if (lower.startsWith('::ffff:')) {
+    const mapped = lower.slice('::ffff:'.length)
+    return isLoopbackIpv4(mapped) || mapped === '7f00:1' || mapped === '7f00:0001'
+  }
+  return false
+}
+
+function areAllLoopbackIpEntries(raw: string): boolean {
+  const entries = raw.split(',')
+  if (entries.length === 0) return false
+  return entries.every((entry) => isLoopbackIpValue(entry))
+}
+
+function areAllLoopbackHostEntries(raw: string): boolean {
+  const entries = raw.split(',')
+  if (entries.length === 0) return false
+  return entries.every((entry) => {
+    const trimmed = entry.trim()
+    return trimmed.length > 0 && isLoopbackHostname(trimmed)
+  })
+}
+
+function splitQuotedHeader(raw: string, delimiter: ',' | ';'): string[] | null {
+  const parts: string[] = []
+  let current = ''
+  let inQuotes = false
+  let escaped = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (escaped) {
+      current += ch
+      escaped = false
+      continue
+    }
+    if (inQuotes) {
+      if (ch === '\\') {
+        current += ch
+        escaped = true
+      } else if (ch === '"') {
+        current += ch
+        inQuotes = false
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === '"') {
+      current += ch
+      inQuotes = true
+    } else if (ch === delimiter) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  if (inQuotes || escaped) return null
+  parts.push(current)
+  return parts
+}
+
+function unquoteForwardedValue(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (!trimmed.startsWith('"')) {
+    return trimmed.includes('"') ? null : trimmed
+  }
+  if (trimmed.length < 2 || !trimmed.endsWith('"')) return null
+  let unquoted = ''
+  let escaped = false
+  for (let i = 1; i < trimmed.length - 1; i += 1) {
+    const ch = trimmed[i]
+    if (escaped) {
+      unquoted += ch
+      escaped = false
+    } else if (ch === '\\') {
+      escaped = true
+    } else if (ch === '"') {
+      return null
+    } else {
+      unquoted += ch
+    }
+  }
+  return escaped ? null : unquoted
+}
+
+function isLoopbackForwardedHeader(raw: string): boolean {
+  const elements = splitQuotedHeader(raw, ',')
+  if (!elements || elements.length === 0) return false
+  for (const element of elements) {
+    const trimmedElement = element.trim()
+    if (!trimmedElement) return false
+    const params = splitQuotedHeader(trimmedElement, ';')
+    if (!params || params.length === 0) return false
+    for (const param of params) {
+      const trimmedParam = param.trim()
+      if (!trimmedParam) continue
+      const eqIndex = trimmedParam.indexOf('=')
+      if (eqIndex <= 0) return false
+      const key = trimmedParam.slice(0, eqIndex).trim().toLowerCase()
+      const value = unquoteForwardedValue(trimmedParam.slice(eqIndex + 1))
+      if (value === null) return false
+      if (key === 'for' && !isLoopbackIpValue(value)) return false
+      if (key === 'host' && !isLoopbackHostname(value)) return false
+    }
+  }
+  return true
+}
+
 function isLoopbackUrlValue(rawUrl: string): boolean {
   if (!rawUrl) return true
   try {
@@ -112,7 +259,19 @@ export function isExplicitLocalDevelopment(
   if (publicAppUrl && !isLoopbackUrlValue(publicAppUrl)) return false
 
   const forwardedHost = options.forwardedHost?.trim()
-  if (forwardedHost && !isLoopbackHostname(forwardedHost)) return false
+  if (forwardedHost && !areAllLoopbackHostEntries(forwardedHost)) return false
+
+  const forwardedFor = options.forwardedFor?.trim()
+  if (forwardedFor && !areAllLoopbackIpEntries(forwardedFor)) return false
+
+  const realIp = options.realIp?.trim()
+  if (realIp && !areAllLoopbackIpEntries(realIp)) return false
+
+  const cfConnectingIp = options.cfConnectingIp?.trim()
+  if (cfConnectingIp && !areAllLoopbackIpEntries(cfConnectingIp)) return false
+
+  const forwarded = options.forwarded?.trim()
+  if (forwarded && !isLoopbackForwardedHeader(forwarded)) return false
 
   const host = options.host?.trim()
   if (host && !isLoopbackHostname(host)) return false

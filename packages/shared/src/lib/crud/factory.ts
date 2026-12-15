@@ -2331,12 +2331,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       // Hand them an isolated copy and detect rewrites against a snapshot taken
       // before they run.
       const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      const beforeInterceptors = await applyInterceptorsBefore({
+      const beforeInterceptors = await runOnPrimary(() => applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
         query: cloneInterceptorQuery(validated as Record<string, unknown>),
-      })
+      }))
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
         return beforeInterceptors.errorResponse
@@ -2363,7 +2363,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const parsedIds = parseIdsParam(queryParams.ids)
       const idsParamProvided = isIdsParamProvided(queryParams.ids)
 
-      await opts.hooks?.beforeList?.(validated as any, ctx)
+      if (opts.hooks?.beforeList) {
+        await runOnPrimary(async () => {
+          await opts.hooks!.beforeList!(validated as any, ctx)
+        })
+      }
       profiler.mark('before_list_hook')
 
       const availableFormats = resolveAvailableExportFormats(opts.list)
@@ -2376,7 +2380,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
-      const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
+      const listRowAccess = withContributedAccessTerms(
+        await runOnPrimary(() => resolveListRowAccess(request, ctx)),
+        contributedAccessTerms,
+      )
       const listFieldHook = getRecordAccess(ctx.container).fieldHook
       const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
       const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (

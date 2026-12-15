@@ -1374,6 +1374,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       await loadRateLimitProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
       await prepareRateLimitProviderSelection()
     }
+    await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     await prepareKmsDriverFromAppRoot(resolved.appDir)
     await prepareOcrProviderFromAppRoot(resolved.appDir)
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {

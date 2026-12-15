@@ -564,8 +564,104 @@ async function loadRegistrations(state: RateLimitProviderRuntimeState): Promise<
   }
 }
 
+const DEFAULT_STARTUP_HEALTHCHECK_TIMEOUT_MS = 5_000
+const RATE_LIMIT_STORE_METHODS = [
+  'consume',
+  'get',
+  'delete',
+  'penalty',
+  'reward',
+  'block',
+  'healthcheck',
+  'close',
+] as const
+const STARTUP_HEALTHCHECK_TIMEOUT = Symbol('rate-limit-startup-healthcheck-timeout')
+
+export function assertRateLimitStoreContract(
+  store: unknown,
+  providerId: string,
+): asserts store is RateLimitStore {
+  if (!store || typeof store !== 'object') {
+    throw new RateLimitProviderError(
+      'invalid_registration',
+      `Rate-limit provider "${providerId}" create() must return a RateLimitStore object`,
+      { providerId },
+    )
+  }
+  const candidate = store as Record<string, unknown>
+  const missing = RATE_LIMIT_STORE_METHODS.filter((method) => typeof candidate[method] !== 'function')
+  if (missing.length > 0) {
+    throw new RateLimitProviderError(
+      'invalid_registration',
+      `Rate-limit provider "${providerId}" store is missing required RateLimitStore method(s): ${missing.join(', ')}`,
+      { providerId },
+    )
+  }
+}
+
+async function verifyRateLimitStoreStartupHealth(
+  store: RateLimitStore,
+  providerId: string,
+  timeoutMs: number,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const healthPromise = Promise.resolve().then(() => store.healthcheck())
+  let outcome: RateLimitStoreHealthcheckResult | typeof STARTUP_HEALTHCHECK_TIMEOUT
+  try {
+    outcome = await Promise.race([
+      healthPromise,
+      new Promise<typeof STARTUP_HEALTHCHECK_TIMEOUT>((resolve) => {
+        timer = setTimeout(() => resolve(STARTUP_HEALTHCHECK_TIMEOUT), timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } catch (error) {
+    await Promise.resolve().then(() => store.close()).catch(() => {})
+    const code: RateLimitProviderErrorCode =
+      isRateLimitProviderError(error) && error.code === 'timeout' ? 'timeout' : 'unavailable'
+    const rawDetail = error instanceof Error ? error.message : String(error)
+    const detail = scrubRateLimitSecrets(rawDetail).trim()
+    throw new RateLimitProviderError(
+      code,
+      detail
+        ? `Rate-limit provider "${providerId}" startup healthcheck failed: ${detail}`
+        : `Rate-limit provider "${providerId}" startup healthcheck failed`,
+      { providerId, cause: error },
+    )
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+
+  if (outcome === STARTUP_HEALTHCHECK_TIMEOUT) {
+    void healthPromise.catch(() => {})
+    await Promise.resolve().then(() => store.close()).catch(() => {})
+    throw new RateLimitProviderError(
+      'timeout',
+      scrubRateLimitSecrets(`Rate-limit provider "${providerId}" startup healthcheck timed out after ${timeoutMs}ms`),
+      { providerId },
+    )
+  }
+
+  if (!outcome || outcome.ok !== true) {
+    await Promise.resolve().then(() => store.close()).catch(() => {})
+    const rawDetail = typeof outcome?.detail === 'string' ? outcome.detail.trim() : ''
+    const detail = rawDetail ? scrubRateLimitSecrets(rawDetail) : ''
+    throw new RateLimitProviderError(
+      'unavailable',
+      detail
+        ? `Rate-limit provider "${providerId}" startup healthcheck reported unhealthy: ${detail}`
+        : `Rate-limit provider "${providerId}" startup healthcheck reported unhealthy`,
+      { providerId },
+    )
+  }
+}
+
 export async function prepareRateLimitProviderSelection(
-  options: { env?: RateLimitProviderEnv; registrations?: ReadonlyArray<RateLimitProviderRegistration> } = {},
+  options: {
+    env?: RateLimitProviderEnv
+    registrations?: ReadonlyArray<RateLimitProviderRegistration>
+    startupTimeoutMs?: number
+  } = {},
 ): Promise<PreparedRateLimitProvider | null> {
   const env = options.env ?? process.env
   if (!readRateLimitEnabled(env)) {
@@ -607,10 +703,19 @@ export async function prepareRateLimitProviderSelection(
 
     let store: RateLimitStore
     try {
-      store = await resolved.definition.create(resolved.config, {
+      const created = await resolved.definition.create(resolved.config, {
         namespace: resolved.namespace,
         logger: hostLogger,
       })
+      try {
+        assertRateLimitStoreContract(created, resolved.id)
+      } catch (contractError) {
+        if (created && typeof (created as Partial<RateLimitStore>).close === 'function') {
+          await Promise.resolve().then(() => (created as RateLimitStore).close()).catch(() => {})
+        }
+        throw contractError
+      }
+      store = created
     } catch (error) {
       throw toSanitizedRateLimitProviderError(error, {
         code: 'unavailable',
@@ -618,6 +723,14 @@ export async function prepareRateLimitProviderSelection(
         message: `Rate-limit provider "${resolved.id}" failed to initialize`,
       })
     }
+
+    const startupTimeoutMs =
+      typeof options.startupTimeoutMs === 'number'
+      && Number.isFinite(options.startupTimeoutMs)
+      && options.startupTimeoutMs > 0
+        ? options.startupTimeoutMs
+        : DEFAULT_STARTUP_HEALTHCHECK_TIMEOUT_MS
+    await verifyRateLimitStoreStartupHealth(store, resolved.id, startupTimeoutMs)
 
     const redactedSettings = resolved.definition.redact ? resolved.definition.redact(resolved.config) : {}
     const prepared: PreparedRateLimitProvider = {
