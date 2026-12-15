@@ -196,6 +196,7 @@ describe('syncIntegritySets', () => {
     expect(rows[0]).toMatchObject({
       tenantId: 'tenant-1',
       organizationId: 'org-1',
+      kind: 'integrity',
       capability: 'test.integrity_agent',
       version: resolveIntegritySet(entry)?.version,
       body: { kind: 'integrity', capability: 'test.integrity_agent' },
@@ -224,10 +225,30 @@ describe('syncIntegritySets', () => {
     expect(resolved?.body).toMatchObject({ kind: 'grounding' })
   })
 
-  it('ignores a non-grounding body stored under the grounding version', async () => {
+  it('isolates grounding and integrity rows of one capability by the kind column, even on a version collision', async () => {
+    const { em, rows } = createFakeEm()
+    const groundingVersion = guardrailSetVersionFor(resolveGroundingSet(GROUNDING_CAPABILITY)!)
+    rows.push({
+      tenantId: SCOPE.tenantId,
+      organizationId: SCOPE.organizationId,
+      kind: 'integrity',
+      capability: GROUNDING_CAPABILITY,
+      version: groundingVersion,
+      body: integritySetBodyFor({ id: GROUNDING_CAPABILITY, integrity: [quoteRule()] }),
+    })
+
+    expect(await resolveCurrentGroundingSet(em, SCOPE, GROUNDING_CAPABILITY)).toBeNull()
+    expect(await syncGroundingSets(em, SCOPE)).toBe(1)
+    expect(rows.map((row) => row.kind)).toEqual(['integrity', 'grounding'])
+    const resolved = await resolveCurrentGroundingSet(em, SCOPE, GROUNDING_CAPABILITY)
+    expect(resolved?.body).toMatchObject({ kind: 'grounding' })
+  })
+
+  it('ignores a non-grounding body stored under the grounding kind and version', async () => {
     const { em, rows } = createFakeEm()
     rows.push({
       organizationId: SCOPE.organizationId,
+      kind: 'grounding',
       capability: GROUNDING_CAPABILITY,
       version: guardrailSetVersionFor(resolveGroundingSet(GROUNDING_CAPABILITY)!),
       body: integritySetBodyFor({ id: GROUNDING_CAPABILITY, integrity: [quoteRule()] }),

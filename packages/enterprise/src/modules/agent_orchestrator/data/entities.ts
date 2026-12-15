@@ -1050,8 +1050,8 @@ export class AgentGuardrailCheck {
 /**
  * A versioned guardrail SET for one capability (Wave 3, Phase 4 — grounding).
  * Append-only by version (omits `updated_at`/`deleted_at`): each row pins a
- * capability's policy body under a CONTENT-HASH `version`. The grounding sync
- * (setup.ts `seedDefaults`) upserts one row per `(organizationId, capability,
+ * capability's policy body under a CONTENT-HASH `version`. The grounding and
+ * integrity syncs upsert one row per `(organizationId, kind, capability,
  * version)` — re-syncing an unchanged body is a no-op (idempotent), and editing
  * the body produces a new content-hash → a new append-only version. The
  * `guardrailSetVersion` recorded on every grounding `AgentGuardrailCheck` is this
