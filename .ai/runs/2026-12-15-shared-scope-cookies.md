@@ -4,6 +4,8 @@
 
 Resolve #5713 by sharing the organization and tenant cookie names, the all-organizations sentinel, and cookie parsing between auth, CRUD, browser scope tracking, and directory.
 
+Source doc: .ai/specs/2026-12-15-shared-scope-cookies.md
+
 ## Scope
 
 Keep the existing directory exports and caller-specific behavior. Leave cookie writers and unrelated scope consumers for separate changes.
@@ -18,12 +20,13 @@ Keep the existing directory exports and caller-specific behavior. Leave cookie w
 Superadmin auth and browser request tracking distinguish an absent organization cookie from an empty one. Ordinary selection parsing treats both as no selection.
 
 ## Progress
+PR: #12694
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Implementation
 
-- [ ] 1.1 Consolidate scope cookie parsing and test edge cases
+- [x] 1.1 Consolidate scope cookie parsing and test edge cases — 37e5d38e01
 
 ### Phase 2: Verification
 
