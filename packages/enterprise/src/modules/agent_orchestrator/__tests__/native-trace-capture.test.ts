@@ -155,16 +155,15 @@ function stepsWithCall(call: NativeModelCallRecord): NativeStepRecord[] {
 }
 
 describe('buildNativeTracePayload llm span metadata', () => {
-  it('writes legacy, gen_ai and om keys for a step with a call record and reads them back', () => {
+  it('writes gen_ai and om keys for a step with a call record and reads them back', () => {
     const call = buildCall()
     const payload = buildNativeTracePayload({ ...baseInput(), steps: stepsWithCall(call) })
     const [stepSpan, , secondStep] = payload.spans ?? []
     const attributes = stepSpan.attributes as Record<string, unknown>
 
     expect(attributes).toMatchObject({
-      inputTokens: 100,
-      outputTokens: 20,
-      finishReason: 'tool-calls',
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 100,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 20,
       [GEN_AI_ATTRIBUTES.operationName]: 'chat',
       [GEN_AI_ATTRIBUTES.outputType]: 'json',
       [GEN_AI_ATTRIBUTES.providerName]: 'openai',
@@ -179,6 +178,8 @@ describe('buildNativeTracePayload llm span metadata', () => {
       [OM_LLM_ATTRIBUTES.captureFidelity]: 'exact',
     })
     expect(attributes[GEN_AI_ATTRIBUTES.requestTopP]).toBeUndefined()
+    expect(attributes).not.toHaveProperty('inputTokens')
+    expect(attributes).not.toHaveProperty('finishReason')
     expect(attributes[OM_LLM_ATTRIBUTES.paramsDefaults]).toBeUndefined()
     expect(JSON.stringify(attributes)).not.toContain('providerOptions')
 
@@ -209,7 +210,11 @@ describe('buildNativeTracePayload llm span metadata', () => {
       fidelity: 'exact',
     })
 
-    expect(secondStep.attributes).toEqual({ inputTokens: 60, outputTokens: 30, finishReason: 'stop' })
+    expect(secondStep.attributes).toEqual({
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 60,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 30,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
+    })
   })
 
   it('marks provider defaults and an unknown price when no params were sent and the model has no price', () => {
@@ -228,16 +233,16 @@ describe('buildNativeTracePayload llm span metadata', () => {
     expect(attributes[GEN_AI_ATTRIBUTES.requestModel]).toBe('local-model')
   })
 
-  it('keeps exactly the legacy attributes when the capture level is off', () => {
+  it('keeps exactly the gen_ai usage attributes when the capture level is off', () => {
     const payload = buildNativeTracePayload({
       ...baseInput(),
       steps: stepsWithCall(buildCall()),
       captureLevel: 'off',
     })
     expect((payload.spans ?? [])[0].attributes).toEqual({
-      inputTokens: 100,
-      outputTokens: 20,
-      finishReason: 'tool-calls',
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 100,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 20,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['tool-calls'],
     })
   })
 
@@ -319,8 +324,8 @@ describe('buildNativeTracePayload llm span metadata', () => {
     const spans = payload.spans ?? []
     expect(spans).toHaveLength(1)
     expect(spans[0].attributes).toMatchObject({
-      inputTokens: 42,
-      outputTokens: 7,
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 42,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 7,
       [GEN_AI_ATTRIBUTES.providerName]: 'anthropic',
       [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
       [OM_LLM_ATTRIBUTES.costMicros]: 77,
@@ -347,9 +352,9 @@ describe('buildNativeTracePayload llm span metadata', () => {
       steps: stepsWithCall(buildCall({ responseId: 'r'.repeat(5000) })),
     })
     expect((payload.spans ?? [])[0].attributes).toEqual({
-      inputTokens: 100,
-      outputTokens: 20,
-      finishReason: 'tool-calls',
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 100,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 20,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['tool-calls'],
     })
   })
 })
@@ -459,13 +464,13 @@ describe('buildNativeTracePayload span attribute cap with offloaded content', ()
     expect(attributes[OM_LLM_ATTRIBUTES.contentRedactions]).toEqual([{ rule: 'email', count: 1 }])
   })
 
-  it('falls back to the legacy keys plus the content references, never dropping keys or status', () => {
+  it('falls back to the usage keys plus the content references, never dropping keys or status', () => {
     const call = buildCall({ contentOutcome: outcome, responseId: 'r'.repeat(5000) })
     const attributes = attributesFor({ responseId: 'r'.repeat(5000) })
     expect(attributes).toEqual({
-      inputTokens: 100,
-      outputTokens: 20,
-      finishReason: 'tool-calls',
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 100,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 20,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['tool-calls'],
       [OM_LLM_ATTRIBUTES.contentRequestKey]: outcome.requestKey,
       [OM_LLM_ATTRIBUTES.contentRequestSha256]: call.requestSha256,
       [OM_LLM_ATTRIBUTES.contentRequestBytes]: 2048,
@@ -505,9 +510,9 @@ describe('buildNativeTracePayload', () => {
     expect(stepSpan.kind).toBe('llm')
     expect(stepSpan.name).toBe('llm:gpt-5-mini')
     expect(stepSpan.attributes).toEqual({
-      inputTokens: 100,
-      outputTokens: 20,
-      finishReason: 'tool-calls',
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 100,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 20,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['tool-calls'],
     })
     expect(stepSpan.durationMs).toBe(500)
 
@@ -524,9 +529,9 @@ describe('buildNativeTracePayload', () => {
     ])
 
     expect(secondStep.attributes).toEqual({
-      inputTokens: 60,
-      outputTokens: 30,
-      finishReason: 'stop',
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 60,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 30,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
     })
   })
 
@@ -569,7 +574,7 @@ describe('buildNativeTracePayload', () => {
       externalSpanId: `${RUN_ID}:0`,
       kind: 'llm',
       durationMs: 950,
-      attributes: { inputTokens: 42, outputTokens: 7 },
+      attributes: { [GEN_AI_ATTRIBUTES.usageInputTokens]: 42, [GEN_AI_ATTRIBUTES.usageOutputTokens]: 7 },
     })
   })
 })
