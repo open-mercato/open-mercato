@@ -5,7 +5,7 @@
 **Branch:** fix/r5-ca2-cart-identity-binding
 **Base:** `origin/main` at `cdd9407c10` (CA1 #12389 and CA0 #10008 merged)
 **Source spec:** .ai/specs/2026-08-14-cart-module.md (rev 10.10) — §5.2 trigger 2, §6a.1a last bullet, §8.2, §8.3, §8.4 (D-R5-21, X1), §10 binding rule and route table, §14 TC-CART-BIND-01…06, §15 row CA2, §15a uniform `404`, §16a D-R5-21 row
-**Re-landing plan:** step CA2 of `.ai/plans/2026-11-19-ecommerce-release-5-relanding-plan.md` (untracked, primary checkout; rules R1–R14; §7.3 RL-17 open)
+**Re-landing plan:** step CA2 of `.ai/plans/2026-11-19-ecommerce-release-5-relanding-plan.md` (untracked, primary checkout; rules R1–R14; §7.3 RL-17 closed 2026-12-15: waiver signer `adeptofvoltron`)
 **Reference implementation:** closed PR #8268 at `bdb747c36a`, diff base `b7b5309ccc`; original Step 2.9 `0ac273199e` (the D-R5-21 half only: `lib/currentCartRoute.ts`, the `sourceToken` hunk of `commands/merge.ts`, `lib/__tests__/currentCartRoute.identity-binding.test.ts`, the three `merge.test.ts` cases) and fix commit `ff33a680e4`
 **Claim run id:** dee7a6f5-f73e-459c-aed4-b0e8f3a1f24a
 
@@ -23,10 +23,10 @@
 | 2 | 2.1 | OpenAPI 404 descriptions and the storefront cart API docs | inline | done | d7748a69c1 |
 | 2 | 2.2 | TC-CART-BIND-01-06 Playwright suite | inline | done | 76a7394767 |
 | 2 | 2.3 | Upgrade note, security-exception record and spec rev 10.11 | inline | done | 9acec0515b |
-| 3 | 3.1 | Name the core-team waiver signer in the security-exception record (RL-17) | inline | todo | — |
+| 3 | 3.1 | Name the core-team waiver signer in the security-exception record (RL-17) | inline | done | — |
 | 4 | 4.1-review-fix | Review fixes: identity re-checks on every row cart.get reads, buyer before status in reprice, merge target and undo survivor under the locks | inline | done | 838d8edb0b |
 
-`Exec` is `inline` for every Step: Steps 1.2–1.4 share one design (the session read of 1.1, the uniform `404`), and this run is itself a delegated session. Step 3.1 waits for the owner (RL-17): it stays `todo` until a core-team member is named, so the PR stays a draft (see Risks).
+`Exec` is `inline` for every Step: Steps 1.2–1.4 share one design (the session read of 1.1, the uniform `404`), and this run is itself a delegated session. Step 3.1 waited for the owner (RL-17). The core-team waiver was granted by `adeptofvoltron` on 2026-12-15 ([acknowledgement](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)), so the PR left draft.
 
 ## Goal
 
@@ -64,7 +64,7 @@ An identified basket (`carts.customer_user_id` set) answers on every `/api/cart/
 | 3 | Static `getCustomerAuthFromRequest` import in `currentCartRoute.ts` and `merge.ts` | `optionalRequires: ['customer_accounts']` + capability label (×2 copies) + module guard + dynamic import in one helper file, because `yarn check:module-coupling --fail` flags an undeclared cart → customer_accounts reference (R1) |
 | 4 | Route-edge peek alone | Plus the one-direction guard under CA0b's reprice lock (spec §8.4 "Consequences", first bullet): closes the anonymous-peek / concurrent-identify race. Spec-driven addition beyond the reference |
 | 5 | `sourceToken` check once, before the lock | Twice: before the lock and under the locks after the refresh (main gained CA0's locks and #12169's in-lock activity since the reference), so a refused merge stamps no activity and a source identified meanwhile is never adopted or summed |
-| 6 | `UPGRADE_NOTES.md` entry | Fragment `upgrade-notes/unreleased/…` + security-exception record (`waiver_by: pending`, RL-17 open) + `security` label (precedents #12250, #12073) |
+| 6 | `UPGRADE_NOTES.md` entry | Fragment `upgrade-notes/unreleased/…` + security-exception record (`waiver_by: adeptofvoltron`, RL-17 closed 2026-12-15) + `security` label (precedents #12250, #12073) |
 | 7 | — | openApi `404` descriptions of the eight route files and `apps/docs/docs/api/cart.mdx` (D-R5-21 changes the public storefront API) |
 | 8 | Labels `bug` · `needs-qa` · `priority-high` · `risk-high` | Plus `security` |
 
@@ -108,7 +108,7 @@ Open PRs, not taken over: #9582 (`customerAuth.ts` lines 1–5, `getCustomerAuth
 
 ### Phase 3 — Owner sign-off
 
-- **3.1 Name the core-team waiver signer in the security-exception record (RL-17).** `waiver_by: <login>` once a core-team member acknowledges the waiver on the PR (BACKWARD_COMPATIBILITY.md "Emergency Security Exception", condition 5). Owner action; the PR stays a draft until then.
+- **3.1 Name the core-team waiver signer in the security-exception record (RL-17).** `waiver_by: <login>` once a core-team member acknowledges the waiver on the PR (BACKWARD_COMPATIBILITY.md "Emergency Security Exception", condition 5). Owner action. Done 2026-12-15: `waiver_by: adeptofvoltron`, acknowledged on the PR ([comment](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)).
 
 ### Phase 4 — Review fixes
 
@@ -118,7 +118,7 @@ Open PRs, not taken over: #9582 (`customerAuth.ts` lines 1–5, `getCustomerAuth
 
 | # | Finding | Severity | Disposition |
 |---|---|---|---|
-| 1 | Security-exception record has `waiver_by: pending` | blocker | Owner action (RL-17): Step 3.1; the PR stays a draft until a core-team member acknowledges the waiver |
+| 1 | Security-exception record has `waiver_by: pending` | blocker | Resolved in Step 3.1: waiver granted by core-team member `adeptofvoltron` ([comment](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)) |
 | 2 | Second session read; compare with `routeContext.customerUserId` instead, drop `optionalRequires` and `next/server.js` | major | Declined: spec §8.4 and the CA2 brief ("Must keep") require the identity from `getCustomerAuthFromRequest` with its live session check, never the cached buyer context. The extra read runs only for identified carts (and once per login-time merge). The race guards inside the commands compare with the route context resolved from the same session |
 | 3 | Race half closed: `cart.get` yield path returns the stored cart; merge target and undo survivor not re-checked under the locks | minor | Fixed in 4.1-review-fix |
 | 4 | `next/server.js` edit is unrelated core change | nit | Declined: on the card's Must keep list (ff33a680e4); CH1a's checkout command import needs it |
@@ -128,6 +128,6 @@ Also found while running `TC-CART-BIND-03`: trigger 2 fires only on a `buyer_dig
 ## Risks
 
 - **Size (R2):** pack estimate ~110 code / ~750 tests (card 80 / 260 is stale). Split rule: past ~220 code or ~1,500 test lines → stop and propose CA2 (route edge + reprice guard) / CA2-merge (the `sourceToken` checks).
-- **Behaviour change on STABLE §7 routes, no bridge:** storefronts that replay a kept token after logout get `404` (D-R5-21, Ask First approved). Needs a named core-team waiver (RL-17 open) → Step 3.1 stays `todo` and the PR stays a draft.
+- **Behaviour change on STABLE §7 routes, no bridge:** storefronts that replay a kept token after logout get `404` (D-R5-21, Ask First approved). The named core-team waiver (RL-17) is granted by `adeptofvoltron` ([comment](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)); Step 3.1 records it.
 - **Playwright needs the app.** If it cannot be started locally, the PR body says CI is the first run of TC-CART-BIND-01-06.
 - Real-PG suites need Docker (testcontainers); without it CI is their first run.

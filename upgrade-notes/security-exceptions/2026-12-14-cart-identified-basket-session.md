@@ -2,7 +2,7 @@
 pr: 12567
 surface: "/api/cart/current/* (STABLE §7)"
 classification: STABLE
-waiver_by: pending
+waiver_by: adeptofvoltron
 spec: .ai/specs/2026-08-14-cart-module.md
 ---
 
@@ -14,4 +14,4 @@ STABLE API (§7): every `/api/cart/current/*` route now answers an identified ca
 
 **Migration.** Storefronts forward the customer session with `X-Cart-Token`, start a new guest cart after logout, and merge on login as before. Operators have nothing to migrate. See the [upgrade note](../unreleased/2026-12-14-cart-identified-basket-session.md) and the compatibility rationale in [cart spec §16a](../../.ai/specs/2026-08-14-cart-module.md) (D-R5-21 row).
 
-Named core-team waiver of deprecation steps 1–3 is pending; the acknowledgment is requested on [#12567](https://github.com/open-mercato/open-mercato/pull/12567).
+The core-team waiver of deprecation steps 1–3 is granted by `adeptofvoltron` and acknowledged on [#12567](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962).
