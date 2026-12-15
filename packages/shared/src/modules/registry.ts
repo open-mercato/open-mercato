@@ -40,8 +40,10 @@ export type PageMetadata = {
   requireAuth?: boolean
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: readonly string[]
-  // Optional fine-grained feature requirements
+  // Optional fine-grained feature requirements (all must match)
   requireFeatures?: readonly string[]
+  // Optional fine-grained feature requirements (at least one must match)
+  requireAnyFeatures?: readonly string[]
   // Portal: require customer (portal user) authentication instead of staff auth
   requireCustomerAuth?: boolean
   // Portal: require customer-specific features (checked against CustomerRbacService)
@@ -105,8 +107,10 @@ export type ModuleRoute = {
   requireAuth?: boolean
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
-  // Optional fine-grained feature requirements
+  // Optional fine-grained feature requirements (all must match)
   requireFeatures?: string[]
+  // Optional fine-grained feature requirements (at least one must match)
+  requireAnyFeatures?: string[]
   // Portal: require customer (portal user) authentication instead of staff auth
   requireCustomerAuth?: boolean
   // Portal: require customer-specific features (checked against CustomerRbacService)
@@ -206,6 +210,14 @@ export type ModuleWorker = {
   moduleId?: string
   queue: string
   concurrency: number
+  /**
+   * Resolves the worker's `metadata.concurrency` at worker startup.
+   *
+   * Present only for workers whose `metadata.concurrency` cannot be resolved statically at
+   * generate time (for example env-driven expressions or helper calls). Keeps static
+   * `concurrency` as the fallback for manifests and older generated registries.
+   */
+  resolveConcurrency?: () => Promise<number | undefined>
   lockDuration?: number
   maxStalledCount?: number
   /**
@@ -289,6 +301,10 @@ export type Module = {
   runtime?: import('./runtime').ModuleRuntime
   // Optional: default encryption maps owned by the module (from encryption.ts)
   defaultEncryptionMaps?: import('./encryption').ModuleEncryptionMap[]
+  // Optional: inert data-exit declaration (from data-exit.ts), executed only by the enterprise data_exit module
+  dataExit?: import('./data-exit').DataExitModuleDeclaration
+  // Optional: inert privacy data-class declaration (from privacy.ts), executed only by enterprise privacy / data_exit runners
+  privacy?: import('./privacy').PrivacyModuleDeclaration
   // Optional: server-only upgrade actions owned by the module (from upgrades.ts)
   upgradeActions?: import('./upgrade-actions').UpgradeActionDefinition[]
   // Optional: integration marketplace declarations discovered from integration.ts
@@ -550,6 +566,7 @@ export function getDefaultEncryptionMaps(modules: Module[]): import('./encryptio
           fields: entry.fields.map((field) => ({
             field: field.field,
             hashField: field.hashField ?? null,
+            ...(field.requireKeyedHash ? { requireKeyedHash: true } : {}),
           })),
         },
       })
@@ -628,5 +645,34 @@ export function createLazyModuleWorkerAbandonHook(
       throw new Error(`[registry] Worker "${id}" was registered with an abandoned-job hook but its metadata no longer declares one`)
     }
     await hook(payload, info)
+  }
+}
+
+/**
+ * Resolves a worker's `metadata.concurrency` at worker startup.
+ *
+ * The generator serializes literal worker metadata into the registry, so a worker whose
+ * `metadata.concurrency` reads `process.env` or calls a helper function gets this lazy
+ * resolver alongside the static fallback `concurrency`. Emitted only for workers with
+ * dynamic concurrency so static workers avoid eagerly importing their module at startup.
+ */
+export function createLazyModuleWorkerConcurrencyResolver(
+  loadModule: () => Promise<unknown>,
+): () => Promise<number | undefined> {
+  let concurrencyPromise: Promise<number | undefined> | null = null
+  return () => {
+    concurrencyPromise ??= loadModule()
+      .then((loaded) => {
+        const metadata = (loaded as { metadata?: { concurrency?: unknown } } | null)?.metadata
+        const value = metadata?.concurrency
+        if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+        const floored = Math.floor(value)
+        return floored > 0 ? floored : undefined
+      })
+      .catch((error) => {
+        concurrencyPromise = null
+        throw error
+      })
+    return concurrencyPromise
   }
 }

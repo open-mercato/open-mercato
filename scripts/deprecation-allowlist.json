@@ -1,0 +1,452 @@
+{
+  "apps/mercato/src/app/api/[...slug]/route.ts": [
+    "@deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead."
+  ],
+  "packages/ai-assistant/src/frontend/constants.ts": [
+    "@deprecated Cmd+K is now reserved for Global Search. Use AI_CHAT_SHORTCUT (Cmd+J) to open the AI Assistant. Kept for backwards compatibility with external consumers."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/api/ai/chat/route.ts": [
+    "@deprecated Use `sessionId` instead."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/lib/agent-runtime.ts": [
+    "@deprecated Use `sessionId` instead. This alias was the original name of the same field; both names are accepted for one minor release to let callers migrate without a hard cut. `sessionId` takes precedence when both are provided."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/lib/ai-agent-definition.ts": [
+    "@deprecated Use `allowRuntimeOverride` instead. This alias is kept for one minor release and will be removed in a future version. The runtime checks `allowRuntimeOverride` first; if absent it falls back to this field. Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.",
+    "@deprecated Use `loop.maxSteps` instead. Honored as alias when `loop` is omitted. When both `maxSteps` and `loop.maxSteps` are specified, `loop.maxSteps` wins. This field will be removed in a future minor release. Phase 0 of spec `2026-04-28-ai-agents-agentic-loop-controls`.",
+    "@deprecated Use `appendSuggestions` for new code. Preserved as the original append-only field for backward compatibility."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/lib/log-redaction.ts": [
+    "@deprecated Blocks the event loop for a PBKDF2 run on every call. Use {@link apiKeySessionId} with the API key's record id instead."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/lib/mcp-exposure.ts": [
+    "@deprecated An invalid `OM_MCP_MUTATION_MODE` is now a startup error; use `findMcpExposureConfigError` / `assertValidMcpExposureConfig`."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/lib/model-factory.ts": [
+    "@deprecated Use `allowRuntimeOverride` instead. Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`."
+  ],
+  "packages/ai-assistant/src/modules/ai_assistant/lib/opencode-handlers.ts": [
+    "@deprecated since 0.6.0 — the original unscoped overload returned ALL pending questions across every OpenCode session and leaked cross-user / cross-tenant information (see security fix `.ai/specs/2026-05-24-fix-opencode-session-ownership.md`). The overload is kept as an importable symbol for source-compatibility (BC §3) but now throws on call. Migrate callers to {@link getOwnedPendingQuestions} with an authenticated principal. Throws an error rather than silently returning `[]` so stale callers surface during integration rather than producing \"no questions ever\" symptoms that would mask a regression."
+  ],
+  "packages/cli/src/lib/generators/module-extension-facts.ts": [
+    "@deprecated Use {@link getFrameworkOverrideHostOperations}. This helper drops any host whose declared operation is not one of the three recognized modes, which collapses \"the catalog does not describe this host\" into \"the catalog describes it with a mode this generator has fallen behind on\" — the distinction the `unknown-framework-domain` / `unknown-framework-mode` diagnostics exist to keep apart. Every in-tree consumer has moved; the export is retained because `BACKWARD_COMPATIBILITY.md` classifies exported generator helpers as removable only through the deprecation protocol, and it stays behaviour-identical for as long as it exists."
+  ],
+  "packages/cli/src/lib/generators/module-facts.ts": [
+    "@deprecated Superseded by {@link renderModuleFactsDirectory}, which both build pipelines write. The hrefs rendered here assume the retired flat `.ai/guides/modules/<id>.md` location and resolve one path segment short of the shipped `<id>/index.md` layout. Retained so existing callers keep working.",
+    "@deprecated Flat rendering; read `directory` for the shipped layout.",
+    "@deprecated Legacy explicit module-id list; only consulted when `sources` is absent.",
+    "@deprecated Flat rendering; read `directoryByModule` for the shipped layout."
+  ],
+  "packages/core/src/modules/api_keys/data/entities.ts": [
+    "@deprecated Superseded by `sessionTokenHash` (#2254) — nothing reads or writes this anymore and `Migration20261012202110_api_keys` nulls out every existing value as part of scrubbing the plaintext token. Kept, not dropped, per the \"renamed/removed DB column\" rule in `.ai/review-checklist.md` (keep old column, add new one, backfill, deprecate old) — chat sessions in flight across the deploy carry a 2-hour TTL and only mint once per conversation (`ai_assistant`'s chat route, `!sessionId` branch), so the column must survive long enough for every session minted before this ships to expire naturally. Safe to drop in a later migration once that window has passed."
+  ],
+  "packages/core/src/modules/attachments/lib/attachment-service.ts": [
+    "@deprecated Calling it with `{ flush: false }` outside a transaction. It still works for one minor version but logs a warning, and its reference check is not locked, so two racing releases of rows sharing the stored object keep it. Wrap the call in a transaction instead."
+  ],
+  "packages/core/src/modules/attachments/lib/requestScope.ts": [
+    "@deprecated Use {@link resolveAttachmentRequestScope}, which reports a denied scope instead of throwing so each route can answer with its own status. Kept for third-party callers; it fails closed on a denied scope rather than returning `null`, because every in-repo consumer reads `null` as \"no organization filter\" — i.e. the whole tenant."
+  ],
+  "packages/core/src/modules/attachments/lib/storage.ts": [
+    "@deprecated Use `StorageDriverFactory.resolveForPartition()` + `driver.store()` instead. Kept for backward compatibility with external callers.",
+    "@deprecated Use `StorageDriverFactory.resolveForPartition()` + `driver.store()` instead.",
+    "@deprecated Use `StorageDriverFactory.resolveForAttachment()` + `driver.read()` / `driver.toLocalPath()` instead.",
+    "@deprecated Use `StorageDriverFactory.resolveForAttachment()` + `driver.delete()` instead."
+  ],
+  "packages/core/src/modules/auth/lib/requestRedirect.ts": [
+    "@deprecated Use {@link buildSafeRedirectResponse} or {@link resolveSafeRedirectLocation}. Previously derived the redirect origin from raw request headers, which allowed open redirects via a spoofed Host / X-Forwarded-Host. It now returns an allowlist-validated app origin when the request origin is trusted, and a host-relative path otherwise — the latter may be a relative URL, so callers MUST NOT pass the result to `NextResponse.redirect` (use {@link buildSafeRedirectResponse} instead)."
+  ],
+  "packages/core/src/modules/auth/lib/setup-app.ts": [
+    "@deprecated Renamed to {@link deactivateDemoUsersIfSelfOnboardingEnabled} because the helper now neutralizes admin/employee demo accounts in addition to superadmin (security tracker finding #5). Kept as an internal alias to avoid breaking any out-of-tree caller that imported the old name; will be removed in a future major."
+  ],
+  "packages/core/src/modules/catalog/lib/priceValidation.ts": [
+    "@deprecated Prices are no longer limited in integer digits.",
+    "@deprecated Prices are no longer limited in decimal places."
+  ],
+  "packages/core/src/modules/catalog/lib/pricing.ts": [
+    "@deprecated use `customerGroupIds` — kept for backward compatibility, read as a one-element set when `customerGroupIds` is absent."
+  ],
+  "packages/core/src/modules/communication_channels/lib/mutation-guards.ts": [
+    "@deprecated Use `channel_has_inbound_history`. Kept for one minor release so external callers/tests catch a transition window. Round-2 F8 rename.",
+    "@deprecated Use `countInboundLinksForChannel`. Kept for one minor release so external callers catch the rename window. Removed in the next minor."
+  ],
+  "packages/core/src/modules/communication_channels/lib/pg-errors.ts": [
+    "@deprecated Import `isUniqueViolation` from `@open-mercato/shared/lib/db/pg-errors` instead. Kept as a re-export so existing hub call sites keep working."
+  ],
+  "packages/core/src/modules/communication_channels/lib/thread-matcher.ts": [
+    "@deprecated Ignored by the matcher; retained for backward compatibility."
+  ],
+  "packages/core/src/modules/configs/api/upgrade-actions/route.ts": [
+    "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled.",
+    "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled."
+  ],
+  "packages/core/src/modules/configs/lib/upgrade-actions.ts": [
+    "@deprecated Declare actions in the owning module's upgrades.ts.",
+    "@deprecated Use the upgrade-actions package catalog.",
+    "@deprecated Use the upgrade-actions package catalog."
+  ],
+  "packages/core/src/modules/configs/services/upgradeActionsService.ts": [
+    "@deprecated Use the upgrade-actions package service.",
+    "@deprecated Use the upgrade-actions package service.",
+    "@deprecated Use the upgrade-actions package service.",
+    "@deprecated Use the upgrade-actions package service."
+  ],
+  "packages/core/src/modules/customers/api/activities/route.ts": [
+    "@deprecated Use /api/customers/interactions instead. This route is maintained as a compatibility bridge per SPEC-046b and delegates writes to canonical interaction commands."
+  ],
+  "packages/core/src/modules/customers/api/deals/route.ts": [
+    "@deprecated Use `personId` instead. The `personEntityId` alias is kept for backward compatibility with older clients and will be removed in a future minor release.",
+    "@deprecated Use `companyId` instead. The `companyEntityId` alias is kept for backward compatibility with older clients and will be removed in a future minor release."
+  ],
+  "packages/core/src/modules/customers/api/todos/route.ts": [
+    "@deprecated Use /api/customers/interactions instead. This route is maintained as a compatibility bridge per SPEC-046b. Will be removed in a future release."
+  ],
+  "packages/core/src/modules/customers/commands/activities.ts": [
+    "@deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b.",
+    "@deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b.",
+    "@deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b."
+  ],
+  "packages/core/src/modules/customers/commands/todos.ts": [
+    "@deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b.",
+    "@deprecated Use interaction commands instead. Maintained as a compatibility bridge per SPEC-046b."
+  ],
+  "packages/core/src/modules/customers/components/DealsKpiStrip.tsx": [
+    "@deprecated No longer rendered since the metric-tab redesign; kept for callers. Remove after one minor cycle."
+  ],
+  "packages/core/src/modules/customers/components/calendar/CalendarEventEditor.tsx": [
+    "@deprecated Event-type labels are loaded from the scoped catalog."
+  ],
+  "packages/core/src/modules/customers/components/calendar/CalendarSettingsModal.tsx": [
+    "@deprecated Activity types are loaded from the scoped catalog."
+  ],
+  "packages/core/src/modules/customers/components/detail/ActivityLogTab.tsx": [
+    "@deprecated The per-type \"Add new\" menu was replaced by the shared composer and its Schedule action (#7494); the prop is ignored. Remove after one minor cycle.",
+    "@deprecated Planned rows no longer render a company subtitle (#7494); the prop is ignored. Remove after one minor cycle."
+  ],
+  "packages/core/src/modules/customers/components/detail/DealClosureActionBar.tsx": [
+    "@deprecated The bar is a \"Close deal\" popover trigger and draws no card of its own, so the flag has no effect. Kept so existing callers keep compiling for at least one minor release after 0.10.0."
+  ],
+  "packages/core/src/modules/customers/components/detail/DealDetailHeader.tsx": [
+    "@deprecated The built-in page moves stages from the `PipelineStepper` strip. Passed together with `onStageChange`, these inputs still render a stage menu in the action cluster. Kept for at least one minor release after 0.10.0; see `UPGRADE_NOTES.md`.",
+    "@deprecated See `stageOptions`.",
+    "@deprecated See `stageOptions`.",
+    "@deprecated See `stageOptions`."
+  ],
+  "packages/core/src/modules/customers/components/detail/LinkedPeopleSection.tsx": [
+    "@deprecated The built-in company and deal sections no longer show a subtitle. Move the text out of the section, for example into `header`. This prop stays for at least one minor release."
+  ],
+  "packages/core/src/modules/customers/components/detail/PersonCard.tsx": [
+    "@deprecated `LinkedPeopleSection` renders through `DataTable`; compose the exported `Person*Cell` components and `buildPersonRowActionItems` as `DataTable` columns and row actions instead. This export stays for at least one minor release."
+  ],
+  "packages/core/src/modules/customers/components/detail/PersonDetailHeader.tsx": [
+    "@deprecated Kept for backward compatibility. The \"+ Link company\" header CTA was removed; company linking now happens exclusively through the Zone 2 Companies tab via `PersonCompaniesSection`. This prop is a no-op and will be removed in a future major release."
+  ],
+  "packages/core/src/modules/customers/components/detail/PipelineStepper.tsx": [
+    "@deprecated Still rendered under the stage strip, separated by a rule. The built-in page places closure controls in `DealDetailHeader.secondaryActions` instead. Kept for at least one minor release after 0.10.0; see `UPGRADE_NOTES.md`."
+  ],
+  "packages/core/src/modules/customers/data/validators.ts": [
+    "@deprecated Interaction statuses are now dictionary-backed and tenant-configurable (the `interaction-statuses` dictionary). This frozen 3-value list is kept only for backward compatibility; it is no longer the validation source (the API accepts any `z.string().max(50)`). For open/terminal semantics use `lib/interactionStatus.ts` (`isOpenInteractionStatus` / `isTerminalInteractionStatus` / `INTERACTION_STATUS_*`); for the seeded default set use `INTERACTION_STATUS_DEFAULTS` in `cli.ts`. Do not expand this list — adding members would break exhaustive consumers.",
+    "@deprecated See {@link interactionStatusValues}."
+  ],
+  "packages/core/src/modules/customers/lib/calendar/editorPayload.ts": [
+    "@deprecated Resolve the effective calendar event type and read `behavior.baseKind`."
+  ],
+  "packages/core/src/modules/customers/lib/visibilityFilter.ts": [
+    "@deprecated Use {@link EmailVisibilityFilterFragment}. The old shape exposed `$or` as the only possible key, which invited callers to consume the fragment as `where.$or = build(...).$or` and silently drop any other arm the predicate grows. Retained for one minor per the deprecation protocol in `BACKWARD_COMPATIBILITY.md`."
+  ],
+  "packages/core/src/modules/data_sync/lib/sync-run-service.ts": [
+    "@deprecated Use {@link commitBatchProgress}, which writes counters and cursor in one transaction behind the ownership fence. This method updates counters unfenced, so two deliveries of the same job can lose each other's increments. Kept for external callers only.",
+    "@deprecated Use {@link commitBatchProgress}. This method advances the cursor without the ownership fence, so a stale delivery can move the cursor of a run another worker owns. Kept for external callers only. It still takes `persistSharedCursor` despite being deprecated: an external caller advancing the cursor of an opted-out entity type would otherwise create the very `sync_cursors` row the opt-out exists to avoid, and a later incremental run would read it as a start position. The deprecated path has to honour the opt-out for as long as it exists."
+  ],
+  "packages/core/src/modules/devices/api/deviceList.ts": [
+    "@deprecated Snake_case device response keys are superseded by the camelCase keys and are removed in the next minor release. Read `deviceId`, `userId`, `lastSeenAt`, … instead. See UPGRADE_NOTES.md."
+  ],
+  "packages/core/src/modules/dictionaries/components/dictionaryAppearance.tsx": [
+    "@deprecated The icon is rendered inline without a wrapper; kept for call-site compatibility."
+  ],
+  "packages/core/src/modules/forms/api/[id]/run/submissions/route.ts": [
+    "@deprecated Phase 2d superseded this validation-only stub with the persisting public runtime flow under `/api/forms/public/*` (`POST /api/forms/public/start` → `PATCH /api/forms/public/submissions/:id` → `POST /api/forms/public/submissions/:id/submit`). This route is retained as a one-version backward-compatibility bridge per the root deprecation protocol — it STILL only re-runs the tamper evaluator and returns `{ accepted, reachedEndingKey }` without persisting — and will be removed in a later release. New clients MUST use the `/api/forms/public/*` flow. Accepts the runner's `{ formVersionId, answers, hidden, endingKey, locale }` payload, re-runs the evaluator against `(answers, hidden)` server-side, and asserts that the claimed ending is the one the evaluator reaches (R-3 tamper-resistance)."
+  ],
+  "packages/core/src/modules/forms/services/field-validation-service.ts": [
+    "@deprecated Linear regex compilation is shared and bounded; no local cache remains."
+  ],
+  "packages/core/src/modules/inbox_ops/lib/extractionPrompt.ts": [
+    "@deprecated Use the generated inbox action registry instead"
+  ],
+  "packages/core/src/modules/integrations/api/guards.ts": [
+    "@deprecated Mutation guard grants are resolved from RBAC by `runIntegrationMutationGuards`."
+  ],
+  "packages/core/src/modules/integrations/lib/organization-scope.ts": [
+    "@deprecated Moved to `@open-mercato/shared/lib/auth/organizationScope` as `resolveActiveOrganizationId`, because `data_sync` needs the same resolution and `integrations` is not the right owner for it. This alias stays for third-party modules that already import from here."
+  ],
+  "packages/core/src/modules/messages/api/guards.ts": [
+    "@deprecated Mutation guard grants are resolved from RBAC by `runMessageMutationGuards`."
+  ],
+  "packages/core/src/modules/notifications/lib/deliveryStrategies.ts": [
+    "@deprecated These fields are email-specific and will move behind an email-scoped accessor in a future major version. Do not depend on them from a non-email strategy.",
+    "@deprecated Email-specific. Absolute panel URL (no notification id).",
+    "@deprecated Email-specific. Absolute deep link to the notification in the panel.",
+    "@deprecated Email-specific. Pre-resolved absolute action hyperlinks for the email template."
+  ],
+  "packages/core/src/modules/payment_gateways/api/guards.ts": [
+    "@deprecated Mutation guard grants are resolved from RBAC by `runPaymentGatewayMutationGuards`."
+  ],
+  "packages/core/src/modules/payment_gateways/i18n/en.ts": [
+    "@deprecated Import from ./en.json instead."
+  ],
+  "packages/core/src/modules/payment_gateways/i18n/pl.ts": [
+    "@deprecated Import from ./pl.json instead."
+  ],
+  "packages/core/src/modules/perspectives/services/perspectiveService.ts": [
+    "@deprecated No longer called by the perspectives read path, which now returns `settings.filters` exactly as stored. DataTable decides per page whether a saved filter is a v2 advanced-filter tree or a flat `FilterValues` record, so stripping the flat shape on the server lost the filters of every view saved from a page using the legacy `FilterBar`. Kept unchanged for callers that import it; it will be removed in a future minor release. Use the stored settings directly instead. Drops a flat `FilterValues`-shaped `filters` record, passing through tree-shaped state (`v:2` or a `root` key) and undefined / null filters unchanged."
+  ],
+  "packages/core/src/modules/sales/data/entities.ts": [
+    "@deprecated Read through `SalesDocumentNumberGenerator.peekSequences()`. This value can differ from the PostgreSQL sequence for series with `usesCounter` disabled."
+  ],
+  "packages/core/src/modules/sales/data/validators.ts": [
+    "@deprecated Use `enforceAdjustmentSign` — it enforces the sign convention for every adjustment kind, not just `return`. Kept for backward compatibility with third-party code that imported the original helper.",
+    "@deprecated Derived from recorded payments. Use sales.payments.create or POST /api/sales/payments.",
+    "@deprecated Derived from recorded payments. Use sales.payments.create or POST /api/sales/payments.",
+    "@deprecated Derived from recorded payments. Use sales.payments.create or POST /api/sales/payments.",
+    "@deprecated Derived from recorded payments. Use sales.payments.create or POST /api/sales/payments.",
+    "@deprecated Derived from recorded payments. Use sales.payments.create or POST /api/sales/payments.",
+    "@deprecated Derived from recorded payments. Use sales.payments.create or POST /api/sales/payments."
+  ],
+  "packages/core/src/modules/staff/api/guards.ts": [
+    "@deprecated `AuthContext` has no `features` field, so this always answered `[]` — which silently filtered out every registered guard declaring `features`, leaving feature-gated guards enforced on the `makeCrudRoute` resources (the factory resolves real grants) and skipped on every hand-rolled write route. `runStaffMutationGuards` now resolves the caller's grants itself through `resolveFeatureAccess`; pass nothing. Kept as an exported symbol for one release."
+  ],
+  "packages/core/src/modules/staff/api/timesheets/time-entries/route.ts": [
+    "@deprecated The decoration is now the declared `staff.timesheets-time-entries` response enricher (`data/enrichers.ts`), so third-party enrichers for `staff:staff_time_entry` compose with it instead of running blind behind a route-private hook. Kept as a thin, in-place wrapper because it is an exported symbol of this route module; new callers should register an enricher."
+  ],
+  "packages/core/src/modules/staff/di.ts": [
+    "@deprecated Synchronous; never consults a provider's `resolveAsync`. Use `resolveCapacityAsync`."
+  ],
+  "packages/core/src/modules/staff/lib/time-tracking/capacity.ts": [
+    "@deprecated Synchronous — it never consults a provider's `resolveAsync`. Use `resolveTimesheetCapacityAsync`."
+  ],
+  "packages/core/src/modules/staff/widgets/dashboard/timesheets-time-reporting/config.ts": [
+    "@deprecated Since the shared staff timesheet preference landed, the widget's last-used project is owned by `GET/PUT /api/staff/timesheets/my-preferences` so the dashboard widget and the timesheets-page `TimerBar` share one memory. Retained and still dual-written for at least one minor version: the widget reads it as a fallback when the shared preference is null, and writes it alongside the shared store on every successful start, so a rollback does not lose a member's default. See `UPGRADE_NOTES.md`."
+  ],
+  "packages/core/src/modules/workflows/backend/definitions/[id]/page.tsx": [
+    "@deprecated Link to `/backend/definitions/visual-editor?id=<id>` instead."
+  ],
+  "packages/core/src/modules/workflows/backend/definitions/create/page.tsx": [
+    "@deprecated Link to `/backend/definitions/visual-editor` instead."
+  ],
+  "packages/core/src/modules/workflows/backend/tasks/page.tsx": [
+    "@deprecated Link to `/backend/work-inbox` instead."
+  ],
+  "packages/core/src/modules/workflows/components/StepsEditor.tsx": [
+    "@deprecated The form editor is retired (spec section 10) — steps are authored on the canvas in `/backend/definitions/visual-editor`. This component stays exported for at least one minor release for third-party forms that embed it; it has no call site in this module any more."
+  ],
+  "packages/core/src/modules/workflows/components/TransitionsEditor.tsx": [
+    "@deprecated Use `timeoutMs`. Written by the CrudForm activity editor as a duration or millisecond string.",
+    "@deprecated The form editor is retired (spec section 10) — routes are authored on the canvas in `/backend/definitions/visual-editor`. This component stays exported for at least one minor release for third-party forms that embed it; it has no call site in this module any more."
+  ],
+  "packages/core/src/modules/workflows/components/WorkflowNodeCard.tsx": [
+    "@deprecated kept for back-compat; prefer NODE_MIN_WIDTH/NODE_MAX_WIDTH."
+  ],
+  "packages/core/src/modules/workflows/components/formConfig.tsx": [
+    "@deprecated Author workflows in `/backend/definitions/visual-editor`.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio.",
+    "@deprecated Retired with the form editor (spec section 10) — author workflows in the Studio."
+  ],
+  "packages/core/src/modules/workflows/components/mobile/MobileDefinitionDetail.tsx": [
+    "@deprecated The form editor is retired (spec section 10) — the mobile Studio (`components/mobile/MobileVisualEditor`) is the mobile authoring surface. Kept exported for at least one minor release; it has no call site in this module."
+  ],
+  "packages/core/src/modules/workflows/components/mobile/MobileMetadataSheet.tsx": [
+    "@deprecated Use `DefinitionMetadataDrawer` (`components/DefinitionMetadataDrawer.tsx`). This sheet was a second, divergent copy of the definition-metadata form and it never grew the fields the desktop one gained — `contextSchema`, the interpolation mode and the definition-level error handler were simply not editable on mobile. Both surfaces now render the shared drawer. Kept exported for one minor per the deprecation protocol; it has no call site left in this module."
+  ],
+  "packages/core/src/modules/workflows/components/nodes/TriggerNode.tsx": [
+    "@deprecated Superseded by {@link TriggerCap} (fidelity gap #5, Direction A), which folds the trigger summary onto the START node instead of rendering a separate overlay node joined by a dashed connector. No longer registered in the editor's node-type map or mounted by `WorkflowGraphImpl`; retained for its unit test and any third-party embed until removed one minor after the UPGRADE_NOTES entry. The canvas trigger node (fidelity gap #5) — \"where does this start\", answered on the canvas instead of three clicks deep in the details drawer. A terminal pill carrying dashed event tags, which is the mockup's own vocabulary: the dashed border is the canvas's ONLY \"this is metadata, not a step\" signal, and keeping it rare is what keeps it legible. Everything it states is derived in `lib/trigger-node.ts` and is true of the running system: the manual/API line is unconditional because `workflowExecutor.startWorkflow` needs no trigger, a disabled trigger is marked rather than hidden, and a disabled definition says that nothing starts it at all. Accessibility (spec §4.6 acceptance criterion, not a polish item): the pill IS a `<button>`, so the node is reachable and activatable without a pointer and opens the same drawer section a click does. Every state — disabled trigger, disabled definition — pairs its token colour with its own glyph AND a named `sr-only` label, so nothing here is communicated by colour alone."
+  ],
+  "packages/core/src/modules/workflows/data/validators.ts": [
+    "@deprecated Use `timeoutMs`. Accepted for definitions already stored with an ISO 8601 duration string; the executor normalizes it to milliseconds."
+  ],
+  "packages/core/src/modules/workflows/lib/activity-executor.ts": [
+    "@deprecated Use `timeoutMs`. Legacy ISO 8601 duration string accepted by the definition schema before #4424; normalized by `resolveActivityTimeoutMs`."
+  ],
+  "packages/core/src/modules/workflows/lib/task-list-query.ts": [
+    "@deprecated The inbox moved to `/backend/work-inbox`; use `buildWorkInboxListQueryParams` from `lib/work-inbox/query.ts`, which forwards the kind/module/entity-type/role filters the Work Inbox adds. Kept exported because import paths are a frozen contract surface (BACKWARD_COMPATIBILITY.md §3) and `GET /api/workflows/tasks` still exists."
+  ],
+  "packages/core/src/modules/workflows/lib/work-inbox/provider.ts": [
+    "@deprecated Prefix listing (`offset + limit` rows per source) amplifies deep pages (#8165); implement `bounded`. The Work Inbox calls it only for a source without `bounded`, as a bridge kept for one minor release."
+  ],
+  "packages/core/src/modules/workflows/lib/work-inbox/user-task-source.ts": [
+    "@deprecated Prefix listing, kept for direct callers of `userTaskWorkInboxSource.list`; the Work Inbox reads through `bounded` (#8165). SQL orders by due date (Postgres puts NULLs last on ASC, which is what the inbox wants), then by recency, then by `id` so the window is a total order and tied rows cannot shift between requests; the canonical priority → due → created ordering is applied by the merge service over the returned window, because `priority` is an authored label with no ordinal column to sort on. Phase 1 is a projection — a persisted sort key belongs with the `Task` entity, which resolved question #1 defers to the next cycle."
+  ],
+  "packages/core/src/modules/workflows/lib/workflow-executor.ts": [
+    "@deprecated Never read, and never was. Dry-run state lives on `WorkflowInstance.isDryRun` (spec section 8.2) because a per-execution flag cannot survive the instance parking on a signal and resuming inside a worker — which is exactly when a leak would happen. Kept as an inert field for one minor per `BACKWARD_COMPATIBILITY.md`; pass `isDryRun` to `startWorkflow` instead."
+  ],
+  "packages/core/src/modules/workflows/workers/workflow-activities.worker.ts": [
+    "@deprecated Drain bridge for the `workflow-invoke-agent` queue cutover. `executeInvokeAgent` now enqueues to the dedicated 'workflow-invoke-agent' queue; this branch only drains invoke_agent jobs enqueued before the cutover deploy. Retained for >=1 minor version per BACKWARD_COMPATIBILITY.md; removal is tracked in RELEASE_NOTES.md."
+  ],
+  "packages/documents/server/documents-collab-server.ts": [
+    "@deprecated Use isRoomInvalidated. Kept for extension compatibility."
+  ],
+  "packages/enterprise/src/modules/agent_orchestrator/lib/eval/registry/agent.ts": [
+    "@deprecated for new assertions — use `json_match` with `source: 'config'`."
+  ],
+  "packages/enterprise/src/modules/agent_orchestrator/lib/eval/scorers.ts": [
+    "@deprecated Legacy scorer surface. Superseded by `lib/eval/registry` (spec 2026-07-19-agent-eval-workbench-and-gate §3.1), which adds `expected`, a typed per-scorer `configSchema`, generated form metadata, and skipped verdicts. This module is retained for ≥1 minor because it is publicly reachable through `@open-mercato/enterprise`'s wildcard subpath exports as `.../modules/agent_orchestrator/lib/eval/scorers`. The legacy types keep their ORIGINAL shape here on purpose — widening `ScorerVerdict.passed` in place would break structural consumers. Migration: import `runScorer` / `getScorerDefinition` from `lib/eval/registry` and project runs with `projectRunView`.",
+    "@deprecated Use `ScorerRunView` from `lib/eval/types`.",
+    "@deprecated Use the 3-parameter `ScorerDefinition['score']` signature.",
+    "@deprecated Use `ScorerVerdict` from `lib/eval/types`, whose `passed` is `boolean | null` (null = skipped). This legacy alias keeps `passed: boolean`.",
+    "@deprecated Use `ScorerDefinition` from `lib/eval/types`.",
+    "@deprecated Use `listScorerDefinitions()` / `runScorer()` from `lib/eval/registry`.",
+    "@deprecated Use `getScorerDefinition(scorerKey)` from `lib/eval/registry`."
+  ],
+  "packages/enterprise/src/modules/agent_orchestrator/lib/sdk/defineAgent.ts": [
+    "@deprecated Use `allowRuntimeOverride`. Forwarded as-is; the canonical flag wins when both are set."
+  ],
+  "packages/enterprise/src/modules/agent_orchestrator/lib/trace/contentRetention.ts": [
+    "@deprecated The sweep no longer scans a fixed window before the cutoff; it resumes from a persisted cursor. Kept for import compatibility only."
+  ],
+  "packages/enterprise/src/modules/agent_orchestrator/lib/workInbox/agentDispositionSource.ts": [
+    "@deprecated Prefix listing; the Work Inbox reads through `bounded` (#8165)."
+  ],
+  "packages/enterprise/src/modules/security/services/MfaAdminService.ts": [
+    "@deprecated Since 0.6 — pass an {@link MfaAdminAuthScope} so the target user is loaded with tenant/organization scoping. The no-scope overload now treats the caller as a non-superadmin with unknown tenant and rejects every load with 404; it will be removed in a future release.",
+    "@deprecated Since 0.6 — pass an {@link MfaAdminAuthScope} so the tenant list is enforced against the caller's actual scope rather than the caller-supplied tenantId. The no-scope overload now treats the caller as a non-superadmin with unknown tenant and rejects every request with 404; it will be removed in a future release."
+  ],
+  "packages/enterprise/src/modules/security/services/MfaEnforcementService.ts": [
+    "@deprecated Since 0.6 — pass an {@link MfaEnforcementAuthScope} so the policy write is enforced against the caller's actual tenant/organization scope rather than caller-supplied body fields. The no-scope overload now treats the caller as a non-superadmin with unknown tenant and rejects every write with 403; it will be removed in a future release.",
+    "@deprecated Since 0.6 — pass an {@link MfaEnforcementAuthScope} so the policy update is enforced against the caller's actual tenant/organization scope rather than caller-supplied body fields. The no-scope overload now treats the caller as a non-superadmin with unknown tenant and rejects every write with 403; it will be removed in a future release.",
+    "@deprecated Since 0.6 — pass an {@link MfaEnforcementAuthScope} so the policy delete is enforced against the caller's actual tenant/organization scope rather than the caller-supplied id alone. The no-scope overload now treats the caller as a non-superadmin with unknown tenant and rejects every delete with 403; it will be removed in a future release."
+  ],
+  "packages/enterprise/src/modules/security/services/MfaVerificationService.ts": [
+    "@deprecated Since 0.6 — pass an {@link MfaVerificationAuthScope} bound to the authenticated user (`auth.sub`). The no-scope overload now treats the caller as unknown and rejects every challenge lookup with 404; it will be removed in a future release.",
+    "@deprecated Since 0.6 — pass an {@link MfaVerificationAuthScope} bound to the authenticated user (`auth.sub`). The no-scope overload now treats the caller as unknown and rejects every challenge lookup with 404; it will be removed in a future release."
+  ],
+  "packages/events/src/modules/events/workers/events.worker.ts": [
+    "@deprecated The worker no longer keeps a listener cache; subscriber resolution lives on the DI event bus. Kept as a no-op for one minor so existing callers (tests, custom worker harnesses) keep compiling."
+  ],
+  "packages/events/src/single-delivery.ts": [
+    "@deprecated Not read at runtime by this package - the bus never reconciles the flag against worker availability. The live consumer is the `mercato server` bootstrap, which mirrors this logic in `packages/cli/src/lib/events-single-delivery.ts` (the CLI cannot import this package). Kept for one minor because it is published API.",
+    "@deprecated Not read at runtime by this package - the bus never reconciles the flag against worker availability. The live consumer is the `mercato server` bootstrap, which mirrors this logic in `packages/cli/src/lib/events-single-delivery.ts` (the CLI cannot import this package). Kept for one minor because it is published API."
+  ],
+  "packages/events/src/types.ts": [
+    "@deprecated Use emit() instead",
+    "@deprecated Use QueuedJob from @open-mercato/queue instead",
+    "@deprecated Use EventBus interface instead"
+  ],
+  "packages/gateway-stripe/src/modules/gateway_stripe/i18n/en.ts": [
+    "@deprecated Import from ./en.json instead."
+  ],
+  "packages/gateway-stripe/src/modules/gateway_stripe/i18n/pl.ts": [
+    "@deprecated Import from ./pl.json instead."
+  ],
+  "packages/search/src/modules/search/api/settings/route.ts": [
+    "@deprecated Use fulltextReindexLock or vectorReindexLock instead"
+  ],
+  "packages/search/src/vector/types.ts": [
+    "@deprecated Migrate shared vector dimensions through an operator-managed migration."
+  ],
+  "packages/shared/src/lib/ai/citations.ts": [
+    "@deprecated Only used by the legacy per-call emission path; the end-of-turn part renders its own headings.",
+    "@deprecated Ignored when the tool context carries a citation candidate collector."
+  ],
+  "packages/shared/src/lib/crud/factory.ts": [
+    "@deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed"
+  ],
+  "packages/shared/src/lib/crud/mutation-guard.ts": [
+    "@deprecated Resolves ONLY the single DI-registered `crudMutationGuardService`, so it silently bypasses every guard in the global mutation-guard store (`getAllMutationGuardInstances()`). Use the full registry instead: `runRouteMutationGuards()` from `@open-mercato/shared/lib/crud/route-mutation-guard` for custom write routes, or `runMutationGuards()` from `@open-mercato/shared/lib/crud/mutation-guard-registry` directly. The legacy service is still honored on the modern path via `bridgeLegacyGuard()`. This function will be removed in a future release.",
+    "@deprecated Runs ONLY the single DI-registered `crudMutationGuardService`'s after-success hook, skipping the registry guards' `afterSuccess` callbacks. Use the `runAfterSuccess()` returned by `runRouteMutationGuards()` from `@open-mercato/shared/lib/crud/route-mutation-guard`, or the `afterSuccessCallbacks` returned by `runMutationGuards()` from `@open-mercato/shared/lib/crud/mutation-guard-registry`. This function will be removed in a future release."
+  ],
+  "packages/shared/src/lib/db/accentInsensitiveSearch.ts": [
+    "@deprecated `unaccent` folds look-alikes such as fullwidth `％ ＿ ＼` into the ASCII LIKE metacharacters, so a pattern escaped before this call comes out of it with live wildcards (#6465). Use `buildAccentInsensitiveContainsPatternSql`, which binds the raw term and escapes it after folding."
+  ],
+  "packages/shared/src/lib/encryption/aes.ts": [
+    "@deprecated Unkeyed digests are vulnerable to offline rainbow-table attacks and cross-installation correlation (issue #2718). New writes use {@link hashForLookup}, which emits a keyed `v2:` HMAC when a lookup pepper is configured. This helper is retained only so existing `*_hash` columns written before the keyed format can still be matched (see {@link lookupHashCandidates}) until a backfill migration recomputes them."
+  ],
+  "packages/shared/src/lib/encryption/tenantDataEncryptionService.ts": [
+    "@deprecated Nothing reads this key: encryption policy is resolved from the canonical table and `invalidateMap` no longer publishes a version token. Kept for import compatibility."
+  ],
+  "packages/shared/src/modules/middleware/page.ts": [
+    "@deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed"
+  ],
+  "packages/shared/src/modules/payment_gateways/types.ts": [
+    "@deprecated Use `renderers` and `defaultRendererKey`.",
+    "@deprecated Use `renderers`."
+  ],
+  "packages/shared/src/modules/registry.ts": [
+    "@deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed",
+    "@deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed",
+    "@deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed"
+  ],
+  "packages/sync-akeneo/src/modules/sync_akeneo/i18n/en.ts": [
+    "@deprecated Import from ./en.json instead."
+  ],
+  "packages/ui/src/ai/citations/merge.ts": [
+    "@deprecated Use `collectMessageCitations`, which merges every citations part of a message (not only consecutive ones) and places the block after the other parts. Kept as an alias for one minor version."
+  ],
+  "packages/ui/src/backend/DataTable.tsx": [
+    "@deprecated Legacy flat `AdvancedFilterState` shape. Convert to the v2 tree shape above before the next minor version. The bridge will be removed per the deprecation protocol in `BACKWARD_COMPATIBILITY.md`."
+  ],
+  "packages/ui/src/backend/EmptyState.tsx": [
+    "@deprecated Import `EmptyState` from `@open-mercato/ui/primitives/empty-state` instead. This shim preserves the legacy import path `@open-mercato/ui/backend/EmptyState` for existing consumers (TabEmptyState, customers/auth/sales backend pages, …) while the EmptyState is promoted to a primitive in DS Foundation v3. Public API is preserved 1:1 — same props, same default outline button render for the legacy `action` / `actionLabel + onAction` shapes."
+  ],
+  "packages/ui/src/backend/crud/CollapsibleGroup.tsx": [
+    "@deprecated No longer rendered; kept so existing callers keep compiling."
+  ],
+  "packages/ui/src/backend/inputs/DatePicker.tsx": [
+    "@deprecated Import from `@open-mercato/ui/primitives/date-picker` instead. This shim preserves the legacy import path `@open-mercato/ui/backend/inputs/DatePicker` for existing consumers (CrudForm, example pages) while the DatePicker is promoted to a primitive in DS Foundation v3. Default footer is the Figma-aligned `'apply-cancel'` mode (per user directive 2026-05-09 — \"zmień globalnie\"). Consumers that explicitly need the legacy `Today` / `Clear` footer can pass `footer=\"today-clear\"`. Migration: replace import { DatePicker } from '@open-mercato/ui/backend/inputs/DatePicker' with import { DatePicker } from '@open-mercato/ui/primitives/date-picker'",
+    "@deprecated Use `DatePicker` from `@open-mercato/ui/primitives/date-picker`."
+  ],
+  "packages/ui/src/backend/inputs/DateTimePicker.tsx": [
+    "@deprecated Import `DatePicker` from `@open-mercato/ui/primitives/date-picker` and pass `withTime` instead. The standalone `DateTimePicker` is replaced by a `withTime` prop on the unified primitive in DS Foundation v3. Default footer is the Figma-aligned `'apply-cancel'` mode (per user directive 2026-05-09 — \"zmień globalnie\"). Consumers that explicitly need the legacy `Today` / `Clear` footer can pass `footer=\"today-clear\"`. Migration: replace import { DateTimePicker } from '@open-mercato/ui/backend/inputs/DateTimePicker' <DateTimePicker value={...} onChange={...} /> with import { DatePicker } from '@open-mercato/ui/primitives/date-picker' <DatePicker value={...} onChange={...} withTime />",
+    "@deprecated Use `DatePicker withTime` from `@open-mercato/ui/primitives/date-picker`."
+  ],
+  "packages/ui/src/backend/inputs/SwitchableMarkdownInput.tsx": [
+    "@deprecated Prefer the DS `RichEditor` primitive from `@open-mercato/ui/primitives/rich-editor` for any new rich-text input. `RichEditor` produces sanitized HTML (with the DS toolbar, color palette, Figma-aligned styling, and auto-overflow toolbar variants). The DS direction is to consolidate on a single rich-text format (HTML) so that user-authored content renders consistently across email, exports, and the customer portal. `SwitchableMarkdownInput` is kept as a backward-compatibility shim for existing Markdown-backed surfaces (notably `customers` Notes). It will be removed once those surfaces migrate their storage format from Markdown to sanitized HTML — track the migration in the spec referenced from `customers/AGENTS.md`. Migration: ```diff - import { SwitchableMarkdownInput } from '@open-mercato/ui/backend/inputs/SwitchableMarkdownInput' - <SwitchableMarkdownInput value={md} onChange={setMd} isMarkdownEnabled={enabled} /> + import { RichEditor } from '@open-mercato/ui/primitives/rich-editor' + <RichEditor value={html} onChange={setHtml} variant=\"basic\" /> ``` For surfaces that genuinely need plain Markdown storage (e.g. agent prompts, code-adjacent docs), keep using `SwitchableMarkdownInput` until a Markdown mode lands on `RichEditor` — but do NOT introduce new Markdown surfaces.",
+    "@deprecated See module-level JSDoc.",
+    "@deprecated Use `RichEditor` from `@open-mercato/ui/primitives/rich-editor` for new code. See module JSDoc."
+  ],
+  "packages/ui/src/backend/utils/api.ts": [
+    "@deprecated Renamed to {@link notifyForbiddenAccess}. The previous name implied a `/login` redirect that no longer happens (see GH #2070). Kept as an exported alias for one minor version so third-party module imports keep building; update imports to `notifyForbiddenAccess`."
+  ],
+  "packages/ui/src/backend/utils/customFieldDefs.ts": [
+    "@deprecated Custom fetch implementations are no longer needed."
+  ],
+  "packages/ui/src/backend/utils/nav.ts": [
+    "@deprecated The internal fetch-based feature check will be removed. Provide `options.checkFeatures` so buildAdminNav can reuse your RBAC context.",
+    "@deprecated Use number directly in sectionOrder config instead",
+    "@deprecated Key `sectionOrder` by the untranslated group id (`AdminNavItem.groupId`) instead."
+  ],
+  "packages/ui/src/portal/PortalLayoutProvider.tsx": [
+    "@deprecated Use PortalLayoutShell instead — it receives server-resolved data from the layout server component, eliminating client-side loading states."
+  ],
+  "packages/ui/src/portal/components/PortalEmptyState.tsx": [
+    "@deprecated Import `EmptyState` from `@open-mercato/ui/primitives/empty-state` directly with `variant=\"subtle\"` and `size=\"lg\"` (matches the previous portal layout). The standalone `PortalEmptyState` is replaced by the unified primitive in DS Foundation v3. This shim preserves the legacy import path `@open-mercato/ui/portal/components/PortalEmptyState` for existing portal consumers — it forwards to the primitive with the portal-style variant + size pre-set.",
+    "@deprecated Use `EmptyState` from `@open-mercato/ui/primitives/empty-state` with `variant=\"subtle\"` and `size=\"lg\"`."
+  ],
+  "packages/ui/src/portal/hooks/useTenantContext.ts": [
+    "@deprecated The public org lookup no longer returns a tenant id; portal flows send `organizationId` and the server resolves the tenant. Always `undefined` — kept for backward compatibility with existing consumers."
+  ],
+  "packages/ui/src/portal/utils/nav.ts": [
+    "@deprecated Portal admins must receive concrete effective features."
+  ],
+  "packages/ui/src/primitives/Notice.tsx": [
+    "@deprecated Use <Alert status=\"error|warning|information\"> instead. Migration guide: docs/design-system/migration-tables.md#j3-component-mapping Notice variant=\"error\" → Alert status=\"error\" Notice variant=\"warning\" → Alert status=\"warning\" Notice variant=\"info\" → Alert status=\"information\""
+  ],
+  "packages/ui/src/primitives/alert.tsx": [
+    "@deprecated Use `status` + `style` instead. Kept for BC. Maps the legacy single-prop variants onto `status` and picks up the new `light` + `sm` defaults."
+  ],
+  "packages/ui/src/primitives/empty-state.tsx": [
+    "@deprecated Use `actions` with a `<Button>` instead. Legacy object kept for backwards compat with the old backend EmptyState.",
+    "@deprecated Use `actions` with a `<Button>`.",
+    "@deprecated Use `actions` with a `<Button>`.",
+    "@deprecated Kept for legacy backend EmptyState consumers. Forwarded to the auto-generated action button."
+  ],
+  "packages/web-research-browser/src/dispatch.ts": [
+    "@deprecated Subresource filtering is always on; this field is ignored."
+  ],
+  "packages/web-research-browser/src/playwright.ts": [
+    "@deprecated Every routed request is filtered now; this option is ignored."
+  ]
+}

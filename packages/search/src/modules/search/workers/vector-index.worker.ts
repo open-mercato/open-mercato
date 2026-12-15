@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../../queue/vector-indexing'
 import type { SearchIndexer } from '../../../indexer/search-indexer'
 import type { EmbeddingService, VectorDriver } from '../../../vector'
+import { VectorStoreProviderError, type VectorStoreResolver } from '../../../vector/provider'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
@@ -82,6 +83,50 @@ async function refreshVectorCoverage(params: {
  * `withProbe` issues one tiny embedding to detect an unreachable provider; use
  * it for bulk reindex batches, not for hot single-record writes.
  */
+function resolveActiveVectorDriver(ctx: HandlerContext): {
+  resolver: VectorStoreResolver | null
+  driver: VectorDriver | null
+} {
+  let resolver: VectorStoreResolver | null = null
+  try {
+    resolver = ctx.resolve<VectorStoreResolver>('vectorStoreResolver')
+  } catch {
+    resolver = null
+  }
+  if (resolver) {
+    return { resolver, driver: resolver.getDefaultBinding().driver }
+  }
+  try {
+    const drivers = ctx.resolve<VectorDriver[]>('vectorDrivers')
+    return { resolver: null, driver: drivers?.[0] ?? null }
+  } catch {
+    return { resolver: null, driver: null }
+  }
+}
+
+async function assertActiveVectorStoreReachable(ctx: HandlerContext): Promise<void> {
+  const { resolver, driver } = resolveActiveVectorDriver(ctx)
+  if (resolver) {
+    const descriptor = await resolver.getActiveStoreDescriptor()
+    if (descriptor.status === 'unavailable' && descriptor.reasonCode !== 'pgvector_extension_missing') {
+      throw new VectorStoreProviderError('unavailable', undefined, {
+        providerId: descriptor.id,
+        statusCode: 503,
+      })
+    }
+    return
+  }
+  if (driver?.getStatus) {
+    const status = await driver.getStatus()
+    if (!status.available && !(status.reason ?? '').toLowerCase().includes('extension')) {
+      throw new VectorStoreProviderError('unavailable', undefined, {
+        providerId: driver.id,
+        statusCode: 503,
+      })
+    }
+  }
+}
+
 async function runVectorPreflight(
   ctx: HandlerContext,
   options: { withProbe: boolean },
@@ -96,10 +141,9 @@ async function runVectorPreflight(
 
   let tableDimension: number | null = null
   try {
-    const drivers = ctx.resolve<VectorDriver[]>('vectorDrivers')
-    const pgvectorDriver = drivers.find((driver) => driver.id === 'pgvector')
-    if (pgvectorDriver?.getTableDimension) {
-      tableDimension = await pgvectorDriver.getTableDimension()
+    const { driver } = resolveActiveVectorDriver(ctx)
+    if (driver?.getTableDimension) {
+      tableDimension = await driver.getTableDimension()
     }
   } catch {
     tableDimension = null
@@ -236,6 +280,11 @@ export async function handleVectorIndexJob(
       })
     }
 
+    // Ensure the active vector store itself is reachable before processing;
+    // fail explicitly so the queue retries rather than silently dropping records
+    // or substituting another store.
+    await assertActiveVectorStoreReachable(ctx)
+
     // Preflight once: if the provider is unreachable/misconfigured or its
     // dimension no longer matches the shared vector table, skip the whole batch
     // with a single warning instead of failing every record. Still advance the
@@ -361,6 +410,7 @@ export async function handleVectorIndexJob(
   // here — single-record writes are the hot path and the cheap checks already
   // catch the common misconfiguration without an extra embedding call.
   if (jobType === 'index') {
+    await assertActiveVectorStoreReachable(ctx)
     const preflight = await runVectorPreflight(ctx, { withProbe: false })
     if (!preflight.ok) {
       searchWarn('vector-index.worker', `Skipping vector index for record: ${preflight.reason}`, {

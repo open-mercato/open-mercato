@@ -40,6 +40,7 @@ import {
 import { excludeNonNormalTransitions } from './route-kinds'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
   readAgentOutcomeMarker,
   resolveAgentOutcomeHandling,
   type OutcomeRoutingDefinitionLike,
@@ -51,7 +52,7 @@ import { collectRunOutcomeEvidence } from './run-outcome-evidence'
 import { findWorkflowDefinition, findDefinitionForInstance } from './find-definition'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { emitWorkflowsEvent } from '../events'
+import { emitInstanceLifecycleEvent, emitInstanceParkTransition } from './instance-lifecycle-events'
 import { DRY_RUN_EVENT_TYPES } from './dry-run'
 import {
   DEFAULT_WORKFLOW_BUSINESS_KEY_REUSE_POLICY,
@@ -96,6 +97,7 @@ export interface StartWorkflowOptions {
     // Set by the workflow-level error handler when it starts a handler run, so
     // the depth guard travels with the child instance (spec 5.9).
     errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+    subWorkflowAncestors?: readonly string[]
   }
   /**
    * Run this instance as a side-effect-free simulation (spec section 8.2).
@@ -1502,6 +1504,7 @@ async function pauseForStepThrough(
   instance: WorkflowInstance
 ): Promise<void> {
   const now = new Date()
+  const previousStatus = instance.status
   instance.status = 'PAUSED'
   instance.pausedAt = now
   instance.updatedAt = now
@@ -1514,6 +1517,7 @@ async function pauseForStepThrough(
     tenantId: instance.tenantId,
     organizationId: instance.organizationId,
   })
+  await emitInstanceParkTransition(em, instance, previousStatus)
 }
 
 /**
@@ -1529,6 +1533,7 @@ async function parkInstanceForAttention(
   error: string
 ): Promise<void> {
   const now = new Date()
+  const previousStatus = instance.status
   instance.status = 'PAUSED'
   instance.pausedAt = now
   instance.errorMessage = error
@@ -1551,6 +1556,7 @@ async function parkInstanceForAttention(
     tenantId: instance.tenantId,
     organizationId: instance.organizationId,
   })
+  await emitInstanceParkTransition(em, instance, previousStatus)
 }
 
 /**
@@ -2332,7 +2338,8 @@ export async function updateWorkflowContext(
 /**
  * Context keys the engine owns. A caller-supplied patch may never write them:
  * `__result` carries the terminal workflow result, `_pendingAsyncActivities`
- * tracks in-flight async activity jobs, and `__park` marks a parked agent step.
+ * tracks in-flight async activity jobs, `__park` marks a parked agent step, and
+ * `__agentOutcome` / `__guardrailBlock` drive agent outcome routing (#10609).
  * Overwriting any of them would corrupt a running instance, so they are
  * rejected rather than silently dropped.
  */
@@ -2341,6 +2348,8 @@ export const RESERVED_WORKFLOW_CONTEXT_KEYS: readonly string[] = [
   '_pendingAsyncActivities',
   '__park',
   WORKFLOW_ERROR_CONTEXT_KEY,
+  WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
+  WORKFLOW_GUARDRAIL_BLOCK_CONTEXT_KEY,
 ]
 
 export function findReservedContextKeys(updates: Record<string, unknown>): string[] {
@@ -2419,48 +2428,6 @@ export async function updateWorkflowContextScoped(
 }
 
 // findWorkflowDefinition is imported from ./find-definition
-
-type InstanceLifecycleEventId =
-  | 'workflows.instance.created'
-  | 'workflows.instance.started'
-  | 'workflows.instance.completed'
-  | 'workflows.instance.failed'
-  | 'workflows.instance.cancelled'
-
-/**
- * Publish a declared `workflows.instance.*` lifecycle event to the event bus,
- * alongside (never instead of) the internal `WorkflowEvent` audit row. Delivery
- * is at-least-once and consumers must be idempotent; a bus failure must never
- * break workflow execution, so this is strictly best-effort.
- */
-async function emitInstanceLifecycleEvent(
-  instance: WorkflowInstance,
-  eventId: InstanceLifecycleEventId,
-  extra?: Record<string, unknown>
-): Promise<void> {
-  try {
-    await emitWorkflowsEvent(
-      eventId,
-      {
-        id: instance.id,
-        tenantId: instance.tenantId,
-        organizationId: instance.organizationId,
-        workflowId: instance.workflowId,
-        version: instance.version,
-        status: instance.status,
-        stepId: instance.currentStepId ?? null,
-        ...extra,
-      },
-      { persistent: true }
-    )
-  } catch (error) {
-    logger.error('failed to emit workflow event', {
-      eventId,
-      instanceId: instance.id,
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
-}
 
 /**
  * Log workflow event to event sourcing table

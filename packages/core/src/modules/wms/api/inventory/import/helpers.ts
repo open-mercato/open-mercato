@@ -5,7 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -19,6 +19,22 @@ import {
 } from '../../../data/validators'
 
 const logger = createLogger('wms')
+
+const inventoryImportApplyRequestSchema = inventoryImportApplySchema.extend({
+  rows: inventoryImportApplySchema.shape.rows.superRefine((rows, context) => {
+    const seenRowNumbers = new Set<number>()
+    for (const [index, row] of rows.entries()) {
+      if (seenRowNumbers.has(row.rowNumber)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'rowNumber'],
+          message: 'duplicate_row_number',
+        })
+      }
+      seenRowNumbers.add(row.rowNumber)
+    }
+  }),
+})
 
 type ImportRouteOptions = {
   request: Request
@@ -136,7 +152,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       return NextResponse.json(result)
     }
 
-    const parsed = inventoryImportApplySchema.parse(
+    const parsed = inventoryImportApplyRequestSchema.parse(
       (await readJsonSafe<Record<string, unknown>>(options.request, {})) ?? {},
     )
     assertImportScope(ctx, parsed, translate)
@@ -154,7 +170,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
     })
     if (!guard.ok) return guard.response
     const input = guard.modifiedPayload
-      ? inventoryImportApplySchema.parse({
+      ? inventoryImportApplyRequestSchema.parse({
         ...guard.modifiedPayload,
         organizationId: parsed.organizationId,
         tenantId: parsed.tenantId,
@@ -194,7 +210,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
     }
     return NextResponse.json(intercepted.body, { status: intercepted.statusCode })
   } catch (error) {
-    if (error instanceof CrudHttpError) {
+    if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
     }
     if (error instanceof z.ZodError) {

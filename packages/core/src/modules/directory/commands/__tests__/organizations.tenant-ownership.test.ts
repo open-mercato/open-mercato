@@ -222,6 +222,7 @@ function makeContext(
           const loadAcl = async () => ({ isSuperAdmin, organizations: options.aclOrganizations ?? null, features: ['directory.organizations.manage'] })
           return { loadAcl, loadAclWithEntityManager: loadAcl }
         }
+        if (token === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected DI token: ${token}`)
       },
     },

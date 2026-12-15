@@ -444,6 +444,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     const ctx: CommandRuntimeContext = {
       container,
       auth: null,
+      tenantId: link.tenantId,
       organizationScope: null,
       selectedOrganizationId: link.organizationId,
       organizationIds: [link.organizationId],

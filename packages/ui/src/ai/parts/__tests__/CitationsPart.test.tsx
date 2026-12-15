@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CitationsPart } from '../CitationsPart'
 import { registerCitationResolver, resetCitationResolversForTests } from '../../citations/registry'
@@ -14,6 +15,18 @@ const dict = {
   'ui.ai.citations.showMore': 'Show more',
   'ui.ai.citations.showLess': 'Show less',
   'ui.ai.citations.openSource': 'Open source: {title} (opens in a new tab)',
+  'ui.ai.citations.recordsRead': 'Records read ({count})',
+  'ui.ai.citations.showMoreCount': 'Show more ({count})',
+  'ui.ai.citations.showLessSources': 'Show fewer sources',
+  'ui.ai.citations.andMore': 'and {count} more',
+}
+
+function records(prefix: string, count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    kind: 'record',
+    ref: `${prefix}:${index + 1}`,
+    label: `${prefix} ${index + 1}`,
+  }))
 }
 
 function renderPart(payload: unknown) {
@@ -101,5 +114,98 @@ describe('CitationsPart', () => {
     fireEvent.click(toggle)
     expect(quote).not.toHaveClass('line-clamp-3')
     expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  describe('two-level turn payload', () => {
+    it('shows the first 5 sources and toggles the rest with Show more / Show less', () => {
+      renderPart({ citations: records('Deal', 7), read: [] })
+      const region = screen.getByRole('region', { name: 'Sources' })
+      expect(within(region).getAllByRole('listitem')).toHaveLength(5)
+      expect(screen.queryByText('Deal 6')).toBeNull()
+      const toggle = screen.getByRole('button', { name: 'Show more (2)' })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      const list = document.getElementById(toggle.getAttribute('aria-controls') ?? '')
+      expect(list?.tagName).toBe('OL')
+      fireEvent.click(toggle)
+      const items = within(region).getAllByRole('listitem')
+      expect(items).toHaveLength(7)
+      expect(items[6]).toHaveTextContent('[7]')
+      expect(items[6]).toHaveTextContent('Deal 7')
+      const collapse = screen.getByRole('button', { name: 'Show fewer sources' })
+      expect(collapse).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.click(collapse)
+      expect(within(region).getAllByRole('listitem')).toHaveLength(5)
+    })
+
+    it('does not render a Show more control for 5 or fewer sources', () => {
+      renderPart({ citations: records('Deal', 5), read: [] })
+      expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
+    })
+
+    it('renders Records read collapsed with unnumbered bullets and the total count', () => {
+      renderPart({ citations: records('Deal', 2), read: records('Person', 3) })
+      const toggle = screen.getByRole('button', { name: 'Records read (3)' })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      const regionId = toggle.getAttribute('aria-controls') ?? ''
+      const panel = document.getElementById(regionId)
+      expect(panel).not.toBeNull()
+      expect(panel).not.toBeVisible()
+      expect(screen.queryByText('Person 1')).not.toBeVisible()
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(panel).toBeVisible()
+      const list = within(panel as HTMLElement).getByRole('list')
+      expect(list.tagName).toBe('UL')
+      const items = within(list).getAllByRole('listitem')
+      expect(items).toHaveLength(3)
+      expect(items[0]).toHaveTextContent('Person 1')
+      expect(items[0]).not.toHaveTextContent('[1]')
+    })
+
+    it('uses readTotal for the count and shows an "and K more" line', () => {
+      renderPart({ citations: [], read: records('Person', 2), readTotal: 9 })
+      fireEvent.click(screen.getByRole('button', { name: 'Records read (9)' }))
+      expect(screen.getByText('and 7 more')).toBeVisible()
+    })
+
+    it('omits the Sources heading when nothing was declared (fallback)', () => {
+      renderPart({ citations: [], read: records('Person', 1) })
+      expect(screen.queryByText('Sources')).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Sources' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Records read (1)' })).toBeInTheDocument()
+    })
+
+    it('renders nothing when both lists are empty', () => {
+      const { container } = renderPart({ citations: [], read: [] })
+      expect(container).toBeEmptyDOMElement()
+    })
+
+    it('activates Show more and Records read from the keyboard', async () => {
+      const user = userEvent.setup()
+      renderPart({ citations: records('Deal', 6), read: records('Person', 1) })
+      const showMore = screen.getByRole('button', { name: 'Show more (1)' })
+      const disclosure = screen.getByRole('button', { name: 'Records read (1)' })
+      await user.tab()
+      expect(showMore).toHaveFocus()
+      await user.keyboard('{Enter}')
+      expect(screen.getByRole('button', { name: 'Show fewer sources' })).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByText('Deal 6')).toBeInTheDocument()
+      await user.tab()
+      expect(disclosure).toHaveFocus()
+      await user.keyboard(' ')
+      expect(disclosure).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByText('Person 1')).toBeVisible()
+    })
+  })
+
+  describe('legacy payload (no read field)', () => {
+    it('renders every entry under Sources and applies the 5 rule', () => {
+      renderPart({ citations: records('Doc', 6) })
+      const region = screen.getByRole('region', { name: 'Sources' })
+      expect(within(region).getAllByRole('listitem')).toHaveLength(5)
+      expect(screen.queryByRole('button', { name: /Records read/ })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Show more (1)' }))
+      expect(within(region).getAllByRole('listitem')).toHaveLength(6)
+    })
   })
 })

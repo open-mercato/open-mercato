@@ -349,6 +349,23 @@ describe('Workflow Definitions API', () => {
       expect(mockEm.flush).toHaveBeenCalled()
     })
 
+    test.each(['sibling-org', testOrgId])('checks duplicates within the caller organization (existing=%s)', async (existingOrganizationId) => {
+      const existing = {
+        id: 'existing-definition', workflowId: validDefinition.workflowId,
+        tenantId: testTenantId, organizationId: existingOrganizationId,
+      }
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+        Object.entries(where).every(([key, value]) => Reflect.get(existing, key) === value) ? existing : null,
+      )
+      mockEm.create.mockReturnValue({ id: 'new-definition', ...validDefinition, tenantId: testTenantId, organizationId: testOrgId })
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST', body: JSON.stringify(validDefinition),
+      }))
+
+      expect(response.status).toBe(existingOrganizationId === testOrgId ? 409 : 201)
+      expect(mockEm.create).toHaveBeenCalledTimes(existingOrganizationId === testOrgId ? 0 : 1)
+    })
+
     test('should default new definitions to strict interpolation', async () => {
       mockEm.findOne.mockResolvedValue(null)
       mockEm.create.mockReturnValue({ id: 'new-def-id' })
@@ -414,7 +431,7 @@ describe('Workflow Definitions API', () => {
       expect(data.error).toContain('already exists')
       expect(mockEm.findOne).toHaveBeenCalledWith(
         WorkflowDefinition,
-        { workflowId: 'test-workflow', tenantId: testTenantId },
+        { workflowId: 'test-workflow', tenantId: testTenantId, organizationId: testOrgId },
         { fields: ['id'], orderBy: { version: 'DESC' } }
       )
     })
@@ -481,6 +498,28 @@ describe('Workflow Definitions API', () => {
         expected: 'object',
         got: 'undefined',
       })
+    })
+
+    test('refuses to save a workflow that directly calls itself', async () => {
+      const definition = {
+        steps: [
+          { stepId: 'start', stepName: 'Start', stepType: 'START' },
+          { stepId: 'sub', stepName: 'Child', stepType: 'SUB_WORKFLOW', config: { subWorkflowId: validDefinition.workflowId } },
+          { stepId: 'end', stepName: 'End', stepType: 'END' },
+        ],
+        transitions: [
+          { transitionId: 'start-to-sub', fromStepId: 'start', toStepId: 'sub', trigger: 'auto' },
+          { transitionId: 'sub-to-end', fromStepId: 'sub', toStepId: 'end', trigger: 'auto' },
+        ],
+      }
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST',
+        body: JSON.stringify({ ...validDefinition, definition }),
+      }))
+
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_SUB_WORKFLOW_SELF_REFERENCE' })
+      expect(mockEm.flush).not.toHaveBeenCalled()
     })
 
     test('rejects unsafe mapping targets at the create authoring boundary', async () => {

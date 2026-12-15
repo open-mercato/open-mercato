@@ -370,13 +370,13 @@ test('both standalone roots route infrastructure provider registration to the sh
     const instructions = read()
     assert.match(
       instructions,
-      /`src\/providers\/` for \[cache, queue, and KMS\]\(\.ai\/guides\/infrastructure-providers\.md\)/,
+      /`src\/providers\/` for \[cache, queue, KMS, and storage\]\(\.ai\/guides\/infrastructure-providers\.md\)/,
       `${label} must identify the infrastructure provider directory and link the provider guide`,
     )
   }
 
   const guide = readAgentic('guides/infrastructure-providers.md')
-  for (const file of ['cache.ts', 'queue.example.ts', 'kms.example.ts']) {
+  for (const file of ['cache.ts', 'queue.example.ts', 'kms.ts']) {
     assert.ok(guide.includes(`](../../src/providers/${file})`), `the provider guide must link the shipped ${file}`)
   }
   assert.match(guide, /web app, workers, scheduler, and CLI/)

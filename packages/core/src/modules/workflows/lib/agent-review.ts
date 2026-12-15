@@ -61,6 +61,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function findInvokeAgentActivity(step: AgentReviewStepLike | null | undefined) {
+  return Array.isArray(step?.activities)
+    ? step.activities.find((activity) => activity?.activityType === INVOKE_AGENT_ACTIVITY_TYPE)
+    : undefined
+}
+
+export function hasInvokeAgentActivity(step: AgentReviewStepLike | null | undefined): boolean {
+  return findInvokeAgentActivity(step) !== undefined
+}
+
 /**
  * The Review config authored on a step's INVOKE_AGENT activity.
  *
@@ -72,10 +82,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function findAgentReviewConfig(
   step: AgentReviewStepLike | null | undefined,
 ): AgentReviewConfig | null {
-  const activity = (step?.activities ?? []).find(
-    (candidate) => candidate?.activityType === INVOKE_AGENT_ACTIVITY_TYPE,
-  )
-  const review = activity?.config?.review
+  const review = findInvokeAgentActivity(step)?.config?.review
   return isRecord(review) ? (review as AgentReviewConfig) : null
 }
 

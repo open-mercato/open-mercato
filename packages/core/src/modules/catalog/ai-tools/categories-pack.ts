@@ -12,6 +12,7 @@ import { E } from '#generated/entities.ids.generated'
 import { CatalogProductCategory } from '../data/entities'
 import type { CatalogAiToolDefinition } from './types'
 import { resolveEm } from './_shared'
+import { emitCatalogCitations, toCategoryCitation } from './_citations'
 
 const listCategoriesInput = z
   .object({
@@ -35,7 +36,7 @@ const listCategoriesTool: CatalogAiToolDefinition = {
     'List catalog categories scoped to tenant + organization. Use `parentId: null` to list roots or a specific uuid to fetch direct children.',
   inputSchema: listCategoriesInput,
   requiredFeatures: ['catalog.categories.view'],
-  tags: ['read', 'catalog'],
+  tags: ['read', 'catalog', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input = listCategoriesInput.parse(rawInput)
@@ -58,6 +59,7 @@ const listCategoriesTool: CatalogAiToolDefinition = {
       em.count(CatalogProductCategory, where as any),
     ])
     const filtered = rows.filter((row) => isInAiToolScope(row, scope))
+    emitCatalogCitations(ctx, filtered.map((row) => toCategoryCitation({ id: row.id, name: row.name, slug: row.slug })))
     return {
       items: filtered.map((row) => ({
         id: row.id,
@@ -98,7 +100,7 @@ const getCategoryTool: CatalogAiToolDefinition = {
     'Fetch a catalog category by id with core fields and (optionally) children + ancestor inheritance + custom fields. Returns { found: false } when missing or cross-tenant.',
   inputSchema: getCategoryInput,
   requiredFeatures: ['catalog.categories.view'],
-  tags: ['read', 'catalog'],
+  tags: ['read', 'catalog', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input = getCategoryInput.parse(rawInput)
@@ -151,6 +153,7 @@ const getCategoryTool: CatalogAiToolDefinition = {
         descendantIds: Array.isArray(category.descendantIds) ? [...category.descendantIds] : [],
       }
     }
+    emitCatalogCitations(ctx, [toCategoryCitation({ id: category.id, name: category.name, slug: category.slug })])
     return {
       found: true as const,
       category: {
