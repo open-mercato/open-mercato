@@ -1,5 +1,6 @@
 import './people'
 import './companies'
+import './companyIdentifiers'
 import './deals'
 import './activities'
 import './comments'

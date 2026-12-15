@@ -33,6 +33,9 @@ const events = [
   { id: 'customers.company.created', label: 'Customer (Company) Created', entity: 'company', category: 'crud' },
   { id: 'customers.company.updated', label: 'Customer (Company) Updated', entity: 'company', category: 'crud' },
   { id: 'customers.company.deleted', label: 'Customer (Company) Deleted', entity: 'company', category: 'crud' },
+  { id: 'customers.company_identifier.created', label: 'Company Identifier Created', entity: 'company_identifier', category: 'crud' },
+  { id: 'customers.company_identifier.updated', label: 'Company Identifier Updated', entity: 'company_identifier', category: 'crud' },
+  { id: 'customers.company_identifier.deleted', label: 'Company Identifier Deleted', entity: 'company_identifier', category: 'crud' },
 
   // Deals
   { id: 'customers.deal.created', label: 'Deal Created', entity: 'deal', category: 'crud' },
