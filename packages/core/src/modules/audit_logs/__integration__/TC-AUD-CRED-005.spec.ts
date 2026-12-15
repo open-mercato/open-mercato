@@ -45,10 +45,6 @@ type ActionLogListItem = {
   undoToken: string | null
   strippedAt: string | null
   createdAt: string
-  snapshotBefore: unknown | null
-  snapshotAfter: unknown | null
-  changes: Record<string, unknown> | null
-  context: Record<string, unknown> | null
 }
 
 /**
@@ -140,10 +136,6 @@ test.describe('TC-AUD-CRED-005: stripForResources strips person and child intera
         const prev = personBeforeById.get(item.id)
         expect(item.strippedAt).toBeTruthy()
         expect(item.undoToken).toBeNull()
-        expect(item.snapshotBefore).toBeNull()
-        expect(item.snapshotAfter).toBeNull()
-        expect(item.changes).toBeNull()
-        expect(item.context).toBeNull()
         expect(item.actorUserId).toBe(userId)
         if (prev) {
           expect(item.createdAt).toBe(prev.createdAt)
@@ -154,10 +146,6 @@ test.describe('TC-AUD-CRED-005: stripForResources strips person and child intera
         const prev = interactionBeforeById.get(item.id)
         expect(item.strippedAt).toBeTruthy()
         expect(item.undoToken).toBeNull()
-        expect(item.snapshotBefore).toBeNull()
-        expect(item.snapshotAfter).toBeNull()
-        expect(item.changes).toBeNull()
-        expect(item.context).toBeNull()
         expect(item.actorUserId).toBe(userId)
         if (prev) {
           expect(item.createdAt).toBe(prev.createdAt)
@@ -168,8 +156,27 @@ test.describe('TC-AUD-CRED-005: stripForResources strips person and child intera
       expect(controlAfter.length).toBeGreaterThanOrEqual(1)
       for (const item of controlAfter) {
         expect(item.strippedAt).toBeNull()
-        expect(item.snapshotAfter ?? item.snapshotBefore).not.toBeNull()
       }
+
+      const targetIds = [...personBeforeById.keys(), ...interactionBeforeById.keys()]
+      const controlIds = controlBefore.map((item) => item.id)
+      await withClient(async (client) => {
+        const { rows } = await client.query<{ id: string; snapshots_cleared: boolean; stripped: boolean }>(
+          `select id, stripped_at is not null as stripped,
+                  undo_token is null and command_payload is null and snapshot_before is null
+                  and snapshot_after is null and changes_json is null and context_json is null as snapshots_cleared
+             from action_logs
+            where tenant_id = $1 and id = any($2::uuid[])`,
+          [tenantId, [...targetIds, ...controlIds]],
+        )
+        const byId = new Map(rows.map((row) => [row.id, row]))
+        for (const id of targetIds) {
+          expect(byId.get(id)).toMatchObject({ stripped: true, snapshots_cleared: true })
+        }
+        for (const id of controlIds) {
+          expect(byId.get(id)).toMatchObject({ stripped: false, snapshots_cleared: false })
+        }
+      })
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
       await deleteEntityIfExists(request, token, '/api/customers/people', targetPersonId)
