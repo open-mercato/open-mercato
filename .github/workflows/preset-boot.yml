@@ -57,7 +57,8 @@ jobs:
           node-version: '24.19.0'
       - run: corepack enable
       - run: yarn install --immutable
-      - run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+      - name: Setup Playwright Chromium
+        uses: ./.github/actions/setup-playwright
       - name: Exercise the packed starter preset
         env:
           PRESET: ${{ matrix.preset }}
@@ -92,7 +93,8 @@ jobs:
           node-version: '24.19.0'
       - run: corepack enable
       - run: yarn install --immutable
-      - run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+      - name: Setup Playwright Chromium
+        uses: ./.github/actions/setup-playwright
       - name: Exercise the packed WMS app
         env:
           SCENARIO: ${{ matrix.scenario }}

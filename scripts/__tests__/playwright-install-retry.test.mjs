@@ -131,7 +131,10 @@ test('every workflow Playwright browser install routes through the retry wrapper
       const workflow = parse(fs.readFileSync(path.join(WORKFLOWS_DIR, file), 'utf8'))
       return Object.entries(workflow?.jobs ?? {}).flatMap(([jobName, job]) =>
         (job?.steps ?? [])
-          .filter((step) => typeof step?.run === 'string' && /playwright install\b/.test(step.run))
+          .flatMap((step) => step.uses === './.github/actions/setup-playwright'
+            ? parse(fs.readFileSync('.github/actions/setup-playwright/action.yml', 'utf8')).runs.steps
+            : [step])
+          .filter((step) => typeof step?.run === 'string' && /playwright install(?:\s|$|-deps\b)/.test(step.run))
           .map((step) => ({ location: `${file} › ${jobName}`, run: step.run }))
       )
     })

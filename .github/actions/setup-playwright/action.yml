@@ -1,0 +1,55 @@
+name: Setup Playwright Chromium
+description: Restore full Chromium for the installed Playwright version and check the runner's shared libraries.
+inputs:
+  save-cache:
+    description: Seed the browser cache on push from this job.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Resolve installed Playwright version
+      id: version
+      shell: bash
+      run: node -p '"version=" + require("./node_modules/playwright/package.json").version' >> "$GITHUB_OUTPUT"
+
+    - name: Restore Playwright Chromium
+      id: browser
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ steps.version.outputs.version }}
+
+    - name: Install Playwright Chromium and dependencies
+      if: steps.browser.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+
+    - name: Check shared libraries for cached Chromium
+      if: steps.browser.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        chromium=$(node -p 'require("playwright").chromium.executablePath()')
+        shopt -s nullglob
+        shells=("$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell)
+        if [[ ! -x "$chromium" || ${#shells[@]} -eq 0 ]]; then
+          echo "Chromium cache is incomplete; reinstalling the browser and dependencies."
+          bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+          exit
+        fi
+
+        libraries=$(ldd "$chromium")
+        for headless_shell in "${shells[@]}"; do
+          libraries+=$'\n'$(ldd "$headless_shell")
+        done
+        if grep -Fq '=> not found' <<< "$libraries"; then
+          bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install-deps chromium
+        else
+          echo "Chromium shared libraries are present; skipping install-deps."
+        fi
+
+    - name: Save Playwright Chromium
+      if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.browser.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.browser.outputs.cache-primary-key }}

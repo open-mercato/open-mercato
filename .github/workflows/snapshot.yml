@@ -203,8 +203,10 @@ jobs:
           # scripts/ci/npm-retry-on-quarantine.sh.
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-wait-for-metadata.sh" "$VERSION" "${PACKAGES[@]}"
 
-      - name: Install Playwright
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+      - name: Setup Playwright Chromium
+        uses: ./.github/actions/setup-playwright
+        with:
+          save-cache: 'true'
 
       - name: Run published standalone integration suite
         id: standalone

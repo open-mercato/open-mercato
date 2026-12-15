@@ -463,8 +463,8 @@ jobs:
           tail -n 200 /tmp/standalone-app.log || true
           exit 1
 
-      - name: Install Playwright
-        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
+      - name: Setup Playwright Chromium
+        uses: ./.github/actions/setup-playwright
 
       - name: Run integration tests
         env:
