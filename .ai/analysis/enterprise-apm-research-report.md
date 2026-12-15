@@ -1,6 +1,6 @@
 # Raport z researchu: Opcjonalny moduł Enterprise APM w Open Mercato
 
-**Data:** 2026-12-08, stan na 2026-12-15 (rewizja v12.3 — decyzje: limit odcisków, długie teksty SQL i zamykanie kontekstu requestu; v12.2 — poprawki po weryfikacji v12.1; v12.1 — przegląd spójności v12 z wynikami Fazy 0, kodem PoC i `origin/main`; v12 — wyniki Fazy 0 z follow-upem i decyzje z nich wynikające, §8.5, §11.6; poprzednie rewizje v1–v11, tabele znalezisk Challenger Gate i Architecture Review `R-01`–`R-16` oraz historia decyzji są w historii gita tego pliku, ostatnia pełna wersja: commit `b14537a122c`).
+**Data:** 2026-12-08, stan na 2026-12-15 (rewizja v12.3 — decyzje: limit odcisków, długie teksty SQL, zamykanie kontekstu requestu, Grafana Bundle poza zakresem; v12.2 — poprawki po weryfikacji v12.1; v12.1 — przegląd spójności v12 z wynikami Fazy 0, kodem PoC i `origin/main`; v12 — wyniki Fazy 0 z follow-upem i decyzje z nich wynikające, §8.5, §11.6; poprzednie rewizje v1–v11, tabele znalezisk Challenger Gate i Architecture Review `R-01`–`R-16` oraz historia decyzji są w historii gita tego pliku, ostatnia pełna wersja: commit `b14537a122c`).
 **Baza kodu:** `origin/main` `85ef0fec35` (audyt), pomiary na `upstream/main` `32ce1a5753` (v8), `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, v9) i PoC Fazy 0 `poc/apm-phase0@e160d69322` (draft PR `#12432`, v11); statusy PR/issues sprawdzone na `origin/main` `7c6230e651` (2026-12-12), statusy PR/issues, bramkowanie metryk (§9.1) i błędne odwołania `plik:linia` ponownie na `origin/main` `c3c63ff2a82` (2026-12-15); pozostałe numery linii dotyczą bazy audytu.
 **Zakres:** audyt kodu i PR-ów `open-mercato`, audyt `open-mercato/performance-testing@perf` (`7e5456a5`), pomiary wydajności Tier M, standardy APM i strategia baseline'u, monitorowanie kluczowych kwerend, przyjmowanie metryk developerskich, wymienne drivery magazynu poza główną bazą, plan **Faza 0 (PoC) → MVP v1.0 → MVP v1.1 → Faza 2**.
 **Status:** read-only research przed `om-spec-writing`.
@@ -20,7 +20,7 @@
 7. **Storage poza główną bazą (wymóg CTO):** w MVP jeden driver `@open-mercato/enterprise-apm-driver-postgres` (`OM_APM_DATABASE_URL`, partycje dzienne PG 15+, warstwy `1m → 5m → 1h`, idempotentny zapis, guard same-DB). v1.1: TimescaleDB + dev-SQLite; Faza 2: ClickHouse, Prometheus/VictoriaMetrics + Tempo (`#9347`) (§8.2–8.4).
 8. **Opcjonalność, bezpieczeństwo, tenanci:** moduł opt-in (`OM_ENABLE_ENTERPRISE_MODULES_APM`, `OM_APM_ENABLED`), panel tylko dla superadmina z audytem odczytu próbek, osobna lekka rodzina **Tenant Health** (`O(T)`), tenant **nigdy** nie jest etykietą metryk OTel, zero styku z *Phone Home* (§9).
 9. **MVP v1.0:** 4 zakładki w `Settings → System → Performance Monitoring`, driver `postgres`, poprawny Time Breakdown (Wall-Clock vs Cumulative + interval union), HTTP/SLO/Apdex, Tenant Health, konsumpcja gotowych sygnałów OSS (część emitentów wymaga zmiany bramkowania, bo dziś pomija obserwatora APM przy wyłączonym OTel — §9.1), Key Queries + Slow Samples, własny 10s sampler runtime/PG Pool, generyczne metryki custom, telemetry completeness; obserwacja tylko `/api/[...slug]`, puli głównej i read-replik (SSR, login i pule `search`/`pgvector` w v1.1). Faza 0 zakończona (§11.6). Do napisania zostają głównie: ingestion adapter, `attachPoolQueryObserver`, pre-agregator, driver PG i UI (§10, §12).
-10. **Pozycjonowanie:** *Built-in / Self-contained Enterprise Application & Tenant Performance Monitoring* (*no external observability stack required*; nie „Zero-Infra”, bo produkcja wymaga osobnej instancji PG). Wspólna warstwa zbierania w OSS, a APM i Grafana Bundle (`#9347`) to dwaj niezależni odbiorcy. MVP = backend-first; Browser RUM w Fazie 2 na tym samym driverze (§4.2).
+10. **Pozycjonowanie:** *Built-in / Self-contained Enterprise Application & Tenant Performance Monitoring* (*no external observability stack required*; nie „Zero-Infra”, bo produkcja wymaga osobnej instancji PG). Grafana Bundle (`#9347`) jest poza zakresem (decyzja 2026-12-15); APM zachowuje nazwy OTel SemConv i W3C `traceId`, więc taki odbiorca może się później wpiąć we wspólną warstwę zbierania w OSS. MVP = backend-first; Browser RUM w Fazie 2 na tym samym driverze (§4.2).
 
 ---
 
@@ -381,7 +381,7 @@ Gałąź testowa `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, przełączni
 | `A3` | Metryki cache przyjęte (PR `#12188`) |
 | `A4` | Metryki kolejek we wspólnym `recordJobExecution` (`queue-provider-kit/src/metrics.ts`), nie w `runJobInTrace` (BullMQ z `bullmq-otel` go omija, brakowało `attempt`/`availableAt`); `wait_time` tylko dla próby #1 |
 | `A5` | Bez `om.nodejs.eventloop.excess_delay` w OSS; korekta w warstwie zapytania/UI APM |
-| `B1` | Multi-observer `TelemetryRuntime` nie jako przygotowawczy PR. Właściciel (2026-12-11): wspólna warstwa zbierania w OSS, dwaj odbiorcy (APM i Grafana `#9347`), granica *ingestion adapter*. Pomiary 2026-12-12: **wariant D**; seam tylko dla metryk (§2.2 pkt 1) |
+| `B1` | Multi-observer `TelemetryRuntime` nie jako przygotowawczy PR. Właściciel (2026-12-11): wspólna warstwa zbierania w OSS, dwaj odbiorcy (APM i Grafana `#9347`), granica *ingestion adapter*. Pomiary 2026-12-12: **wariant D**; seam tylko dla metryk (§2.2 pkt 1). (2026-12-15) Grafana Bundle poza zakresem; budujemy tylko APM |
 | `B2` | `attachPoolQueryObserver` w PoC APM, w istniejącym punkcie `mikro.ts:513-517` |
 | `B3` | `CommandBus` i szyfrowanie przyjęte z ograniczeniami zakresu |
 | `B4` | Bez publicznego API `checkpoints`; generyczne przyjmowanie metryk z limitami (§7) |
@@ -489,7 +489,7 @@ Niezmierzone: read-repliki (w harnessie ich nie ma; zachowanie tylko z kodu, §6
 | **Baseline, tenanci, metryki custom, alerty** | Tenant Health dokładny przy 400 tenantach, 0 etykiet tenanta w OTLP | SLO + rolling median + stany + rekalibracja, `lowSampleSlowTags`, Tenant Health, metryki custom (1 etykieta × 16 wartości), adnotacje wersji | Double-MAD (168 slotów, `OM_APM_TIMEZONE`, `maintenance`, kotwica 90d), 2 etykiety / 32 kombinacje, Top-K Noisy Neighbors, `499` w Tenant Health (PoC-7), alerty (in-app + webhooki) | API dla klientów (§7.3), kalendarze biznesowe, `APM_PINNED_TENANT_IDS`, podgląd dla tenant-adminów |
 | **UI** | — | 4 zakładki (§10) | 8 zakładek: + Cache & Saturation, Slow Traces, Noisy Neighbors, Alerts (§10) | Browser RUM, eksport raportów, linki Tempo/Grafana |
 
-**Poza zakresem:** porównywanie wydajności między wersjami i raporty regresji wydań (wymóg CTO; dopuszczalne tylko adnotacje deploymentu), metryki APM w głównej bazie, ciągłe profilowanie CPU (eBPF), agregacja logów (Loki — `#9347`), panel dla administratorów tenantów w MVP, dane APM w *phone-home*.
+**Poza zakresem:** Grafana Bundle (`#9347`; decyzja 2026-12-15 — eksport OTLP do zewnętrznych narzędzi zostaje opcją jak dziś), porównywanie wydajności między wersjami i raporty regresji wydań (wymóg CTO; dopuszczalne tylko adnotacje deploymentu), metryki APM w głównej bazie, ciągłe profilowanie CPU (eBPF), agregacja logów (Loki — `#9347`), panel dla administratorów tenantów w MVP, dane APM w *phone-home*.
 
 ### 12.2 Otwarte decyzje przed `om-spec-writing`
 
@@ -500,4 +500,4 @@ Niezmierzone: read-repliki (w harnessie ich nie ma; zachowanie tylko z kodu, §6
 5. **Zakładki v1.1** — przyjęte (2026-12-12): 8 zakładek, alerty jako osobna zakładka *Alerts* (§10).
 6. **Issues `#12099`–`#12101`** — nie blokują v1.0.
 7. **Do decyzji w specu (z Fazy 0):** (a) budżet narzutu workera (zmierzone `+9,6%` [`−1,5`; `+20,7`]); (b) czy `/api/auth/login` (jeden plik route, uruchamia pracę w tle) przenieść do v1.0 — dziś v1.1 (§11.3). Długie teksty SQL, limit odcisków i zamykanie kontekstu requestu rozstrzygnięte 2026-12-15 (§11.3).
-8. **Synchronizacja przed specem:** `@patzick` (wnioski z Module Telemetry `#3760`), `@andrzejewsky` (wzorzec `requestCost.ts` i cold import), `@pkarw` (granica Built-in APM vs Grafana Bundle `#9347`, brak styku z `#2502`), `@jtomaszewski` (`BrowserTelemetry.tsx` pod Fazę 2).
+8. **Synchronizacja przed specem:** `@patzick` (wnioski z Module Telemetry `#3760`), `@andrzejewsky` (wzorzec `requestCost.ts` i cold import), `@jtomaszewski` (`BrowserTelemetry.tsx` pod Fazę 2).
