@@ -51,17 +51,13 @@ describe('loadAllInventoryBalances', () => {
     })))
   })
 
-  it('fails instead of returning a partial list when a page request fails', async () => {
+  it('fails instead of returning a partial list when a page request fails or throws', async () => {
     apiCallMock
       .mockResolvedValueOnce(ok(rows(0, INVENTORY_BALANCES_PAGE_SIZE)))
       .mockResolvedValueOnce({ ok: false, status: 500, response: new Response(null, { status: 500 }), result: null })
 
     await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
-  })
-
-  it('fails instead of throwing when a page request rejects', async () => {
     apiCallMock.mockRejectedValueOnce(new Error('network down'))
-
     await expect(loadAllInventoryBalances<BalanceRow>({ locationId: 'loc-1' })).resolves.toEqual({ ok: false })
   })
 

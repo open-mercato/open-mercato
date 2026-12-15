@@ -20,11 +20,7 @@ jest.mock('next/link', () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a>,
 }))
 
-jest.mock('next/navigation', () => ({
-  usePathname: () => '/backend',
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
-  useSearchParams: () => new URLSearchParams(),
-}))
+jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn() }) }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -104,12 +100,6 @@ function routeApi(balances: ReturnType<typeof buildBalances>, failBalancePage?: 
   })
 }
 
-function balanceRequests() {
-  return apiCallMock.mock.calls
-    .map(([url]) => new URL(url, 'http://localhost'))
-    .filter((url) => url.pathname === '/api/wms/inventory/balances')
-}
-
 const pages: Array<{ name: string; scopeParam: string; scopeValue: string; render: () => React.ReactElement }> = [
   { name: 'location', scopeParam: 'locationId', scopeValue: LOCATION_ID, render: () => <WmsLocationDetailPage locationId={LOCATION_ID} /> },
   { name: 'SKU', scopeParam: 'catalogVariantId', scopeValue: VARIANT_ID, render: () => <WmsSkuDetailPage variantId={VARIANT_ID} /> },
@@ -119,8 +109,7 @@ const pages: Array<{ name: string; scopeParam: string; scopeValue: string; rende
 async function clickExport(render: () => React.ReactElement) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   renderWithProviders(render(), { queryClient })
-  const exportButton = await screen.findByRole('button', { name: /Export CSV/ })
-  fireEvent.click(exportButton)
+  fireEvent.click(await screen.findByRole('button', { name: /Export CSV/ }))
 }
 
 describe('WMS detail page CSV export', () => {
@@ -138,7 +127,8 @@ describe('WMS detail page CSV export', () => {
     await waitFor(() => expect(downloadInventoryCsvMock).toHaveBeenCalledTimes(1))
     const [, rows] = downloadInventoryCsvMock.mock.calls[0]
     expect(rows).toHaveLength(251)
-    expect(balanceRequests().every((url) => url.searchParams.get(scopeParam) === scopeValue)).toBe(true)
+    const balanceUrls = apiCallMock.mock.calls.map(([url]) => new URL(url, 'http://localhost')).filter((url) => url.pathname.endsWith('/balances'))
+    expect(balanceUrls.every((url) => url.searchParams.get(scopeParam) === scopeValue)).toBe(true)
   })
 
   it.each(pages)('$name export flashes an error instead of downloading a partial file when a page fails', async ({ render }) => {
