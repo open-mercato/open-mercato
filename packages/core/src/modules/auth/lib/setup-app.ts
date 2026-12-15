@@ -515,7 +515,7 @@ export async function setupInitialTenant(
     }
 
     await ensureDefaultRoleAcls(em, tenantId, resolvedModules, { includeSuperadminRole })
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, { tenantId, organizationId })
 
     await runTenantCreatedHooks(em, { tenantId, organizationId }, resolvedModules, options.container)
 
@@ -882,7 +882,10 @@ export async function syncRoleAclFor(
  *
  * @internal Exported for tests; not part of the public auth API.
  */
-export async function deactivateDemoUsersIfSelfOnboardingEnabled(em: EntityManager) {
+export async function deactivateDemoUsersIfSelfOnboardingEnabled(
+  em: EntityManager,
+  { tenantId, organizationId }: TenantSetupScope,
+) {
   if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) !== true) return
   if (shouldKeepDemoSuperadminDuringInit()) return
   for (const { role, email } of resolveDemoUserEmails()) {
@@ -890,9 +893,9 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(em: EntityManag
       const user = await findOneWithDecryption(
         em,
         User,
-        { deletedAt: null, $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] },
+        { tenantId, organizationId, deletedAt: null, $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] },
         {},
-        { tenantId: null, organizationId: null },
+        { tenantId, organizationId },
       )
       if (!user) continue
       let dirty = false

@@ -49,6 +49,8 @@ const ENV_KEYS = [
   'OM_INIT_EMPLOYEE_EMAIL',
 ]
 
+const setupScope = { tenantId: 'setup-tenant', organizationId: 'setup-org' }
+
 function buildEm(initialRows: DemoUserRow[], options: { throwForEmails?: Set<string> } = {}) {
   const throwForEmails = options.throwForEmails ?? new Set<string>()
   const rows = initialRows.map((row) => ({ ...row }))
@@ -109,7 +111,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
         { email: 'employee@acme.com', passwordHash: 'hash-emp', isConfirmed: true },
       ])
 
-      await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+      await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
       for (const row of rows) {
         expect(row.passwordHash).toBeNull()
@@ -130,7 +132,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'override-employee@example.com', passwordHash: 'hash-emp', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
     expect(queriedEmails).toEqual(
       expect.arrayContaining([
@@ -154,7 +156,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
     expect(findOne).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
@@ -169,7 +171,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
         { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
       ])
 
-      await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+      await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
       expect(findOne).not.toHaveBeenCalled()
       expect(flush).not.toHaveBeenCalled()
@@ -188,7 +190,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'employee@acme.com', passwordHash: 'hash-emp', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
     expect(findOne).not.toHaveBeenCalled()
     expect(flush).not.toHaveBeenCalled()
@@ -206,7 +208,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { throwForEmails: new Set(['superadmin@acme.com']) },
     )
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
     const superadminRow = rows.find((row) => row.email === 'superadmin@acme.com')!
     const adminRow = rows.find((row) => row.email === 'admin@acme.com')!
@@ -238,7 +240,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'admin@acme.com', passwordHash: 'hash-admin', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
     const adminRow = rows.find((row) => row.email === 'admin@acme.com')!
     expect(adminRow.passwordHash).toBeNull()
@@ -255,7 +257,7 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
       { email: 'employee@acme.com', passwordHash: null, isConfirmed: false },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
     // Nothing was dirty → no flush at all.
     expect(flush).not.toHaveBeenCalled()
@@ -264,13 +266,14 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
   it('uses the lookup hash to deactivate a demo user whose stored email is encrypted', async () => {
     process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
     const [emailHash] = emailHashLookupValues('admin@acme.com')
-    const { em, rows, flush } = buildEm([
+    const { em, rows, flush, findOne } = buildEm([
       { email: 'sealed-demo-email', emailHash, passwordHash: 'hash-admin', isConfirmed: true },
       { email: 'sealed-operator-email', passwordHash: 'hash-operator', isConfirmed: true },
     ])
 
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em, setupScope)
 
+    expect(findOne).toHaveBeenCalledWith(User, expect.objectContaining(setupScope), {})
     expect(rows[0]).toMatchObject({ passwordHash: null, isConfirmed: false })
     expect(rows[1]).toMatchObject({ passwordHash: 'hash-operator', isConfirmed: true })
     expect(flush).toHaveBeenCalledTimes(1)
