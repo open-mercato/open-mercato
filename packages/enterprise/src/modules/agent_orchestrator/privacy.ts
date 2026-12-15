@@ -75,6 +75,12 @@ export const privacy: PrivacyModuleDeclaration = {
     agent_pricing_watched_models: {
       reason: 'Per-organization list of tracked provider/model ids; configuration only, no personal data.',
     },
+    agent_trace_content_retention_cursors: {
+      reason: 'Per-organization position (row id and timestamp) of the trace content retention sweep; operational state, no personal data.',
+    },
+    agent_trace_exports: {
+      reason: 'Per-run OTel export outcome ledger (status, error code, destination kind, attempt count); no trace content and no personal data.',
+    },
   },
 }
 

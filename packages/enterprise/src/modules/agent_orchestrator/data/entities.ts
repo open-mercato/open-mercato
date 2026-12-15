@@ -2246,3 +2246,107 @@ export class AgentPricingDiscrepancyReview {
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 }
+
+/** The row family a trace content retention cursor walks. */
+export type AgentTraceContentRetentionSource = 'llm_span' | 'context_bundle'
+
+/**
+ * How far the trace content retention sweep has walked one row family of one
+ * organization, in `(created_at, id)` order. One row per
+ * `(tenant, organization, source)`, written with an atomic upsert; a missing
+ * row means the sweep starts from the beginning.
+ */
+@Entity({ tableName: 'agent_trace_content_retention_cursors' })
+@Unique({
+  name: 'agent_trace_content_retention_cursors_scope_uq',
+  properties: ['tenantId', 'organizationId', 'source'],
+})
+export class AgentTraceContentRetentionCursor {
+  [OptionalProps]?: 'cursorCreatedAt' | 'cursorRowId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'source', type: 'varchar', length: 32 })
+  source!: AgentTraceContentRetentionSource
+
+  @Property({ name: 'cursor_created_at', type: Date, nullable: true })
+  cursorCreatedAt?: Date | null
+
+  @Property({ name: 'cursor_row_id', type: 'uuid', nullable: true })
+  cursorRowId?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+export type AgentTraceExportStatus = 'ok' | 'error'
+
+/**
+ * One recorded OTel export outcome: a run's export job reaching success or
+ * giving up, or a settings test span (`agentRunId` null). Append-only; export
+ * health is read from the latest row per status, so concurrent jobs never
+ * overwrite each other. `destinationId` names the destination kind
+ * (`deployment` / `integration`), never an endpoint URL or header.
+ */
+@Entity({ tableName: 'agent_trace_exports' })
+@Index({
+  name: 'agent_trace_exports_scope_created_idx',
+  expression:
+    `create index "agent_trace_exports_scope_created_idx" on "agent_trace_exports" ("tenant_id", "organization_id", "created_at" desc)`,
+})
+@Index({
+  name: 'agent_trace_exports_org_run_created_idx',
+  expression:
+    `create index "agent_trace_exports_org_run_created_idx" on "agent_trace_exports" ("organization_id", "agent_run_id", "created_at" desc)`,
+})
+@Index({
+  name: 'agent_trace_exports_scope_status_created_idx',
+  expression:
+    `create index "agent_trace_exports_scope_status_created_idx" on "agent_trace_exports" ("tenant_id", "organization_id", "status", "created_at" desc)`,
+})
+export class AgentTraceExport {
+  [OptionalProps]?: 'agentRunId' | 'destinationId' | 'errorCode' | 'attempts' | 'exportedAt' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'agent_run_id', type: 'uuid', nullable: true })
+  agentRunId?: string | null
+
+  @Property({ name: 'destination_id', type: 'varchar', length: 200, nullable: true })
+  destinationId?: string | null
+
+  @Property({ name: 'status', type: 'varchar', length: 20 })
+  status!: AgentTraceExportStatus
+
+  @Property({ name: 'error_code', type: 'varchar', length: 100, nullable: true })
+  errorCode?: string | null
+
+  @Property({ name: 'attempts', type: 'int', default: 1 })
+  attempts: number = 1
+
+  @Property({ name: 'exported_at', type: Date, nullable: true })
+  exportedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
