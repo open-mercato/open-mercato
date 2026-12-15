@@ -1,6 +1,6 @@
 # Calendar Hub provider setup
 
-Proposed · 2026-12-15 · Pre-merge amendment to [calendar sync](2026-11-19-calendar-sync-hub-google-calendar.md) for [#12649 at 43a87d8](https://github.com/open-mercato/open-mercato/pull/12649/files/43a87d8aa1da459f50b32338c072ac2d6b452f63).
+Proposed · 2026-12-15 · Pre-merge amendment to [calendar sync](2026-11-19-calendar-sync-hub-google-calendar.md) for [#12649 at 43a87d8](https://github.com/open-mercato/open-mercato/pull/12649).
 
 ## TLDR
 
@@ -44,8 +44,8 @@ No new persisted model or schema change proposed. Provider → authorized accoun
 | Proposed GET /api/calendar_sync/providers | Require calendar_sync.connect. Return items with providerKey, suiteLabelKey, labelKey and availability (ready, setup_required or forbidden). Never return credentials. Empty list is valid. |
 | POST /api/communication_channels/oauth/[provider]/initiate and GET callback | Preserve communication_channels.connect_user_channel and existing state validation. Require calendar_sync.connect additionally for calendar providers through provider policy. Extend initiate with optional reconnectChannelId bound to state if needed. Validate owner, tenant, organization and provider on both legs. Preserve messaging defaults. |
 | GET /api/calendar_sync/{connections,setups} | Keep existing payloads and redaction. Scope by authenticated owner and tenant with applicable organization checks. Never infer success from URL parameters. |
-| POST /api/calendar_sync/{setups/retry,connections/run,connections} | Preserve channelId retry, id and mode for sync, and current preferences payload. Use shared apiCall helpers, guarded mutations and conflict handling with each available updatedAt. |
-| Disconnect | Reuse the channel deletion path with both permissions and ownership checks. Confirm account identity and explain retained records. |
+| POST /api/calendar_sync/{setups/retry,connections/run} and PUT /api/calendar_sync/connections | Preserve channelId retry, id and mode for sync, and current preferences payload. Use shared apiCall helpers, guarded mutations and conflict handling with each available updatedAt. |
+| DELETE /api/communication_channels/channels/[id] | Reuse the channel deletion path with both permissions and ownership checks. Confirm account identity and explain retained records. |
 
 Users missing the channel permission see a disabled authorization action with an access explanation. Never silently grant messaging rights. calendar_sync.view alone cannot manage accounts. calendar_sync.configure controls organization settings independently. Validate new inputs with zod and document routes with OpenAPI.
 
