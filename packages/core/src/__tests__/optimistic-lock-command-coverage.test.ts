@@ -26,7 +26,7 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 37
+const COMMAND_GUARD_CEILING = 35
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
@@ -122,14 +122,6 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   },
   'packages/enterprise/src/modules/agent_orchestrator/commands/grants.ts': {
     reason: 'Exempt — delegation-grant revoke guards updated_at against the caller-supplied expectedUpdatedAt (re-revoke is idempotent, gone-record maps to structured 409); a one-shot revocation, not a collaborative edit surface. record_locks seam migration deferred.',
-    issue: '#12237',
-  },
-  'packages/enterprise/src/modules/agent_orchestrator/commands/traceCapture.ts': {
-    reason: 'Exempt — trace capture policy update writes one tenant-scoped module_configs row guarded on its updated_at; a single-admin settings form, not a collaborative merge-dialog target, so the sync floor covers the stale-form race. record_locks seam migration deferred.',
-    issue: '#12237',
-  },
-  'packages/enterprise/src/modules/agent_orchestrator/commands/otelExport.ts': {
-    reason: 'Exempt — OTel export settings update writes one tenant-scoped module_configs row guarded on its updated_at; a single-admin settings form, not a collaborative merge-dialog target, so the sync floor covers the stale-form race. record_locks seam migration deferred.',
     issue: '#12237',
   },
   'packages/enterprise/src/modules/agent_orchestrator/lib/pricing/discrepancies.ts': {
