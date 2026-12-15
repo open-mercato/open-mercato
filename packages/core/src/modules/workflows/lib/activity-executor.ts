@@ -88,6 +88,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { ExternalRuntimeNotDeferrableError } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows')
 
@@ -290,6 +291,33 @@ export class ActivityExecutionError extends Error {
     super(message)
     this.name = 'ActivityExecutionError'
   }
+}
+
+/**
+ * An activity refusal that no retry can change, decided from the activity's
+ * own inputs without any I/O (e.g. a command the code never declared, or a run
+ * with no workflow user). `executeActivity` fails it on the first attempt
+ * instead of sleeping through the retry backoff — synchronous activities run
+ * inside the workflow execution transaction, so every backoff kept a database
+ * connection idle in that transaction (#11272). A refusal that depends on a
+ * lookup (tenant policy, RBAC) MUST stay a plain error: those lookups fail
+ * closed on transient errors, which a retry can still recover from.
+ *
+ * Recognised structurally (`activityRefused: true`), like dry-run refusals, so
+ * it survives crossing a module boundary.
+ */
+export class ActivityRefusalError extends Error {
+  readonly activityRefused = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ActivityRefusalError'
+  }
+}
+
+function isActivityRefusal(error: unknown): error is ActivityRefusalError {
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityRefused?: unknown }).activityRefused === true
 }
 
 /**
@@ -642,6 +670,7 @@ export async function executeActivity(
         error instanceof InvokeAgentPrincipalMissingError ||
         error instanceof WorkflowExecutionPrincipalMissingError
       ) break
+      if (isActivityRefusal(error)) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -1109,7 +1138,7 @@ export async function executeUpdateEntity(
   // Gate 1 — the CODE declares this command possible.
   const workflowSafeCommand = getWorkflowSafeCommand(commandId)
   if (!workflowSafeCommand) {
-    throw new Error('UPDATE_ENTITY command is not allowed')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not allowed')
   }
 
   // Gate 2 — this TENANT switched it on. A tenant that never saved the setting
@@ -1130,7 +1159,7 @@ export async function executeUpdateEntity(
 
   const actorUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
   if (!actorUserId) {
-    throw new Error('UPDATE_ENTITY requires an authenticated workflow user')
+    throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
 
   const authorized = await workflowUserHasAllFeatures(
@@ -1610,6 +1639,8 @@ type AgentWorkflowBridgeLike = {
       review?: AgentDispositionReview
       // Optional per-call model settings (invokeAgentConfigSchema.callSettings).
       callSettings?: InvokeAgentCallSettings
+      // Set only by the queued path, which can wait for a deferred outcome.
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -1621,6 +1652,8 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run. Only a deferrable caller may receive it.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -1728,6 +1761,9 @@ export async function executeInvokeAgent(
         ...(callSettings ? { callSettings } : {}),
       },
     })
+    if (outcome.kind === 'pending') {
+      throw new ExternalRuntimeNotDeferrableError()
+    }
     if (outcome.kind === 'research') {
       return { kind: 'research', agentId, data: outcome.data }
     }
@@ -1890,14 +1926,16 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
-  //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
+  //     1. Honor the workflow definition's explicit grant. Event-triggered
+  //        instances with a trigger marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
-  //     2. Fall back to the workflow definition's `createdBy` (author) only
-  //        when the instance was started by an event trigger with no user.
-  //     3. If no traceable principal exists, the activity refuses to run —
+  //     3. Fall back to the workflow definition's `createdBy` (author) only
+  //        for legacy instances with no initiator recorded.
+  //     4. If no traceable principal exists, the activity refuses to run —
   //        there is no "system" fallback that bypasses RBAC.
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
@@ -2072,11 +2110,12 @@ export async function resolveCallApiRoleIds(
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return []
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
-  // 2. Event-triggered instance with no human initiator: fall back to the
+  // 2. Legacy instance with no recorded initiator: fall back to the
   //    definition author. Soft-deleted definitions must not mint keys.
   const authorUserId = definition?.deletedAt ? null : definition?.createdBy
   if (!authorUserId) return []

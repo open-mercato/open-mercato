@@ -2,7 +2,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
@@ -18,12 +18,7 @@ import {
   WarehouseZone,
 } from '../data/entities'
 
-export function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string): void {
-  const currentTenant = ctx.auth?.tenantId ?? null
-  if (currentTenant && currentTenant !== tenantId) {
-    throw new CrudHttpError(403, { error: 'Forbidden' })
-  }
-}
+export { ensureTenantScope }
 
 export type Scope = { tenantId: string; organizationId: string }
 
@@ -42,12 +37,18 @@ export function resolveScope(
 export async function runInTransaction<TResult>(
   em: EntityManager,
   operation: (trx: EntityManager) => Promise<TResult>,
+  options?: { clear?: boolean },
 ): Promise<TResult> {
   const transactionalEm = em as EntityManager & {
-    transactional?: (callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
+    transactional?: (
+      callback: (trx: EntityManager) => Promise<TResult>,
+      options?: { clear?: boolean },
+    ) => Promise<TResult>
   }
   if (typeof transactionalEm.transactional === 'function') {
-    return transactionalEm.transactional((trx) => operation(trx))
+    return options
+      ? transactionalEm.transactional((trx) => operation(trx), options)
+      : transactionalEm.transactional((trx) => operation(trx))
   }
   return operation(em)
 }
@@ -92,6 +93,7 @@ export async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -135,7 +137,12 @@ export async function loadProfileForVariant(
   const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, deletedAt: null },
+    {
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
+      catalogVariantId,
+      deletedAt: null,
+    },
     undefined,
     resolvedScope,
   )

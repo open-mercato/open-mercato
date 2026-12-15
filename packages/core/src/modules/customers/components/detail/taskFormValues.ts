@@ -26,6 +26,7 @@ export function buildTaskFormInitialValues(task: TodoLinkSummary | null): Record
 
 export function buildCanonicalTaskUpdatePayload(payload: TaskFormPayload): InteractionUpdatePayload {
   return {
+    injectedFields: payload.extra,
     title: payload.base.title,
     status: payload.base.status ?? (payload.base.is_done ? 'done' : 'planned'),
     priority: payload.base.priority ?? null,

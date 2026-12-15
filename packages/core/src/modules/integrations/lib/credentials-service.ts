@@ -30,8 +30,8 @@ import {
 import { upsertCanonicalEncryptionMap } from '../../entities/lib/encryption-maps'
 import { IntegrationCredentials } from '../data/entities'
 import { OAUTH_GRANT_ROW_SUFFIX } from './oauth/grant-blob'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 
-const ENCRYPTED_CREDENTIALS_BLOB_KEY = '__om_encrypted_credentials_blob_v1'
 const CREDENTIALS_ENCRYPTION_ENTITY_ID = 'integrations:integration_credentials'
 const CREDENTIALS_ENCRYPTION_FIELDS = [{ field: 'credentials' }]
 const CREDENTIAL_ROW_ORDER = { updatedAt: 'desc', id: 'asc' } as const
@@ -772,6 +772,25 @@ export function createCredentialsService(
       }
 
       return definition.credentials ?? resolveIntegrationCredentialsSchema(integrationId)
+    },
+
+    /**
+     * Hard-deletes every per-user credential row for `userId` in `tenantId`,
+     * including soft-deleted rows. Never touches tenant-wide (`user_id IS NULL`) rows.
+     */
+    async deleteForUser(params: {
+      tenantId: string
+      userId: string
+      organizationId?: string | null
+    }): Promise<number> {
+      const tenantId = typeof params.tenantId === 'string' ? params.tenantId.trim() : ''
+      const userId = typeof params.userId === 'string' ? params.userId.trim() : ''
+      if (!tenantId || !userId) return 0
+      return em.nativeDelete(IntegrationCredentials, {
+        tenantId,
+        userId,
+        ...(params.organizationId ? { organizationId: params.organizationId } : {}),
+      })
     },
   }
 }

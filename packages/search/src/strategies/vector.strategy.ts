@@ -58,6 +58,10 @@ export class VectorSearchStrategy implements SearchStrategy {
     return this.vectorDriver.supportsIndexDocFilter === true
   }
 
+  get supportsAccessTerms(): boolean {
+    return this.vectorDriver.supportsAccessTerms === true
+  }
+
   private readonly defaultLimit: number
   private readonly encryptionService: TenantDataEncryptionService | null
   private ready = false
@@ -87,6 +91,8 @@ export class VectorSearchStrategy implements SearchStrategy {
     if (!this.readyPromise) {
       this.readyPromise = this.vectorDriver.ensureReady().then(() => {
         this.ready = true
+      }).finally(() => {
+        this.readyPromise = null
       })
     }
     return this.readyPromise
@@ -96,6 +102,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
+    if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
@@ -109,10 +116,12 @@ export class VectorSearchStrategy implements SearchStrategy {
       organizationIds?: string[] | null
       entityIds?: EntityId[]
       indexDocFilter?: SearchOptions['indexDocFilter']
+      accessRestrictions?: SearchOptions['accessRestrictions']
     } = {
       tenantId: options.tenantId,
       entityIds: options.entityTypes as EntityId[],
       ...(options.indexDocFilter ? { indexDocFilter: options.indexDocFilter } : {}),
+      ...(options.accessRestrictions?.length ? { accessRestrictions: options.accessRestrictions } : {}),
     }
 
     if (organizationIds) {
@@ -122,10 +131,34 @@ export class VectorSearchStrategy implements SearchStrategy {
       }
     }
 
-    const results = await this.vectorDriver.query({
+    const rawResults = await this.vectorDriver.query({
       vector: embedding,
       limit: options.limit ?? this.defaultLimit,
       filter,
+    })
+
+    // Host-side identity verification: never trust an external vector store blindly.
+    // Drop hits with missing identity, mismatched tenantId (when echoed), disallowed
+    // entityId, or non-null organizationId outside the requested organization scope.
+    const allowedEntityTypes = Array.isArray(options.entityTypes) && options.entityTypes.length > 0
+      ? new Set(options.entityTypes)
+      : null
+    const allowedOrganizationIds = organizationIds ? new Set(organizationIds) : null
+    const results = rawResults.filter((hit) => {
+      if (!hit || typeof hit.entityId !== 'string' || !hit.entityId.trim()) return false
+      if (typeof hit.recordId !== 'string' || !hit.recordId.trim()) return false
+      const hitTenantId = (hit as { tenantId?: unknown }).tenantId
+      if (typeof hitTenantId === 'string' && hitTenantId !== options.tenantId) return false
+      if (allowedEntityTypes && !allowedEntityTypes.has(hit.entityId)) return false
+      if (
+        allowedOrganizationIds
+        && hit.organizationId !== null
+        && hit.organizationId !== undefined
+        && !allowedOrganizationIds.has(hit.organizationId)
+      ) {
+        return false
+      }
+      return true
     })
 
     return Promise.all(results.map(async (hit) => {
@@ -205,6 +238,14 @@ export class VectorSearchStrategy implements SearchStrategy {
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
     await this.ensureReady()
     await this.vectorDriver.delete(entityId, recordId, tenantId)
+  }
+
+  async deleteAndWait(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (this.vectorDriver.deleteForPrivacy) {
+      await this.vectorDriver.deleteForPrivacy(entityId, recordId, tenantId)
+      return
+    }
+    await this.delete(entityId, recordId, tenantId)
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {

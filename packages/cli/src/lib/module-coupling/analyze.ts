@@ -155,11 +155,32 @@ function isValueImport(node: ts.ImportDeclaration): boolean {
   return !!name || !namedBindings || !ts.isNamedImports(namedBindings) || namedBindings.elements.some((item) => !item.isTypeOnly)
 }
 
-function parseFileReferences(file: ParsedFile): Reference[] {
-  const results: Reference[] = []
-  const featureProperties = new Set(['requireFeatures', 'requireCustomerFeatures', 'features', 'requiredFeatures'])
+function optionalServerRoute(node: ts.Node, source: ts.SourceFile): string | undefined {
+  const branch = node.parent
+  if (!ts.isConditionalExpression(branch) || branch.whenTrue !== node || branch.whenFalse.kind !== ts.SyntaxKind.NullKeyword
+    || !ts.isJsxExpression(branch.parent) || !ts.isJsxAttribute(branch.parent.parent)) return undefined
+  const guard = branch.condition
+  if (!ts.isCallExpression(guard) || !ts.isIdentifier(guard.expression) || guard.expression.text !== 'isModuleEnabled') return undefined
+  if (source.statements.some((statement) => ts.isExpressionStatement(statement) && literalValue(statement.expression) === 'use client')) return undefined
+  const imported = source.statements.some((statement) => {
+    if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly
+      || literalValue(statement.moduleSpecifier) !== '@open-mercato/shared/security/enabledModulesRegistry') return false
+    const bindings = statement.importClause?.namedBindings
+    return bindings && ts.isNamedImports(bindings) && bindings.elements.some((item) => !item.isTypeOnly && !item.propertyName && item.name.text === 'isModuleEnabled')
+  })
+  return imported ? literalValue(guard.arguments[0]) : undefined
+}
+
+type SourceReference = Reference & { optionalRouteOwner?: string }
+
+function parseFileReferences(file: ParsedFile): SourceReference[] {
+  const results: SourceReference[] = []
+  const featureProperties = new Set(['requireFeatures', 'requireAnyFeatures', 'requireCustomerFeatures', 'features', 'requiredFeatures'])
   function add(kind: ReferenceKind, node: ts.Node | undefined, value: string | undefined, partial = false): void {
-    if (node && value) results.push({ kind, value, file: file.absolute, line: lineOf(file, node), partial })
+    if (!node || !value) return
+    const reference: SourceReference = { kind, value, file: file.absolute, line: lineOf(file, node), partial }
+    if (kind === 'api-path' && !partial) reference.optionalRouteOwner = optionalServerRoute(node, file.source)
+    results.push(reference)
   }
   function visit(node: ts.Node): void {
     if (ts.isImportDeclaration(node) && isValueImport(node)) {
@@ -281,7 +302,7 @@ function guardEvidence(file: ParsedFile, target: string, features: Set<string>, 
       for (const entry of node.initializer.elements) {
         const value = literalValue(entry)
         if (key === 'requiredModules' && value === target) evidence = true
-        if ((key === 'requiredFeatures' || key === 'requireFeatures' || key === 'features') && value && features.has(value)) evidence = true
+        if ((key === 'requiredFeatures' || key === 'requireFeatures' || key === 'requireAnyFeatures' || key === 'features') && value && features.has(value)) evidence = true
       }
     }
     ts.forEachChild(node, visit)
@@ -445,7 +466,8 @@ export function analyzeModuleCoupling(
           }
           continue
         }
-        if (!kernel.has(target) && !knownHard?.has(target) && !optional.has(target)) {
+        const gatedKernelRoute = kernel.has(module) && reference.optionalRouteOwner === target
+        if (!kernel.has(target) && !knownHard?.has(target) && !optional.has(target) && !gatedKernelRoute) {
           findings.push({ ...context, rule: 'R1', message: `'${module}' references '${target}' without a dependency declaration` })
         }
         if (optional.has(target)) {

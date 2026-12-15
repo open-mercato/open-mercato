@@ -16,6 +16,7 @@ export type ReviewRequestedRunScope = {
   createdAfter?: Date | null
   createdBefore?: Date | null
   agentId?: string | null
+  source?: 'runtime' | 'eval' | null
   status?: string | null
   resultKind?: string | null
   agentType?: string | null
@@ -38,6 +39,7 @@ type ReviewRequestedRunsDb = {
     tenant_id: string
     organization_id: string
     agent_id: string
+    source: string
     status: string
     result_kind: string | null
     agent_type: string | null
@@ -85,6 +87,7 @@ async function findAbstainFacetRunIds(
     query = query.where('agent_runs.id', '>=', scope.runIdRange.from).where('agent_runs.id', '<=', scope.runIdRange.to)
   }
   if (scope.agentId) query = query.where('agent_runs.agent_id', '=', scope.agentId)
+  if (scope.source) query = query.where('agent_runs.source', '=', scope.source)
   if (scope.status) query = query.where('agent_runs.status', '=', scope.status)
   if (scope.resultKind) query = query.where('agent_runs.result_kind', '=', scope.resultKind)
   if (scope.agentType) query = query.where('agent_runs.agent_type', '=', scope.agentType)

@@ -1,4 +1,5 @@
 import { isDatabaseRuntimeEnabled, currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { runQueryIndexTenantContinuation } from './reindex-scopes'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
@@ -27,6 +28,7 @@ import { purgeOrphans, retireScopedCatalogueRows } from './stale'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { isSearchDebugEnabled, resolveCiphertextGuard } from './search-tokens'
 import { isTenantGlobalEntityType } from './tenant-global'
+import { skipExcludedQueryIndexEntity } from './entity-exclusions'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -39,6 +41,7 @@ export type ReindexJobOptions = {
   force?: boolean
   batchSize?: number
   emitVectorizeEvents?: boolean
+  skipVectorOrphanPrune?: boolean
   eventBus?: {
     emitEvent(event: string, payload: any, options?: any): Promise<void>
   }
@@ -69,6 +72,7 @@ export type ReindexRefusalReason =
    * definition `loadQueryIndexRowScope()` uses - so the declaration cannot be honoured.
    */
   | 'declared-global-but-org-scoped'
+  | 'configured-entity-exclusion'
 
 export type ReindexJobResult = {
   processed: number
@@ -277,6 +281,10 @@ export async function reindexEntity(
     : null
   const resetCoverage = options?.resetCoverage ?? (!usingPartitions || partitionIndex === 0)
 
+  if (skipExcludedQueryIndexEntity(entityType)) {
+    return { processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'configured-entity-exclusion' }
+  }
+
   const db = (em as any).getKysely() as Kysely<any>
   // Resolve the source table strictly via registered MikroORM metadata. We must
   // never fall back to a pluralized guess derived from the caller-supplied id
@@ -285,7 +293,7 @@ export async function reindexEntity(
   // rows into the index, bypassing tenant scoping and entity-level encryption.
   const source = isDatabaseRuntimeEnabled() ? resolveQueryIndexSourceMetadata(em, entityType) : resolveQueryIndexSourceTableMetadata(em, entityType)
   const table = source?.table
-  if (!table || entityType === 'query_index:search_token' || table === 'search_tokens') {
+  if (!table || isReservedSystemEntityType(entityType) || table === 'search_tokens') {
     if (!table) {
       logger.warn('Refusing to reindex unregistered entity type', {
         entityType,
@@ -677,6 +685,8 @@ export async function reindexEntity(
         deriveOrganizationId: deriveOrg,
         encryptDoc,
         decryptDoc,
+        encryptionService: encryption,
+        keyDeps: encryption ? { encryptionService: encryption } : undefined,
         searchTokenGateQueryEngine,
         ciphertextGuard: () => resolveCiphertextGuard(encryption, decryptStatus),
       })
@@ -785,7 +795,7 @@ export async function reindexEntity(
       }
     }
 
-    if (force && vectorService && (!usingPartitions || partitionIndex === null)) {
+    if (force && options.skipVectorOrphanPrune !== true && vectorService && (!usingPartitions || partitionIndex === null)) {
       try {
         await vectorService.removeOrphans({
           entityId: entityType,

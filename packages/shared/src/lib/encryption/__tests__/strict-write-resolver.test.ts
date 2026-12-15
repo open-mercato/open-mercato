@@ -6,6 +6,7 @@ import {
   createDerivedKeyKmsService,
   createKmsService,
   describeKmsMode,
+  resetKmsServiceForTests,
   resetLegacyDerivedKeyWarningForTests,
   resetMissingVaultTokenWarningForTests,
   type KmsService,
@@ -92,8 +93,13 @@ function policyEm() {
   }
 }
 
-/** One simulated request: a fresh `KmsService`, as the default runtime builds per request (D55, R7). */
+/**
+ * One simulated request with a cold `KmsService` (empty key cache, closed breaker), as the default
+ * runtime built per request before the process-wide KMS (#11821), so these cases test the service's
+ * own process-wide maps without help from the KMS cache or breaker (D55, R7).
+ */
 function requestService(options: { kms?: KmsService; isolatedKeyCache?: boolean } = {}) {
+  if (!options.kms) resetKmsServiceForTests()
   return new TenantDataEncryptionService(policyEm() as never, {
     kms: options.kms ?? createKmsService(),
     isolatedKeyCache: options.isolatedKeyCache,
@@ -110,6 +116,7 @@ beforeEach(() => {
   TenantDataEncryptionService.resetProcessKeyCachesForTests()
   resetPlaintextWriteWarningsForTests()
   resetLegacyDerivedKeyWarningForTests()
+  resetKmsServiceForTests()
   resetMissingVaultTokenWarningForTests()
   loggerMock.warn.mockClear()
 })
@@ -264,6 +271,37 @@ describe('strict write resolver, Vault with the env fallback key', () => {
     const readKeys = await readKms.getTenantReadDeks!(tenantId)
     expect(readKeys[0]?.key).toBe(key)
     expect(readKeys.map((dek) => decryptWithAesGcm(sealed, dek.key)).filter(Boolean)).toEqual(['vault value'])
+  })
+
+  it('withHeldCurrentDek forwards optional isConfigured and describeMode methods and omits them when absent', () => {
+    const source = { getHeldCurrentDek: () => null }
+    const baseWithOptionals = {
+      configured: false,
+      mode: 'vault+env-fallback' as const,
+      isHealthy: () => false,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+      isConfigured() {
+        return this.configured
+      },
+      describeMode() {
+        return this.mode
+      },
+    }
+    const wrappedWithOptionals = withHeldCurrentDek(baseWithOptionals, source)
+    expect(wrappedWithOptionals.isConfigured?.()).toBe(false)
+    expect(wrappedWithOptionals.describeMode?.()).toBe('vault+env-fallback')
+    baseWithOptionals.configured = true
+    expect(wrappedWithOptionals.isConfigured?.()).toBe(true)
+
+    const baseWithoutOptionals = {
+      isHealthy: () => true,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const wrappedWithoutOptionals = withHeldCurrentDek(baseWithoutOptionals, source)
+    expect(wrappedWithoutOptionals.isConfigured).toBeUndefined()
+    expect(wrappedWithoutOptionals.describeMode).toBeUndefined()
   })
 
   it('reads a key another process created within one cooldown, and a cold process reads derived-only rows on a healthy Vault (D71)', async () => {

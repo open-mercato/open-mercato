@@ -13,6 +13,10 @@ import {
   type TodoListFilters,
 } from '../../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
+import { CustomerInteraction } from '../../../../data/entities'
+import { filterReadableCanonicalTodoRows, filterRowsForRecordReadOrmScope } from '../../../../lib/recordAccess'
 
 const logger = createLogger('customers')
 
@@ -44,7 +48,7 @@ async function resolveContext(
     throw new CrudHttpError(400, { error: translate('customers.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope } =
+  const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, auth } =
     await resolveWidgetScope(req, translate, {
       tenantId: parsed.data.tenantId ?? null,
       organizationId: parsed.data.organizationId ?? null,
@@ -56,6 +60,7 @@ async function resolveContext(
     tenantId,
     organizationIds,
     isUnrestrictedOrganizationScope,
+    auth,
     limit: parsed.data.limit,
   }
 }
@@ -63,8 +68,9 @@ async function resolveContext(
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, limit } =
+    const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, auth: requestAuth, limit } =
       await resolveContext(req, translate)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth: requestAuth })
     const auth = {
       tenantId,
       orgId: organizationIds?.[0] ?? null,
@@ -72,6 +78,7 @@ export async function GET(req: Request) {
     }
     const flags = await resolveCustomerInteractionFeatureFlags(container, tenantId)
     const isUnrestricted = isUnrestrictedOrganizationScope === true
+    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
     const rows = flags.unified
       ? (await listCanonicalTodoRows(
           em,
@@ -79,7 +86,12 @@ export async function GET(req: Request) {
           auth,
           organizationIds?.[0] ?? null,
           organizationIds ?? null,
-          { pagination: { page: 1, pageSize: limit }, isUnrestricted, filters: OPEN_TODOS_FILTER },
+          {
+            pagination: { page: 1, pageSize: limit },
+            isUnrestricted,
+            filters: OPEN_TODOS_FILTER,
+            accessScope: interactionAccessScope,
+          },
         )).items
       : (await listMergedTodoRows(
           em,
@@ -91,7 +103,21 @@ export async function GET(req: Request) {
           { pagination: { page: 1, pageSize: limit }, isUnrestricted, filters: OPEN_TODOS_FILTER },
         )).items
 
-    const items = rows.slice(0, limit).map((row: CustomerTodoRow) => {
+    const interactionReadableRows = flags.unified
+      ? await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          E.customers.customer_interaction,
+          rows,
+          (row: CustomerTodoRow) => row.todoId,
+        )
+      : await filterReadableCanonicalTodoRows(recordAccess, rows)
+    const readableRows = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      interactionReadableRows,
+      (row: CustomerTodoRow) => row.customer?.id ?? null,
+    )
+    const items = readableRows.slice(0, limit).map((row: CustomerTodoRow) => {
       const entity = row.customer ?? null
       return {
         id: row.id,

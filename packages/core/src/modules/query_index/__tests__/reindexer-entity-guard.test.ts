@@ -1,4 +1,6 @@
 import { reindexEntity } from '../lib/reindexer'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
+import { collectNormalizedSearchTokens } from '../lib/search-tokens'
 
 function createTrackingKysely() {
   const selectedTables: string[] = []
@@ -49,6 +51,38 @@ describe('reindexEntity entity-type guard (issue #2705)', () => {
 
   afterEach(() => {
     warnSpy.mockRestore()
+  })
+
+  it('matches exact configured IDs and skips bulk reindex before reading the source', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: ' example:todo, example:private_entry ',
+    })
+    try {
+      const { em, selectedTables } = makeEm({ Todo: 'todos' })
+      expect(isQueryIndexEntityExcluded('example:private_entry')).toBe(true)
+      expect(isQueryIndexEntityExcluded('example:todo_item')).toBe(false)
+      expect(isQueryIndexEntityExcluded('other:todo')).toBe(false)
+      expect(collectNormalizedSearchTokens({
+        entityType: 'example:todo',
+        recordId: '00000000-0000-4000-8000-000000000001',
+        doc: { title: 'Sample title' },
+      })).toEqual([])
+
+      await expect(reindexEntity(em, { entityType: 'example:todo', force: true })).resolves.toEqual({
+        processed: 0,
+        total: 0,
+        tenantScopes: [],
+        scopes: [],
+        refused: 'configured-entity-exclusion',
+      })
+      expect(selectedTables).toEqual([])
+
+      environment.replaceValue({ ...process.env, OM_QUERY_INDEX_ENTITY_BLOCKLIST: '' })
+      expect(isQueryIndexEntityExcluded('example:todo')).toBe(false)
+    } finally {
+      environment.restore()
+    }
   })
 
   it('refuses to reindex an entity type that does not resolve to registered metadata', async () => {

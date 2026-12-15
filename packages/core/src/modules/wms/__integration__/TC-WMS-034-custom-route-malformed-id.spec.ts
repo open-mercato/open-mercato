@@ -3,7 +3,7 @@ import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-m
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms'],
+  dependsOnModules: ['wms', 'wms_sales'],
 }
 
 const malformedId = 'not-a-uuid'

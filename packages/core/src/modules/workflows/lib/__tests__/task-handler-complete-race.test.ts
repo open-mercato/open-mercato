@@ -41,7 +41,12 @@ function makeContender(storedTask: Row, instance: Row) {
     if (entity?.name === 'StepInstance') return { id: 'step-1', stepId: 'review', status: 'ACTIVE' }
     return null
   })
-  const nativeUpdate = jest.fn(async (_entity: unknown, where: Row, data: Row) => {
+  const nativeUpdate = jest.fn(async (entity: { name?: string }, where: Row, data: Row) => {
+    if (entity?.name === 'WorkflowInstance') {
+      if (instance.status !== where.status) return 0
+      instance.status = data.status
+      return 1
+    }
     if (!(where.status as { $in: string[] }).$in.includes(storedTask.status as string)) return 0
     for (const field of ['assignedTo', 'claimedBy']) {
       if (Object.prototype.hasOwnProperty.call(where, field) && storedTask[field] !== where[field]) return 0

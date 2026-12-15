@@ -36,6 +36,12 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     const appDir = resolver.getAppDir()
     const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
     await bootstrapQueueProviders(appDir)
+    const { bootstrapSchedulerTriggerProviders } = await import('./lib/scheduler-provider-manifest.js')
+    await bootstrapSchedulerTriggerProviders(appDir)
+    const { bootstrapEventTransportProviders } = await import('./lib/event-transport-manifest.js')
+    await bootstrapEventTransportProviders(appDir)
+    const { bootstrapVectorStoreProviders } = await import('./lib/vector-provider-manifest.js')
+    await bootstrapVectorStoreProviders(appDir)
 
     if (mode === 'server-start') return true
 
@@ -102,6 +108,10 @@ async function main(): Promise<number> {
     ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
     : requestedBootstrapMode
 
+  if (bootstrapMode === 'dev-supervisor' && requiresDatabaseRuntimeForMigration()) {
+    bootstrapMode = 'full'
+  }
+
   let serverStartServices: ServerStartServices | undefined
   if (bootstrapMode === 'server-start') {
     if (discoveryChild || requiresDatabaseRuntimeForMigration()) {
@@ -151,12 +161,18 @@ async function main(): Promise<number> {
   if (discoveryChild) await sendServerStartDiscovery(getServerStartDiscovery())
   else code = await run(process.argv, serverStartServices)
   if (bootstrapMode !== 'none') {
+    const { closeSchedulerTriggerProviders } = await import('@open-mercato/scheduler/trigger-provider')
+    await closeSchedulerTriggerProviders()
     const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
     await closeQueueProviders()
   }
   // Flush the coalesced browser broadcasts, then spans/logs, for commands that
   // return (workers block forever and flush via their own shutdown handler instead).
   await flushBeforeExit()
+  if (bootstrapMode !== 'none') {
+    const { closeEventTransports } = await import('@open-mercato/events/transport')
+    await closeEventTransports()
+  }
   return code ?? 0
 }
 

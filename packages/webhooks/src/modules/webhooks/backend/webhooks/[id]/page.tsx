@@ -561,7 +561,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
               <AlertDescription>{t('webhooks.detail.signatureTip')}</AlertDescription>
             </Alert>
           </div>
-          <div className="grid grid-cols-2 gap-4 text-sm">
+          <div className="grid grid-cols-1 gap-4 text-sm md:grid-cols-2">
             <div>
               <span className="text-muted-foreground">{t('webhooks.form.url')}:</span>
               <code className="ml-2 text-xs break-all">{webhook.url}</code>
@@ -570,9 +570,9 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
               <span className="text-muted-foreground">{t('webhooks.form.httpMethod')}:</span>
               <span className="ml-2">{webhook.httpMethod}</span>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-muted-foreground">{t('webhooks.form.subscribedEvents')}:</span>
-              <span className="ml-2 text-xs">{webhook.subscribedEvents.join(', ')}</span>
+              <span className="ml-2 break-all text-xs">{webhook.subscribedEvents.join(', ')}</span>
             </div>
             <div>
               <span className="text-muted-foreground">{t('webhooks.form.maxRetries')}:</span>
@@ -616,9 +616,9 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
               <span className="text-muted-foreground">{t('webhooks.detail.previousSecretSetAt')}:</span>
               <span className="ml-2">{webhook.previousSecretSetAt ?? '—'}</span>
             </div>
-            <div className="col-span-2">
+            <div className="min-w-0 md:col-span-2">
               <span className="text-muted-foreground">{t('webhooks.form.customHeaders')}:</span>
-              <pre className="mt-2 rounded border bg-muted/50 p-3 text-xs">
+              <pre className="mt-2 overflow-auto rounded border bg-muted/50 p-3 text-xs">
                 {webhook.customHeaders ? JSON.stringify(webhook.customHeaders, null, 2) : '—'}
               </pre>
             </div>

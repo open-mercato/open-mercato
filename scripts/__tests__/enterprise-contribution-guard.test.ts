@@ -3,9 +3,12 @@ import test from 'node:test'
 
 import {
   ALLOWED_LOGINS,
+  buildGithubDeps,
   evaluate,
+  extractGitHubFilePaths,
   formatSummaryMarkdown,
   isAllowedLogin,
+  isEnterprisePath,
   type CommitInfo,
   type PrAuthor,
 } from '../ci/enterprise-contribution-guard.ts'
@@ -162,5 +165,118 @@ test('formatSummaryMarkdown lists every violation with a short sha and its files
 test('formatSummaryMarkdown names a non-allowlisted PR opener', () => {
   const markdown = formatSummaryMarkdown([], '@octocat')
   assert.match(markdown, /opened by @octocat/)
+  assert.match(markdown, /packages\/enterprise-\*\//)
   assert.doesNotMatch(markdown, /need to be dropped/)
+})
+
+test('isEnterprisePath matches packages/enterprise/ and packages/enterprise-*/ while ignoring unrelated paths', () => {
+  assert.equal(isEnterprisePath('packages/enterprise/src/index.ts'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-storage-kit/src/index.ts'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-storage-cloudflare-r2/package.json'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-storage-gcs/src/index.ts'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-storage-azure-blob/src/index.ts'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-backup-storage-kit/src/index.ts'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-queue-kit/LICENSE.md'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-kms-aws/src/index.ts'), true)
+  assert.equal(isEnterprisePath('packages/enterprise-cache-redis/src/index.ts'), true)
+
+  assert.equal(isEnterprisePath('packages/core/src/modules/customers/index.ts'), false)
+  assert.equal(isEnterprisePath('packages/storage-s3/src/index.ts'), false)
+  assert.equal(isEnterprisePath('packages/enterprisey/src/index.ts'), false)
+  assert.equal(isEnterprisePath('packages/enterprise-notes.md'), false)
+  assert.equal(isEnterprisePath('packages/enterprise-/foo.ts'), false)
+})
+
+test('blocks non-allowlisted PR and commits touching packages/enterprise-storage-*/ and other packages/enterprise-*/ packages', async () => {
+  const enterpriseFiles = [
+    'packages/enterprise-storage-kit/src/index.ts',
+    'packages/enterprise-storage-cloudflare-r2/package.json',
+    'packages/enterprise-backup-storage-kit/src/index.ts',
+    'packages/enterprise-queue-kit/src/index.ts',
+    'packages/enterprise-kms-aws/src/index.ts',
+    'packages/enterprise-cache-redis/src/index.ts',
+  ]
+  const result = await evaluate(fakeDeps({
+    prAuthor: { login: 'octocat', type: 'User' },
+    files: [...enterpriseFiles, 'packages/core/src/index.ts'],
+    commits: [
+      { sha: 'b1', authorLogin: 'octocat', authorType: 'User', authorEmail: null },
+      { sha: 'b2', authorLogin: 'pkarw', authorType: 'User', authorEmail: null },
+    ],
+    commitFiles: {
+      b1: [enterpriseFiles[0], enterpriseFiles[1], 'packages/core/src/index.ts'],
+      b2: [enterpriseFiles[2], enterpriseFiles[3], enterpriseFiles[4], enterpriseFiles[5]],
+    },
+  }))
+  assert.equal(result.touchesEnterprise, true)
+  assert.equal(result.prAuthorViolation, '@octocat')
+  assert.equal(result.violations.length, 1)
+  assert.equal(result.violations[0].sha, 'b1')
+  assert.deepEqual(result.violations[0].files, [
+    'packages/enterprise-storage-kit/src/index.ts',
+    'packages/enterprise-storage-cloudflare-r2/package.json',
+  ])
+})
+
+test('passes when allowlisted author touches packages/enterprise-storage-kit/', async () => {
+  const result = await evaluate(fakeDeps({
+    prAuthor: { login: 'pkarw', type: 'User' },
+    files: ['packages/enterprise-storage-kit/src/index.ts'],
+    commits: [{ sha: 'c1', authorLogin: 'pkarw', authorType: 'User', authorEmail: null }],
+    commitFiles: { c1: ['packages/enterprise-storage-kit/src/index.ts'] },
+  }))
+  assert.equal(result.touchesEnterprise, true)
+  assert.equal(result.prAuthorViolation, null)
+  assert.deepEqual(result.violations, [])
+})
+
+test('extractGitHubFilePaths includes previous_filename so renames out of packages/enterprise-*/ are caught', () => {
+  const paths = extractGitHubFilePaths([
+    {
+      filename: 'packages/core/src/moved.ts',
+      previous_filename: 'packages/enterprise-storage-kit/src/secret.ts',
+    },
+  ])
+  assert.deepEqual(paths, [
+    'packages/core/src/moved.ts',
+    'packages/enterprise-storage-kit/src/secret.ts',
+  ])
+  assert.equal(paths.some(isEnterprisePath), true)
+})
+
+test('buildGithubDeps fails closed on truncated PR file/commit lists and paginates commit files including previous_filename', async () => {
+  const deps = buildGithubDeps({
+    owner: 'open-mercato',
+    repo: 'open-mercato',
+    prNumber: 12513,
+    token: 'tok',
+    apiUrl: 'https://api.github.com',
+    expectedChangedFiles: 2,
+    expectedCommits: 2,
+    request: async (apiPath) => {
+      if (apiPath.includes('/pulls/12513/files')) {
+        return [{ filename: 'packages/core/a.ts' }]
+      }
+      if (apiPath.includes('/pulls/12513/commits')) {
+        return [{ sha: 'aaa', author: { login: 'pkarw', type: 'User' }, commit: { author: { email: 'a@b.c' } } }]
+      }
+      if (apiPath.includes('/commits/abc') && apiPath.includes('page=1')) {
+        return {
+          files: Array.from({ length: 300 }, (_, i) => ({ filename: `packages/core/f${i}.ts` })),
+        }
+      }
+      if (apiPath.includes('/commits/abc') && apiPath.includes('page=2')) {
+        return {
+          files: [{ filename: 'packages/core/renamed.ts', previous_filename: 'packages/enterprise-storage-gcs/src/index.ts' }],
+        }
+      }
+      return []
+    },
+  })
+
+  await assert.rejects(() => deps.listFiles(), /truncated/)
+  await assert.rejects(() => deps.listCommits(), /truncated/)
+  const commitFiles = await deps.getCommitFiles('abc')
+  assert.equal(commitFiles.length, 302)
+  assert.ok(commitFiles.includes('packages/enterprise-storage-gcs/src/index.ts'))
 })

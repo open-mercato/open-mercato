@@ -1,11 +1,17 @@
 import type { AwilixContainer } from 'awilix'
 import {
+  createCommandOptimisticLockGuardService,
   enforceCommandOptimisticLockWithGuards,
   type CommandOptimisticLockGuardService,
   type EnforceCommandOptimisticLockInput,
 } from '../optimistic-lock-command'
 import { CrudHttpError } from '../errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '../optimistic-lock-headers'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../telemetry/runtime'
 
 function containerWith(service: CommandOptimisticLockGuardService | null): AwilixContainer {
   return {
@@ -124,5 +130,91 @@ describe('enforceCommandOptimisticLockWithGuards', () => {
         envValue: ENV_ON,
       }),
     ).resolves.toBeUndefined()
+  })
+
+  test('emits exactly one om.crud.conflict counter when the enterprise command guard throws and is rethrown', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      // Floor sees a matching header, then enterprise resolver supplies a stale lock version.
+      const enterpriseGuard = createCommandOptimisticLockGuardService({
+        resolveExpected: () => '2026-06-01T00:00:00.000Z',
+      })
+      const container = containerWith(enterpriseGuard)
+
+      await expect(
+        enforceCommandOptimisticLockWithGuards(container, {
+          resourceKind: 'sales.order',
+          resourceId: 'order-1',
+          current: '2026-06-01T00:00:05.000Z',
+          request: headersWith('2026-06-01T00:00:05.000Z'),
+          envValue: ENV_ON,
+        }),
+      ).rejects.toMatchObject({ status: 409 })
+
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'sales.order' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
+  })
+
+  test('emits exactly one om.crud.conflict counter when the OSS floor fails before the enterprise seam', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const enforce = jest.fn().mockResolvedValue(undefined)
+      const container = containerWith({ enforce })
+
+      await expect(
+        enforceCommandOptimisticLockWithGuards(container, {
+          resourceKind: 'sales.order',
+          resourceId: 'order-1',
+          current: '2026-06-01T00:00:05.000Z',
+          request: headersWith('2026-06-01T00:00:00.000Z'),
+          envValue: ENV_ON,
+        }),
+      ).rejects.toMatchObject({ status: 409 })
+
+      expect(enforce).not.toHaveBeenCalled()
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'sales.order' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 })

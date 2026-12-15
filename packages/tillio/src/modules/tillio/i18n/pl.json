@@ -1,4 +1,12 @@
 {
+  "tillio.credentials.apiKey.helpText": "Globalny klucz aplikacji (X-Api-Key) dla środowiska Tillio.",
+  "tillio.credentials.apiKey.label": "Klucz API Tillio",
+  "tillio.credentials.apiUrl.helpText": "Bazowy adres URL środowiska Tillio.",
+  "tillio.credentials.apiUrl.label": "Adres URL API Tillio",
+  "tillio.credentials.apiUrl.placeholder": "https://your-tillio-instance.example.com",
+  "tillio.credentials.timeZone.helpText": "Strefa IANA, w której instancja podaje czas połączeń. Pozostaw puste, aby użyć Europe/Warsaw.",
+  "tillio.credentials.timeZone.label": "Strefa czasowa Tillio",
+  "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
   "tillio.description": "Dostawca VoIP Tillio dla huba phone_calls (operator Ringostat).",
   "tillio.errors.appUrlMissing": "APP_URL nie jest skonfigurowany, więc nie da się wyznaczyć domeny webhooka operatora.",
   "tillio.errors.attachFailed": "Nie udało się podłączyć operatora.",

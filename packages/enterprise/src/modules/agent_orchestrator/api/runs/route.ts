@@ -7,7 +7,7 @@ import {
   findReviewRequestedRunIds,
   type ReviewRequestedRunScope,
 } from '../../lib/guardrails/integrity/reviewRequestedRuns'
-import { runIdPrefixRange, runListQuerySchema } from '../../data/validators'
+import { runIdPrefixRange, runListQuerySchema, runSourceSchema } from '../../data/validators'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -45,6 +45,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
     fields: [
       'id',
       'agent_id',
+      'source',
       'status',
       'result_kind',
       'agent_type',
@@ -59,6 +60,11 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       'eval_passed',
       'latency_ms',
       'cost_minor',
+      'cost_amount',
+      'cost_currency_code',
+      'pricing_version_id',
+      'usage_detail',
+      'cost_breakdown',
       'currency',
       'input_tokens',
       'output_tokens',
@@ -77,6 +83,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       confidence: 'confidence',
       latencyMs: 'latency_ms',
       costMinor: 'cost_minor',
+      costAmount: 'cost_amount',
       evalScore: 'eval_score',
       createdAt: 'created_at',
       updatedAt: 'updated_at',
@@ -89,11 +96,13 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       if (query.id) filters.id = { $eq: query.id }
       else if (idRange) filters.id = { $gte: idRange.from, $lte: idRange.to }
       if (query.agentId) filters.agent_id = { $eq: query.agentId }
+      if (query.source) filters.source = { $eq: query.source }
       if (query.status) filters.status = { $eq: query.status }
       if (query.resultKind) filters.result_kind = { $eq: query.resultKind }
       // The DECLARED type, filterable independently of `resultKind`: the two describe
       // different facts and a run may legitimately disagree with its agent's declaration.
       if (query.agentType) filters.agent_type = { $eq: query.agentType }
+      if (query.workflowInstanceId) filters.workflow_instance_id = { $eq: query.workflowInstanceId }
       if (query.flagged) filters.flagged_at = { $ne: null }
       const createdAtRange: Record<string, string> = {}
       if (query.window && WINDOW_MS[query.window]) {
@@ -111,6 +120,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         createdAfter: createdAtRange.$gte ? new Date(createdAtRange.$gte) : null,
         createdBefore: createdAtRange.$lt ? new Date(createdAtRange.$lt) : null,
         agentId: query.agentId ?? null,
+        source: query.source ?? null,
         status: query.status ?? null,
         resultKind: query.resultKind ?? null,
         agentType: query.agentType ?? null,
@@ -150,6 +160,7 @@ export const GET = crud.GET
 const runListItemSchema = z.object({
   id: z.string().uuid(),
   agent_id: z.string(),
+  source: runSourceSchema.nullable().optional(),
   status: z.string().nullable().optional(),
   result_kind: z.string().nullable().optional(),
   error_message: z.string().nullable().optional(),
@@ -161,6 +172,11 @@ const runListItemSchema = z.object({
   eval_passed: z.boolean().nullable().optional(),
   latency_ms: z.number().nullable().optional(),
   cost_minor: z.number().nullable().optional(),
+  cost_amount: z.string().nullable().optional(),
+  cost_currency_code: z.string().nullable().optional(),
+  pricing_version_id: z.string().nullable().optional(),
+  usage_detail: z.record(z.string(), z.unknown()).nullable().optional(),
+  cost_breakdown: z.record(z.string(), z.unknown()).nullable().optional(),
   currency: z.string().nullable().optional(),
   input_tokens: z.number().nullable().optional(),
   output_tokens: z.number().nullable().optional(),

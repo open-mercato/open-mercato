@@ -1,0 +1,62 @@
+{
+  "name": "@open-mercato/storage-provider-local",
+  "version": "0.11.0",
+  "description": "Default local filesystem storage provider for Open Mercato",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --config jest.config.cjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/storage-provider-local"
+  },
+  "dependencies": {
+    "@open-mercato/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "ts-jest": "^29.4.12",
+    "typescript": "7.0.2"
+  },
+  "openMercato": {
+    "storageDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/local",
+      "driverKey": "local",
+      "mode": "local",
+      "edition": "oss",
+      "labelKey": "attachments.storageProviders.local.label",
+      "defaultLabel": "Local filesystem",
+      "credentialModes": [
+        "none"
+      ],
+      "capabilities": {
+        "streamingUpload": true,
+        "streamingDownload": true,
+        "conditionalCreateOnly": true,
+        "signedUrls": false,
+        "listObjects": true,
+        "pendingUploadCleanup": true
+      }
+    }
+  }
+}

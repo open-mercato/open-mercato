@@ -2,6 +2,7 @@ import { decryptWithAesGcm, encryptWithAesGcm } from '../aes'
 import {
   createDerivedKeyKmsService,
   createKmsService,
+  resetKmsServiceForTests,
   resolveReadDeks,
   resolveWriteDek,
   type KmsService,
@@ -185,6 +186,10 @@ describe('TenantDataEncryptionService.getWriteDek', () => {
 })
 
 describe('write key during a Vault outage with an env fallback key (Phase 3, strict write resolver)', () => {
+  beforeEach(() => {
+    resetKmsServiceForTests()
+  })
+
   it('never returns the derived key for a write, while legacy getDek still does and reads open what it sealed', async () => {
     configureVaultWithFallback()
     const tenantId = 'phase-boundary-outage'
@@ -200,6 +205,7 @@ describe('write key during a Vault outage with an env fallback key (Phase 3, str
 
     const sealed = encryptWithAesGcm('written by a legacy getDek caller during the outage', legacy!.key).value
     down = false
+    resetKmsServiceForTests()
     const recoveredService = new TenantDataEncryptionService({} as never, { kms: createKmsService(), isolatedKeyCache: true })
     expect((await recoveredService.getWriteDek(tenantId))?.key).toBe(vaultKey)
     const readKeys = await recoveredService.getReadDeks(tenantId)

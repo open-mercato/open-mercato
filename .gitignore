@@ -106,6 +106,8 @@ public/uploads/*
 apps/mercato/storage/*
 apps/mercato/storage/attachments/*
 storage
+!/packages/shared/src/lib/storage/
+!/packages/shared/src/lib/storage/**
 packages/client/src/generated/openapi.types.ts
 package-lock.json
 

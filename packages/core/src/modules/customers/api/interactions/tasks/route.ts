@@ -13,10 +13,15 @@ import {
   listCanonicalTodoRows,
   listMergedTodoRows,
   normalizeTodoSearch,
+  type CustomerTodoRow,
   type TodoListFilters,
   type TodoListSort,
 } from '../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../../lib/recordAccess'
+import { CustomerInteraction } from '../../../data/entities'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -78,7 +83,6 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.interactions.view'] },
 }
 
-
 export async function GET(request: Request): Promise<Response> {
   const { translate } = await resolveTranslations()
   try {
@@ -110,6 +114,9 @@ export async function GET(request: Request): Promise<Response> {
     const filters = resolveTodoListFilters(query, () => resolveAuthActorId(auth))
     const sort = resolveTodoListSort(query)
     const queryEngine = container.resolve('queryEngine') as QueryEngine
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
+    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
 
     if (flags.unified && !search) {
       const canonical = await listCanonicalTodoRows(
@@ -124,14 +131,26 @@ export async function GET(request: Request): Promise<Response> {
           isUnrestricted,
           filters,
           sort,
+          accessScope: interactionAccessScope,
         },
       )
-      const total = canonical.total
+      const readableItems = await filterRowsByCustomerParents(
+        recordAccess,
+        await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          E.customers.customer_interaction,
+          canonical.items,
+          (row) => row.todoId,
+        ),
+        readTodoParents,
+      )
+      const total = canonical.total - (canonical.items.length - readableItems.length)
       return NextResponse.json({
-        items: canonical.items,
+        items: readableItems,
         total,
         page: exportAll ? 1 : query.page,
-        pageSize: exportAll ? canonical.items.length : query.pageSize,
+        pageSize: exportAll ? readableItems.length : query.pageSize,
         totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
       })
     }
@@ -153,13 +172,19 @@ export async function GET(request: Request): Promise<Response> {
         includeLegacy: !flags.unified,
       },
     )
+    const readableItems = await filterRowsByCustomerParents(
+      recordAccess,
+      await filterReadableCanonicalTodoRows(recordAccess, merged.items),
+      readTodoParents,
+    )
+    const total = merged.total - (merged.items.length - readableItems.length)
 
     return NextResponse.json({
-      items: merged.items,
-      total: merged.total,
+      items: readableItems,
+      total,
       page: exportAll ? 1 : query.page,
-      pageSize: exportAll ? merged.items.length : query.pageSize,
-      totalPages: exportAll ? 1 : Math.max(1, Math.ceil(merged.total / query.pageSize)),
+      pageSize: exportAll ? readableItems.length : query.pageSize,
+      totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
       ...(merged.totalIsCapped ? { totalIsCapped: true } : {}),
     })
   } catch (err) {

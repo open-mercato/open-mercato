@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { EventEmitter } from 'node:events'
 const tenantA = '11111111-1111-4111-8111-111111111111'
 const tenantB = '22222222-2222-4222-8222-222222222222'
@@ -52,4 +53,27 @@ it('creates fresh tenant invocations for accepted cross-process callbacks and cl
   } finally { unsubscribe(); await new Promise((resolve) => setImmediate(resolve)) }
   expect(client.end).toHaveBeenCalledTimes(1)
   expect(lifecycle.dispose).toHaveBeenCalledTimes(1)
+})
+
+it('reports rejected PostgreSQL dispatches without passing tenant details to telemetry', async () => {
+  const report = jest.fn()
+  const unregister = registerTelemetryErrorReporter(report)
+  const listener = jest.fn()
+  const unsubscribe = registerCrossProcessEventListener(listener)
+  try {
+    await new Promise((resolve) => setImmediate(resolve))
+    client.emit('notification', {
+      channel: 'om_event_bridge',
+      payload: JSON.stringify({ event: 'fixture.updated', options: { tenantId: 'private-invalid-id' } }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(listener).not.toHaveBeenCalled()
+    expect(report).toHaveBeenCalledWith(new Error('Cross-process event boundary rejected'), {
+      module: 'events', code: 'events.postgres_dispatch_rejected',
+    })
+  } finally {
+    unregister()
+    unsubscribe()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
 })
