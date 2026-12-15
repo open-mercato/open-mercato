@@ -88,7 +88,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
   it('returns runId + proposalId alongside a proposal result, result keys untouched', async () => {
     await mockAuthAndScope()
     const proposal = shapeResult('proposal', {
-      proposal: { actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9 },
+      proposal: { options: [{ actions: [{ type: 'set_stage', payload: { stage: 'won' } }], confidence: 0.9 }] },
     })
     const { find } = await setupContainer({ result: proposal, proposalRows: [{ id: PROPOSAL_ID }] })
 
@@ -191,7 +191,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — additive runId/proposa
     // Collision safety (spec risk table): the AgentResult shape never carries
     // the additive keys itself, so the spread cannot mask agent data.
     const shapedResearcher = shapeResult('research', { data: { x: 1 } })
-    const shapedProposal = shapeResult('proposal', { proposal: { actions: [] } })
+    const shapedProposal = shapeResult('proposal', { proposal: { options: [] } })
     expect('runId' in shapedResearcher).toBe(false)
     expect('proposalId' in shapedResearcher).toBe(false)
     expect('runId' in shapedProposal).toBe(false)

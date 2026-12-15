@@ -11,7 +11,7 @@ Every LLM step of an Agent Orchestrator run answers four questions: which model,
 
 | Level | What a step records |
 | --- | --- |
-| `off` | The legacy span attributes only (`inputTokens`, `outputTokens`, `finishReason`). Output is byte-identical to earlier releases. |
+| `off` | Token usage and finish reasons only (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons`). |
 | `metadata` | Model, parameters as sent, usage, cost, latency, response id, content hashes and sizes, capture fidelity. No prompt or response content. Default. |
 | `full` | Everything `metadata` records, plus the redacted request and response of each step and the packed context payload, stored as encrypted artifacts. See [Content capture](#content-capture). |
 
@@ -69,7 +69,7 @@ Each LLM span carries these keys when the level is `metadata` or above.
 | `om.params.defaults` | `true` when no request parameters were sent at all, so every parameter was left to the provider default. Not written when any parameter was sent. |
 | `om.params.ignored` | Requested settings the provider reported as unsupported and dropped (`unsupported` warnings of the AI SDK), for example `temperature` and `topP` on OpenAI reasoning models or `seed` on the OpenAI Responses API. A dropped setting is not written as `gen_ai.request.*`; the trace page shows it as "Ignored by the model". Exported over OTLP as the same key. |
 
-The legacy keys `inputTokens`, `outputTokens` and `finishReason` are still written, so existing consumers keep working.
+Token usage and finish reasons are written only as `gen_ai.*` keys. The bare `inputTokens`, `outputTokens` and `finishReason` span attributes of earlier pre-GA releases are no longer written or read.
 
 ### Fidelity
 

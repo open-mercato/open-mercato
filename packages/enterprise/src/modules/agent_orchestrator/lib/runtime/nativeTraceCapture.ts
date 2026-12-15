@@ -21,7 +21,7 @@ import {
   GEN_AI_OUTPUT_TYPES,
   IGNORABLE_CALL_SETTINGS,
   type IgnorableCallSetting,
-  LEGACY_LLM_ATTRIBUTES,
+  buildLlmUsageAttributes,
   OM_LLM_ATTRIBUTES,
   STOP_SEQUENCES_MAX_COUNT,
   STOP_SEQUENCE_MAX_CHARS,
@@ -92,7 +92,7 @@ export type NativeTraceInput = {
   fallbackIgnoredSettings?: IgnorableCallSetting[]
   /** Run manifest facts; when present the payload carries one `run.manifest` system span. */
   manifest?: RunManifestInput | null
-  /** Per-step metadata level; `off` keeps the legacy llm span attributes only. Defaults to `metadata`. */
+  /** Per-step metadata level; `off` keeps the `gen_ai` usage attributes only. Defaults to `metadata`. */
   captureLevel?: RunManifestCaptureLevel
   /** At `full`, also mask personal data in the offloaded request/response content. */
   redactPii?: boolean
@@ -295,7 +295,7 @@ function pickContentReferences(attributes: SpanAttributes): SpanAttributes {
 }
 
 /**
- * Llm span attributes for one model call: the legacy keys always, plus the
+ * Llm span attributes for one model call: the `gen_ai` usage keys always, plus the
  * gen_ai / om metadata keys when a call record exists and the capture level is
  * not `off`. The result fits the ingest attribute cap — stop sequences are
  * dropped first, then the content redaction counts, then the metadata keys.
@@ -303,23 +303,23 @@ function pickContentReferences(attributes: SpanAttributes): SpanAttributes {
  * cannot lose its pointer to stored content.
  */
 function buildLlmSpanAttributes(
-  legacy: SpanAttributes | null,
+  usage: SpanAttributes | null,
   call: NativeModelCallRecord | null | undefined,
   captureLevel: RunManifestCaptureLevel,
   fallbackUsage?: { inputTokens?: number; outputTokens?: number } | null,
   ignoredSettings: readonly IgnorableCallSetting[] = [],
   priceSchedule: PriceSchedule | null = null,
 ): SpanAttributes | null {
-  if (captureLevel === 'off' || !call) return legacy
+  if (captureLevel === 'off' || !call) return usage
   const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings, priceSchedule)
-  const combined = { ...(legacy ?? {}), ...metadata }
+  const combined = { ...(usage ?? {}), ...metadata }
   if (fitsSpanAttributeCap(combined)) return combined
   const withoutStopSequences = withoutKey(combined, GEN_AI_ATTRIBUTES.requestStopSequences)
   if (fitsSpanAttributeCap(withoutStopSequences)) return withoutStopSequences
   const withoutRedactions = withoutKey(withoutStopSequences, OM_LLM_ATTRIBUTES.contentRedactions)
   if (fitsSpanAttributeCap(withoutRedactions)) return withoutRedactions
-  if (!contentOutcomeFor(call, captureLevel)) return legacy
-  return { ...(legacy ?? {}), ...pickContentReferences(withoutRedactions) }
+  if (!contentOutcomeFor(call, captureLevel)) return usage
+  return { ...(usage ?? {}), ...pickContentReferences(withoutRedactions) }
 }
 
 /**
@@ -346,11 +346,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
       durationMs: Math.max(0, step.endedAtMs - stepStartMs),
       status: 'ok',
       attributes: buildLlmSpanAttributes(
-        {
-          [LEGACY_LLM_ATTRIBUTES.inputTokens]: step.usage.inputTokens,
-          [LEGACY_LLM_ATTRIBUTES.outputTokens]: step.usage.outputTokens,
-          [LEGACY_LLM_ATTRIBUTES.finishReason]: step.finishReason,
-        },
+        buildLlmUsageAttributes(step.usage, step.finishReason),
         step.call,
         captureLevel,
         step.usage,
@@ -391,10 +387,10 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
   if (spans.length === 0) {
     const syntheticAttributes = buildLlmSpanAttributes(
       input.fallbackUsage
-        ? {
-            [LEGACY_LLM_ATTRIBUTES.inputTokens]: input.fallbackUsage.inputTokens ?? 0,
-            [LEGACY_LLM_ATTRIBUTES.outputTokens]: input.fallbackUsage.outputTokens ?? 0,
-          }
+        ? buildLlmUsageAttributes({
+            inputTokens: input.fallbackUsage.inputTokens ?? 0,
+            outputTokens: input.fallbackUsage.outputTokens ?? 0,
+          })
         : null,
       input.fallbackCall,
       captureLevel,
