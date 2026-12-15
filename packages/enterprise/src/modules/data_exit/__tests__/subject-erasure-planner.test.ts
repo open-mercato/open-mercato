@@ -501,4 +501,92 @@ describe('subject erasure planner and registry', () => {
       }
     }
   })
+
+  it('rejects forged subject kinds in previewSubjectErasure and previewBatchSubjectErasure and filters postErase subjects by class subjectKinds', async () => {
+    const seenPostSubjects: Record<string, unknown[]> = {}
+    const modulesWithScopedPost = [
+      ...modules,
+      {
+        id: 'auth',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'auth.users',
+              subjectKinds: ['auth:user'],
+              tables: ['users'],
+              handler: 'authPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'root' as const,
+              eraseOrder: 100,
+              capabilities: ['export', 'erase'] as ('export' | 'erase')[],
+            },
+          ],
+        },
+      },
+      {
+        id: 'scoped_post',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'scoped_post.cleanup',
+              subjectKinds: ['auth:user'],
+              tables: ['scoped_cleanup'],
+              handler: 'scopedPostHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'post_erase' as const,
+              eraseOrder: 60,
+              capabilities: ['post_erase'] as ['post_erase'],
+            },
+          ],
+        },
+      },
+    ]
+    const registry = buildSubjectPrivacyRegistry(modulesWithScopedPost)
+    expect(Array.from(registry.subjectKinds).sort()).toEqual(['auth:user', 'customers:person'])
+
+    const forged = { kind: 'sales:sales_order', id: '00000000-0000-4000-8000-000000000999' }
+    await expect(
+      previewSubjectErasure(
+        { container: {} as any, registry, resolveHandler: () => null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [forged] } },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    await expect(
+      previewBatchSubjectErasure(
+        { container: {} as any, registry, resolveHandler: () => null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', subjects: [forged] },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const noopErase = async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] })
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: { exportSubject: async () => ({ sections: [] }), eraseSubject: noopErase },
+      customersPrivacyHandler: { exportSubject: async () => ({ sections: [] }), eraseSubject: noopErase },
+      authPrivacyHandler: { exportSubject: async () => ({ sections: [] }), eraseSubject: noopErase },
+      exportOnlyHandler: { exportSubject: async () => ({ sections: [] }), countSubject: async () => ({ sections: [], files: 0 }) },
+      auditLogsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async (ctx) => {
+          seenPostSubjects['audit'] = ctx.subjects
+          return noopErase()
+        },
+      },
+      searchPrivacyHandler: { exportSubject: async () => ({ sections: [] }), postErase: noopErase },
+      scopedPostHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async (ctx) => {
+          seenPostSubjects['scoped'] = ctx.subjects
+          return noopErase()
+        },
+      },
+    }
+
+    await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [personA] } },
+    )
+    expect(seenPostSubjects['audit']).toEqual([personA])
+    expect(seenPostSubjects['scoped']).toEqual([])
+  })
 })

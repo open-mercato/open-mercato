@@ -36,6 +36,7 @@ import {
   type SubjectErasurePreviewBlocker,
 } from './subjectErasurePlanner'
 import {
+  assertKnownSubjectKinds,
   getEffectiveErasePhase,
   getOrderedErasureClasses,
   getSupportedEraseModes,
@@ -335,6 +336,7 @@ export async function executeSubjectErasure(
     kind: s.kind,
     id: s.id,
   }))
+  assertKnownSubjectKinds(input.registry, subjects)
   const normalizedIdentifiers: PrivacyIdentifier[] = (input.subjectRequest?.identifiers ?? [])
     .map((entry) => normalizePrivacyIdentifier(entry, input.registry.normalizeModes))
     .filter((entry) => entry.value.length > 0)
@@ -754,10 +756,13 @@ export async function executeSubjectErasure(
   }
 
   // Step 5: post_erase drivers (ALWAYS run for already-committed refs/files!)
+  const canonicalPostSubjects = domainBlocked
+    ? []
+    : subjects.filter((subject) => input.registry.subjectKinds.has(subject.kind))
   const postContext: PrivacyPostEraseContext = {
     scope,
     mode,
-    subjects: domainBlocked ? [] : subjects,
+    subjects: canonicalPostSubjects,
     touchedRefs: checkpoint.touchedRefs,
     deletedRefs: checkpoint.deletedRefs,
     anonymizedRefs: checkpoint.anonymizedRefs,
@@ -788,7 +793,14 @@ export async function executeSubjectErasure(
     item.status = 'running'
     item.errorCode = null
     try {
-      const result = await postHandler.postErase(postContext, {
+      const classPostContext: PrivacyPostEraseContext = {
+        ...postContext,
+        subjects:
+          dataClass.subjectKinds.length > 0
+            ? canonicalPostSubjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
+            : canonicalPostSubjects,
+      }
+      const result = await postHandler.postErase(classPostContext, {
         dryRun: false,
         mode,
         fallbackToAnonymize: policy === 'fallback_anonymize',

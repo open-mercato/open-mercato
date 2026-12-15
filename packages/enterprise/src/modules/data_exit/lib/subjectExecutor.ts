@@ -96,13 +96,14 @@ export function buildSubjectPlanItems(
   registry: SubjectPrivacyRegistry,
   subjects: readonly PrivacySubject[],
 ): SubjectPlanItem[] {
+  const knownSubjects = subjects.filter((subject) => registry.subjectKinds.has(subject.kind))
   const items: SubjectPlanItem[] = []
   for (const dataClass of registry.classes) {
     if (dataClass.capabilities && !dataClass.capabilities.includes('export')) continue
     const matched =
       dataClass.subjectKinds.length === 0
-        ? [...subjects]
-        : subjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
+        ? [...knownSubjects]
+        : knownSubjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
     if (matched.length === 0) continue
     items.push({
       moduleId: dataClass.moduleId,

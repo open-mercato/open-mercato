@@ -785,11 +785,12 @@ export function createCredentialsService(
     }): Promise<number> {
       const tenantId = typeof params.tenantId === 'string' ? params.tenantId.trim() : ''
       const userId = typeof params.userId === 'string' ? params.userId.trim() : ''
+      const organizationId = typeof params.organizationId === 'string' ? params.organizationId.trim() : ''
       if (!tenantId || !userId) return 0
       return em.nativeDelete(IntegrationCredentials, {
         tenantId,
         userId,
-        ...(params.organizationId ? { organizationId: params.organizationId } : {}),
+        ...(organizationId ? { organizationId } : {}),
       })
     },
   }

@@ -24,11 +24,8 @@ export function register(container: AppContainer) {
         const factory = cradle.storageDriverFactory
         const partStorage = factory
           ? createPartStorage({
-              async resolveDriver(scope) {
-                const storageScope = scope.organizationId
-                  ? { tenantId: scope.tenantId, organizationId: scope.organizationId }
-                  : undefined
-                const driver = await factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION, storageScope)
+              async resolveDriver() {
+                const driver = await factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
                 if (!driver) throw new DataExitError('storage_unavailable')
                 return driver
               },

@@ -292,13 +292,53 @@ export function readIdempotencyKey(req: Request, bodyKey?: string | null): strin
   return candidate && candidate.length > 0 ? candidate.slice(0, 128) : null
 }
 
+export const DEFAULT_PRIVACY_JSON_MAX_BYTES = 64 * 1024
+
 export async function readStrictJsonBody(
   req: Request,
-  options: { allowEmpty?: boolean } = {},
+  options: { allowEmpty?: boolean; maxBytes?: number } = {},
 ): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+  const maxBytes = options.maxBytes ?? DEFAULT_PRIVACY_JSON_MAX_BYTES
+  const contentLengthHeader = req.headers.get('content-length')?.trim()
+  if (contentLengthHeader) {
+    const contentLength = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      return { ok: false, response: await privacyApiError('payload_too_large', 413) }
+    }
+  }
+
   let rawText: string
   try {
-    rawText = await req.text()
+    if (req.body && typeof req.body.getReader === 'function') {
+      const reader = req.body.getReader()
+      const chunks: Uint8Array[] = []
+      let totalBytes = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value || value.byteLength === 0) continue
+          totalBytes += value.byteLength
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined)
+            return { ok: false, response: await privacyApiError('payload_too_large', 413) }
+          }
+          chunks.push(value)
+        }
+      } finally {
+        try {
+          reader.releaseLock()
+        } catch {
+          // Reader may already be released or closed.
+        }
+      }
+      rawText = Buffer.concat(chunks, totalBytes).toString('utf8')
+    } else {
+      rawText = await req.text()
+      if (Buffer.byteLength(rawText, 'utf8') > maxBytes) {
+        return { ok: false, response: await privacyApiError('payload_too_large', 413) }
+      }
+    }
   } catch {
     return { ok: false, response: await privacyApiError('validation_failed', 422) }
   }

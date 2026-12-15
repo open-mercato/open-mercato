@@ -14,8 +14,10 @@ import {
   type PrivacyIdentifierKindDeclaration,
   type PrivacyIdentifierNormalizeMode,
   type PrivacyPostEraseHandler,
+  type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
 import type { Module } from '@open-mercato/shared/modules/registry'
+import { DataExitError } from './tableJsonExporter'
 
 export type RegisteredPrivacyClass = PrivacyDataClass & {
   moduleId: string
@@ -38,6 +40,7 @@ export type NotCoveredModuleEntry = {
 export type SubjectPrivacyRegistry = {
   declarations: ModulePrivacyDeclaration[]
   classes: RegisteredPrivacyClass[]
+  subjectKinds: ReadonlySet<string>
   identifierKinds: AvailableIdentifierKind[]
   normalizeModes: Map<string, PrivacyIdentifierNormalizeMode>
   notCovered: NotCoveredModuleEntry[]
@@ -128,12 +131,33 @@ export function buildSubjectPrivacyRegistry(
     }))
     .sort((a, b) => a.moduleId.localeCompare(b.moduleId))
 
+  const subjectKinds = new Set<string>()
+  for (const dataClass of classes) {
+    for (const kind of dataClass.subjectKinds ?? []) {
+      const trimmed = typeof kind === 'string' ? kind.trim() : ''
+      if (trimmed.length > 0) subjectKinds.add(trimmed)
+    }
+  }
+
   return {
     declarations,
     classes,
+    subjectKinds,
     identifierKinds,
     normalizeModes,
     notCovered,
+  }
+}
+
+export function assertKnownSubjectKinds(
+  registry: Pick<SubjectPrivacyRegistry, 'subjectKinds'>,
+  subjects: ReadonlyArray<Pick<PrivacySubject, 'kind'>> | undefined,
+): void {
+  if (!subjects || subjects.length === 0) return
+  for (const subject of subjects) {
+    if (!registry.subjectKinds.has(subject.kind)) {
+      throw new DataExitError('unknown_subject_kind', `Unknown subject kind "${subject.kind}"`)
+    }
   }
 }
 

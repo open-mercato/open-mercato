@@ -5,6 +5,7 @@ import { createFallbackTranslator, createTranslator } from '@open-mercato/shared
 import * as apiContextMod from '../lib/apiContext'
 import * as subjectServiceMod from '../lib/subjectErasureService'
 import { POST as previewPost } from '../api/subjects/erasure/preview/route'
+import { POST as batchPreviewPost } from '../api/subjects/erasure/batch/preview/route'
 import { POST as batchSubmitPost } from '../api/subjects/erasure/batch/route'
 import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { POST as submitPost } from '../api/subjects/erasure/route'
@@ -194,6 +195,10 @@ describe('GDPR subject erasure API routes', () => {
     const container = createContainer().register({
       moduleConfigService: asValue({ getRecord: jest.fn().mockRejectedValue(new Error('configuration unavailable')) }),
       em: asValue({}),
+      customersPrivacyHandler: asValue({
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
+      }),
     })
     const em = { fork: jest.fn() }
     const enqueue = jest.fn()
@@ -201,7 +206,24 @@ describe('GDPR subject erasure API routes', () => {
       container,
       em: em as any,
       enqueue,
-      registry: buildSubjectPrivacyRegistry([]),
+      registry: buildSubjectPrivacyRegistry([
+        {
+          id: 'customers',
+          privacy: {
+            dataClasses: [
+              {
+                id: 'customers.people',
+                subjectKinds: ['customers:person'],
+                tables: ['customer_entities'],
+                handler: 'customersPrivacyHandler',
+                eraseMode: 'anonymize',
+                erasePhase: 'root',
+                capabilities: ['export', 'erase'],
+              },
+            ],
+          },
+        },
+      ]),
     })
     const preview = batch
       ? await service.previewBatchErasure(actor, { mode: 'anonymize', subjects: [subject] })
@@ -326,5 +348,78 @@ describe('GDPR subject erasure API routes', () => {
     expect(resOk.status).toBe(200)
     expect(resOk.headers.get('X-Certificate-SHA256')).toBe('deadbeef1234')
     expect(resOk.headers.get('Content-Disposition')).toContain(`erasure-certificate-${runId}.json`)
+  })
+
+  it('maps unknown_subject_kind to HTTP 422 across preview, submit, batch preview, and batch submit routes', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    jest.spyOn(apiContextMod, 'authorizeErasureScope').mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({
+      ok: true,
+      payload: {},
+      afterSuccess: async () => undefined,
+    })
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue({
+      previewErasure: jest.fn().mockRejectedValue(new DataExitError('unknown_subject_kind')),
+      submitErasure: jest.fn().mockRejectedValue(new DataExitError('unknown_subject_kind')),
+      previewBatchErasure: jest.fn().mockRejectedValue(new DataExitError('unknown_subject_kind')),
+      submitBatchErasure: jest.fn().mockRejectedValue(new DataExitError('unknown_subject_kind')),
+    } as any)
+
+    const forged = { kind: 'sales:sales_order', id: personId }
+
+    const resPreview = await previewPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: orgId, mode: 'anonymize', target: { subjects: [forged] } }),
+      }),
+    )
+    expect(resPreview.status).toBe(422)
+    await expect(resPreview.json()).resolves.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const resSubmit = await submitPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: orgId,
+          mode: 'anonymize',
+          target: { subjects: [forged] },
+          planHash: 'v1.tokenpayload.signature',
+          confirmationText: 'ANONYMIZE 1 SUBJECT',
+        }),
+      }),
+    )
+    expect(resSubmit.status).toBe(422)
+    await expect(resSubmit.json()).resolves.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const resBatchPreview = await batchPreviewPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure/batch/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: orgId, mode: 'anonymize', subjects: [forged] }),
+      }),
+    )
+    expect(resBatchPreview.status).toBe(422)
+    await expect(resBatchPreview.json()).resolves.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const resBatchSubmit = await batchSubmitPost(
+      new Request('http://localhost/api/data_exit/subjects/erasure/batch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: orgId,
+          mode: 'anonymize',
+          subjects: [forged],
+          planHash: 'v1.tokenpayload.signature',
+          confirmationText: 'ANONYMIZE 1 SUBJECT',
+        }),
+      }),
+    )
+    expect(resBatchSubmit.status).toBe(422)
+    await expect(resBatchSubmit.json()).resolves.toMatchObject({ code: 'unknown_subject_kind' })
   })
 })

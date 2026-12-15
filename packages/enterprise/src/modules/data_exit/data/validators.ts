@@ -27,8 +27,10 @@ export const dataExitSubjectIdentifierSchema = z.object({
   value: z.string().trim().min(1).max(500),
 })
 
+export const DATA_EXIT_SUBJECT_KIND_REGEX = /^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$/
+
 export const dataExitSubjectRefSchema = z.object({
-  kind: z.string().trim().min(1).max(100),
+  kind: z.string().trim().min(1).max(100).regex(DATA_EXIT_SUBJECT_KIND_REGEX),
   id: z.string().trim().min(1).max(200),
   maskedLabel: z.string().max(200).optional(),
 })

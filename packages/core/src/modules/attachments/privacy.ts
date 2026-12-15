@@ -4,7 +4,7 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'attachments.files',
-      subjectKinds: [],
+      subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user', 'staff:team_member'],
       tables: ['attachments', 'attachment_document_extractions', 'attachment_document_sections', 'attachment_privacy_cleanups'],
       handler: 'attachmentsPrivacyHandler',
       eraseMode: 'delete',
