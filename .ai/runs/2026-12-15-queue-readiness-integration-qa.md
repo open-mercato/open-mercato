@@ -51,9 +51,9 @@ Resolve PR #12653's merge conflict with `main` and fix its three CI blockers (`d
 
 ### Phase 3: Fix CI failures at root cause
 
-- [ ] 3.1 Pass workflow OM_BUILD_NODE_OPTIONS build-arg to docker-build fullapp step
-- [ ] 3.2 Prevent overlapping LocalSchedulerService poll ticks and stale re-execution with unit tests
-- [ ] 3.3 Order TC-RLS-007 fixture due ahead of shared-shard schedule backlog
+- [x] 3.1 Pass workflow OM_BUILD_NODE_OPTIONS build-arg to docker-build fullapp step — c6b4a6b93e (already landed upstream in 0de4fb2e2d, brought in by merge)
+- [x] 3.2 Prevent overlapping LocalSchedulerService poll ticks and stale re-execution with unit tests — 2b697cfbae
+- [x] 3.3 Order TC-RLS-007 fixture due ahead of shared-shard schedule backlog — 62a232c972
 
 ### Phase 4: Validation and authoritative review
 
