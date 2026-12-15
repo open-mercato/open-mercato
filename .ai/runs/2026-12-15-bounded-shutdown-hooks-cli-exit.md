@@ -61,8 +61,8 @@ Add an optional per-hook `deadlineMs` timeout to `registerDeferredShutdownHook` 
 
 ### Phase 2: Run deferred shutdown hooks on CLI natural exit
 
-- [ ] 2.1 Wire `runDeferredShutdownHooks` into `flushBeforeExit` and verify `bin.ts` shutdown ordering
-- [ ] 2.2 Add CLI exit-flush order tests and bounded worker shutdown test
+- [x] 2.1 Wire `runDeferredShutdownHooks` into `flushBeforeExit` and verify `bin.ts` shutdown ordering — a29cbf2ca73
+- [x] 2.2 Add CLI exit-flush order tests and bounded worker shutdown test — a29cbf2ca73
 
 ### Phase 3: Upgrade note and validation
 
