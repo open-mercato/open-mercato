@@ -1,6 +1,8 @@
 /** @jest-environment node */
 import { LockMode } from '@mikro-orm/core'
+import { createModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   OPTIMISTIC_LOCK_HEADER_NAME,
@@ -114,6 +116,12 @@ function makeConfigStore(initial?: unknown) {
   const invalidate = jest.fn(async (_module: string, name?: string, scope?: { tenantId?: string | null }) => {
     if (name) cached.delete(rowKey(name, scope?.tenantId))
   })
+  const cacheDelete = jest.fn(async (key: string) => {
+    const parts = key.split(':')
+    const name = parts[3]
+    const tenantId = parts[4]
+    if (name && tenantId) cached.delete(rowKey(name, tenantId))
+  })
   const setValue = jest.fn(
     async (_module: string, name: string, value: unknown, scope?: { tenantId?: string | null }) => {
       const row = { value: value ?? null, updatedAt: nextDate().toISOString() }
@@ -216,6 +224,13 @@ function makeConfigStore(initial?: unknown) {
       return flushCount
     },
     em: makeEmHandle(),
+    cache: {
+      get: async () => null,
+      set: async () => {},
+      delete: cacheDelete,
+      deleteByTags: async () => {},
+    },
+    cacheDelete,
     getRecord,
     setValue,
     invalidate,
@@ -242,12 +257,25 @@ function makeContainer(options: {
   const consume =
     options.consume ?? jest.fn(async () => ({ allowed: true, remainingPoints: 0, msBeforeNext: 10_000 }))
   const integrationCredentials = jest.fn(async (_id: string, _scope: unknown) => options.integration?.credentials ?? null)
+  const realModuleConfigService = createModuleConfigService({
+    resolve: (token: string) => {
+      if (token === 'em') return store.em
+      if (token === 'cache') return store.cache
+      throw new Error(`Unexpected DI token in config service: ${token}`)
+    },
+  } as unknown as AppContainer)
   const container = {
     hasRegistration: (token: string) => token === 'rateLimiterService',
     resolve: (token: string) => {
       if (token === 'em') return store.em
       if (token === 'moduleConfigService') {
-        return { getRecord: store.getRecord, setValue: store.setValue, invalidate: store.invalidate }
+        return {
+          getRecord: store.getRecord,
+          setValue: store.setValue,
+          invalidate: store.invalidate,
+          getScopedRecordFresh: realModuleConfigService.getScopedRecordFresh,
+          mutateScopedRecord: realModuleConfigService.mutateScopedRecord,
+        }
       }
       if (token === 'rbacService') return { loadAcl }
       if (token === 'commandBus') return { execute }
@@ -663,9 +691,9 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
 
     expect(store.settingsRow()?.value).toEqual(expect.objectContaining({ enabled: true }))
     expect(store.lockModes).toContain(LockMode.PESSIMISTIC_WRITE)
-    expect(store.invalidate).toHaveBeenCalledWith(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME, {
-      tenantId: TENANT,
-    })
+    expect(store.cacheDelete).toHaveBeenCalledWith(
+      `module-config:v3:${OTEL_EXPORT_CONFIG_MODULE}:${OTEL_EXPORT_CONFIG_NAME}:${TENANT}`,
+    )
     expect(result).toMatchObject({ source: 'tenant', updatedAt: store.settingsRow()?.updatedAt })
     expect(log).toMatchObject({
       actionLabel: 'Update OTel export settings',
@@ -730,9 +758,10 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
     store.cached.set(settingsKey, { value: { enabled: false }, updatedAt: staleStamp })
     const { log } = await runUpdate(container, { enabled: false })
     expect(log?.snapshotBefore).toEqual({ enabled: true })
-    expect(store.invalidate).toHaveBeenCalledWith(OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME, {
-      tenantId: TENANT,
-    })
+    expect(store.cacheDelete).toHaveBeenCalledWith(
+      `module-config:v3:${OTEL_EXPORT_CONFIG_MODULE}:${OTEL_EXPORT_CONFIG_NAME}:${TENANT}`,
+    )
+    expect(store.cached.has(settingsKey)).toBe(false)
   })
 
   test('exactly one of two concurrent saves with the same version succeeds', async () => {

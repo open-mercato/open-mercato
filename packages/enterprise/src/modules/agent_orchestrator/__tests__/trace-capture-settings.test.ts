@@ -1,6 +1,8 @@
 /** @jest-environment node */
 import { LockMode } from '@mikro-orm/core'
+import { createModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   OPTIMISTIC_LOCK_HEADER_NAME,
@@ -117,6 +119,11 @@ function makeConfigStore(initial?: unknown) {
   const invalidate = jest.fn(async (_module: string, _name?: string, scope?: { tenantId?: string | null }) => {
     if (scope?.tenantId) cached.delete(scope.tenantId)
   })
+  const cacheDelete = jest.fn(async (key: string) => {
+    const parts = key.split(':')
+    const tenantId = parts[parts.length - 1]
+    if (tenantId) cached.delete(tenantId)
+  })
   const setValue = jest.fn()
 
   const makeEmHandle = () => {
@@ -224,6 +231,13 @@ function makeConfigStore(initial?: unknown) {
       injectUniqueViolationOnce = true
     },
     em: makeEmHandle(),
+    cache: {
+      get: async () => null,
+      set: async () => {},
+      delete: cacheDelete,
+      deleteByTags: async () => {},
+    },
+    cacheDelete,
     getRecord,
     setValue,
     invalidate,
@@ -244,11 +258,24 @@ function makeContainer(options: {
     organizations: null,
   }))
   const execute = options.execute ?? jest.fn()
+  const realModuleConfigService = createModuleConfigService({
+    resolve: (token: string) => {
+      if (token === 'em') return store.em
+      if (token === 'cache') return store.cache
+      throw new Error(`Unexpected DI token in config service: ${token}`)
+    },
+  } as unknown as AppContainer)
   const container = {
     resolve: (token: string) => {
       if (token === 'em') return store.em
       if (token === 'moduleConfigService') {
-        return { getRecord: store.getRecord, setValue: store.setValue, invalidate: store.invalidate }
+        return {
+          getRecord: store.getRecord,
+          setValue: store.setValue,
+          invalidate: store.invalidate,
+          getScopedRecordFresh: realModuleConfigService.getScopedRecordFresh,
+          mutateScopedRecord: realModuleConfigService.mutateScopedRecord,
+        }
       }
       if (token === 'rbacService') return { loadAcl }
       if (token === 'commandBus') return { execute }
@@ -469,9 +496,9 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
 
     expect(store.rows.get(TENANT)?.value).toEqual(expect.objectContaining({ level: 'full' }))
     expect(store.lockModes).toContain(LockMode.PESSIMISTIC_WRITE)
-    expect(store.invalidate).toHaveBeenCalledWith(TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME, {
-      tenantId: TENANT,
-    })
+    expect(store.cacheDelete).toHaveBeenCalledWith(
+      `module-config:v3:${TRACE_CAPTURE_CONFIG_MODULE}:${TRACE_CAPTURE_CONFIG_NAME}:${TENANT}`,
+    )
     expect(result).toMatchObject({ source: 'tenant', updatedAt: store.rows.get(TENANT)?.updatedAt })
     expect(log).toMatchObject({
       resourceKind: 'agent_orchestrator.trace_capture_policy',
@@ -534,9 +561,10 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
     store.cached.set(TENANT, { value: { level: 'metadata' }, updatedAt: staleStamp })
     const { log } = await runUpdate(container, { level: 'off' })
     expect(log?.snapshotBefore).toEqual({ level: 'full' })
-    expect(store.invalidate).toHaveBeenCalledWith(TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME, {
-      tenantId: TENANT,
-    })
+    expect(store.cacheDelete).toHaveBeenCalledWith(
+      `module-config:v3:${TRACE_CAPTURE_CONFIG_MODULE}:${TRACE_CAPTURE_CONFIG_NAME}:${TENANT}`,
+    )
+    expect(store.cached.has(TENANT)).toBe(false)
   })
 
   test('exactly one of two concurrent saves with the same version succeeds', async () => {
@@ -726,6 +754,31 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
       .undo!({ input: saved.input, ctx: saved.ctx, logEntry: saved.logEntry })
       .catch((error: unknown) => error)
     expect(deletedUndo).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+  })
+
+  test('undo refuses with 409 when afterUpdatedAt is malformed', async () => {
+    const store = makeConfigStore({ level: 'metadata' })
+    const { container } = makeContainer({ store })
+    const first = await runUpdate(container, { level: 'full' })
+    const corruptedEntry: CommandUndoLogEntry = {
+      ...first.logEntry,
+      commandPayload: {
+        undo: {
+          tenantId: TENANT,
+          before: { level: 'metadata' },
+          after: first.result.policy,
+          afterUpdatedAt: 'not-a-timestamp',
+        },
+      },
+    }
+
+    const failure = await updateTraceCapturePolicyCommand
+      .undo!({ input: first.input, ctx: first.ctx, logEntry: corruptedEntry })
+      .catch((error: unknown) => error)
+
+    expect(isCrudHttpError(failure)).toBe(true)
+    expect(failure).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(store.rows.get(TENANT)?.value).toEqual(expect.objectContaining({ level: 'full' }))
   })
 
   test('awaits the DI commandOptimisticLockGuardService inside the locked transaction', async () => {

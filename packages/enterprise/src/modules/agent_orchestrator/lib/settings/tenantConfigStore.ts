@@ -1,7 +1,4 @@
-import { LockMode } from '@mikro-orm/core'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
 import { recordCrudConflict } from '@open-mercato/shared/lib/crud/conflict-metrics'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -22,13 +19,36 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 
-const ADVISORY_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?::text, 0))'
 const MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT = 'module_configs_scoped_unique'
 
 const atomicBeforeSnapshot = Symbol('tenantConfigAtomicBefore')
 
-type ModuleConfigInvalidator = {
-  invalidate?(moduleId: string, name?: string, scope?: { tenantId?: string | null }): Promise<void>
+type ScopedRecordLike = {
+  value: unknown
+  updatedAt: string
+}
+
+type ScopedMutationDecision =
+  | { action: 'write'; value: unknown }
+  | { action: 'noop' }
+
+type ScopedMutationOutcome = {
+  before: ScopedRecordLike | null
+  after: ScopedRecordLike | null
+}
+
+type ModuleConfigStoreServiceLike = {
+  getScopedRecordFresh?(
+    moduleId: string,
+    name: string,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<ScopedRecordLike | null>
+  mutateScopedRecord?(
+    moduleId: string,
+    name: string,
+    scope: { tenantId?: string | null; organizationId?: string | null } | undefined,
+    mutator: (current: ScopedRecordLike | null) => Promise<ScopedMutationDecision> | ScopedMutationDecision,
+  ): Promise<ScopedMutationOutcome>
 }
 
 export type TenantConfigKey = {
@@ -62,47 +82,20 @@ export type UndoTenantConfigAtomicallyInput = TenantConfigKey & {
   afterUpdatedAt?: string | null
 }
 
-function advisoryLockKey(moduleId: string, name: string, tenantId: string): string {
-  return `module-config:${moduleId}:${name}:${tenantId}`
-}
-
-function resolveEntityManager(container: AwilixContainer): EntityManager {
+function resolveConfigStore(container: AwilixContainer): Required<ModuleConfigStoreServiceLike> {
   try {
-    const em = container.resolve('em') as EntityManager | null | undefined
-    if (em && typeof em.transactional === 'function') return em
+    const service = container.resolve('moduleConfigService') as ModuleConfigStoreServiceLike | null | undefined
+    if (
+      service &&
+      typeof service.getScopedRecordFresh === 'function' &&
+      typeof service.mutateScopedRecord === 'function'
+    ) {
+      return service as Required<ModuleConfigStoreServiceLike>
+    }
   } catch {
     // fall through to 503
   }
   throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
-}
-
-function forkIsolatedEm(em: EntityManager): EntityManager {
-  if (typeof (em as { fork?: unknown }).fork === 'function') {
-    return em.fork({
-      clear: true,
-      freshEventManager: true,
-      useContext: false,
-    }) as EntityManager
-  }
-  return em
-}
-
-async function invalidateModuleConfigCache(
-  container: AwilixContainer,
-  moduleId: string,
-  name: string,
-  tenantId: string,
-): Promise<void> {
-  try {
-    const service = container.resolve('moduleConfigService') as ModuleConfigInvalidator | null | undefined
-    await service?.invalidate?.(moduleId, name, { tenantId })
-  } catch {
-    // Cache service is optional in isolated unit containers.
-  }
-}
-
-function nextMonotonicUpdatedAt(previous: Date, now: Date): Date {
-  return new Date(Math.max(now.getTime(), previous.getTime() + 1))
 }
 
 function isScopedConfigUniqueViolation(error: unknown): boolean {
@@ -150,32 +143,27 @@ export function readTenantConfigBeforeSnapshot(
 }
 
 /**
- * Reads the tenant's own `ModuleConfig` row directly from Postgres (bypassing
- * any per-process cache and never falling back to the global instance row).
+ * Reads the tenant's own `ModuleConfig` row directly from Postgres through
+ * `moduleConfigService` (bypassing any per-process cache and never falling back
+ * to the global instance row).
  */
 export async function readTenantConfigRow(
   container: AwilixContainer,
   key: TenantConfigKey,
 ): Promise<TenantConfigRowSnapshot | null> {
-  const em = forkIsolatedEm(resolveEntityManager(container))
-  const row = await em.findOne(
-    ModuleConfig,
-    { moduleId: key.moduleId, name: key.name, tenantId: key.tenantId },
-    { refresh: true },
-  )
-  if (!row) return null
-  return { value: row.valueJson ?? null, updatedAt: row.updatedAt.toISOString() }
+  const service = resolveConfigStore(container)
+  const record = await service.getScopedRecordFresh(key.moduleId, key.name, { tenantId: key.tenantId })
+  if (!record) return null
+  return { value: record.value ?? null, updatedAt: record.updatedAt }
 }
 
-async function readWinnerUpdatedAt(em: EntityManager, key: TenantConfigKey): Promise<string | null> {
+async function readWinnerUpdatedAt(
+  service: Required<ModuleConfigStoreServiceLike>,
+  key: TenantConfigKey,
+): Promise<string | null> {
   try {
-    const freshEm = forkIsolatedEm(em)
-    const row = await freshEm.findOne(
-      ModuleConfig,
-      { moduleId: key.moduleId, name: key.name, tenantId: key.tenantId },
-      { refresh: true },
-    )
-    return row ? row.updatedAt.toISOString() : null
+    const record = await service.getScopedRecordFresh(key.moduleId, key.name, { tenantId: key.tenantId })
+    return record ? record.updatedAt : null
   } catch {
     return null
   }
@@ -183,34 +171,27 @@ async function readWinnerUpdatedAt(em: EntityManager, key: TenantConfigKey): Pro
 
 /**
  * Atomically enforces optimistic locking and writes a tenant-scoped
- * `ModuleConfig` row inside a single transaction serialized by a per-key
- * transaction-scoped advisory lock and `FOR UPDATE` row lock.
+ * `ModuleConfig` row through `moduleConfigService.mutateScopedRecord`, which
+ * serializes access per `(moduleId, name, tenantId)` using a transaction-scoped
+ * advisory lock and `FOR UPDATE` row lock and invalidates the tenant cache key
+ * after commit.
  *
  * Covers both existing-row updates and first-save inserts (including the
- * reserved not-yet-saved version token). Invalidates `moduleConfigService`
- * cache after commit so readers immediately observe the new row.
+ * reserved not-yet-saved version token).
  */
 export async function writeTenantConfigAtomically(
   input: WriteTenantConfigAtomicallyInput,
 ): Promise<WriteTenantConfigAtomicallyResult> {
   const { container, moduleId, name, tenantId, resourceKind, value, request } = input
-  const em = resolveEntityManager(container)
+  const service = resolveConfigStore(container)
   const expectedHeader = readOptimisticLockExpected(request ?? null)
   const lockEnabled = isResourceLockEnabled(
     parseOptimisticLockEnv(process.env[OPTIMISTIC_LOCK_ENV_VAR]),
     resourceKind,
   )
 
-  const runAttempt = async (): Promise<WriteTenantConfigAtomicallyResult> => {
-    const freshEm = forkIsolatedEm(em)
-    return freshEm.transactional(async (tx) => {
-      await tx.execute(ADVISORY_LOCK_SQL, [advisoryLockKey(moduleId, name, tenantId)])
-      const existing = await tx.findOne(
-        ModuleConfig,
-        { moduleId, name, tenantId },
-        { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
-      )
-
+  const runMutation = () =>
+    service.mutateScopedRecord(moduleId, name, { tenantId }, async (existing) => {
       if (existing) {
         await enforceCommandOptimisticLockWithGuards(container, {
           resourceKind,
@@ -225,39 +206,16 @@ export async function writeTenantConfigAtomically(
           request: request ?? null,
         })
       }
-
-      const before = existing ? (existing.valueJson ?? null) : null
-      const now = new Date()
-      let saved: ModuleConfig
-      if (existing) {
-        existing.valueJson = value ?? null
-        existing.organizationId = null
-        existing.updatedAt = nextMonotonicUpdatedAt(existing.updatedAt, now)
-        saved = existing
-      } else {
-        saved = tx.create(ModuleConfig, {
-          moduleId,
-          name,
-          valueJson: value ?? null,
-          tenantId,
-          organizationId: null,
-          createdAt: now,
-          updatedAt: now,
-        })
-        tx.persist(saved)
-      }
-      await tx.flush()
-      return { before, updatedAt: saved.updatedAt.toISOString() }
+      return { action: 'write', value: value ?? null }
     })
-  }
 
-  let committed: WriteTenantConfigAtomicallyResult
+  let outcome: ScopedMutationOutcome
   try {
-    committed = await runAttempt()
+    outcome = await runMutation()
   } catch (error) {
     if (!isScopedConfigUniqueViolation(error)) throw error
     if (lockEnabled && expectedHeader !== null) {
-      const winnerUpdatedAt = await readWinnerUpdatedAt(em, { moduleId, name, tenantId })
+      const winnerUpdatedAt = await readWinnerUpdatedAt(service, { moduleId, name, tenantId })
       const constraintName = getUniqueViolationConstraint(error)
         ? MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT
         : undefined
@@ -269,11 +227,16 @@ export async function writeTenantConfigAtomically(
       })
       if (conflict) throw conflict
     }
-    committed = await runAttempt()
+    throw error
   }
 
-  await invalidateModuleConfigCache(container, moduleId, name, tenantId)
-  return committed
+  if (!outcome.after) {
+    throw new CrudHttpError(503, { error: '[internal] module configuration store is unavailable' })
+  }
+  return {
+    before: outcome.before?.value ?? null,
+    updatedAt: outcome.after.updatedAt,
+  }
 }
 
 /**
@@ -285,22 +248,15 @@ export async function writeTenantConfigAtomically(
  */
 export async function undoTenantConfigAtomically(input: UndoTenantConfigAtomicallyInput): Promise<void> {
   const { container, moduleId, name, tenantId, resourceKind, before, after, afterUpdatedAt } = input
-  const em = resolveEntityManager(container)
-  const freshEm = forkIsolatedEm(em)
+  const service = resolveConfigStore(container)
 
-  await freshEm.transactional(async (tx) => {
-    await tx.execute(ADVISORY_LOCK_SQL, [advisoryLockKey(moduleId, name, tenantId)])
-    const current = await tx.findOne(
-      ModuleConfig,
-      { moduleId, name, tenantId },
-      { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
-    )
-
-    const expectedUpdatedAt =
+  await service.mutateScopedRecord(moduleId, name, { tenantId }, async (current) => {
+    const rawAfterUpdatedAt =
       typeof afterUpdatedAt === 'string' && afterUpdatedAt.trim().length > 0
-        ? normalizeIsoToken(afterUpdatedAt.trim())
+        ? afterUpdatedAt.trim()
         : null
-    const currentUpdatedAt = current ? current.updatedAt.toISOString() : null
+    const expectedUpdatedAt = rawAfterUpdatedAt !== null ? normalizeIsoToken(rawAfterUpdatedAt) : null
+    const currentUpdatedAt = current ? current.updatedAt : null
 
     const createConflict = (): CrudHttpError => {
       const expectedToken = expectedUpdatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
@@ -310,16 +266,11 @@ export async function undoTenantConfigAtomically(input: UndoTenantConfigAtomical
     }
 
     if (!current) throw createConflict()
+    if (rawAfterUpdatedAt !== null && expectedUpdatedAt === null) throw createConflict()
     if (expectedUpdatedAt !== null && currentUpdatedAt !== expectedUpdatedAt) throw createConflict()
     if (after === undefined && expectedUpdatedAt === null) throw createConflict()
-    if (after !== undefined && !canonicalJsonEqual(current.valueJson ?? null, after)) throw createConflict()
+    if (after !== undefined && !canonicalJsonEqual(current.value ?? null, after)) throw createConflict()
 
-    const now = new Date()
-    current.valueJson = before ?? null
-    current.organizationId = null
-    current.updatedAt = nextMonotonicUpdatedAt(current.updatedAt, now)
-    await tx.flush()
+    return { action: 'write', value: before ?? null }
   })
-
-  await invalidateModuleConfigCache(container, moduleId, name, tenantId)
 }
