@@ -44,6 +44,8 @@ Close the operational review loop for Agent Orchestrator traces in the `needs-re
 
 ## Progress
 
+- **PR:** #12672 (`https://github.com/open-mercato/open-mercato/pull/12672`)
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Schema, Privacy & Core Notification Helper
@@ -70,4 +72,4 @@ Close the operational review loop for Agent Orchestrator traces in the `needs-re
 
 ### Phase 5: Validation, Review Pass & Browser QA
 
-- [ ] 5.1 Run validation gate, finalize PR, complete om-auto-review-pr, and run om-auto-qa-pr
+- [x] 5.1 Run validation gate, finalize PR, complete om-auto-review-pr, and run om-auto-qa-pr — `79b706322f3`
