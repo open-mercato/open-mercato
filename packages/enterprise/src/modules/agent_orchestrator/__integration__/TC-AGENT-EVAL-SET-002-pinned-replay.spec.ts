@@ -7,6 +7,7 @@ import {
   createApprovedEvalCase,
   deleteEvalSuiteRunsByIds,
   firstRegisteredAgentId,
+  markEvalSuiteRunMeasurable,
 } from './helpers/evalReportFixtures'
 import { hasConfiguredLlmProvider } from './helpers/llmProvider'
 
@@ -22,7 +23,10 @@ import { hasConfiguredLlmProvider } from './helpers/llmProvider'
  * the original case input shown in its payload report, and the original input
  * handed to the agent. The replay itself does not need a model to complete (a
  * case without one ends errored, not missing), so only the input check through
- * the produced agent run depends on a configured provider.
+ * the produced agent run depends on a configured provider. An errored or
+ * unmeasurable suite run is never picked as an automatic baseline, so the first
+ * run is marked measurable before the replay to keep the same-dataset baseline
+ * check independent of a provider.
  * The snapshot validation contract (unknown hash, malformed value) is rejected
  * before any replay and never needs a model.
  */
@@ -139,6 +143,7 @@ test.describe('TC-AGENT-EVAL-SET-002: pinned eval-set replay', () => {
       expect(firstReport.evalSet?.version).toBe(firstHash)
       expect(firstReport.evalSet?.manifestHash).toBe(firstHash)
       expect(firstReport.evalSet?.assertionCount ?? 0).toBeGreaterThanOrEqual(1)
+      await markEvalSuiteRunMeasurable(firstRunId)
 
       const editRes = await apiRequest(request, 'PUT', '/api/agent_orchestrator/eval-cases', {
         token,
