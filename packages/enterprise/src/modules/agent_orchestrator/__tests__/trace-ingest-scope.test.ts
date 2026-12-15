@@ -34,9 +34,10 @@ jest.mock('../lib/crudCache', () => ({
 jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => undefined),
 }))
+const mockJudgeEnqueue = jest.fn(async () => undefined)
 jest.mock('../lib/queue', () => ({
   AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE: 'agent-orchestrator-llm-judge',
-  getAgentOrchestratorQueue: () => ({ enqueue: jest.fn(async () => undefined) }),
+  getAgentOrchestratorQueue: () => ({ enqueue: (...args: unknown[]) => mockJudgeEnqueue(...args) }),
 }))
 
 import '../commands/trace'
@@ -49,7 +50,11 @@ const invocationId = '66666666-6666-4666-8666-666666666666'
 
 type OrganizationFixture = { id: string }
 
-function makeEm(organization: OrganizationFixture | null, run: RunFixture | null = null) {
+function makeEm(
+  organization: OrganizationFixture | null,
+  run: RunFixture | null = null,
+  judgeAssertionCount = 0,
+) {
   const em = {
     findOne: jest.fn(async (entity: unknown, filter: Record<string, unknown>) => {
       if (entity === Organization) {
@@ -58,7 +63,7 @@ function makeEm(organization: OrganizationFixture | null, run: RunFixture | null
       }
       return run
     }),
-    count: jest.fn(async () => 0),
+    count: jest.fn(async () => judgeAssertionCount),
   }
   return Object.assign(em, { fork: () => em }) as unknown as EntityManager & { fork: () => EntityManager }
 }
@@ -83,7 +88,9 @@ function makeReader(result = true) {
   return { hasWorkflowStepReference: jest.fn(async () => result) }
 }
 
-type RunFixture = Pick<AgentRun, 'id' | 'agentId' | 'deletedAt' | 'workflowInstanceId' | 'stepId' | 'invocationId'>
+type RunFixture = Pick<AgentRun, 'id' | 'agentId' | 'deletedAt' | 'workflowInstanceId' | 'stepId' | 'invocationId'> & {
+  source?: AgentRun['source']
+}
 
 const scope = { tenantId, organizationId }
 const agentId = 'agent-1'
@@ -175,6 +182,11 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
   beforeEach(() => {
     organizationQueries.length = 0
     jest.clearAllMocks()
+    delete process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE
+  })
+
+  afterEach(() => {
+    delete process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE
   })
 
   async function executeIngest(options: {
@@ -184,8 +196,9 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
     run?: RunFixture
     authority?: Parameters<typeof withTraceIngestAuthority>[1]
     systemActor?: boolean
+    judgeAssertionCount?: number
   }) {
-    const em = makeEm(options.organization, options.run)
+    const em = makeEm(options.organization, options.run, options.judgeAssertionCount ?? 0)
     const container = makeContainer(em, options.workflowExecutor) as unknown as CommandRuntimeContext['container']
     const ctx: CommandRuntimeContext = {
       container,
@@ -267,5 +280,31 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
     await expect(executeIngest({ ...options, payload: { ...options.payload, workflowInstanceId } }))
       .rejects.toMatchObject({ status: 422 })
     expect(workflowExecutor.hasWorkflowStepReference).not.toHaveBeenCalled()
+  })
+
+  it('enqueues live llm_judge for runtime runs and skips eval-replay runs', async () => {
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
+    const payload = { runtime: 'opencode', externalRunId: 'run-1', agentId }
+
+    await executeIngest({
+      organization: { id: organizationId },
+      workflowExecutor: makeReader(),
+      payload,
+      run: { id: 'run-1', agentId, source: 'runtime' },
+      judgeAssertionCount: 1,
+    })
+    expect(mockJudgeEnqueue).toHaveBeenCalledTimes(1)
+    expect(mockJudgeEnqueue).toHaveBeenCalledWith({ runId: 'run-1', scope })
+
+    mockJudgeEnqueue.mockClear()
+
+    await executeIngest({
+      organization: { id: organizationId },
+      workflowExecutor: makeReader(),
+      payload,
+      run: { id: 'run-1', agentId, source: 'eval' },
+      judgeAssertionCount: 1,
+    })
+    expect(mockJudgeEnqueue).not.toHaveBeenCalled()
   })
 })

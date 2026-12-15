@@ -44,11 +44,25 @@
       "resolvedPath": "src/providers/search-token.ts"
     },
     {
+      "topicId": "guides/infrastructure-providers:src/providers/vector.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/vector.ts",
+      "resolvedPath": "src/providers/vector.ts"
+    },
+    {
       "topicId": "guides/infrastructure-providers:src/providers/scheduler.ts",
       "owner": ".ai/guides/infrastructure-providers.md",
       "requirement": "source-required",
       "href": "../../src/providers/scheduler.ts",
       "resolvedPath": "src/providers/scheduler.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/event-transport.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/event-transport.ts",
+      "resolvedPath": "src/providers/event-transport.ts"
     },
     {
       "topicId": "guides/framework-contracts:node_modules/@open-mercato/shared/src/lib/commands/types.ts",
