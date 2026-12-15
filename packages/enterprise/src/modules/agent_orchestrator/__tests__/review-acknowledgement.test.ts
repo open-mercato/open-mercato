@@ -11,6 +11,7 @@ import {
   AGENT_RUN_SOURCE_ENTITY_TYPE,
 } from '../notifications'
 
+const afterSuccessMock = jest.fn()
 const runRouteMutationGuardsMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const emitAgentOrchestratorEventMock = jest.fn()
@@ -115,7 +116,7 @@ describe('isRunReviewEligible', () => {
 describe('acknowledgeRunReviewCommand', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    runRouteMutationGuardsMock.mockResolvedValue({ ok: true })
+    runRouteMutationGuardsMock.mockResolvedValue({ ok: true, runAfterSuccess: afterSuccessMock })
     findOneWithDecryptionMock.mockResolvedValue(null)
     emitAgentOrchestratorEventMock.mockResolvedValue(undefined)
     invalidateAgentRunCacheMock.mockResolvedValue(undefined)
@@ -147,6 +148,7 @@ describe('acknowledgeRunReviewCommand', () => {
     )
 
     expect(result.created).toBe(true)
+    expect(afterSuccessMock).toHaveBeenCalledWith(RUN_ID)
     expect(result.review).toMatchObject({
       id: REVIEW_ID,
       agentRunId: RUN_ID,
@@ -227,6 +229,7 @@ describe('acknowledgeRunReviewCommand', () => {
     const result = await acknowledgeRunReviewCommand.execute(input, makeCtx(em))
 
     expect(result.created).toBe(false)
+    expect(afterSuccessMock).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
     expect(emitAgentOrchestratorEventMock).not.toHaveBeenCalled()
 
@@ -358,6 +361,7 @@ describe('acknowledgeRunReviewCommand', () => {
       makeCtx(em),
     )
     expect(result.created).toBe(false)
+    expect(afterSuccessMock).not.toHaveBeenCalled()
     expect(emitAgentOrchestratorEventMock).not.toHaveBeenCalled()
   })
 

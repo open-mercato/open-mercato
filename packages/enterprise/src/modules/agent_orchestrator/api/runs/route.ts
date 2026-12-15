@@ -9,7 +9,6 @@ import {
 } from '../../lib/guardrails/integrity/reviewRequestedRuns'
 import {
   LOW_CONFIDENCE_REVIEW_THRESHOLD,
-  findReviewedRunIds,
   loadRunReviewStatusMap,
 } from '../../lib/guardrails/integrity/reviewAcknowledgement'
 import { runIdPrefixRange, runListQuerySchema, runReviewDispositionSchema, runSourceSchema } from '../../data/validators'
@@ -45,6 +44,12 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
   indexer: { entityType: ENTITY_TYPE },
   list: {
     schema: runListQuerySchema,
+    joins: [{
+      alias: 'run_reviews',
+      table: 'agent_run_reviews',
+      from: { field: 'id' },
+      to: { field: 'agent_run_id' },
+    }],
     entityId: ENTITY_TYPE,
     fields: [
       'id',
@@ -138,22 +143,15 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         // The traces-list union facet: failed eval OR low confidence OR an
         // integrity rule that asked for a human (`abstain_or_review` warn).
         // Already-reviewed runs are hidden by default unless `includeReviewed=true`.
-        const em = ctx ? (ctx.container.resolve('em') as EntityManager).fork() : null
-        const scope = facetRunScope()
-        const [reviewRequestedRunIds, reviewedRunIds] = em
-          ? await Promise.all([
-              findReviewRequestedRunIds(em, scope),
-              includeReviewed ? Promise.resolve<string[]>([]) : findReviewedRunIds(em, scope),
-            ])
-          : [[], []]
+        const reviewRequestedRunIds = ctx
+          ? await findReviewRequestedRunIds((ctx.container.resolve('em') as EntityManager).fork(), facetRunScope())
+          : []
+        if (!includeReviewed) filters['run_reviews.id'] = { $exists: false }
         filters.$or = [
           { eval_passed: { $eq: false } },
           { confidence: { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD } },
           ...(reviewRequestedRunIds.length > 0 ? [{ id: { $in: reviewRequestedRunIds } }] : []),
         ]
-        if (!includeReviewed && reviewedRunIds.length > 0) {
-          filters.$and = [{ id: { $nin: reviewedRunIds } }]
-        }
       } else if (query.filter === 'not-applicable') {
         // Runs whose `abstain_or_review` rule recorded a not-applicable outcome,
         // for sampling abstentions without notifications. ANDed with any id

@@ -499,6 +499,7 @@
   "agent_orchestrator.errors.proposal_not_found": "Nie znaleziono propozycji",
   "agent_orchestrator.errors.provider_rejected": "Skonfigurowany dostawca LLM odrzucił żądanie z tego wdrożenia",
   "agent_orchestrator.errors.reason_required": "Do edycji lub odrzucenia propozycji wymagany jest powód",
+  "agent_orchestrator.errors.run_still_running": "Poczekaj na zakończenie uruchomienia, zanim oznaczysz je jako sprawdzone.",
   "agent_orchestrator.errors.tenant_required": "Wymagany kontekst najemcy",
   "agent_orchestrator.errors.timeout": "Uruchomienie agenta przekroczyło limit czasu, zanim zwróciło wynik",
   "agent_orchestrator.errors.unauthorized": "Brak autoryzacji",

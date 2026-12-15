@@ -132,7 +132,7 @@ export default function AgentTracesPage() {
   const [window, setWindow] = React.useState<WindowKey>('7d')
   const [facet, setFacet] = React.useState<FacetKey>(urlFilters.facet ?? 'all')
   const [sourceFilter, setSourceFilter] = React.useState<TracesSourceKey>(urlFilters.source ?? 'all')
-  const [includeReviewed, setIncludeReviewed] = React.useState<boolean>(urlFilters.includeReviewed ?? false)
+  const includeReviewed = urlFilters.includeReviewed ?? false
   const [search, setSearch] = React.useState('')
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
@@ -146,11 +146,7 @@ export default function AgentTracesPage() {
   React.useEffect(() => {
     if (urlFilters.source) setSourceFilter(urlFilters.source)
   }, [urlFilters.source])
-  React.useEffect(() => {
-    if (urlFilters.includeReviewed !== null) setIncludeReviewed(urlFilters.includeReviewed)
-  }, [urlFilters.includeReviewed])
   const handleIncludeReviewedChange = React.useCallback((next: boolean) => {
-    setIncludeReviewed(next)
     const query = buildTracesIncludeReviewedQuery(searchParams, next)
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [router, pathname, searchParams])

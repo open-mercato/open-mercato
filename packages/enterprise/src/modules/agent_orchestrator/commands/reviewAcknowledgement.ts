@@ -160,12 +160,14 @@ export const acknowledgeRunReviewCommand: CommandHandler<
         resourceId: input.agentRunId,
         request: ctx.request ?? null,
       })
-      throw new CrudHttpError(404, { error: '[internal] run not found' })
+      throw new CrudHttpError(404, {
+        error: (await resolveTranslations()).translate('agent_orchestrator.trace.compare.notFoundError'),
+      })
     }
 
     if (run.status === 'running') {
       throw new CrudHttpError(409, {
-        error: 'Cannot acknowledge review while run is still running',
+        error: (await resolveTranslations()).translate('agent_orchestrator.errors.run_still_running'),
         code: 'run_still_running',
       })
     }
@@ -185,7 +187,7 @@ export const acknowledgeRunReviewCommand: CommandHandler<
         }
       }
       throw new CrudHttpError(409, {
-        error: 'Run has already been reviewed',
+        error: (await resolveTranslations()).translate('agent_orchestrator.traces.detail.review.flash.conflict'),
         code: 'run_already_reviewed',
       })
     }
@@ -230,12 +232,14 @@ export const acknowledgeRunReviewCommand: CommandHandler<
           }
         }
         throw new CrudHttpError(409, {
-          error: 'Run has already been reviewed',
+          error: (await resolveTranslations()).translate('agent_orchestrator.traces.detail.review.flash.conflict'),
           code: 'run_already_reviewed',
         })
       }
       throw err
     }
+
+    await guardResult.runAfterSuccess(run.id)
 
     await invalidateAgentRunCache(
       container,

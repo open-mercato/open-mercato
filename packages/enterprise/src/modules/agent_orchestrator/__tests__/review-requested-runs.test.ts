@@ -278,6 +278,18 @@ describe('findReviewRequestedRunIds', () => {
     ).toEqual(['run-eval'])
   })
 
+  it('keeps an older open run visible behind more than 500 reviewed runs', async () => {
+    const reviews = Array.from({ length: REVIEW_REQUESTED_RUN_ID_LIMIT + 1 }, (_, index) => ({
+      id: `review-${index}`,
+      agent_run_id: `reviewed-${index}`,
+      tenant_id: TENANT,
+      organization_id: ORG,
+    }))
+    const runs = [...reviews.map((review) => run(review.agent_run_id)), run('open', { created_at: new Date(0) })]
+    const { em } = createFakeEm(runs.map((row) => warnCheck(row.id)), runs, reviews)
+    await expect(findReviewRequestedRunIds(em, { tenantId: TENANT, organizationIds: [ORG] })).resolves.toEqual(['open'])
+  })
+
   it('excludes reviewed runs by default and includes them when includeReviewed is true', async () => {
     const runs = [run('run-open'), run('run-reviewed')]
     const checks = [warnCheck('run-open'), warnCheck('run-reviewed')]
@@ -306,8 +318,8 @@ describe('findReviewRequestedRunIds', () => {
 describe('runs route needs-review facet', () => {
   const findReviewRequestedRunIdsMock = jest.fn(async () => ['run-target'])
   const findNotApplicableRunIdsMock = jest.fn(async (): Promise<string[]> => ['run-na'])
-  const findReviewedRunIdsMock = jest.fn(async (): Promise<string[]> => [])
   const loadRunReviewStatusMapMock = jest.fn(async () => new Map())
+  let capturedJoins: unknown
   let capturedBuildFilters:
     | ((query: Record<string, unknown>, ctx: unknown) => Promise<Record<string, unknown>>)
     | null = null
@@ -315,7 +327,8 @@ describe('runs route needs-review facet', () => {
   beforeAll(async () => {
     jest.resetModules()
     jest.doMock('@open-mercato/shared/lib/crud/factory', () => ({
-      makeCrudRoute: (config: { list: { buildFilters: typeof capturedBuildFilters } }) => {
+      makeCrudRoute: (config: { list: { joins: unknown; buildFilters: typeof capturedBuildFilters } }) => {
+        capturedJoins = config.list.joins
         capturedBuildFilters = config.list.buildFilters
         return { GET: jest.fn() }
       },
@@ -325,7 +338,6 @@ describe('runs route needs-review facet', () => {
       findNotApplicableRunIds: (...args: unknown[]) => findNotApplicableRunIdsMock(...(args as [])),
     }))
     jest.doMock('../lib/guardrails/integrity/reviewAcknowledgement', () => ({
-      findReviewedRunIds: (...args: unknown[]) => findReviewedRunIdsMock(...(args as [])),
       loadRunReviewStatusMap: (...args: unknown[]) => loadRunReviewStatusMapMock(...(args as [])),
     }))
     await import('../api/runs/route')
@@ -340,8 +352,6 @@ describe('runs route needs-review facet', () => {
   beforeEach(() => {
     findReviewRequestedRunIdsMock.mockClear()
     findNotApplicableRunIdsMock.mockClear()
-    findReviewedRunIdsMock.mockClear()
-    findReviewedRunIdsMock.mockResolvedValue([])
   })
 
   it('passes the agent and created-before filters to the review-requested lookup', async () => {
@@ -423,7 +433,6 @@ describe('runs route needs-review facet', () => {
   })
 
   it('excludes reviewed run ids on needs-review by default and skips exclusion when includeReviewed is true', async () => {
-    findReviewedRunIdsMock.mockResolvedValueOnce(['run-already-reviewed'])
     const fork = jest.fn(() => ({ forked: true }))
     const ctx = {
       container: { resolve: jest.fn(() => ({ fork })) },
@@ -432,13 +441,17 @@ describe('runs route needs-review facet', () => {
     }
 
     const defaultFilters = await capturedBuildFilters!({ filter: 'needs-review' }, ctx)
-    expect(findReviewedRunIdsMock).toHaveBeenCalledTimes(1)
-    expect(defaultFilters.$and).toEqual([{ id: { $nin: ['run-already-reviewed'] } }])
+    expect(capturedJoins).toContainEqual({
+      alias: 'run_reviews',
+      table: 'agent_run_reviews',
+      from: { field: 'id' },
+      to: { field: 'agent_run_id' },
+    })
+    expect(defaultFilters['run_reviews.id']).toEqual({ $exists: false })
+    expect(defaultFilters.$and).toBeUndefined()
 
-    findReviewedRunIdsMock.mockClear()
     const includedFilters = await capturedBuildFilters!({ filter: 'needs-review', includeReviewed: true }, ctx)
-    expect(findReviewedRunIdsMock).not.toHaveBeenCalled()
-    expect(includedFilters.$and).toBeUndefined()
+    expect(includedFilters['run_reviews.id']).toBeUndefined()
     expect(findReviewRequestedRunIdsMock).toHaveBeenCalledWith(
       { forked: true },
       expect.objectContaining({ includeReviewed: true }),

@@ -452,8 +452,9 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
       if (flagState) {
         const next = flagState as { flagged: boolean; flaggedAt: string | null }
         setDetail((current) =>
-          current ? { ...current, run: { ...current.run, flaggedAt: next.flaggedAt } } : current,
+          current ? { ...current, run: { ...current.run, flaggedAt: next.flaggedAt, updatedAt: null } } : current,
         )
+        setReloadToken((token) => token + 1)
         flash(
           next.flagged
             ? t('agent_orchestrator.traces.detail.actionFlagDone')
@@ -624,7 +625,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
             const tokensDetailValue = `${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}${reasoningNote ? ` (${reasoningNote})` : ''}`
             const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
             const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
-            const reviewEligible = isRunReviewEligible({
+            const reviewEligible = !flagging && run.updatedAt != null && isRunReviewEligible({
               status: run.status,
               evalPassed: run.evalPassed,
               confidence: run.confidence,

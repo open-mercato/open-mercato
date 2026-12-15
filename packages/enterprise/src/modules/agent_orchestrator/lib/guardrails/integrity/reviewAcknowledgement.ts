@@ -2,11 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import type { AgentRunReviewDisposition } from '../../../data/entities'
 import { LOW_CONFIDENCE_REVIEW_THRESHOLD, isRunReviewEligible } from '../../../data/validators'
-import {
-  REVIEW_REQUESTED_RUN_ID_LIMIT,
-  type ReviewRequestedRunScope,
-} from './reviewRequestedRuns'
-
 export { LOW_CONFIDENCE_REVIEW_THRESHOLD, isRunReviewEligible }
 
 export type RunReviewSummary = {
@@ -49,56 +44,6 @@ type ReviewLookupDb = {
     result: string
     evidence: unknown
   }
-}
-
-/**
- * Ids of runs that already have an `agent_run_reviews` acknowledgement row,
- * restricted to the caller's tenant/organization scope and list filters. Used
- * by the `needs-review` union facet to exclude reviewed runs across all three
- * branches (`eval_passed = false`, `confidence < 0.5`, `abstain_or_review`).
- */
-export async function findReviewedRunIds(
-  em: EntityManager,
-  scope: ReviewRequestedRunScope,
-  limit: number = REVIEW_REQUESTED_RUN_ID_LIMIT,
-): Promise<string[]> {
-  const tenantId = scope.tenantId
-  if (!tenantId) return []
-  const organizationIds = scope.organizationIds
-  if (Array.isArray(organizationIds) && organizationIds.length === 0) return []
-
-  let query = em
-    .getKysely<ReviewLookupDb>()
-    .selectFrom('agent_run_reviews')
-    .innerJoin('agent_runs', 'agent_runs.id', 'agent_run_reviews.agent_run_id')
-    .select(['agent_runs.id as runId'])
-    .where('agent_run_reviews.tenant_id', '=', tenantId)
-    .where('agent_runs.tenant_id', '=', tenantId)
-    .where('agent_runs.deleted_at', 'is', null)
-
-  if (Array.isArray(organizationIds)) {
-    query = query
-      .where('agent_run_reviews.organization_id', 'in', organizationIds)
-      .where('agent_runs.organization_id', 'in', organizationIds)
-  }
-  if (scope.runId) query = query.where('agent_runs.id', '=', scope.runId)
-  else if (scope.runIdRange) {
-    query = query.where('agent_runs.id', '>=', scope.runIdRange.from).where('agent_runs.id', '<=', scope.runIdRange.to)
-  }
-  if (scope.agentId) query = query.where('agent_runs.agent_id', '=', scope.agentId)
-  if (scope.source) query = query.where('agent_runs.source', '=', scope.source)
-  if (scope.status) query = query.where('agent_runs.status', '=', scope.status)
-  if (scope.resultKind) query = query.where('agent_runs.result_kind', '=', scope.resultKind)
-  if (scope.agentType) query = query.where('agent_runs.agent_type', '=', scope.agentType)
-  if (scope.flagged) query = query.where('agent_runs.flagged_at', 'is not', null)
-  if (scope.createdAfter) query = query.where('agent_runs.created_at', '>=', scope.createdAfter)
-  if (scope.createdBefore) query = query.where('agent_runs.created_at', '<', scope.createdBefore)
-
-  const rows = await query
-    .orderBy('agent_runs.created_at', 'desc')
-    .limit(limit)
-    .execute()
-  return rows.map((row) => row.runId)
 }
 
 /**

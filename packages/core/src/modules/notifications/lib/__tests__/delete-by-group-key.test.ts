@@ -43,6 +43,7 @@ describe('notification service deleteByGroupKey', () => {
     const container = { resolve: jest.fn() }
 
     const service = createNotificationService({
+      eventBus: { emit: jest.fn() },
       em: em as never,
       container: container as never,
     })
@@ -75,7 +76,7 @@ describe('notification service deleteByGroupKey', () => {
     const em = { fork: jest.fn(), getKysely: jest.fn(() => db) }
     em.fork.mockReturnValue(em)
 
-    const service = createNotificationService({ em: em as never })
+    const service = createNotificationService({ eventBus: { emit: jest.fn() }, em: em as never })
 
     const deleted = await service.deleteByGroupKey!(
       'agent_orchestrator.run.not_applicable',
@@ -97,7 +98,7 @@ describe('notification service deleteByGroupKey', () => {
     const em = { fork: jest.fn(), getKysely: jest.fn(() => db) }
     em.fork.mockReturnValue(em)
 
-    const service = createNotificationService({ em: em as never })
+    const service = createNotificationService({ eventBus: { emit: jest.fn() }, em: em as never })
 
     expect(await service.deleteByGroupKey!('', 'group-1', { tenantId: TENANT_ID, organizationId: ORG_ID })).toBe(0)
     expect(await service.deleteByGroupKey!('type-1', '   ', { tenantId: TENANT_ID, organizationId: ORG_ID })).toBe(0)

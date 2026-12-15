@@ -499,6 +499,7 @@
   "agent_orchestrator.errors.proposal_not_found": "Proposal not found",
   "agent_orchestrator.errors.provider_rejected": "The configured LLM provider refused the request for this deployment",
   "agent_orchestrator.errors.reason_required": "A reason is required to edit or reject a proposal",
+  "agent_orchestrator.errors.run_still_running": "Wait for the run to finish before marking it as reviewed.",
   "agent_orchestrator.errors.tenant_required": "Tenant context required",
   "agent_orchestrator.errors.timeout": "The agent run timed out before producing a result",
   "agent_orchestrator.errors.unauthorized": "Unauthorized",

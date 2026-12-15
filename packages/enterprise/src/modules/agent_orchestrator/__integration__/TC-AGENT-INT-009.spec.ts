@@ -171,6 +171,13 @@ test.describe('TC-AGENT-INT-009: trace review acknowledgement', () => {
       })
       expect(staleResp.status()).toBe(409)
 
+      const malformedResp = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${held.runId}/review`, {
+        token,
+        headers: buildOptimisticLockHeader(updatedAt),
+        data: '{"disposition":"escalated"',
+      })
+      expect(malformedResp.status()).toBe(400)
+
       // Valid acknowledgement with current updatedAt
       const reviewNote = 'Verified output against support policy v2026.1'
       const createResp = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${held.runId}/review`, {

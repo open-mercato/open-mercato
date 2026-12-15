@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -49,22 +50,23 @@ const conflictSchema = z.object({
 type RouteContext = { params: Promise<{ id: string }> }
 
 export async function POST(req: Request, ctx: RouteContext) {
+  const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth) return NextResponse.json({ error: t('agent_orchestrator.errors.unauthorized') }, { status: 401 })
   if (!auth.tenantId || !auth.sub) {
-    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+    return NextResponse.json({ error: t('agent_orchestrator.errors.tenant_required') }, { status: 400 })
   }
 
   const { id } = await ctx.params
   if (!z.string().uuid().safeParse(id).success) {
-    return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+    return NextResponse.json({ error: t('agent_orchestrator.trace.compare.notFoundError') }, { status: 404 })
   }
 
-  const body = await readJsonSafe(req, {})
+  const body = await readJsonSafe<unknown>(req, null)
   const parsed = acknowledgeRunReviewSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Validation failed', fieldErrors: parsed.error.flatten().fieldErrors },
+      { error: t('agent_orchestrator.errors.validation_failed'), fieldErrors: parsed.error.flatten().fieldErrors },
       { status: 400 },
     )
   }
@@ -72,7 +74,7 @@ export async function POST(req: Request, ctx: RouteContext) {
   const container = await createRequestContainer()
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   if (!organizationId) {
-    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+    return NextResponse.json({ error: t('agent_orchestrator.errors.tenant_required') }, { status: 400 })
   }
 
   const commandBus = container.resolve('commandBus') as CommandBus
