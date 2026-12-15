@@ -92,7 +92,7 @@ export async function fetchDealIdsMatchingListFilters(
       organizationIds: ctx.organizationIds ?? undefined,
       authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
       ...(accessSubject ? { accessSubject } : {}),
-    })
+    }, { allowPageOne: true })
     const items = result.items ?? []
     let pageLastId: string | null = null
     for (const item of items) {

@@ -23,17 +23,19 @@ export function registerExportContinuation(
   continuations.set(engine, { query: originalQuery, read })
 }
 
-/** @internal Keep page one and extension pipelines on the ordinary query contract. */
+/** @internal Keep page one and extension pipelines on the ordinary query contract unless opted in for keyset scans. */
 export function queryExportContinuation<T = unknown>(
   engine: QueryEngine,
   entity: EntityId,
   options: QueryOptions,
+  continuationOptions?: { allowPageOne?: boolean },
 ): Promise<ExportPage<T>> {
   const capability = continuations.get(engine)
   const query = engine.query<T>
+  const pageEligible = continuationOptions?.allowPageOne === true || (options.page?.page ?? 1) > 1
   if (
     capability?.query === query &&
-    (options.page?.page ?? 1) > 1 && !options.extensions && options.omitAutomaticTenantOrgScope !== true
+    pageEligible && !options.extensions && options.omitAutomaticTenantOrgScope !== true
   ) {
     return capability.read<T>(entity, options)
   }
