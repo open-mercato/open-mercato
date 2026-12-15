@@ -58,6 +58,13 @@
       "resolvedPath": "src/providers/scheduler.ts"
     },
     {
+      "topicId": "guides/infrastructure-providers:src/providers/storage.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/storage.ts",
+      "resolvedPath": "src/providers/storage.ts"
+    },
+    {
       "topicId": "guides/infrastructure-providers:src/providers/event-transport.ts",
       "owner": ".ai/guides/infrastructure-providers.md",
       "requirement": "source-required",

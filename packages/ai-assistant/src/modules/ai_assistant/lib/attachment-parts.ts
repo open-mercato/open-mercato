@@ -97,6 +97,34 @@ function resolveEm(container: AwilixContainer | undefined): EntityManager | null
   }
 }
 
+type AttachmentStorageDriverFactory = {
+  resolveForPartition(
+    partitionCode: string,
+    scope?: { tenantId: string; organizationId: string },
+  ): Promise<{ read(partitionCode: string, storagePath: string): Promise<{ buffer: Buffer }> }>
+  resolveForAttachmentRecord?(
+    record: { partitionCode: string; storageDriver?: string | null },
+    scope?: { tenantId: string; organizationId: string },
+  ): Promise<{ read(partitionCode: string, storagePath: string): Promise<{ buffer: Buffer }> }>
+}
+
+function resolveStorageDriverFactory(container: AwilixContainer | undefined): AttachmentStorageDriverFactory | null {
+  if (!container) return null
+  try {
+    const candidate = container.resolve('storageDriverFactory') as AttachmentStorageDriverFactory | undefined
+    if (
+      candidate &&
+      (typeof candidate.resolveForAttachmentRecord === 'function' ||
+        typeof candidate.resolveForPartition === 'function')
+    ) {
+      return candidate
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 function resolveSigner(container: AwilixContainer | undefined): AttachmentSigner | null {
   if (!container) return null
   try {
@@ -194,16 +222,43 @@ function rowBelongsToCaller(row: AttachmentRow, authContext: AiChatRequestContex
   return true
 }
 
-async function readAttachmentBytes(row: AttachmentRow): Promise<Uint8Array | null> {
-  const { resolveAttachmentAbsolutePath } = await import(
-    '@open-mercato/core/modules/attachments/lib/storage'
-  )
-  const absolutePath = resolveAttachmentAbsolutePath(
-    row.partitionCode,
-    row.storagePath,
-    row.storageDriver,
-  )
+async function readAttachmentBytes(
+  row: AttachmentRow,
+  storageDriverFactory: AttachmentStorageDriverFactory | null,
+  em: EntityManager,
+): Promise<Uint8Array | null> {
+  const scope =
+    row.tenantId && row.organizationId
+      ? { tenantId: row.tenantId, organizationId: row.organizationId }
+      : undefined
   try {
+    let factory = storageDriverFactory
+    const driverKey = row.storageDriver?.trim()
+    if (!factory && driverKey && driverKey !== 'local' && driverKey !== 'legacyPublic') {
+      const { StorageDriverFactory } = await import(
+        '@open-mercato/core/modules/attachments/lib/drivers'
+      )
+      factory = new StorageDriverFactory(em)
+    }
+    if (factory) {
+      const driver =
+        typeof factory.resolveForAttachmentRecord === 'function'
+          ? await factory.resolveForAttachmentRecord(
+              { partitionCode: row.partitionCode, storageDriver: row.storageDriver },
+              scope,
+            )
+          : await factory.resolveForPartition(row.partitionCode, scope)
+      const { buffer } = await driver.read(row.partitionCode, row.storagePath)
+      return new Uint8Array(buffer)
+    }
+    const { resolveAttachmentAbsolutePath } = await import(
+      '@open-mercato/core/modules/attachments/lib/storage'
+    )
+    const absolutePath = resolveAttachmentAbsolutePath(
+      row.partitionCode,
+      row.storagePath,
+      row.storageDriver,
+    )
     const buffer = await fs.readFile(absolutePath)
     return new Uint8Array(buffer)
   } catch (error) {
@@ -219,6 +274,8 @@ async function classifyAndBuildPart(
   maxTextChars: number,
   signer: AttachmentSigner | null,
   authContext: AiChatRequestContext,
+  storageDriverFactory: AttachmentStorageDriverFactory | null,
+  em: EntityManager,
 ): Promise<AiResolvedAttachmentPart> {
   const base: Pick<AiResolvedAttachmentPart, 'attachmentId' | 'fileName' | 'mediaType'> = {
     attachmentId: row.id,
@@ -239,7 +296,7 @@ async function classifyAndBuildPart(
   // if the container registered an attachmentSigner; otherwise metadata-only.
   if (mediaClass === 'image' || mediaClass === 'pdf') {
     if (row.fileSize > 0 && row.fileSize <= maxInlineBytes) {
-      const bytes = await readAttachmentBytes(row)
+      const bytes = await readAttachmentBytes(row, storageDriverFactory, em)
       if (bytes) {
         return {
           ...base,
@@ -309,6 +366,7 @@ export async function resolveAttachmentParts(
   const maxInlineBytes = input.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES
   const maxTextChars = input.maxTextChars ?? DEFAULT_MAX_TEXT_CHARS
   const signer = resolveSigner(input.container)
+  const storageDriverFactory = resolveStorageDriverFactory(input.container)
   const acceptedSet = input.acceptedMediaTypes
     ? new Set<AiAgentAcceptedMediaType>(input.acceptedMediaTypes)
     : null
@@ -378,6 +436,8 @@ export async function resolveAttachmentParts(
         maxTextChars,
         signer,
         input.authContext,
+        storageDriverFactory,
+        em,
       )
       parts.push(part)
     } catch (error) {
