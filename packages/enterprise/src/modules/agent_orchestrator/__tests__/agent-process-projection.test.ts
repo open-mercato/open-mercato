@@ -317,6 +317,28 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(rows[0]).toMatchObject({ runCount: 1, pendingProposalCount: 1 })
   })
 
+  it('normalizes whitespace-only subjectLabel to null while preserving other subject fields', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor)
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: {
+        subjectType: 'Motor',
+        subjectId: 'claim-42',
+        subjectLabel: '   ',
+        subjectTitle: 'Windshield crack',
+      },
+    })
+    const rows = storeFor(ProcessInstance)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      subjectType: 'Motor',
+      subjectId: 'claim-42',
+      subjectLabel: null,
+      subjectTitle: 'Windshield crack',
+    })
+  })
+
   it('terminal latch: a late agent recompute never downgrades a terminal status', async () => {
     const { em, storeFor } = createFakeEm()
     seedRun(storeFor)

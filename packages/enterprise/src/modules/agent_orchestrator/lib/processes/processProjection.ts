@@ -322,9 +322,10 @@ export async function recomputeProcessInstance(
   row.workflowId = opts.workflowId ?? row.workflowId ?? null
   row.workflowVersion = opts.workflowVersion ?? row.workflowVersion ?? null
   if (subject) {
+    const normalizedSubjectLabel = subject.subjectLabel?.trim() || null
     row.subjectType = subject.subjectType ?? row.subjectType ?? null
     row.subjectId = subject.subjectId ?? row.subjectId ?? null
-    row.subjectLabel = subject.subjectLabel ?? row.subjectLabel ?? null
+    row.subjectLabel = normalizedSubjectLabel ?? (row.subjectLabel?.trim() || null)
     row.subjectTitle = subject.subjectTitle ?? row.subjectTitle ?? null
     row.subjectValueMinor = subject.valueMinor ?? row.subjectValueMinor ?? null
     row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null

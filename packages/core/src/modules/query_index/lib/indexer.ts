@@ -1,3 +1,4 @@
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { randomUUID } from 'node:crypto'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -88,6 +89,7 @@ async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocP
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
+  if (isQueryIndexEntityExcluded(params.entityType)) return null
   const db = params.trx ?? (em as any).getKysely()
   const baseTable = resolveEntityTableName(em, params.entityType)
 
@@ -504,7 +506,7 @@ export async function reindexSearchTokensForRecord(
   },
 ): Promise<void> {
   const db = args.trx ?? (em as any).getKysely()
-  if (!args.doc) {
+  if (!args.doc || isQueryIndexEntityExcluded(args.entityType)) {
     await deleteSearchTokensForRecord(db, {
       entityType: args.entityType,
       recordId: args.recordId,
