@@ -2,9 +2,13 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ExternalLink, MapPin, Users } from 'lucide-react'
+import { ExternalLink, Link2, MapPin, Plus, UserPlus, Users } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 
 export type ExternalEventDetailsItem = {
@@ -19,6 +23,15 @@ export type ExternalEventDetailsItem = {
 export type ExternalEventDetailsProps = {
   item: ExternalEventDetailsItem
   onPromoted?: () => void
+}
+
+type EventAttendeeDetail = {
+  email: string
+  name: string | null
+  status: string
+  isOrganizer: boolean
+  personId: string | null
+  canCreatePerson: boolean
 }
 
 type EventDetailPayload =
@@ -36,20 +49,25 @@ type EventDetailPayload =
       description: string | null
       location: string | null
       htmlLink: string | null
-      attendees: Array<{
-        email: string
-        name: string | null
-        status: string
-        isOrganizer: boolean
-        personId: string | null
-        canCreatePerson: boolean
-      }>
+      attendees: EventAttendeeDetail[]
     }
 
-export function ExternalEventDetails({ item }: ExternalEventDetailsProps) {
+type CustomerSearchHit = {
+  id: string
+  displayName: string
+  subtitle?: string | null
+}
+
+export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsProps) {
   const t = useT()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [loading, setLoading] = React.useState(true)
   const [detail, setDetail] = React.useState<EventDetailPayload | null>(null)
+  const [promoting, setPromoting] = React.useState(false)
+  const [linkOpen, setLinkOpen] = React.useState(false)
+  const [searchQuery, setSearchQuery] = React.useState('')
+  const [searchHits, setSearchHits] = React.useState<CustomerSearchHit[]>([])
+  const [searching, setSearching] = React.useState(false)
 
   React.useEffect(() => {
     if (item.redacted) {
@@ -76,6 +94,104 @@ export function ExternalEventDetails({ item }: ExternalEventDetailsProps) {
     }
   }, [item.id, item.redacted])
 
+  React.useEffect(() => {
+    if (!linkOpen) return
+    const q = searchQuery.trim()
+    if (q.length < 2) {
+      setSearchHits([])
+      return
+    }
+    const timer = setTimeout(() => {
+      setSearching(true)
+      void (async () => {
+        try {
+          const qs = new URLSearchParams({ search: q, pageSize: '10' })
+          const [peopleRes, companiesRes] = await Promise.all([
+            apiCall<{ items?: Array<{ id: string; displayName?: string; primaryEmail?: string }> }>(
+              `/api/customers/people?${qs.toString()}`,
+            ),
+            apiCall<{ items?: Array<{ id: string; displayName?: string }> }>(
+              `/api/customers/companies?${qs.toString()}`,
+            ),
+          ])
+          const hits: CustomerSearchHit[] = []
+          for (const p of peopleRes.result?.items ?? []) {
+            hits.push({ id: p.id, displayName: p.displayName || p.primaryEmail || p.id, subtitle: p.primaryEmail })
+          }
+          for (const c of companiesRes.result?.items ?? []) {
+            hits.push({ id: c.id, displayName: c.displayName || c.id })
+          }
+          setSearchHits(hits.slice(0, 15))
+        } finally {
+          setSearching(false)
+        }
+      })()
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [linkOpen, searchQuery])
+
+  const runPromote = async (options?: { entityId?: string }) => {
+    if (!detail || detail.redacted) return
+    let confirmSharePrivate = false
+    if (detail.requiresPrivateConfirmation) {
+      const ok = await confirm({
+        title: t('calendar_sync.external.privateConfirmTitle', 'Add private event to CRM?'),
+        text: t(
+          'calendar_sync.external.privateConfirmBody',
+          'This calendar event is marked private. Adding it to CRM will make its title, notes, and attendees visible to teammates with access to the linked customer.',
+        ),
+        confirmText: t('calendar_sync.external.addToCrm', 'Add to CRM'),
+      })
+      if (!ok) return
+      confirmSharePrivate = true
+    }
+
+    setPromoting(true)
+    try {
+      await apiCallOrThrow(`/api/calendar_sync/events/${encodeURIComponent(detail.id)}/promote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...(options?.entityId ? { entityId: options.entityId } : {}),
+          ...(confirmSharePrivate ? { confirmSharePrivate: true } : {}),
+        }),
+      })
+      flash(t('calendar_sync.external.promoted', 'Event added to CRM'), 'success')
+      onPromoted?.()
+    } catch {
+      flash(t('calendar_sync.external.promoteFailed', 'Could not add event to CRM'), 'error')
+    } finally {
+      setPromoting(false)
+    }
+  }
+
+  const handleCreatePersonAndPromote = async (att: EventAttendeeDetail) => {
+    setPromoting(true)
+    try {
+      const displayName = att.name?.trim() || att.email.split('@')[0] || att.email
+      const tokens = displayName.split(/\s+/).filter(Boolean)
+      const firstName = tokens.length >= 2 ? tokens.slice(0, -1).join(' ') : displayName
+      const lastName = tokens.length >= 2 ? tokens[tokens.length - 1] : undefined
+      const created = await apiCallOrThrow<{ id?: string; entityId?: string }>('/api/customers/people', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          displayName,
+          firstName,
+          ...(lastName ? { lastName } : {}),
+          primaryEmail: att.email,
+        }),
+      })
+      const entityId = created.result?.entityId ?? created.result?.id
+      if (entityId) {
+        await runPromote({ entityId })
+      }
+    } catch {
+      flash(t('calendar_sync.external.promoteFailed', 'Could not add event to CRM'), 'error')
+      setPromoting(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
@@ -93,8 +209,12 @@ export function ExternalEventDetails({ item }: ExternalEventDetailsProps) {
     )
   }
 
+  const hasMatchedPerson = detail.attendees.some((a) => Boolean(a.personId))
+
   return (
     <div className="space-y-3 text-xs">
+      {ConfirmDialogElement}
+
       {detail.location ? (
         <div className="flex items-start gap-1.5 text-muted-foreground">
           <MapPin className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -124,13 +244,91 @@ export function ExternalEventDetails({ item }: ExternalEventDetailsProps) {
                       {att.name || att.email}
                     </Link>
                   ) : (
-                    <span className="text-foreground">{att.name ? `${att.name} (${att.email})` : att.email}</span>
+                    <span className="text-foreground">
+                      {att.name ? `${att.name} (${att.email})` : att.email}
+                    </span>
                   )}
                 </div>
-                <span className="shrink-0 text-muted-foreground">{att.status}</span>
+                {detail.canPromote && att.canCreatePerson ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-1.5 text-xs"
+                    disabled={promoting}
+                    onClick={() => void handleCreatePersonAndPromote(att)}
+                  >
+                    <UserPlus className="size-3" aria-hidden />
+                    {t('calendar_sync.external.createPerson', 'Create person')}
+                  </Button>
+                ) : (
+                  <span className="shrink-0 text-muted-foreground">{att.status}</span>
+                )}
               </li>
             ))}
           </ul>
+        </div>
+      ) : null}
+
+      {detail.canPromote ? (
+        <div className="space-y-2 border-t border-border pt-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasMatchedPerson ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={promoting}
+                onClick={() => void runPromote()}
+              >
+                <Plus className="size-3.5" aria-hidden />
+                {promoting
+                  ? t('calendar_sync.external.addingToCrm', 'Adding to CRM…')
+                  : t('calendar_sync.external.addToCrm', 'Add to CRM')}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={promoting}
+              onClick={() => setLinkOpen((v) => !v)}
+            >
+              <Link2 className="size-3.5" aria-hidden />
+              {t('calendar_sync.external.linkCustomer', 'Link to existing customer')}
+            </Button>
+          </div>
+
+          {linkOpen ? (
+            <div className="space-y-1.5">
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('calendar_sync.external.searchCustomerPlaceholder', 'Search people or companies…')}
+                className="h-8 text-xs"
+              />
+              {searching ? <Spinner className="size-3.5" /> : null}
+              {searchHits.length > 0 ? (
+                <ul className="max-h-36 overflow-y-auto rounded border border-border bg-background divide-y divide-border">
+                  {searchHits.map((hit) => (
+                    <li key={hit.id}>
+                      <button
+                        type="button"
+                        className="flex w-full items-center justify-between px-2 py-1.5 text-left hover:bg-muted"
+                        disabled={promoting}
+                        onClick={() => void runPromote({ entityId: hit.id })}
+                      >
+                        <span className="truncate font-medium text-foreground">{hit.displayName}</span>
+                        {hit.subtitle ? (
+                          <span className="ml-2 truncate text-muted-foreground">{hit.subtitle}</span>
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

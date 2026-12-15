@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createDecryptionHelper } from '@open-mercato/shared/lib/encryption/find'
 import type { ApplyEventDeps, PersonEmailMatcherService } from './apply-normalized-event'
+import { createAutoCreatePeopleHandler } from './auto-create-people'
 import type { DemotionDeps, HubCommandRunner, HubEventEmitter, HubInteractionReader, HubQueueDispatcher } from './demotion'
 import type { InteractionSnapshotRow } from './interaction-status'
 import {
@@ -239,11 +240,14 @@ export function createRuntimeQueueDispatcher(): HubQueueDispatcher {
 }
 
 export function createRuntimeApplyDeps(resolver: ResolverLike, em: EntityManager): ApplyEventDeps {
+  const commands = createRuntimeCommandRunner(resolver)
+  const personMatcher = tryResolve<PersonEmailMatcherService>(resolver, 'customerPersonEmailMatcher')
   return {
     em,
-    commands: createRuntimeCommandRunner(resolver),
+    commands,
     interactions: createRuntimeInteractionReader(resolver, em),
-    personMatcher: tryResolve<PersonEmailMatcherService>(resolver, 'customerPersonEmailMatcher'),
+    personMatcher,
+    autoCreatePeople: createAutoCreatePeopleHandler({ em, commands, personMatcher }),
     events: createRuntimeEventEmitter(resolver),
     queues: createRuntimeQueueDispatcher(),
   }
