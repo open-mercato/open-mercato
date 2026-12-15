@@ -37,6 +37,7 @@ import {
 } from './subjectErasurePlanner'
 import {
   assertKnownSubjectKinds,
+  getCanonicalSubjectKinds,
   getEffectiveErasePhase,
   getOrderedErasureClasses,
   getSupportedEraseModes,
@@ -756,9 +757,10 @@ export async function executeSubjectErasure(
   }
 
   // Step 5: post_erase drivers (ALWAYS run for already-committed refs/files!)
+  const canonicalSubjectKinds = getCanonicalSubjectKinds(input.registry)
   const canonicalPostSubjects = domainBlocked
     ? []
-    : subjects.filter((subject) => input.registry.subjectKinds.has(subject.kind))
+    : subjects.filter((subject) => canonicalSubjectKinds.has(subject.kind))
   const postContext: PrivacyPostEraseContext = {
     scope,
     mode,

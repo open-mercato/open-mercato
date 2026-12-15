@@ -24,6 +24,7 @@ import {
 import { DATA_EXIT_ERASURE_PLAN_TTL_MS } from './constants'
 import {
   assertKnownSubjectKinds,
+  getCanonicalSubjectKinds,
   getEffectiveErasePhase,
   getOrderedErasureClasses,
   getSupportedEraseModes,
@@ -733,7 +734,8 @@ export async function previewSubjectErasure(
   const dedupedAnonymized = dedupeRefs(allAnonymizedRefs)
   const dedupedFiles = Array.from(allFilesToDelete).sort((a, b) => a.localeCompare(b))
 
-  const canonicalPostSubjects = subjects.filter((subject) => deps.registry.subjectKinds.has(subject.kind))
+  const canonicalSubjectKinds = getCanonicalSubjectKinds(deps.registry)
+  const canonicalPostSubjects = subjects.filter((subject) => canonicalSubjectKinds.has(subject.kind))
 
   const postContext: PrivacyPostEraseContext = {
     scope: input.scope,

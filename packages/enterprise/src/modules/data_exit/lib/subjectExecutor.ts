@@ -21,10 +21,11 @@ import type {
   ExecutorResult,
 } from './runExecutor'
 import { maskIdentifierValue } from './subjectMasking'
-import type {
-  NotCoveredModuleEntry,
-  RegisteredPrivacyClass,
-  SubjectPrivacyRegistry,
+import {
+  getCanonicalSubjectKinds,
+  type NotCoveredModuleEntry,
+  type RegisteredPrivacyClass,
+  type SubjectPrivacyRegistry,
 } from './subjectRegistry'
 import { toJsonValue } from './tableJsonExporter'
 import { ZipPartSet, type PartEntry, type SealedPart } from './zipPartWriter'
@@ -96,7 +97,8 @@ export function buildSubjectPlanItems(
   registry: SubjectPrivacyRegistry,
   subjects: readonly PrivacySubject[],
 ): SubjectPlanItem[] {
-  const knownSubjects = subjects.filter((subject) => registry.subjectKinds.has(subject.kind))
+  const canonicalSubjectKinds = getCanonicalSubjectKinds(registry)
+  const knownSubjects = subjects.filter((subject) => canonicalSubjectKinds.has(subject.kind))
   const items: SubjectPlanItem[] = []
   for (const dataClass of registry.classes) {
     if (dataClass.capabilities && !dataClass.capabilities.includes('export')) continue

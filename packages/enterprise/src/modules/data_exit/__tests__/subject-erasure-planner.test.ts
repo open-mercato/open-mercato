@@ -588,5 +588,23 @@ describe('subject erasure planner and registry', () => {
     )
     expect(seenPostSubjects['audit']).toEqual([personA])
     expect(seenPostSubjects['scoped']).toEqual([])
+
+    // Legacy caller constructing SubjectPrivacyRegistry without the optional subjectKinds cache
+    const { subjectKinds: _omitted, ...legacyRegistry } = registry
+    seenPostSubjects['audit'] = []
+    seenPostSubjects['scoped'] = []
+    await expect(
+      previewSubjectErasure(
+        { container: {} as any, registry: legacyRegistry, resolveHandler: () => null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [forged] } },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    await previewSubjectErasure(
+      { container: {} as any, registry: legacyRegistry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [personA] } },
+    )
+    expect(seenPostSubjects['audit']).toEqual([personA])
+    expect(seenPostSubjects['scoped']).toEqual([])
   })
 })
