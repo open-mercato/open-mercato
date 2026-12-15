@@ -367,7 +367,7 @@ async function handleLoginRequest(req: Request) {
     emitLoginFailure('after_interceptor_failed')
     return NextResponse.json(
       { ok: false, error: translate('auth.login.errors.generic', 'An error occurred. Please try again.') },
-      { status: interceptedResponse.statusCode },
+      { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
     )
   }
   const successPayload = { id: String(user.id), email: sessionEmail }
@@ -393,7 +393,7 @@ async function handleLoginRequest(req: Request) {
   // token and skip the outstanding second factor, so it is cleared alongside the swap.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
 
-  const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode })
+  const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode, headers: interceptedResponse.headers })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
   const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
   if (rateLimitClientToken) {

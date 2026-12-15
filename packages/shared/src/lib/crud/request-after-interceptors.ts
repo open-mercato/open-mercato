@@ -28,9 +28,19 @@ function parseJsonRecord(text: string): Record<string, unknown> | null {
   }
 }
 
-function rebuildResponse(original: Response, body: string, status: number): Response {
+function rebuildResponse(
+  original: Response,
+  body: string,
+  status: number,
+  extraHeaders?: Record<string, string>,
+): Response {
   const headers = new Headers(original.headers)
   headers.delete('content-length')
+  if (extraHeaders) {
+    for (const [name, value] of Object.entries(extraHeaders)) {
+      headers.set(name, value)
+    }
+  }
   return new Response(body, {
     status,
     statusText: status === original.status ? original.statusText : undefined,
@@ -88,5 +98,15 @@ export async function runRequestScopeAfterInterceptors(args: RunRequestScopeAfte
     response: { statusCode: response.status, body, headers: headerRecord },
     context: { ...args.context, responseKind },
   })
-  return rebuildResponse(response, JSON.stringify(result.body), result.statusCode)
+  const normalizedSeed: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headerRecord)) {
+    normalizedSeed[name.toLowerCase()] = value
+  }
+  const mutatedHeaders: Record<string, string> = {}
+  for (const [name, value] of Object.entries(result.headers)) {
+    if (normalizedSeed[name] !== value) {
+      mutatedHeaders[name] = value
+    }
+  }
+  return rebuildResponse(response, JSON.stringify(result.body), result.statusCode, mutatedHeaders)
 }

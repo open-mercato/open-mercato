@@ -155,6 +155,155 @@ describe('runCustomRouteAfterInterceptors', () => {
     ])
   })
 
+  test('applies headers returned by a matching after interceptor', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.auth.login.headers',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            async after() {
+              return { merge: { mfa_required: true }, headers: { 'set-cookie': 'om_example=1; Path=/' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const result = await runCustomRouteAfterInterceptors(buildArgs())
+
+    expect(result.ok).toBe(true)
+    expect(result.headers).toEqual({ 'x-test': '1', 'set-cookie': 'om_example=1; Path=/' })
+    expect(result.body).toMatchObject({ mfa_required: true })
+  })
+
+  test('lets the last interceptor to run win a header collision, as the body merge does', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.auth.login.headers.runs-last',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            priority: 1,
+            async after() {
+              return { headers: { 'x-test': 'runs-last' } }
+            },
+          },
+          {
+            id: 'example.auth.login.headers.runs-first',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            priority: 2,
+            async after() {
+              return { headers: { 'x-test': 'runs-first' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const result = await runCustomRouteAfterInterceptors(buildArgs())
+
+    expect(result.headers['x-test']).toBe('runs-last')
+  })
+
+  test('resolves a header collision that differs only in case, as last-wins', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.auth.login.header.upper',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            priority: 2,
+            async after() {
+              return { headers: { 'X-Foo': 'first' } }
+            },
+          },
+          {
+            id: 'example.auth.login.header.lower',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            priority: 1,
+            async after() {
+              return { headers: { 'x-foo': 'second' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const result = await runCustomRouteAfterInterceptors(buildArgs())
+    expect(result.ok).toBe(true)
+    expect(result.headers).toEqual({ 'x-test': '1', 'x-foo': 'second' })
+    expect(new Headers(result.headers).get('x-foo')).toBe('second')
+  })
+
+  test('lower-cases a header name the route itself seeded', async () => {
+    const args = buildArgs()
+    args.response.headers = { 'X-Test': '1' }
+
+    const result = await runCustomRouteAfterInterceptors(args)
+    expect(result.headers).toEqual({ 'x-test': '1' })
+  })
+
+  test.each([
+    ['an invalid header name', { 'x foo': 'v' }],
+    ['a value carrying CRLF', { 'x-foo': 'a\r\nx-injected: 1' }],
+    ['a value outside Latin-1', { 'x-foo': 'café €' }],
+  ])('fails with the runner\'s attributed error on %s', async (_label, headers) => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.auth.login.header.invalid',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            async after() {
+              return { headers: headers as Record<string, string> }
+            },
+          },
+        ],
+      },
+    ])
+
+    const result = await runCustomRouteAfterInterceptors(buildArgs())
+    expect(result.ok).toBe(false)
+    expect(result.statusCode).toBe(500)
+    expect(result.body.error).toBe('Internal interceptor error')
+    expect(result.body.interceptorId).toBe('example.auth.login.header.invalid')
+    expect(result.headers).toEqual({ 'x-test': '1' })
+  })
+
+  test('accepts a value that new Headers() accepts, so validation is no stricter than the response', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.auth.login.header.latin1',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            async after() {
+              return { headers: { 'x-foo': 'caf\u00e9\u0001' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const result = await runCustomRouteAfterInterceptors(buildArgs())
+    expect(result.ok).toBe(true)
+    expect(() => new Headers(result.headers)).not.toThrow()
+    expect(result.headers['x-foo']).toBe('caf\u00e9\u0001')
+  })
+
   test('propagates interceptor exceptions as failed responses', async () => {
     registerApiInterceptors([
       {

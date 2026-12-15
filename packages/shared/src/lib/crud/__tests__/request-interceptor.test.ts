@@ -198,4 +198,23 @@ describe('request-scoped API admission', () => {
     const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} }, scope: 'request' })
     expect(result).toMatchObject({ ok: false, statusCode: 500 })
   })
+
+  test('applies headers returned by request-scoped after hooks while preserving existing response headers', async () => {
+    register([admission({ before: undefined, after: async () => ({ headers: { 'x-request-hook': 'applied' } }) })])
+    const original = new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'x-existing': 'kept' },
+    })
+    const { runRequestScopeAfterInterceptors } = await import('../request-after-interceptors')
+    const rewritten = await runRequestScopeAfterInterceptors({
+      response: original,
+      routePath: args.routePath,
+      method: args.method,
+      request: args.request,
+      context: args.context,
+    })
+    expect(rewritten.status).toBe(200)
+    expect(rewritten.headers.get('x-existing')).toBe('kept')
+    expect(rewritten.headers.get('x-request-hook')).toBe('applied')
+  })
 })
