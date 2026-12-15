@@ -1172,7 +1172,10 @@ const updateDealCommand = {
     const newStatus = record.status
     // `loose` stays mapped here for deals written before the 0.7.1 rename.
     const normalizedStatus = newStatus === 'win' ? 'won' : newStatus === 'loose' ? 'lost' : newStatus
-    if (previousStatus !== newStatus && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
+    // Compare outcomes, not spellings: rewriting a stored `won` / `loose` to its canonical
+    // form is not a new closure and must not rerun the closure subscribers.
+    const outcomeChanged = dealClosureOutcomeFromStatus(previousStatus) !== normalizedStatus
+    if (outcomeChanged && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
       const closureEvent = normalizedStatus === 'won' ? 'customers.deal.won' : 'customers.deal.lost'
       try {
         const eventBus = ctx.container.resolve('eventBus') as { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> } | undefined

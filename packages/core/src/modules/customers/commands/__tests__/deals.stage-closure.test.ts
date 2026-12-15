@@ -241,6 +241,31 @@ describe('customers.deals.update — a stage move into a won/lost stage closes t
     expect(closureEvents(eventBus)).toEqual([])
   })
 
+  it.each([
+    { stored: 'won', stageId: WON_STAGE_ID, outcome: 'won' as const, status: 'win' },
+    { stored: 'loose', stageId: LOST_STAGE_ID, outcome: 'lost' as const, status: 'lost' },
+  ])(
+    'does not emit a second closure event when a `$stored` deal moves into a stage with the same outcome',
+    async ({ stored, stageId, outcome, status }) => {
+      const deal = buildDeal({ status: stored, closureOutcome: outcome })
+      const { ctx, eventBus } = setup(deal)
+      await updateHandler().execute!({ id: DEAL_ID, pipelineStageId: stageId }, ctx)
+      expect(deal.pipelineStageId).toBe(stageId)
+      expect(deal.status).toBe(status)
+      expect(deal.closureOutcome).toBe(outcome)
+      expect(closureEvents(eventBus)).toEqual([])
+    },
+  )
+
+  it('emits the new closure event when a `won` deal moves into a lost stage', async () => {
+    const deal = buildDeal({ status: 'won', closureOutcome: 'won' })
+    const { ctx, eventBus } = setup(deal)
+    await updateHandler().execute!({ id: DEAL_ID, pipelineStageId: LOST_STAGE_ID }, ctx)
+    expect(deal.status).toBe('lost')
+    expect(deal.closureOutcome).toBe('lost')
+    expect(closureEvents(eventBus)).toEqual(['customers.deal.lost'])
+  })
+
   it('does not close the deal again when a save echoes the stage it already sits in', async () => {
     const deal = buildDeal({ pipelineStageId: WON_STAGE_ID, pipelineStage: 'Win' })
     const { ctx, eventBus } = setup(deal)
