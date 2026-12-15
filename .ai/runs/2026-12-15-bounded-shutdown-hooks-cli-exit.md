@@ -52,6 +52,8 @@ Add an optional per-hook `deadlineMs` timeout to `registerDeferredShutdownHook` 
 
 ## Progress
 
+PR: #12706
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Bounded per-hook deadlines in shared deferred-shutdown registry
@@ -63,6 +65,7 @@ Add an optional per-hook `deadlineMs` timeout to `registerDeferredShutdownHook` 
 
 - [x] 2.1 Wire `runDeferredShutdownHooks` into `flushBeforeExit` and verify `bin.ts` shutdown ordering — a29cbf2ca73
 - [x] 2.2 Add CLI exit-flush order tests and bounded worker shutdown test — a29cbf2ca73
+- [x] Post-review prep: report `cli.deferred_shutdown_exit_failed` telemetry on exit-hook catch and add child-process `bin.ts` natural-exit integration test — 19acb3fe698
 
 ### Phase 3: Upgrade note and validation
 
