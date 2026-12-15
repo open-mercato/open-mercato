@@ -33,7 +33,7 @@ W `packages/enterprise/src/modules/` (baza v9 `9cf87d00ae`) jest 11 modułów: `
 | Tor | Lokalizacja i stan | Fakty istotne dla APM |
 |---|---|---|
 | **Server OTel i saturacja runtime** | `shared/lib/telemetry/runtime.ts`, `telemetry/src/init.ts`, `provider/otlp-provider.ts`, `runtime-metrics.ts` | `packages/shared` ma 0 zależności `@opentelemetry/*`; 19 pakietów OTel to `optionalDependencies` w `packages/telemetry/package.json:51-71`, ładowane dynamicznie (`init.ts:120-123`). Sampler emituje `nodejs.eventloop.utilization`, `nodejs.eventloop.delay.p50/p90/p99` (`resolution: 20 ms`), pamięć, heap i `om.db.pool.*` (wielopulowy kolektor `mikro.ts`, PR `#11976`; pule drugorzędne PR `#12338`). Interwał samplera wyrównany do eksportu OTLP (PR `#12107`, domyślnie `60 s`), buckety rozszerzone o `30/60/300 s` (PR `#12180`). |
-| **Redakcja PII i SQL** | `provider/sanitize-sql.ts`, `redacting-span-processor.ts`, `facade/redact.ts` | `sanitize-sql.ts` (PR `#12105`, `#12187`, `#12203`, `#12355`): liniowe sticky `/y`, wszystkie formy literałów PG, zagnieżdżone komentarze, fail-closed, `collapseLists` (`IN`, `ARRAY`, wielowierszowe `VALUES`, od `#12355` także listy `$N`), `maxScanBytes: 65536` z cięciem na granicy tokenów. Zostaje w `packages/telemetry` (`A2`). `redact.ts:91-124` (`redactSpanName`, `SECRET_KEY_RE`, `redactAttributes`) opiera się na denyliście i celowo zostawia UUID; PR `#12340` redaguje wyjątki i `status.message` we wszystkich spanach. |
+| **Redakcja PII i SQL** | `provider/sanitize-sql.ts`, `redacting-span-processor.ts`, `facade/redact.ts` | `sanitize-sql.ts` (PR `#12105`, `#12187`, `#12203`, `#12355`): liniowe sticky `/y`, wszystkie formy literałów PG, zagnieżdżone komentarze, fail-closed, `collapseLists` (`IN`, `ARRAY`, wielowierszowe `VALUES`, od `#12355` także listy `$N`), `maxScanBytes: 65536` z cięciem na granicy tokenów. Zostaje w `packages/telemetry` (`A2`). `redact.ts:91-122` (`redactSpanName`, `SECRET_KEY_RE`, `redactAttributes`) opiera się na denyliście i celowo zostawia UUID; PR `#12340` redaguje wyjątki i `status.message` we wszystkich spanach. |
 | **Browser RUM** | `telemetry/src/browser/*`, `POST /api/telemetry/browser-traces` | Proxy OTLP z budżetem `400 req/60s` per user. Issue `#5440` CLOSED (PR `#11953`). |
 | **Module Telemetry** | `configs/backend/config/module-telemetry/*`, `shared/lib/modules/resource-usage.ts`, PR `#3760` (`@patzick`), PR `#12121` | Chronione `isLiveInstallationSuperAdmin` i `Cache-Control: private, no-store`. Ograniczenia (Issue `#12101`, OPEN): pliki JSON per PID, brak `tenantId`, 128 próbek na operację, błędne scalanie `Math.max(p95)` między procesami, skażenie `cpuUsage()`/`memoryUsage()` przy współbieżności. |
 | **`requestCost.ts`** | PR `#11449` (`@andrzejewsky`) | `countPoolStatementsPerRequest` (`pool.on('connect')` + ALS), aktywne tylko przy `OM_INTEGRATION_TEST=true`. Issue `#10038` (timeout cold importu OTel w CI) CLOSED; koszt cold importu zmierzony w §11.1. |
@@ -176,7 +176,7 @@ flowchart LR
         direction TB
         HP["Instrumentacja: route.ts / CommandBus / CacheService / attachPoolQueryObserver / Queue / helpery shared + metryki custom"]
         RT["Ingestion adapter APM (wariant D): seamy OSS bez OTel SDK, wspólne SemConv i W3C traceId/spanId"]
-        AGG["Double-buffered pre-agregator w RAM (okna 1m, Tenant Health bufor 5m, limit <= 16-32 MB): Installation + Tenant Health + App Diagnostics"]
+        AGG["Double-buffered pre-agregator w RAM (okna 1m, Tenant Health bufor 5m, limit <= 32 MB): Installation + Tenant Health + App Diagnostics"]
         TAIL["Tail sampler (slow / 5xx) + liczniki kompletności (dropped / overflow)"]
         CB["Fail-open circuit breaker + flusher 1x/min (flush przy SIGTERM)"]
         OTEL["Opcjonalnie eksport OTLP (TELEMETRY_BACKEND=otlp, ten sam traceId, bez atrybucji tenanta)"]
@@ -184,7 +184,7 @@ flowchart LR
         RT --> AGG
         RT --> TAIL
         HP -.->|ten sam helper| OTEL
-        AGG -->|swap 1x/min| CB
+        AGG -->|swap 1x/min, Tenant Health co 5 min| CB
         TAIL --> CB
     end
     subgraph External["Magazyn APM poza główną bazą"]
