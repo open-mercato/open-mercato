@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const VARIABLE = 'FORMS_ENCRYPTION_MASTER_KEY'
@@ -63,18 +64,17 @@ for (const relPath of COMPOSE_FILES) {
   })
 
   test(`${relPath} hands the shared encryption environment to encryption-preflight and the app`, () => {
-    const content = readCompose(relPath)
+    const compose = parse(readCompose(relPath), { merge: true })
+    const sharedExpression = compose[`x-${ANCHOR}`][VARIABLE]
+    assert.ok(sharedExpression, `${relPath} must declare ${VARIABLE} in the shared encryption environment`)
 
-    assert.match(
-      readService(content, 'encryption-preflight'),
-      new RegExp(`^ {4}environment: \\*${ANCHOR}$`, 'm'),
-      `${relPath} must pass the shared environment to encryption-preflight`,
-    )
-    assert.match(
-      readService(content, 'app'),
-      new RegExp(`^ {6}<<: \\*${ANCHOR}$`, 'm'),
-      `${relPath} must merge the shared environment into the app service`,
-    )
+    for (const service of ['encryption-preflight', 'app']) {
+      assert.equal(
+        compose.services[service].environment[VARIABLE],
+        sharedExpression,
+        `${relPath} ${service} must inherit ${VARIABLE} from the shared environment`,
+      )
+    }
   })
 
   test(`${relPath} does not shadow ${VARIABLE} inside consuming services`, () => {
