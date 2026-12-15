@@ -172,16 +172,33 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
   it('retires only the selected staff user’s outstanding links and sessions after set-password', async () => {
     const { user, session } = await createStaff()
     const unrelated = await createStaff()
-    await issueReset(user)
-    await issueReset(unrelated.user)
+    const resetToken = await issueReset(user)
+    const unrelatedToken = await issueReset(unrelated.user)
     const fixture = orm.em.fork()
     const now = new Date()
-    await fixture.persist(fixture.create(PasswordReset, {
+    const softDeletedDuplicate = fixture.create(User, {
+      email: user.email,
+      tenantId: user.tenantId,
+      passwordHash: await getPasswordHasher().hash(OLD_PASSWORD),
+      isConfirmed: true,
+      createdAt: new Date(now.getTime() - 60_000),
+      deletedAt: new Date(now.getTime() - 30_000),
+    })
+    const inviteToken = generateAuthToken()
+    const inviteReset = fixture.create(PasswordReset, {
+      user,
+      token: hashAuthToken(inviteToken),
+      expiresAt: new Date(now.getTime() + 60_000),
+      createdAt: now,
+    })
+    const usedReset = fixture.create(PasswordReset, {
       user,
       token: hashAuthToken(generateAuthToken()),
       expiresAt: new Date(now.getTime() + 60_000),
       createdAt: now,
-    })).flush()
+      usedAt: now,
+    })
+    await fixture.persist([softDeletedDuplicate, inviteReset, usedReset]).flush()
     jest.mocked(createRequestContainer).mockImplementation(async () => buildContainer(orm.em.fork()))
     const setPassword = authCommands.find((command) => command.command === 'set-password')!
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -192,8 +209,14 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     }
 
     const after = orm.em.fork()
+    const auth = new AuthService(after)
     await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(true)
+    await expect(passwordMatches(softDeletedDuplicate, OLD_PASSWORD)).resolves.toBe(true)
+    await expect(auth.isPasswordResetTokenValid(resetToken)).resolves.toBe(false)
+    await expect(auth.isPasswordResetTokenValid(inviteToken)).resolves.toBe(false)
+    await expect(auth.isPasswordResetTokenValid(unrelatedToken)).resolves.toBe(true)
     expect(await after.count(PasswordReset, { user: user.id, usedAt: null })).toBe(0)
+    expect(await after.count(PasswordReset, { id: usedReset.id })).toBe(1)
     expect(await after.count(Session, { id: session.id })).toBe(0)
     expect(await after.count(PasswordReset, { user: unrelated.user.id, usedAt: null })).toBe(1)
     expect(await after.count(Session, { id: unrelated.session.id })).toBe(1)

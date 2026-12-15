@@ -861,7 +861,7 @@ const setPassword: ModuleCli = {
     const user = await findOneWithDecryption<User>(
       em,
       User,
-      emailFilter,
+      { ...emailFilter, deletedAt: null },
       undefined,
       { tenantId: null, organizationId: null },
     )

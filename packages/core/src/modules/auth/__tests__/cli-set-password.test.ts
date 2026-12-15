@@ -41,6 +41,14 @@ describe('mercato auth set-password', () => {
     await setPassword.run(['--email', email, '--password', password])
 
     expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
+      1,
+      em,
+      User,
+      expect.objectContaining({ deletedAt: null }),
+      undefined,
+      { tenantId: null, organizationId: null },
+    )
     expect(findOneWithDecryption).toHaveBeenLastCalledWith(
       transaction,
       User,
@@ -54,6 +62,17 @@ describe('mercato auth set-password', () => {
       [PasswordReset, { user: id, usedAt: null }],
       [Session, { user: id }],
     ])
+  })
+
+  it('leaves credentials untouched when the user is deleted before the transaction lock', async () => {
+    const user = Object.assign(new User(), { id, email, ...scope })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(user).mockResolvedValueOnce(null)
+
+    await setPassword.run(['--email', email, '--password', password])
+
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(transaction.flush).not.toHaveBeenCalled()
+    expect(transaction.nativeDelete).not.toHaveBeenCalled()
   })
 
   it('leaves credentials untouched when the password fails validation', async () => {
