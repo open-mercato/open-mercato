@@ -23,6 +23,7 @@ jest.mock('../hooks/useCanManageInteractions', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => mockT,
 }))
 

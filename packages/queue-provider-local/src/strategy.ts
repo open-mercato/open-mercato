@@ -6,7 +6,6 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   Queue,
-  QueuedJob,
   JobHandler,
   LocalQueueOptions,
   ProcessOptions,
@@ -19,6 +18,8 @@ import type {
 } from '@open-mercato/queue-provider-kit/types'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
+import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
+import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QueueIntrospectionUnavailableError,
   resolveJobType,
@@ -27,6 +28,12 @@ import {
 } from '@open-mercato/queue-provider-kit/introspection'
 import { publishWithTimeout, validateEnqueueOptions } from '@open-mercato/queue-provider-kit/publication'
 import { resolveLocalQueueBaseDir } from './base-dir'
+import {
+  QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
+  QueuePayloadOpenError,
+  createQueuePayloadCodec,
+  type StoredQueueJob,
+} from '@open-mercato/queue-provider-kit/payload-encryption'
 
 const packageLogger = createLogger('queue')
 
@@ -45,17 +52,14 @@ type LocalState = {
  * proto-job. The caller receives the active job's id because that is the outstanding job BullMQ
  * reports for a deduplicated add; the follow-up id is internal until the job is promoted.
  */
-type CoalescedNextJob<T> = {
-  id: string
-  payload: T
-  createdAt: string
-  metadata?: Record<string, unknown>
+type CoalescedNextJob<T> = StoredQueueJob<T> & {
   delayMs?: number
 }
 
-type StoredJob<T> = QueuedJob<T> & {
+type StoredJob<T> = StoredQueueJob<T> & {
   availableAt?: string
   attemptCount?: number
+  payloadOpenDeferred?: true
   /** Coalescing key. While a record carries it, further enqueues for that key collapse into it. */
   coalesceKey?: string
   coalesceNext?: CoalescedNextJob<T>
@@ -66,10 +70,9 @@ type StoredJob<T> = QueuedJob<T> & {
  * on disk. Selection captures the payload, so every selected id is leased before the lock opens —
  * including jobs whose handlers have not started yet.
  *
- * Producers run in other processes, so `inFlightJobIds` cannot answer "is this job running right
- * now?" for them — and that question is the whole of `keepLastIfActive`. Hence a file. It has
- * exactly one writer (the strategy's single consumer, see the topology note above), so it needs an
- * atomic replacement.
+ * The file gives producers, scoped cancellation, and introspection a shared view of the reserved
+ * batch. The strategy's single consumer publishes it with an atomic replacement under the queue
+ * lock.
  */
 type ActiveLease = {
   jobIds: string[]
@@ -189,6 +192,7 @@ export function createLocalQueue<T = unknown>(
   options?: LocalQueueOptions<T>
 ): Queue<T> {
   const nodeProcess = (globalThis as typeof globalThis & { process?: NodeJS.Process }).process
+  const payloadCodec = createQueuePayloadCodec<T>()
   // Captured here because `enqueue`'s own `options` parameter shadows this one.
   const coalesceBy = options?.coalesceBy
   const baseDir = resolveLocalQueueBaseDir(options?.baseDir)
@@ -236,7 +240,7 @@ export function createLocalQueue<T = unknown>(
   let isProcessing = false
   let pollRequested = false
   let activeHandler: JobHandler<T> | null = null
-  const inFlightJobIds = new Set<string>()
+  let localReservedJobIds = new Set<string>()
 
   // Per-queue mutex. Serializes read-modify-write segments so async fs calls
   // cannot interleave and clobber each other's writes. It only covers this
@@ -525,45 +529,34 @@ export function createLocalQueue<T = unknown>(
   // Active lease
   // -------------------------------------------------------------------------
 
-  /**
-   * Reads the consumer's lease.
-   *
-   * Unreadable or unparsable content is discarded rather than quarantined, the mirror image of
-   * `readQueue`'s fail-closed handling: a lease holds no payload anyone could recover, and the worst
-   * consequence of losing one is a job that runs twice — which is the pre-feature behaviour and
-   * within the queue's at-least-once contract. Refusing to enqueue over a damaged lease, by
-   * contrast, would turn a cosmetic file into an outage.
-   */
-  async function readActiveLease(): Promise<ActiveLease | null> {
+  async function readActiveLease(): Promise<ActiveLease | null | 'unavailable'> {
     let content: string
     try {
       content = await fsp.readFile(activeFile, 'utf8')
     } catch (e: unknown) {
       const readError = e as NodeJS.ErrnoException
-      if (readError.code !== 'ENOENT') {
-        logger.error('Failed to read the active-job lease; treating it as empty', { err: readError })
-        reportQueueError(readError, 'queue.active_lease_read_failed')
-      }
-      return null
+      if (readError.code === 'ENOENT') return null
+      logger.error('Failed to read the active-job lease', { err: readError })
+      reportQueueError(readError, 'queue.active_lease_read_failed')
+      return 'unavailable'
     }
 
     try {
       const parsed = JSON.parse(content) as Partial<ActiveLease>
-      if (!parsed || !Array.isArray(parsed.jobIds)) {
-        throw new Error('Active-job lease must be an object with a jobIds array')
+      if (
+        !parsed || !Array.isArray(parsed.jobIds) || parsed.jobIds.some((id) => typeof id !== 'string' || id.length === 0) ||
+        typeof parsed.since !== 'number' || !Number.isSafeInteger(parsed.since) || parsed.since < 0 ||
+        typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid < 0 || parsed.pid > 0x7fffffff ||
+        typeof parsed.host !== 'string' || parsed.host.length === 0
+      ) {
+        throw new Error('[internal] Malformed active-job lease')
       }
-      return {
-        jobIds: parsed.jobIds.filter((id): id is string => typeof id === 'string'),
-        since: typeof parsed.since === 'number' ? parsed.since : 0,
-        pid: typeof parsed.pid === 'number' ? parsed.pid : 0,
-        host: typeof parsed.host === 'string' ? parsed.host : '',
-      }
+      return { jobIds: parsed.jobIds, since: parsed.since, pid: parsed.pid, host: parsed.host }
     } catch (e: unknown) {
       const parseError = e as Error
-      logger.error('Failed to parse the active-job lease; discarding it', { err: parseError })
+      logger.error('Failed to parse the active-job lease', { err: parseError })
       reportQueueError(parseError, 'queue.active_lease_parse_failed')
-      await fsp.rm(activeFile, { force: true }).catch(() => {})
-      return null
+      return 'unavailable'
     }
   }
 
@@ -581,14 +574,20 @@ export function createLocalQueue<T = unknown>(
       nodeProcess.kill(lease.pid, 0)
       return true
     } catch (e: unknown) {
-      // EPERM means the pid exists but belongs to another user, so the owner is alive.
-      return (e as NodeJS.ErrnoException).code === 'EPERM'
+      return (e as NodeJS.ErrnoException).code !== 'ESRCH'
     }
   }
 
-  async function readLiveLeaseJobIds(): Promise<Set<string>> {
+  async function readLiveLeaseJobIds(): Promise<Set<string> | null> {
     const lease = await readActiveLease()
-    return new Set(isLeaseLive(lease) ? lease.jobIds : [])
+    if (lease === 'unavailable') return null
+    return new Set([...localReservedJobIds, ...(isLeaseLive(lease) ? lease.jobIds : [])])
+  }
+
+  async function readLeaseJobIdsForIntrospection(): Promise<Set<string>> {
+    const leasedJobIds = await readLiveLeaseJobIds()
+    if (!leasedJobIds) throw new QueueIntrospectionUnavailableError('Local active-job lease is unavailable')
+    return leasedJobIds
   }
 
   /**
@@ -604,6 +603,7 @@ export function createLocalQueue<T = unknown>(
       host: os.hostname(),
     }
     await writeFileAtomic(activeFile, JSON.stringify(lease, null, 2))
+    localReservedJobIds = new Set(jobIds)
   }
 
   async function releaseActiveLease(): Promise<void> {
@@ -611,6 +611,11 @@ export function createLocalQueue<T = unknown>(
       logger.error('Failed to release the active-job lease', { err })
       reportQueueError(err, 'queue.active_lease_release_failed')
     })
+  }
+
+  async function releaseBatchLease(): Promise<void> {
+    await releaseActiveLease()
+    localReservedJobIds.clear()
   }
 
   /**
@@ -622,15 +627,13 @@ export function createLocalQueue<T = unknown>(
   function buildFollowUpJob(record: StoredJob<T>): StoredJob<T> | null {
     const next = record.coalesceNext
     if (!next) return null
-    const availableAt = next.delayMs && next.delayMs > 0
-      ? new Date(Date.now() + next.delayMs).toISOString()
+    const { delayMs, ...storedJob } = next
+    const availableAt = delayMs && delayMs > 0
+      ? new Date(Date.now() + delayMs).toISOString()
       : undefined
     return {
-      id: next.id,
-      payload: next.payload,
-      createdAt: next.createdAt,
+      ...storedJob,
       ...(availableAt ? { availableAt } : {}),
-      ...(next.metadata ? { metadata: next.metadata } : {}),
       ...(record.coalesceKey ? { coalesceKey: record.coalesceKey } : {}),
     }
   }
@@ -658,14 +661,15 @@ export function createLocalQueue<T = unknown>(
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const delayMs = options?.delayMs && options.delayMs > 0 ? options.delayMs : undefined
     const availableAt = delayMs ? new Date(Date.now() + delayMs).toISOString() : undefined
-    const traceMetadata = attachTraceMetadata(undefined)
+    const attributedMetadata = attachTenantMetadata(attachTraceMetadata(undefined), data)
     // Payload-free job type for the status dashboard (same contract as the async strategy).
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
-    const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
+    const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
+    const storedPayload = payloadCodec.store(data)
     const job: StoredJob<T> = {
       id: options?.jobId ?? generateId(),
-      payload: data,
+      ...storedPayload,
       createdAt: new Date().toISOString(),
       ...(availableAt ? { availableAt } : {}),
       ...(metadata ? { metadata } : {}),
@@ -695,12 +699,12 @@ export function createLocalQueue<T = unknown>(
         return job.id
       }
 
-      if ((await readLiveLeaseJobIds()).has(current.id)) {
+      if (localReservedJobIds.has(current.id) || (await readLiveLeaseJobIds())?.has(current.id)) {
         // The running job read its input before this enqueue existed, so dropping the enqueue would
         // lose the write it represents. Park it; the consumer promotes it when the current run ends.
         current.coalesceNext = {
           id: job.id,
-          payload: data,
+          ...storedPayload,
           createdAt: job.createdAt,
           ...(metadata ? { metadata } : {}),
           ...(delayMs ? { delayMs } : {}),
@@ -719,7 +723,7 @@ export function createLocalQueue<T = unknown>(
       // A record in retry backoff is excluded: there `availableAt` is not a schedule any caller
       // asked for but the failure handler's spacing, and pulling it forward would let a burst of
       // triggers hot-loop a job that is failing. A retry keeps its key and its backoff both.
-      const inRetryBackoff = (current.attemptCount ?? 0) > 0
+      const inRetryBackoff = current.payloadOpenDeferred || (current.attemptCount ?? 0) > 0
       const currentAvailableAtMs = current.availableAt ? new Date(current.availableAt).getTime() : 0
       const incomingAvailableAtMs = availableAt ? new Date(availableAt).getTime() : 0
       if (!inRetryBackoff && currentAvailableAtMs > incomingAvailableAtMs) {
@@ -760,10 +764,6 @@ export function createLocalQueue<T = unknown>(
     })
     hasQueuedJobs = jobs.length > 0
 
-    for (const job of jobsToProcess) {
-      inFlightJobIds.add(job.id)
-    }
-
     let processed = 0
     let failed = 0
     let lastJobId: string | undefined
@@ -772,27 +772,59 @@ export function createLocalQueue<T = unknown>(
     // Patches rather than whole records: the record is re-read below, and a producer may have parked
     // a `coalesceNext` on it while the handler ran. Rewriting it from the pre-run snapshot
     // would silently discard that enqueue.
-    const retryPatches = new Map<string, { attemptCount: number; availableAt: string }>()
-    const leaseWritten = jobsToProcess.length > 0
+    const retryPatches = new Map<string, Pick<StoredJob<T>, 'attemptCount' | 'availableAt' | 'payloadOpenDeferred'>>()
+    let leaseHeld = jobsToProcess.length > 0
 
     try {
       for (const job of jobsToProcess) {
         const attemptNumber = (job.attemptCount ?? 0) + 1
+        const availableAtMs = parseTimestampMs(job.availableAt ?? job.createdAt)
+        const startedAtMs = Date.now()
+        const startedPerfMs = performance.now()
         try {
-          await runJobInTrace(name, job.metadata, () =>
-            Promise.resolve(
-              handler(job, {
-                jobId: job.id,
-                attemptNumber,
-                queueName: name,
-              })
+          await runWithJobTenant(job.metadata, () =>
+            runJobInTrace(name, job.metadata, () =>
+              Promise.resolve(
+                handler(payloadCodec.open(job), {
+                  jobId: job.id,
+                  attemptNumber,
+                  queueName: name,
+                })
+              )
             )
           )
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome: 'ok',
+          })
           processed++
           lastJobId = job.id
           completedJobIds.add(job.id)
           logger.info('Job completed', { jobId: job.id })
         } catch (error) {
+          failed++
+          lastJobId = job.id
+          if (error instanceof QueuePayloadOpenError) {
+            logger.error('Cannot open sealed job, keeping it queued', { jobId: job.id, err: error })
+            reportQueueError(error, 'queue.payload_open_failed', { jobId: job.id })
+            retryPatches.set(job.id, {
+              availableAt: new Date(Date.now() + QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS).toISOString(),
+              payloadOpenDeferred: true,
+            })
+            continue
+          }
+          recordJobExecution({
+            queueName: name,
+            attemptNumber,
+            availableAtMs,
+            startedAtMs,
+            durationMs: performance.now() - startedPerfMs,
+            outcome: 'failed',
+          })
           logger.error('Job failed', { jobId: job.id, attemptNumber, maxAttempts: DEFAULT_MAX_ATTEMPTS, err: error })
           const exhausted = attemptNumber >= DEFAULT_MAX_ATTEMPTS
           // One report per failure, coded by what the failure means: a job that
@@ -804,9 +836,8 @@ export function createLocalQueue<T = unknown>(
             jobId: job.id,
             attemptNumber,
           })
-          failed++
-          lastJobId = job.id
           if (exhausted) {
+            recordJobExhausted(name)
             logger.error('Job exhausted all attempts; dropping it (no dead-letter store)', { jobId: job.id, maxAttempts: DEFAULT_MAX_ATTEMPTS })
             deadJobIds.add(job.id)
           } else {
@@ -850,17 +881,15 @@ export function createLocalQueue<T = unknown>(
             failedCount: (state.failedCount ?? 0) + deadJobIds.size,
           }
           await writeState(newState)
+          await releaseBatchLease()
+          leaseHeld = false
         })
       }
 
       return { processed, failed, lastJobId }
     } finally {
-      for (const job of jobsToProcess) {
-        inFlightJobIds.delete(job.id)
-      }
-      // After the closing write, so a job is never both stored and unleased.
-      if (leaseWritten) {
-        await releaseActiveLease()
+      if (leaseHeld) {
+        await withFileLock(releaseBatchLease)
       }
     }
   }
@@ -964,7 +993,7 @@ export function createLocalQueue<T = unknown>(
   ): Promise<ProcessResult> {
     // If limit is specified, do a single batch (backward compatibility)
     if (options?.limit) {
-      await releaseActiveLease()
+      await withFileLock(releaseActiveLease)
       return processBatch(handler, options)
     }
 
@@ -977,7 +1006,7 @@ export function createLocalQueue<T = unknown>(
     // recovery from a crashed consumer: the jobs it named are still stored, so they simply run
     // again, carrying any parked follow-up with them. The alternative — ageing leases out — would
     // have to guess a ceiling on how long a handler may legitimately take.
-    await releaseActiveLease()
+    await withFileLock(releaseActiveLease)
 
     // Start continuous polling mode (like BullMQ Worker)
     activeHandler = handler
@@ -1023,7 +1052,9 @@ export function createLocalQueue<T = unknown>(
   async function removeQueuedJobsByScope(scope: QueueJobScope): Promise<{ removed: number }> {
     return withFileLock(async () => {
       const jobs = await readQueue()
-      const retainedJobs = jobs.filter((job) => inFlightJobIds.has(job.id) || !payloadMatchesScope(job.payload, scope))
+      const leasedJobIds = await readLiveLeaseJobIds()
+      if (!leasedJobIds) throw new Error('[internal] Cannot cancel queued jobs while the active-job lease is unavailable')
+      const retainedJobs = jobs.filter((job) => leasedJobIds.has(job.id) || !payloadMatchesScope(job.payload, scope))
       const removed = jobs.length - retainedJobs.length
       if (removed > 0) {
         const retainedIds = new Set(retainedJobs.map((job) => job.id))
@@ -1073,7 +1104,7 @@ export function createLocalQueue<T = unknown>(
       const jobs = await readQueue()
       // Intersected with the stored jobs rather than trusted outright, so a lease naming a job that
       // has since been cleared away cannot inflate the count or push `waiting` negative.
-      const leasedJobIds = await readLiveLeaseJobIds()
+      const leasedJobIds = await readLeaseJobIdsForIntrospection()
       const active = jobs.filter((job) => leasedJobIds.has(job.id)).length
 
       return {
@@ -1108,24 +1139,26 @@ export function createLocalQueue<T = unknown>(
     return Number.isFinite(parsed) ? parsed : undefined
   }
 
-  /**
-   * A pending job is `delayed` while its `availableAt` (a delayed enqueue or a retry backoff) is in
-   * the future, `waiting` otherwise. Every introspection method classifies through here, so a job
-   * is never reported as both.
-   */
-  function classifyPending(job: StoredJob<T>, now: number): 'waiting' | 'delayed' {
+  function classifyJob(job: StoredJob<T>, leasedJobIds: Set<string>, now: number): 'active' | 'waiting' | 'delayed' {
+    if (leasedJobIds.has(job.id)) return 'active'
     if (!job.availableAt) return 'waiting'
     const availableAt = Date.parse(job.availableAt)
     return Number.isFinite(availableAt) && availableAt > now ? 'delayed' : 'waiting'
   }
 
+  async function readIntrospectionSnapshot() {
+    return withFileLock(async () => {
+      const jobs = await readIntrospectionJobs()
+      const leasedJobIds = await readLeaseJobIdsForIntrospection()
+      return { jobs, leasedJobIds }
+    })
+  }
+
   /**
-   * Reads `queue.json` for introspection WITHOUT the worker file lock: every persist is an atomic
-   * rename, so a reader always sees one complete document, and an admin dashboard must not stall
-   * the worker's read-modify-write segments. Never quarantines a corrupt file (that is the worker
-   * path's job) — it just reports the section unavailable.
+   * Reads the bounded queue file under the lock without quarantining a corrupt file.
+   * Only the job records are cached because the lease can change before `queue.json` does.
    */
-  async function readIntrospectionSnapshot(): Promise<StoredJob<T>[]> {
+  async function readIntrospectionJobs(): Promise<StoredJob<T>[]> {
     let stats: fs.Stats
     try {
       stats = await fsp.stat(queueFile)
@@ -1166,29 +1199,22 @@ export function createLocalQueue<T = unknown>(
     return { sampleSize: 0, fidelity: 'partial' }
   }
 
-  /**
-   * Best-effort from the pending-job file. `active` has no cross-process
-   * meaning here — a worker's `inFlightJobIds` is private, in-memory state in
-   * whichever process is actually polling, invisible to this call from an
-   * admin-surface process — so it always reports empty for that state.
-   * `waiting` and `delayed` partition the pending jobs (see `classifyPending`).
-   */
+  /** The lease shows which jobs are reserved; it does not track individual handler start times. */
   async function getInFlightJobsSummary(opts: {
     state?: 'active' | 'waiting' | 'delayed'
     type?: string
     limit: number
   }): Promise<InFlightJobSummary[]> {
     const state = opts.state ?? 'active'
-    if (state === 'active') return []
     const cappedLimit = resolveWindowSize(opts.limit, DEFAULT_IN_FLIGHT_LIMIT, MAX_IN_FLIGHT_LIMIT)
     if (cappedLimit === 0) return []
 
-    const jobs = await readIntrospectionSnapshot()
+    const { jobs, leasedJobIds } = await readIntrospectionSnapshot()
     const now = Date.now()
     // `queue.json` is append-ordered, so file order IS oldest-first (the head of the queue — the
     // jobs that look stuck). Delayed jobs are ordered by when they become available instead.
     const matching = jobs.filter(
-      (job) => classifyPending(job, now) === state && (!opts.type || resolveJobType(job) === opts.type),
+      (job) => classifyJob(job, leasedJobIds, now) === state && (!opts.type || resolveJobType(job) === opts.type),
     )
     const head = state === 'delayed'
       ? matching.sort((a, b) => (Date.parse(a.availableAt ?? '') || 0) - (Date.parse(b.availableAt ?? '') || 0))
@@ -1208,7 +1234,7 @@ export function createLocalQueue<T = unknown>(
     })
   }
 
-  function toRecentJob(job: StoredJob<T>, state: 'waiting' | 'delayed'): RecentJob {
+  function toRecentJob(job: StoredJob<T>, state: 'active' | 'waiting' | 'delayed'): RecentJob {
     return {
       id: job.id,
       queue: name,
@@ -1216,16 +1242,11 @@ export function createLocalQueue<T = unknown>(
       type: resolveJobType(job),
       timestamp: jobEnqueuedAtMs(job),
       attemptsMade: job.attemptCount,
-      data: job.payload,
+      data: job.sealedPayload === undefined ? job.payload : undefined,
     }
   }
 
-  /**
-   * Tier 2 (privileged) ONLY. This strategy keeps no retained completed/failed
-   * store and cannot see active jobs, so only the pending `waiting` / `delayed`
-   * states exist; every other requested state is an honest empty result rather
-   * than pending jobs relabelled.
-   */
+  /** Tier 2 (privileged) only. Completed and exhausted jobs leave no retained records. */
   async function getRecentJobs(opts: {
     state?: 'waiting' | 'active' | 'completed' | 'failed' | 'delayed'
     type?: string
@@ -1234,24 +1255,24 @@ export function createLocalQueue<T = unknown>(
     offset?: number
   }): Promise<RecentJob[]> {
     if (opts.id) {
-      const jobs = await readIntrospectionSnapshot()
+      const { jobs, leasedJobIds } = await readIntrospectionSnapshot()
       const job = jobs.find((candidate) => candidate.id === opts.id)
-      return job ? [toRecentJob(job, classifyPending(job, Date.now()))] : []
+      return job ? [toRecentJob(job, classifyJob(job, leasedJobIds, Date.now()))] : []
     }
 
-    if (opts.state && opts.state !== 'waiting' && opts.state !== 'delayed') return []
+    if (opts.state === 'completed' || opts.state === 'failed') return []
     const cappedLimit = resolveWindowSize(opts.limit, DEFAULT_RECENT_JOBS_LIMIT, MAX_RECENT_JOBS_LIMIT)
     if (cappedLimit === 0) return []
     const boundedOffset = resolveOffset(opts.offset)
 
-    const jobs = await readIntrospectionSnapshot()
+    const { jobs, leasedJobIds } = await readIntrospectionSnapshot()
     const now = Date.now()
     const result: RecentJob[] = []
     let skipped = 0
     // Newest-first, mirroring the async strategy's ordering contract: walk the append-ordered file backwards.
     for (let index = jobs.length - 1; index >= 0 && result.length < cappedLimit; index--) {
       const job = jobs[index]
-      const state = classifyPending(job, now)
+      const state = classifyJob(job, leasedJobIds, now)
       if (opts.state && state !== opts.state) continue
       if (opts.type && resolveJobType(job) !== opts.type) continue
       if (skipped < boundedOffset) {

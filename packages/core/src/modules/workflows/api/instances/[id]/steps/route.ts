@@ -19,6 +19,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowInstance, StepInstance } from '../../../../data/entities'
 import { workflowStepInstanceRowSchema, paginationSchema } from '../../../openapi'
+import { stripDeferredEnvelope, summarizeDeferredEnvelope } from '../../../../lib/invoke-agent-deferred-envelope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows')
@@ -106,8 +107,17 @@ export async function GET(request: NextRequest, context: RouteContext) {
       }
     )
 
+    // A step waiting for an external agent carries a server-only envelope (the
+    // run's principal and subject) on `outputData`; only its state and run id
+    // leave the server.
+    const data = steps.map((step: StepInstance) => ({
+      ...step,
+      outputData: stripDeferredEnvelope(step.outputData),
+      deferredAgent: summarizeDeferredEnvelope(step.outputData),
+    }))
+
     return NextResponse.json({
-      data: steps,
+      data,
       pagination: {
         total,
         limit,

@@ -5,6 +5,7 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import plDict from '../../../i18n/pl.json'
 import { InlineActivityComposer } from '../InlineActivityComposer'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -51,6 +52,23 @@ describe('InlineActivityComposer', () => {
 
     afterEach(() => {
       jest.useRealTimers()
+    })
+
+    it('formats the selected date in the composer using the app locale', () => {
+      jest.setSystemTime(new Date(2026, 10, 15, 12))
+      renderWithProviders(
+        <InlineActivityComposer entityType="person" entityId="person-1" />,
+        { locale: 'pl', dict: plDict },
+      )
+
+      const datePicker = screen.getByRole('button', { name: 'Data i godzina' })
+      fireEvent.click(datePicker)
+      fireEvent.click(screen.getByRole('button', { name: /10 listopada/ }))
+      fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '16' } })
+      fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '05' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+      expect(datePicker).toHaveTextContent('10 lis 2026 16:05')
     })
 
     it.each([

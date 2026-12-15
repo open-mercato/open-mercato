@@ -281,6 +281,20 @@ export function createMeilisearchDriver(
       }
     },
 
+    async deleteAndWait(recordId: string, tenantId: string): Promise<void> {
+      const meiliClient = getClient()
+      const index = meiliClient.index(buildIndexName(tenantId))
+      const enqueued = await index.deleteDocument(recordId).catch((error: unknown) => {
+        if ((error as { code?: string }).code === 'index_not_found') return null
+        throw error
+      })
+      if (!enqueued) return
+      const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: requestTimeoutMs })
+      if (task.status !== 'succeeded' && task.error?.code !== 'index_not_found') {
+        throw new Error(`[internal] Meilisearch deletion task ${task.uid} ended with status ${task.status}`)
+      }
+    },
+
     async bulkIndex(docs: FullTextSearchDocument[]): Promise<void> {
       if (docs.length === 0) return
 

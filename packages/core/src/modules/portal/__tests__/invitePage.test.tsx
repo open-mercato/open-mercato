@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 
 const apiCallMock = jest.fn()
 const navigateWithPageReloadMock = jest.fn()
+const replaceWithPageReloadMock = jest.fn()
 const portalContextState: { tenant: unknown } = {
   tenant: { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null },
 }
@@ -34,6 +35,7 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@open-mercato/core/modules/portal/lib/navigation', () => ({
   navigateWithPageReload: (...args: unknown[]) => navigateWithPageReloadMock(...args),
+  replaceWithPageReload: (...args: unknown[]) => replaceWithPageReloadMock(...args),
 }))
 
 import PortalInvitePage from '../frontend/[orgSlug]/portal/invite/page'
@@ -78,6 +80,41 @@ describe('PortalInvitePage', () => {
       }),
     )
     expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard')
+  })
+
+  it('follows the second-factor redirect after accepting the invitation when mfa_required is returned', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { ok: true, mfa_required: true, mfa_step: 'enroll', redirect: '/acme/portal/mfa/enroll' },
+    })
+
+    const { getByLabelText, getByRole, queryByText } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText)
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Accept Invitation' }))
+    })
+
+    await waitFor(() => expect(replaceWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/mfa/enroll'))
+    expect(navigateWithPageReloadMock).not.toHaveBeenCalled()
+    expect(queryByText(/invitation acceptance failed/i)).toBeNull()
+  })
+
+  it('ignores an absolute second-factor redirect and keeps the dashboard navigation', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { ok: true, mfa_required: true, redirect: 'https://evil.example/phish' },
+    })
+
+    const { getByLabelText, getByRole } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText)
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Accept Invitation' }))
+    })
+
+    await waitFor(() => expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard'))
+    expect(replaceWithPageReloadMock).not.toHaveBeenCalled()
   })
 
   it('renders the no-token error and disables the form when ?token= is missing', async () => {

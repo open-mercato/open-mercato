@@ -40,6 +40,15 @@ export class OnboardingRequest {
   @Property({ name: 'marketing_consent', type: 'boolean', default: false, nullable: true })
   marketingConsent?: boolean | null = false
 
+  @Property({ name: 'terms_document_id', type: 'uuid', nullable: true })
+  termsDocumentId?: string | null
+
+  @Property({ name: 'terms_document_version', type: 'integer', nullable: true })
+  termsDocumentVersion?: number | null
+
+  @Property({ name: 'terms_document_content_hash', type: 'text', nullable: true })
+  termsDocumentContentHash?: string | null
+
   @Property({ name: 'password_hash', type: 'text', nullable: true })
   passwordHash?: string | null
 
@@ -81,6 +90,25 @@ export class OnboardingRequest {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'onboarding_existing_account_notices' })
+@Unique({ properties: ['emailHash'] })
+export class OnboardingExistingAccountNotice {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'email_hash', type: 'text' })
+  emailHash!: string
+
+  @Property({ name: 'last_notice_sent_at', type: Date, nullable: true })
+  lastNoticeSentAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date
 }
 
 export type { OnboardingStatus }

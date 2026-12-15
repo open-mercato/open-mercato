@@ -132,9 +132,11 @@ test.describe('TC-AGENT-CASELOAD-014: summary correctness', () => {
 
       // Decisions filter options are the bounded humanized action vocabulary.
       await page.getByRole('button', { name: /All decisions/ }).click()
-      const filterOption = page.getByRole('button', { name: 'Set stage' })
+      const filterPopover = page.getByRole('dialog')
+      const filterOption = filterPopover.getByRole('checkbox', { name: 'Set stage', exact: true })
       await expect(filterOption).toBeVisible()
-      await expect(page.getByRole('button', { name: /RATIONALE-SENTINEL/ })).toHaveCount(0)
+      await expect(filterPopover.getByRole('checkbox', { name: /RATIONALE-SENTINEL/ })).toHaveCount(0)
+      await expect(filterPopover).not.toContainText('RATIONALE-SENTINEL')
       await page.keyboard.press('Escape')
 
       // List view: the Proposes column renders the same bounded summary.

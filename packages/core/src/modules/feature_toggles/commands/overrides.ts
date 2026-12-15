@@ -159,6 +159,7 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
         expected,
         current: await readWinnerUpdatedAt(em, input.toggleId, input.tenantId),
         constraintName: OVERRIDE_UNIQUE_CONSTRAINT,
+        resourceKind: OVERRIDE_RESOURCE_KIND,
       }) ?? error
     }
     await featureTogglesService.invalidateIsEnabledCacheByKey(override.toggle.identifier, input.tenantId)

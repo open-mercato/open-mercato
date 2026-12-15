@@ -46,7 +46,7 @@ figma.connect(SearchInput, 'https://www.figma.com/design/qCq9z6q1if0mpoRstV5OEA/
     invalid: figma.enum('📌 State', { Placeholder: false, Hover: false, Focus: false, Filled: false, Disabled: false, Error: true }),
     size: figma.enum('📏 Size', { 'Medium (40)': 40, 'Small (36)': 36, 'X-Small (32)': 32 }),
   },
-  example: ({ placeholder, disabled, size, invalid }) => {
+  example: function SearchInputExample({ placeholder, disabled, size, invalid }) {
     const [query, setQuery] = React.useState('')
     return <SearchInput placeholder={placeholder} disabled={disabled} size={size} aria-invalid={invalid} value={query} onChange={setQuery} />
   },

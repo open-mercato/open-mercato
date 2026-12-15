@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/core'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { moneyInputSchema } from '@open-mercato/shared/lib/money'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -62,6 +63,15 @@ function resolveRawBody(raw: unknown): Record<string, unknown> {
 function transformItem(item: Record<string, unknown> | null | undefined) {
   if (!item) return item
   const normalized = { ...item }
+  for (const field of ['omnibus_reference_net', 'omnibus_reference_gross']) {
+    const amountKey = `${field}_amount`
+    const currencyKey = `${field}_currency_code`
+    if (amountKey in item && currencyKey in item) {
+      normalized[field] = item[amountKey] == null ? null : moneyInputSchema.parse({ amount: item[amountKey], currencyCode: item[currencyKey] })
+    }
+    delete normalized[amountKey]
+    delete normalized[currencyKey]
+  }
   const cfEntries = extractAllCustomFieldEntries(item)
   for (const key of Object.keys(normalized)) {
     if (key.startsWith('cf:')) delete normalized[key]
@@ -230,6 +240,14 @@ export function makeSalesLineRoute(config: SalesLineRouteConfig) {
           F.promotion_snapshot,
           F.metadata,
           F.custom_field_set_id,
+          'omnibus_reference_net_amount',
+          'omnibus_reference_net_currency_code',
+          'omnibus_reference_gross_amount',
+          'omnibus_reference_gross_currency_code',
+          F.omnibus_promotion_anchor_at,
+          F.omnibus_applicability_reason,
+          F.is_personalized,
+          F.personalization_reason,
           F.created_at,
           F.updated_at,
         ]
@@ -356,6 +374,12 @@ export function makeSalesLineRoute(config: SalesLineRouteConfig) {
     promotion_snapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     metadata: z.record(z.string(), z.unknown()).nullable().optional(),
     custom_field_set_id: z.string().uuid().nullable().optional(),
+    omnibus_reference_net: moneyInputSchema.nullable().optional(),
+    omnibus_reference_gross: moneyInputSchema.nullable().optional(),
+    omnibus_promotion_anchor_at: z.string().nullable().optional(),
+    omnibus_applicability_reason: z.string().nullable().optional(),
+    is_personalized: z.boolean().nullable().optional(),
+    personalization_reason: z.string().nullable().optional(),
     amounts_mode: z.enum(['computed', 'external']).optional(),
     created_at: z.string(),
     updated_at: z.string(),

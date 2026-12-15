@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -121,11 +122,11 @@ export async function POST(req: Request, context: RouteContext) {
     const status = result.success ? 200 : (result.error === 'Rule not found' ? 404 : 200)
     return NextResponse.json(response, { status })
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error)
-    return NextResponse.json(
-      { error: `Rule execution failed: ${errorMessage}` },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'business_rules',
+      code: 'business_rules.execute_rule_failed',
+    })
   }
 }
 

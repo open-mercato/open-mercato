@@ -4,6 +4,7 @@ import type { OrganizationScope } from '../auth/principal-service'
 import { authorizeFeatures } from '../../security/featurePolicy'
 import { resolveCrudMutationGuardService } from './mutation-guard-service'
 import type { CrudMutationGuardValidateInput } from './mutation-guard'
+import { recordCrudConflict, resolveGuardConflictKind } from './conflict-metrics'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -116,7 +117,12 @@ export async function runMutationGuards(
     const result = await guard.validate({ ...input, mutationPayload: payload })
     if (!result.ok) {
       const body = result.body ?? { error: result.message ?? 'Operation blocked by guard', guardId: guard.id }
-      return { ok: false, errorBody: body, errorStatus: result.status ?? 422, afterSuccessCallbacks: [] }
+      const errorStatus = result.status ?? 422
+      const conflictKind = resolveGuardConflictKind(errorStatus, body)
+      if (conflictKind) {
+        recordCrudConflict(conflictKind, input.resourceKind, 'crud')
+      }
+      return { ok: false, errorBody: body, errorStatus, afterSuccessCallbacks: [] }
     }
     if (result.modifiedPayload) payload = { ...payload, ...result.modifiedPayload }
     if (result.shouldRunAfterSuccess && guard.afterSuccess) {

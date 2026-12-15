@@ -1,12 +1,15 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
+  buildWidgetDataCachePartitionKey,
   createWidgetDataService,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
@@ -18,6 +21,7 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 import { widgetDataRequestSchema, widgetDataResponseSchema } from './schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data' })
@@ -62,10 +66,11 @@ export async function POST(req: Request) {
   const canReadEntity = async (entityType: string): Promise<boolean> => {
     const entityFeatures = analyticsRegistry.getRequiredFeatures(entityType)
     if (!entityFeatures?.length) return true
-    return rbacService.userHasAllFeatures(auth.sub, entityFeatures, {
-      tenantId,
-      organizationId: rbacOrganizationId,
-    })
+    return checkFeatureSetsWithLegacy(
+      entityFeatures,
+      analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
+      (features) => rbacService.userHasAllFeatures(auth.sub, features, { tenantId, organizationId: rbacOrganizationId }),
+    )
   }
   if (!await canReadEntity(parsed.data.entityType)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -100,14 +105,20 @@ export async function POST(req: Request) {
 
   try {
     const cache = container.resolve<CacheStrategy>('cache')
+    const cachePartitionKey = buildWidgetDataCachePartitionKey({
+      actorUserId: auth.sub,
+      userFeatures,
+      isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
+    })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds },
+      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),
+      resolveRouteRecordReadGuard(container, { request: req, auth }),
     )
-    const result = await service.fetchWidgetData(requestData)
+    const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })

@@ -54,6 +54,7 @@ export type ActionLogItem = {
   resourceKind: string | null
   resourceId: string | null
   undoToken: string | null
+  strippedAt?: string | null
   createdAt: string
   updatedAt: string
   snapshotBefore?: unknown | null
@@ -86,7 +87,7 @@ export function AuditLogsActions({
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
   const [selected, setSelected] = React.useState<ActionLogItem | null>(null)
   const actionItems = Array.isArray(items) ? items : []
-  const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && item.executionState === 'done'), [actionItems])
+  const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && !item.strippedAt && item.executionState === 'done'), [actionItems])
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
     action: t(item.actionLabel || item.commandId),
@@ -96,7 +97,7 @@ export function AuditLogsActions({
     const map = new Map<string, string>()
     let fallback: string | null = null
     for (const item of actionItems) {
-      if (!item.undoToken || item.executionState !== 'done') continue
+      if (!item.undoToken || item.strippedAt || item.executionState !== 'done') continue
       const key = buildResourceKey(item)
       if (key) {
         if (!map.has(key)) map.set(key, item.id)
@@ -107,7 +108,7 @@ export function AuditLogsActions({
     return { map, fallback }
   }, [actionItems])
   const latestUndoneId = React.useMemo(() => {
-    const undone = actionItems.filter((item) => item.executionState === 'undone')
+    const undone = actionItems.filter((item) => item.executionState === 'undone' && !item.strippedAt)
     if (!undone.length) return null
     const sorted = [...undone].sort((a, b) => {
       const aTs = Date.parse(a.updatedAt)
@@ -228,6 +229,13 @@ export function AuditLogsActions({
   ], [t, noneLabel])
 
   const rowActions = React.useCallback((item: ActionLogItem) => {
+    if (item.strippedAt) {
+      return (
+        <span className="text-xs text-muted-foreground">
+          {t('audit_logs.actions.history_stripped', 'Undo history removed')}
+        </span>
+      )
+    }
     const itemCanUndo = canUndoEntry(permissions, item.actorUserId)
     const itemCanRedo = canRedoEntry(permissions, item.actorUserId)
     const canUndo = itemCanUndo && Boolean(item.undoToken) && item.executionState === 'done' && isLatestUndoableForItem(item)

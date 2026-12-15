@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
+import { sql, type RawBuilder, type SqlBool } from 'kysely'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
@@ -12,7 +12,7 @@ import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-r
 import type { EnricherContext } from '@open-mercato/shared/lib/crud/response-enricher'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { resolveEncryptedSortMaxRows } from '@open-mercato/shared/lib/query/encrypted-sort'
+import { resolveEncryptedFieldNames, resolveEncryptedSortMaxRows } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -33,11 +33,12 @@ import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../lib/interactionCompatibili
 import { applyEmailVisibilityFilter } from '../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
-import { applyDecryptedFields } from './decryptedFields'
+import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('customers')
 
@@ -122,7 +123,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const parsed = parseScopedCommandInput(interactionUpdateSchema, raw ?? {}, ctx, translate)
+        const parsed = parseScopedCommandInput(interactionUpdateSchema, raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.interaction_not_found', 'Interaction not found')),
+        })
         // Bridge legacy `customer_activities` rows into `customer_interactions`
         // before the canonical update runs so historical activities (#1807)
         // remain editable through the new dialog. No-op when the canonical
@@ -179,7 +182,7 @@ export { POST, PUT, DELETE }
 
 type InteractionListRow = {
   id: string
-  entity_id: string
+  entity_id: string | null
   deal_id: string | null
   interaction_type: string
   title: string | null
@@ -401,9 +404,11 @@ function applyInteractionListFilters(
     tenantId: string
     organizationIds: string[] | undefined
     query: z.infer<typeof listSchema>
+    accessPredicate?: RawBuilder<SqlBool> | null
   },
 ): any {
   let q = baseQuery.where('deleted_at', 'is', null).where('tenant_id', '=', params.tenantId)
+  if (params.accessPredicate) q = q.where(params.accessPredicate)
   if (params.organizationIds !== undefined) q = q.where('organization_id', 'in', params.organizationIds)
   const { query } = params
   if (query.entityId) q = q.where('entity_id', '=', query.entityId)
@@ -562,6 +567,8 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       return NextResponse.json({ items: [] })
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const accessPredicate = await recordAccess.rowPredicate(CUSTOMER_INTERACTION_ENTITY_ID, 'customer_interactions')
     const em = (container.resolve('em') as EntityManager).fork()
     const db = em.getKysely<any>() as any
 
@@ -626,7 +633,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       ))
       let candidateQuery = applyInteractionListFilters(
         db.selectFrom('customer_interactions').select(candidateColumns),
-        { tenantId: auth.tenantId, organizationIds, query: filterQuery },
+        { tenantId: auth.tenantId, organizationIds, query: filterQuery, accessPredicate },
       )
       candidateQuery = applyEmailVisibilityFilter(candidateQuery as any, {
         currentUserId: viewerUserId,
@@ -683,7 +690,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       } else {
         let pageQuery = applyInteractionListFilters(
           db.selectFrom('customer_interactions').select([...INTERACTION_LIST_COLUMNS, sql`${sql.raw(sortSql)}`.as('__sort_value')]),
-          { tenantId: auth.tenantId, organizationIds, query: filterQuery },
+          { tenantId: auth.tenantId, organizationIds, query: filterQuery, accessPredicate },
         )
         pageQuery = applyEmailVisibilityFilter(pageQuery as any, {
           currentUserId: viewerUserId,
@@ -704,7 +711,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
           .selectFrom('customer_interactions')
           .select([...INTERACTION_LIST_COLUMNS, sql`${sql.raw(sortSql)}`.as('__sort_value')])
           .limit(query.limit + 1),
-        { tenantId: auth.tenantId, organizationIds, query },
+        { tenantId: auth.tenantId, organizationIds, query, accessPredicate },
       )
 
       if (cursor) {
@@ -779,12 +786,9 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
         : Promise.resolve([]),
       (async () => {
         const byOrganization = new Map<string, readonly string[]>()
-        if (interactionIds.length === 0 || !encryptionService?.getEncryptedFieldNames || pageOrganizationIds.length === 0) {
-          return byOrganization
-        }
         await Promise.all(pageOrganizationIds.map(async (organizationId) => {
-          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId, { ignoreRuntimeHealth: true })
-          byOrganization.set(organizationId, fields)
+          const fields = await resolveEncryptedFieldNames(encryptionService, CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId)
+          if (fields?.length) byOrganization.set(organizationId, fields)
         }))
         return byOrganization
       })(),
@@ -803,6 +807,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     const interactionRecordMap = new Map<string, CustomerInteraction>(
       (interactionRecords as CustomerInteraction[]).map((record) => [record.id, record]),
     )
+    const applyDecryptedFields = createDecryptedFieldsOverlay(encryptedFieldsByOrganization)
 
     const baseItems = pageRows.map((row) => applyDecryptedFields({
       id: row.id,
@@ -822,6 +827,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       appearanceIcon: row.appearance_icon ?? null,
       appearanceColor: row.appearance_color ?? null,
       source: row.source ?? null,
+      // Legacy alias for durationMinutes. The integer column cannot hold ciphertext.
       duration: row.duration_minutes ?? null,
       durationMinutes: row.duration_minutes ?? null,
       timezone: row.timezone ?? null,
@@ -844,7 +850,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       authorEmail: row.author_user_id ? userMap.get(interactionUserKey({ tenantId: row.tenant_id, organizationId: row.organization_id }, row.author_user_id))?.email ?? null : null,
       dealTitle: row.deal_id ? dealMap.get(row.deal_id) ?? null : null,
       customValues: normalizeCustomFieldResponse(customFieldValues[row.id]) ?? null,
-    }, interactionRecordMap.get(row.id), encryptedFieldsByOrganization.get(row.organization_id) ?? []))
+    }, interactionRecordMap.get(row.id), row.organization_id))
 
     const enricherContext = await buildEnricherContext(
       container,
@@ -864,7 +870,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     }
 
     return NextResponse.json({
-      items: enriched.items,
+      items: await recordAccess.projectRows(CUSTOMER_INTERACTION_ENTITY_ID, enriched.items),
       nextCursor,
     })
   } catch (err) {

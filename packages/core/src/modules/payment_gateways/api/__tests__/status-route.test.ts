@@ -110,7 +110,23 @@ describe('payment_gateways status route', () => {
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
     expect(response.status).toBe(502)
-    expect(await response.json()).toEqual({ error: 'Provider unavailable' })
+    expect(await response.json()).toEqual({
+      error: 'Provider unavailable',
+      requestId: response.headers.get('x-request-id'),
+    })
+    expect(response.headers.get('x-request-id')).toBeTruthy()
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 502 for an unexpected provider error', async () => {
+    service.getPaymentStatus.mockRejectedValue(new Error('Synthetic provider diagnostic'))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+    const requestId = response.headers.get('x-request-id')
+
+    expect(response.status).toBe(502)
+    expect(requestId).toBeTruthy()
+    expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 
@@ -133,12 +149,15 @@ describe('payment_gateways status route', () => {
       em: { nativeUpdate: jest.fn(async () => 1) } as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
     expect(response.status).toBe(502)
-    expect(await response.json()).toEqual({ error })
+    expect(await response.json()).toEqual({ error, requestId: response.headers.get('x-request-id') })
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 
@@ -149,7 +168,10 @@ describe('payment_gateways status route', () => {
       em: {} as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
