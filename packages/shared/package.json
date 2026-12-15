@@ -101,6 +101,10 @@
       "types": "./src/lib/data/consistency.ts",
       "default": "./dist/lib/data/consistency.js"
     },
+    "./lib/crud/conflict-metrics": {
+      "types": "./src/lib/crud/conflict-metrics.ts",
+      "default": "./dist/lib/crud/conflict-metrics.js"
+    },
     "./lib/host-pinning": {
       "types": "./src/lib/host-pinning.ts",
       "default": "./dist/lib/host-pinning.js"
@@ -108,6 +112,14 @@
     "./lib/logger": {
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
+    },
+    "./lib/ocr/provider": {
+      "types": "./src/lib/ocr/provider.ts",
+      "default": "./dist/lib/ocr/provider.js"
+    },
+    "./lib/ocr/conformance": {
+      "types": "./src/lib/ocr/conformance.ts",
+      "default": "./dist/lib/ocr/conformance.js"
     },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",

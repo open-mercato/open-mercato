@@ -52,7 +52,7 @@ const test = base.extend<{
     setFeatures: (actor: Actor, features: string[]) => Promise<void>
   }
 }>({
-  fixtures: async ({ request }, use) => {
+  fixtures: async ({ request }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     test.skip(!await isChannelSeedingAvailable(request, adminToken), 'Channel test seeding is disabled.')
 
@@ -99,7 +99,7 @@ const test = base.extend<{
     }
 
     try {
-      await use({
+      await provideFixture({
         createScope,
         setFeatures,
         purgeMessage: async (actor, thread) => {

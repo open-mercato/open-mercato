@@ -67,6 +67,7 @@ export default [
   {
     files: [
       'packages/core/src/modules/**/backend/**/*.{ts,tsx}',
+      'packages/{assisted-selling,availability,cart,customer-groups,ecommerce,promotions}/src/modules/**/backend/**/*.{ts,tsx}',
       'packages/enterprise/src/modules/**/backend/**/*.{ts,tsx}',
       'packages/ui/src/backend/**/*.{ts,tsx}',
     ],
@@ -105,7 +106,7 @@ export default [
   //   rules: { 'om-ds/require-empty-state': 'error', 'om-ds/require-status-badge': 'error' },
   // },
   {
-    files: ['packages/core/src/modules/customer_groups/**/*.{ts,tsx}'],
+    files: ['packages/customer-groups/src/modules/customer_groups/**/*.{ts,tsx}'],
     ignores: ['**/__tests__/**', '**/*.generated.*'],
     linterOptions,
     languageOptions,

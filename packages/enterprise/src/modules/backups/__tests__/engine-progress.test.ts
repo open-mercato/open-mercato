@@ -2,9 +2,9 @@ import { progressRenderer } from '../lib/engine/progress'
 import type { ProgressEvent } from '../lib/engine/types'
 const event:ProgressEvent={schemaVersion:1,type:'entity.progress',runId:'fixture',entity:'customers',rowsDone:'25',rowsTotal:'100',rowsTotalExact:false,bytesDone:'1048576',chunksDone:1,at:'2026-11-12T12:00:00Z'}
 describe('operator progress protocol',()=>{
- let noColor: string | undefined, term: string | undefined
- beforeEach(()=>{noColor=process.env.NO_COLOR;term=process.env.TERM;delete process.env.NO_COLOR;process.env.TERM='xterm';jest.useFakeTimers();jest.setSystemTime(1000000)})
- afterEach(()=>{jest.useRealTimers();if(noColor===undefined)delete process.env.NO_COLOR;else process.env.NO_COLOR=noColor;if(term===undefined)delete process.env.TERM;else process.env.TERM=term})
+ let noColor: string | undefined, term: string | undefined, lcAll: string | undefined
+ beforeEach(()=>{noColor=process.env.NO_COLOR;term=process.env.TERM;lcAll=process.env.LC_ALL;delete process.env.NO_COLOR;process.env.TERM='xterm';process.env.LC_ALL='en';jest.useFakeTimers();jest.setSystemTime(1000000)})
+ afterEach(()=>{jest.useRealTimers();if(noColor===undefined)delete process.env.NO_COLOR;else process.env.NO_COLOR=noColor;if(term===undefined)delete process.env.TERM;else process.env.TERM=term;if(lcAll===undefined)delete process.env.LC_ALL;else process.env.LC_ALL=lcAll})
  test('TTY exposes exact per-entity bar, throughput and ETA without terminal escapes from source labels',()=>{
   const output:string[]=[];const renderer=progressRenderer('tty',{isTTY:true,write:(text)=>{output.push(String(text));return true}})
   jest.advanceTimersByTime(1000);renderer({...event,rowsTotalExact:true,entity:'\u001b[31mcustomers\n'})

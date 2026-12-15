@@ -14,7 +14,8 @@ import { ensureAttachmentPartitionProtection } from './access-protection'
 import { ensureDefaultPartitions, resolveDefaultPartitionCode } from './partitions'
 import { extractAttachmentContent } from './textExtraction'
 import { requestOcrProcessing } from './ocrQueue'
-import { OcrService, shouldUseLlmOcr } from './ocrService'
+import { shouldUseLlmOcr } from './ocrService'
+import { isAttachmentOcrAvailable } from './ocrHost'
 import { assertAttachmentScopeInvariant } from './access'
 import {
   mergeAttachmentMetadata,
@@ -211,8 +212,7 @@ export class ScopedAttachmentUploadService {
     let extractedContent: string | null = null
     const shouldExtractText = partition.requiresOcr && !input.skipTextExtraction
     const wantsLlmOcr = shouldExtractText && shouldUseLlmOcr(mimeType, safeName)
-    const ocrService = wantsLlmOcr ? new OcrService() : null
-    const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
+    const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
     if (shouldExtractText && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)

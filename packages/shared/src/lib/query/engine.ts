@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -73,6 +74,7 @@ import {
   sortRowsInMemory,
 } from './encrypted-sort'
 import { resolveListCountCap } from './count-cap'
+import { registerExportContinuation, type ExportPage } from './export-continuation'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
 import {
@@ -437,6 +439,8 @@ function computeCustomFieldScore(cfg: Record<string, unknown>, kind: string, ent
  * {@link HybridQueryEngine} when the query index is unavailable or incomplete.
  */
 export class BasicQueryEngine implements QueryEngine {
+  static readonly #originalQuery = BasicQueryEngine.prototype.query
+
   private searchAliasSeq = 0
   private searchAvailabilityInstance: SearchTokenAvailability | null = null
 
@@ -444,7 +448,11 @@ export class BasicQueryEngine implements QueryEngine {
     private em: EntityManager,
     private getDbFn?: () => AnyDb,
     private resolveEncryptionService?: EncryptionResolver,
-  ) {}
+  ) {
+    if (new.target === BasicQueryEngine) {
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
+    }
+  }
 
   private tryGetDb(): AnyDb | undefined {
     if (this.getDbFn) return this.getDbFn()
@@ -523,8 +531,10 @@ export class BasicQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
-    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    const emWithKysely = this.em as { getKysely?: (options?: { type: 'read' }) => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') {
+      return isReadReplicaEligible() ? emWithKysely.getKysely({ type: 'read' }) : emWithKysely.getKysely()
+    }
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -544,7 +554,17 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
-  async query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
+  query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    return runReadWithFallback(() => this.executeQuery<T>(entity, opts))
+  }
+
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts
@@ -571,6 +591,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
     // Strip extensions from effectiveOpts so they don't propagate to sub-queries
     const { extensions: _ext, ...coreOpts } = effectiveOpts
+    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true)
     let queryResult = await this.queryCore<T>(entity, coreOpts, false)
 
     // --- UMES query extension: after-query pipeline ---
@@ -595,11 +616,14 @@ export class BasicQueryEngine implements QueryEngine {
     return queryResult
   }
 
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean): Promise<QueryResult<T>>
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean): Promise<ExportPage<T>>
   private async queryCore<T = any>(
     entity: EntityId,
     opts: QueryOptions,
     retriedSearchTokenMode: boolean,
-  ): Promise<QueryResult<T>> {
+    rowsOnly = false,
+  ): Promise<ExportPage<T>> {
     // Heuristic: map '<module>:user' -> table 'users'
     const table = resolveEntityTableName(this.em, entity)
     const db = this.getDb()
@@ -1867,29 +1891,20 @@ export class BasicQueryEngine implements QueryEngine {
     // `count(*)` needs no DISTINCT (completing #2227) and — when the cap is
     // active — the LIMIT sits on a row-producing inner query with no
     // aggregate/sort barrier below it, so it actually bounds the scan.
-    const countCap = resolveListCountCap()
-    const { builder: countShape } = await buildQuery('count')
-    let total: number
-    let listCountCapWarning: ListCountCapWarning | undefined
-    if (countCap !== null) {
-      const probe = countShape.select(sql<number>`1`.as('one')).limit(countCap + 1)
-      const countRow = await db
-        .selectFrom(probe.as('om_count_probe') as any)
-        .select(sql<string>`count(*)`.as('count'))
-        .executeTakeFirst() as { count: unknown } | undefined
+    const runCount = async (): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const countCap = resolveListCountCap()
+      const { builder: countShape } = await buildQuery('count')
+      const countQuery = countCap !== null
+        ? db.selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
+        : countShape
+      const countRow = await countQuery.select(sql<string>`count(*)`.as('count')).executeTakeFirst() as { count: unknown } | undefined
       const probed = Number((countRow as any)?.count ?? 0)
-      if (probed > countCap) {
-        total = countCap
-        listCountCapWarning = { entity, cap: countCap }
-      } else {
-        total = probed
+      if (countCap !== null && probed > countCap) {
+        return { total: countCap, warning: { entity, cap: countCap } }
       }
-    } else {
-      const countRow = await countShape
-        .select(sql<string>`count(*)`.as('count'))
-        .executeTakeFirst() as { count: unknown } | undefined
-      total = Number((countRow as any)?.count ?? 0)
+      return { total: probed }
     }
+    const counted = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await runCount()
 
     const svc = encryptionService
     const activeDecryptTrx = this.getActiveTransaction()
@@ -1987,12 +2002,12 @@ export class BasicQueryEngine implements QueryEngine {
         .slice((page - 1) * pageSize, page * pageSize)
         .map((row) => row.id)
 
-      if (sortTruncated && cap !== null) {
+      if (sortTruncated && cap !== null && counted) {
         encryptedSortRowCapWarning = {
           entity,
           sortFields: resolvedSorts.map((s) => s.field),
           maxRows: cap,
-          totalMatched: total,
+          totalMatched: counted.total,
         }
       }
 
@@ -2029,7 +2044,11 @@ export class BasicQueryEngine implements QueryEngine {
       for (const row of pagedItems) delete row.tenant_id
     }
 
-    let queryResult: QueryResult<T> = { items: pagedItems as unknown as T[], page, pageSize, total }
+    const items = pagedItems as unknown as T[]
+    if (!counted) return { items, customFieldDefinitions: resolvedCustomFieldDefinitions }
+
+    const { total, warning: listCountCapWarning } = counted
+    let queryResult: QueryResult<T> = { items, page, pageSize, total }
 
     if (encryptedSortRowCapWarning || listCountCapWarning) {
       const meta: QueryResultMeta = {}
@@ -2063,7 +2082,7 @@ export class BasicQueryEngine implements QueryEngine {
           this.searchAvailabilityInstance = null
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
-          return this.queryCore<T>(entity, opts, true)
+          return this.queryCore<T>(entity, opts, true, rowsOnly)
         }
       }
       throw err

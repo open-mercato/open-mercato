@@ -7,7 +7,7 @@ import OpenApiExplorerBanner from '@site/src/components/OpenApiExplorerBanner';
 
 <OpenApiExplorerBanner />
 
-The `cart` module ships Release 4, Phases 1-3: line management, re-pricing, promotion application, merge/undo-merge, and the public token-bound `/api/cart/current/*` surface. This page covers only that public HTTP surface. Internal commands (`cart.create`, `cart.reprice`, `cart.lock`, etc.), DI services, entities, and implementation gotchas live in `packages/core/src/modules/cart/AGENTS.md` — read that file if you're extending the module itself rather than integrating against it over HTTP.
+The `cart` module ships Release 4, Phases 1-3: line management, re-pricing, promotion application, merge/undo-merge, and the public token-bound `/api/cart/current/*` surface. This page covers only that public HTTP surface. Internal commands (`cart.create`, `cart.reprice`, `cart.lock`, etc.), DI services, entities, and implementation gotchas live in `packages/cart/src/modules/cart/AGENTS.md` — read that file if you're extending the module itself rather than integrating against it over HTTP.
 
 Phase 4 (B2B approvals, bulk lines, an admin cart list, the assisted-selling proposal seam) is **not implemented** — it exists only in the module's spec (`.ai/specs/2026-08-14-cart-module.md`) and is out of scope for every route documented below.
 

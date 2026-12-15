@@ -11,7 +11,9 @@ topics: ["backward-compatibility","instruction-budget","testing","merge-conflict
 
 **Problem**: Each compact entry fit independently under the existing caps, but the four pending entries together exceeded the tightest case by 292 bytes. Independent PR checks did not prove that the disclosures could coexist.
 
-**Rule**: Measure the exact union of pending disclosures against the unchanged canonical cases and regression. Use the other entries only in a temporary fixture. Preserve the full client/operator migration disclosure in the spec and upgrade notes, the qualifying argument and classification in each dated entry, and the named human waiver gate. Prefer reviewable input compaction to unnecessary cap increases. Verify formatting separately with complete Markdown AST equality and raw protected-policy identity; condensed audit text requires its own content review.
+**Status (updated 2026-12-11):** Superseded structurally — dated compatibility records and Emergency Security Exceptions no longer append to `BACKWARD_COMPATIBILITY.md` (enforced by `scripts/check-upgrade-notes-fragments.mjs`). Add per-PR files under `upgrade-notes/compatibility-records/{YYYY-MM-DD}-{slug}.md` or `upgrade-notes/security-exceptions/{YYYY-MM-DD}-{slug}.md` instead, and keep `BACKWARD_COMPATIBILITY.md` strictly under its 48 KB contract-only ceiling.
+
+**Rule (when editing contract categories directly):** Preserve the full client/operator migration disclosure in the spec and upgrade notes, the qualifying argument and classification in each exception fragment, and the named human waiver gate. When genuinely editing `BACKWARD_COMPATIBILITY.md` contract categories, verify `node scripts/check-upgrade-notes-fragments.mjs` and the standalone compatibility context ceilings.
 
 **Applies to**: `BACKWARD_COMPATIBILITY.md`, standalone compatibility-context budgets, and concurrent security-disclosure PRs. Passing the budget regression does not grant a security waiver or certify a changed harness contract.
 

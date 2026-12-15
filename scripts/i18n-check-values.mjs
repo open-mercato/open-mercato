@@ -184,9 +184,13 @@ function checkBaseline(perLocale, opts) {
   }
   for (const [locale, modules] of Object.entries(current)) {
     for (const [module, debt] of Object.entries(modules)) {
+      const formerCoreModule = module.includes('/') && !modules[module.split('/').pop()]
+        ? module.split('/').pop()
+        : null
       for (const kind of ['identical', 'short', 'empty']) {
         for (const budget of budgets) {
-          const allowed = new Set(budget[locale]?.[module]?.[kind] ?? [])
+          const moduleBudget = budget[locale]?.[module] ?? (formerCoreModule ? budget[locale]?.[formerCoreModule] : undefined)
+          const allowed = new Set(moduleBudget?.[kind] ?? [])
           const added = debt[kind].filter((key) => !allowed.has(key))
           if (added.length) throw new Error(`New ${kind} translations in ${locale}/${module}: ${added.join(', ')}. For intentional exceptions, see scripts/i18n-values-allowlist.json.`)
         }

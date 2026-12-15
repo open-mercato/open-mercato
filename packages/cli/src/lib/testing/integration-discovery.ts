@@ -15,6 +15,7 @@ const MODULE_INTEGRATION_DIRECTORY_NAME = '__integration__'
 const DISCOVERY_IGNORED_DIRS = new Set([
   'node_modules',
   '.git',
+  '.mercato',
   '.next',
   'dist',
   '.turbo',

@@ -1,5 +1,6 @@
 import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
+import { hasRoutedReadsInScope } from '@open-mercato/shared/lib/db/read-routing'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
@@ -355,7 +356,7 @@ export class WidgetDataService {
       }
     }
 
-    if (this.cache) {
+    if (this.cache && !hasRoutedReadsInScope()) {
       const cacheKey = this.buildCacheKey(request)
       const tags = this.getCacheTags(request.entityType)
       try {
@@ -429,7 +430,7 @@ export class WidgetDataService {
 
     if (!query) return true
 
-    const rows = await this.em.getConnection().execute(query.sql, query.params)
+    const rows = await this.em.getConnection('read').execute(query.sql, query.params)
     const resultRows = (Array.isArray(rows) ? rows : []) as Array<Record<string, unknown>>
 
     const recordedCodes = new Set<string>()
@@ -591,7 +592,7 @@ export class WidgetDataService {
       throw new Error('Failed to build aggregation query')
     }
 
-    const rows = await this.em.getConnection().execute(query.sql, query.params)
+    const rows = await this.em.getConnection('read').execute(query.sql, query.params)
     const results = Array.isArray(rows) ? rows : []
 
     if (request.groupBy) {
@@ -694,7 +695,7 @@ export class WidgetDataService {
       throw new Error('Failed to build aggregation query')
     }
 
-    const rows = await this.em.getConnection().execute(query.sql, query.params)
+    const rows = await this.em.getConnection('read').execute(query.sql, query.params)
     const results = Array.isArray(rows) ? rows : []
 
     if (results.length > ENCRYPTED_GROUP_SCAN_LIMIT) {
@@ -921,7 +922,7 @@ export class WidgetDataService {
     )}`
 
     try {
-      const labelRows = await this.em.getConnection().execute(sql, params)
+      const labelRows = await this.em.getConnection('read').execute(sql, params)
       const entityId = this.resolveEntityId(meta)
       const encryptionService = resolveTenantEncryptionService(this.em as any)
       const organizationId = this.resolveOrganizationId()

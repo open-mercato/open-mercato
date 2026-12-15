@@ -85,7 +85,7 @@ describe('planGenerateWatchChanges', () => {
     const path = '/customers/dependency.ts'
     const plan = planGenerateWatchChanges([change('api-route', '/customers/api/route.ts'), change(category, path)])
     expect(plan.mode).toBe('full')
-    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'openapi'])
+    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'openapi'])
     expect(plan.reasons).toEqual([expect.stringContaining(path)])
   })
 

@@ -1623,6 +1623,16 @@ Invitation acceptance can retire an active, unverified registration that has nev
 
 ## Changelog
 
+### 2026-12-10 — Scoped customer role validation (#7620)
+
+Role provisioning and both ACL sync paths safely collect module grants for custom role slugs. Registration respects an unmarked or retired local Buyer, and scoped grant synchronization covers tenant and organization isolation in the PostgreSQL CI suite.
+
+### 2026-12-07 — Organization-scoped default roles (#7620)
+
+Customer role lookups already use tenant and organization scope. Default role provisioning now follows that scope for organization creation, existing organizations, and self-signup. Existing role IDs and slugs and the tenant-wide uniqueness constraint are preserved. Additional built-in roles use reserved organization-specific slugs, and module default-feature declarations keep their canonical keys.
+
+The data backfill provisions missing role definitions and preserves existing role assignments. Staff can review historical cross-organization Buyer links and explicitly assign an appropriate local role after confirming intended access.
+
 ### 2026-11-21 — Verified signup credentials (#9107)
 
 - Set the signup password through the verification link. Revoke previous sessions on first verification, defer CRM linking until verification, and let staff invitations replace pending registrations in their organization.

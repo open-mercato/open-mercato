@@ -157,7 +157,10 @@ describe('integration cache and options', () => {
     await restoreEphemeralStateFiles(originalEphemeralEnvState, originalEphemeralLegacyEnvState)
   })
 
-  it('reuses an existing reachable ephemeral environment state', async () => {
+  it.each([undefined, 'false', 'true'])('reuses a reachable environment with CRUD cache setting %s', async (cacheSetting) => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    if (cacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+    else process.env.ENABLE_CRUD_API_CACHE = cacheSetting
     const baseUrl = 'http://127.0.0.1:5001'
     delete process.env[CHECKOUT_TEST_INJECTION_FLAG]
     const fetchSpy = mockHealthyReadinessFetch()
@@ -188,6 +191,7 @@ describe('integration cache and options', () => {
         forceRebuild: false,
       })
 
+      expect(environment?.commandEnvironment.ENABLE_CRUD_API_CACHE).toBe(cacheSetting ?? 'true')
       expect(environment).not.toBeNull()
       expect(environment).toMatchObject({
         baseUrl,
@@ -206,7 +210,54 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? ' OFF ' : '1'
+      const equivalent = await tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })
+      expect(equivalent?.baseUrl).toBe(baseUrl)
+
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? 'true' : 'false'
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).rejects.toThrow('different ENABLE_CRUD_API_CACHE setting')
+      expect(await readEphemeralEnvironmentState()).toEqual(state)
     } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
+      fetchSpy.mockRestore()
+    }
+  }, REUSE_ENV_TEST_TIMEOUT_MS)
+
+  it('rebuilds an expired reachable environment even when its CRUD cache setting differs', async () => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    process.env[CACHE_TTL_ENV_VAR] = '60'
+    const fetchSpy = mockHealthyReadinessFetch()
+
+    try {
+      await writeEphemeralEnvironmentState({
+        baseUrl: 'http://127.0.0.1:5001',
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'integration',
+        captureScreenshots: true,
+        crudApiCache: 'false',
+      })
+      const state = await readEphemeralEnvironmentState()
+      await writeFile(ephemeralEnvFilePath, JSON.stringify({
+        ...state,
+        startedAt: new Date(Date.now() - 120_000).toISOString(),
+      }))
+
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).resolves.toBeNull()
+      expect(fetchSpy).toHaveBeenCalled()
+      expect(await readEphemeralEnvironmentState()).toBeNull()
+    } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
       fetchSpy.mockRestore()
     }
   }, REUSE_ENV_TEST_TIMEOUT_MS)

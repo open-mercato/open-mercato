@@ -4,9 +4,18 @@
 
 | Profile | Status | Reason |
 |---|---|---|
-| `gcp-valkey-cluster-enabled-iam-tls` — Memorystore for Valkey · cluster mode enabled · IAM · TLS with server CA | **passed** (2026-12-09) | Live harness on an authorized non-production deployment (with `NODE_OPTIONS='--experimental-vm-modules'` for Jest ESM dynamic `import()`; tracked in [#12132](https://github.com/open-mercato/open-mercato/issues/12132)): probe + v1 conformance kit, 15 passed, 0 failed, 0 skipped. See [Hosted GCP run (Stage 1) 2026-12-09](#hosted-gcp-run-stage-1-2026-12-09). |
+| `gcp-valkey-cluster-enabled-iam-tls` — Memorystore for Valkey · cluster mode enabled · IAM · TLS with server CA | **passed** (2026-12-10) | Live harness on an authorized non-production deployment on unmodified `main` (`8ff3bcf8`, after [#12132](https://github.com/open-mercato/open-mercato/issues/12132) / [#12150](https://github.com/open-mercato/open-mercato/pull/12150), zero `NODE_OPTIONS` overrides): `42/42` passed (`15/15` live conformance tests + `27` harness unit tests), `0` failed, `0` skipped. See [Re-verification on clean main (2026-12-10)](#re-verification-on-clean-main-2026-12-10) and [Hosted GCP run (Stage 1) 2026-12-09](#hosted-gcp-run-stage-1-2026-12-09). |
 
-The Stage 1 conformance run met the zero-failed, zero-skipped test threshold with `NODE_OPTIONS='--experimental-vm-modules'` on the revision recorded below. The profile remains unverified in the [supported matrix](README.md#supported-matrix) pending qualification on the current package revision. The stock live test command still requires the Jest ESM fix tracked in [#12132](https://github.com/open-mercato/open-mercato/issues/12132).
+`gcp-valkey-cluster-enabled-iam-tls` meets the RUNBOOK.md promotion rule (`passed`, zero failed or skipped) on unmodified `main` (`8ff3bcf8`) using the stock `test:live` script and is promoted to supported in [Supported matrix](README.md#supported-matrix).
+
+## Re-verification on clean main (2026-12-10)
+
+Package `0.11.0` · unmodified commit `8ff3bcf8` on `main` (includes [#12132](https://github.com/open-mercato/open-mercato/issues/12132) / [#12150](https://github.com/open-mercato/open-mercato/pull/12150)) · Google Cloud Memorystore for Valkey (`europe-west3`) · runner: fresh GCP VPC Compute Engine VM (`Node v24.24.0`), ADC via attached least-privilege service account, zero local patches and `NODE_OPTIONS` unset. Generic identifiers only; no project IDs, project numbers, emails, private IPs, or credentials are recorded.
+
+- **`yarn workspace @open-mercato/enterprise-cache-provider-google-memorystore test:live`**: **passed** (`2` suites, `42` passed, `0` failed, `0` skipped in `42.056 s`):
+  - `src/__tests__/live-harness.unit.test.ts`: **passed**
+  - `src/__tests__/provider.live.test.ts`: **passed** (`39.525 s`, `[cache-live] profile gcp-valkey-cluster-enabled-iam-tls: passed`)
+- Infrastructure torn down immediately after (`terraform destroy`, CLI verified `0` remaining Memorystore/Compute/VPC resources).
 
 ## Hosted GCP run (Stage 1) 2026-12-09
 

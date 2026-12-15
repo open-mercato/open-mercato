@@ -30,6 +30,7 @@ export const privacy: PrivacyModuleDeclaration = {
   exemptTables: {
     customer_companies: { reason: 'Company entities; not a natural person' },
     customer_company_billing: { reason: 'Company billing settings; no personal data' },
+    customer_company_relationship_types: { reason: 'Company type assignments; not a natural person' },
     customer_deal_companies: { reason: 'Company-to-deal links; no personal data' },
     customer_deal_stage_transitions: { reason: 'Deal stage transition history; no personal data' },
     customer_pipelines: { reason: 'Pipeline configuration; no personal data' },

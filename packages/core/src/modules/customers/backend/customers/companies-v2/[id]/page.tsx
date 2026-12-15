@@ -26,6 +26,8 @@ import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
@@ -105,12 +107,23 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
-  const formSchema = React.useMemo(() => createCompanyEditSchema(), [])
-  const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
-  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
+  const { payload: chrome } = useBackendChrome()
+  const canManageCompany = hasFeature(chrome?.grantedFeatures, 'customers.companies.manage')
+  const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
+  const companyFormOptions = React.useMemo(
+    () => ({
+      includeParentCompany: true,
+      includeRelationshipTypes: relationshipTypesLoaded,
+      readOnlyRelationshipTypes: !canManageCompany,
+    }),
+    [relationshipTypesLoaded, canManageCompany],
+  )
+  const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
+  const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
+  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, companyFormOptions), [t, companyFormOptions])
   const initialValues = React.useMemo(
-    () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
-    [data],
+    () => (data ? mapCompanyOverviewToFormValues(data, locale) : undefined),
+    [data, locale],
   )
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'identity', icon: Building2, label: t('customers.companies.form.sections.identity', 'Identity') },
@@ -426,6 +439,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         try {
           payload = buildCompanyEditPayload(values, organizationId, locale, {
             initialParentCompanyId: initialValues?.parentCompanyId,
+            ...(companyFormOptions.includeRelationshipTypes && {
+              includeRelationshipTypes: true,
+              initialRelationshipType: initialValues?.relationshipType ?? [],
+            }),
           })
         } catch (err) {
           if (err instanceof Error) {
@@ -448,7 +465,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         setIsSaving(false)
       }
     },
-    [initialValues, loadData, locale, organizationId, t],
+    [companyFormOptions, initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)

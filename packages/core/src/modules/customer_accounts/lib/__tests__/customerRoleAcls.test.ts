@@ -5,7 +5,15 @@ import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/
 import { ensureDefaultCustomerRoleAcls } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
 
 const modules: Module[] = [
-  { id: 'staff', setup: { defaultCustomerRoleFeatures: { buyer: ['portal.time_reports.view'] } } },
+  {
+    id: 'staff',
+    setup: {
+      defaultCustomerRoleFeatures: {
+        buyer: ['portal.time_reports.view'],
+        constructor: ['portal.custom.view'],
+      },
+    },
+  },
 ]
 
 function createEntityManager(registered: boolean) {
@@ -19,6 +27,7 @@ function createEntityManager(registered: boolean) {
       find: (Entity: unknown) => (registered && Entity === CustomerRole ? { class: CustomerRole } : undefined),
     }),
     findOne,
+    find: jest.fn(async () => []),
     flush,
     persist,
   }
@@ -47,6 +56,10 @@ describe('ensureDefaultCustomerRoleAcls', () => {
     expect(findOne).toHaveBeenCalledWith(
       CustomerRole,
       expect.objectContaining({ tenantId: 'tenant-1', slug: 'buyer' }),
+    )
+    expect(findOne).toHaveBeenCalledWith(
+      CustomerRole,
+      expect.objectContaining({ tenantId: 'tenant-1', slug: 'constructor' }),
     )
   })
 })

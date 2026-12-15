@@ -1,5 +1,10 @@
 /** @jest-environment node */
 import { randomUUID } from 'crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
@@ -66,6 +71,12 @@ jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   resetAuthRateLimit: jest.fn(async () => undefined),
 }))
 
+let mockSharedService: RateLimiterService | null = null
+
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => mockSharedService,
+}))
+
 const mockReportError = jest.fn()
 
 jest.mock('@open-mercato/core/modules/auth/events', () => ({
@@ -74,6 +85,7 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: jest.fn(),
 }))
 
 function makeFormData(data: Record<string, string>) {
@@ -295,6 +307,35 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect((await POST(req)).status).toBe(429)
     expect(req.bodyUsed).toBe(false)
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({ ipCheck: 'trusted-only' }))
+  })
+
+  test.each([undefined, 'false', 'true'])('uses the staff-only limiter policy when configured as %s', async (setting) => {
+    const original = process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+    try {
+      if (setting === undefined) delete process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+      else process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = setting
+      const outage = NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 })
+      jest.mocked(checkAuthRateLimit).mockResolvedValueOnce({ error: null, compoundKey: null })
+      jest.mocked(checkAuthRateLimit).mockResolvedValueOnce({ error: outage, compoundKey: null })
+      const req = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+      })
+
+      expect(await POST(req)).toBe(outage)
+      expect(checkAuthRateLimit).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        ipCheck: 'trusted-only',
+        requireShared: setting === 'true',
+      }))
+      expect(checkAuthRateLimit).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        ipCheck: 'untrusted-only',
+        requireShared: setting === 'true',
+      }))
+      expect(authServiceMock.findUsersByEmail).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED
+      else process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = original
+    }
   })
 
   test('returns unchanged login response when no interceptor matches', async () => {
@@ -806,5 +847,129 @@ describe('POST /api/auth/login — password work profile across rejections', () 
     expect(response.status).toBe(503)
     expect(response.headers.get('retry-after')).toBe('1')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+})
+
+const redisUrl = process.env.QUEUE_TEST_REDIS_URL
+const describeWithRedis = redisUrl ? describe : describe.skip
+
+describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () => {
+  const compoundConfig = readEndpointRateLimitConfig('LOGIN', {
+    points: 5, duration: 60, blockDuration: 60, keyPrefix: 'login',
+  })
+  const ipConfig = readEndpointRateLimitConfig('LOGIN_IP', {
+    points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
+  })
+  const readinessConfig = { points: 100, duration: 10, keyPrefix: 'ready', requireShared: true }
+  const proxyIp = '192.0.2.40'
+  let originalEnv: NodeJS.ProcessEnv
+  let email: string
+  let namespace: string
+  let disconnected = false
+
+  async function connectSharedLimiter() {
+    const service = new RateLimiterService({
+      enabled: true, strategy: 'redis', redisUrl, keyPrefix: namespace, trustProxyDepth: 1,
+    })
+    mockSharedService = service
+    await service.initialize()
+    disconnected = false
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const result = await service.consume('probe', readinessConfig)
+      if (!result.degraded && result.allowed) return
+      await delay(50)
+    }
+    throw new Error('[internal] Redis rate limiter did not become ready')
+  }
+
+  function signIn(password = 'secret', trustedAddress = false) {
+    return POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: trustedAddress ? { 'x-forwarded-for': proxyIp } : {},
+      body: makeFormData({ email, password }),
+    }))
+  }
+
+  beforeEach(async () => {
+    originalEnv = process.env
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      OM_TEST_AUTH_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_LOGIN_REQUIRE_SHARED: 'true',
+    }
+    namespace = `staff-login-test:${randomUUID()}`
+    email = `staff-${randomUUID()}@example.test`
+    jest.clearAllMocks()
+    registerApiInterceptors([])
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    const actual = jest.requireActual<typeof import('@open-mercato/core/modules/auth/lib/rateLimitCheck')>(
+      '@open-mercato/core/modules/auth/lib/rateLimitCheck',
+    )
+    jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
+    jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
+    await connectSharedLimiter()
+  })
+
+  afterEach(async () => {
+    try {
+      if (mockSharedService) {
+        if (disconnected) await connectSharedLimiter()
+        const accountHash = computeEmailHash(email)
+        await Promise.all([
+          mockSharedService.delete('probe', readinessConfig),
+          mockSharedService.delete(proxyIp, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(`identifier:${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+          mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+        ])
+      }
+    } finally {
+      await mockSharedService?.destroy()
+      mockSharedService = null
+      process.env = originalEnv
+    }
+  })
+
+  it('resets the shared account counter after a successful sign-in with a trusted address', async () => {
+    const config = { ...compoundConfig, requireShared: true }
+    const key = `${proxyIp}:${computeEmailHash(email)}`
+    await mockSharedService?.consume(key, config)
+    expect(await mockSharedService?.get(key, config)).toMatchObject({ consumedPoints: 1 })
+    expect((await signIn('secret', true)).status).toBe(200)
+    expect(await mockSharedService?.get(key, config)).toBeNull()
+  })
+
+  it('enforces the fallback rate limit through Redis before creating a session', async () => {
+    const config = { ...compoundConfig, requireShared: true }
+    const key = `${RATE_LIMIT_FALLBACK_KEY}:${computeEmailHash(email)}`
+    for (let point = 0; point < config.points; point += 1) {
+      await mockSharedService?.consume(key, config)
+    }
+    const response = await signIn()
+    expect(response.status).toBe(429)
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 503 without a session during a disconnected shared store and recovers after reconnecting', async () => {
+    await mockSharedService?.destroy()
+    disconnected = true
+    const trusted = await signIn('secret', true)
+    const fallback = await signIn('incorrect')
+    expect(trusted.status).toBe(503)
+    expect(fallback.status).toBe(503)
+    expect(await trusted.json()).toEqual(await fallback.json())
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+
+    process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'false'
+    expect((await signIn()).status).toBe(200)
+    process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'true'
+    process.env.RATE_LIMIT_ENABLED = 'false'
+    expect((await signIn()).status).toBe(200)
+    process.env.RATE_LIMIT_ENABLED = 'true'
+
+    await connectSharedLimiter()
+    expect((await signIn()).status).toBe(200)
   })
 })

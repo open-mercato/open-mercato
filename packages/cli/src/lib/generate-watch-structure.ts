@@ -28,6 +28,7 @@ export type GenerateWatchStructureOptions = {
   openapiInputs?: string[]
   cacheProviderInputs?: string[]
   kmsDriverInputs?: string[]
+  ocrProviderInputs?: string[]
   queueProviderInputs?: string[]
   backupStorageProviderInputs?: string[]
   searchTokenProviderInputs?: string[]
@@ -676,6 +677,7 @@ export function collectGenerateWatchStructureSnapshot(
   )
   addSpecializedInputs(options.cacheProviderInputs, { category: 'cache-providers' }, 'cache-provider-input', 'membership')
   addSpecializedInputs(options.kmsDriverInputs, { category: 'kms-drivers' }, 'kms-driver-input', 'membership')
+  addSpecializedInputs(options.ocrProviderInputs, { category: 'ocr-providers' }, 'ocr-provider-input', 'membership')
   addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
   addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
   addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')

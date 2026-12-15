@@ -6,6 +6,13 @@ import {
   updateDictionaryEntrySchema,
 } from '@open-mercato/core/modules/dictionaries/data/validators'
 import { getPaymentProvider, getShippingProvider } from '../lib/providers'
+import { recurrenceInputSchema } from '../lib/recurrenceInput'
+
+export {
+  SALES_RECURRENCE_MAX_PERIOD_COUNT,
+  recurrenceInputSchema,
+  type RecurrenceInput,
+} from '../lib/recurrenceInput'
 import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
@@ -808,6 +815,7 @@ export const primaryAddressCustomFields = {
 }
 
 export const orderCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
@@ -864,6 +872,7 @@ export const orderUpdateSchema = z
   .merge(orderCreateSchema.partial())
 
 export const quoteCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
   // columns. Checkout's idempotent quote creation (request_quote) sets

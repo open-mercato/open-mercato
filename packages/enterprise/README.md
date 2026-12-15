@@ -84,7 +84,9 @@ Startups below $5M in annual revenue can request a startup discount via [info@op
 
 ## Enterprise Software Package
 
-Every Enterprise subscription includes the proprietary modules in `@open-mercato/enterprise`.
+Every Enterprise subscription includes the proprietary modules in `@open-mercato/enterprise` and all companion commercial packages using the **`packages/enterprise-*` (`@open-mercato/enterprise-*`)** naming convention (such as `@open-mercato/enterprise-ocr-provider-*`, `@open-mercato/enterprise-queue-*`, and `@open-mercato/enterprise-backup-storage-*`), plus the managed cloud cache adapters.
+
+**Package naming & OSS boundary:** Separate commercial packages in this repository are always named `packages/enterprise-*` (`@open-mercato/enterprise-*`), marked `"private": true` with `LICENSE.md` (`"license": "SEE LICENSE IN LICENSE.md"`) and restricted publishing, and gated at runtime behind `OM_ENABLE_ENTERPRISE_MODULES=true`. Open Mercato Core (MIT) keeps only default stock providers — for example, for Document OCR, **only** the default OpenAI provider (`@open-mercato/ocr-provider-openai`) is MIT open source, while all eight additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages.
 
 ### Enterprise Security Bundle
 
@@ -122,8 +124,9 @@ Maintenance mode (`maintenance`), Database Usage (`database_usage`), Data Exit K
 - **Run traces and observability** — Inspect agent runs, tool calls, token usage, and costs in the operator console. Export traces through OpenTelemetry. [Trace capture](../../apps/docs/docs/framework/ai-assistant/agent-trace-capture.mdx) · [OpenTelemetry export](../../apps/docs/docs/framework/ai-assistant/agent-trace-otel-export.mdx)
 - **Evaluations and release checks** — Replay evaluation suites, compare results across runs, and gate releases on regression checks in CI. [Agent evals in CI](../../apps/docs/docs/framework/ai-assistant/agent-eval-ci.mdx)
 - **Production scaling and recovery** — Run agent jobs on dedicated worker processes with tunable concurrency. Queue workers recover process starts that were committed but interrupted before execution began. [Agent orchestration scaling](../../apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
+- **Enterprise Document OCR Providers** — Pluggable commercial OCR provider packages (`packages/enterprise-ocr-provider-*`) for on-host and multi-cloud document recognition across attachments, document-structure fallback, and agent ingestion: [Tesseract](../enterprise-ocr-provider-tesseract/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-tesseract`, on-host CLI), [Ollama](../enterprise-ocr-provider-ollama/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-ollama`, on-host or remote VLM with `qwen4:latest`), [OpenRouter](../enterprise-ocr-provider-openrouter/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-openrouter`), [Microsoft Azure](../enterprise-ocr-provider-azure/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-azure`, AI Vision Read / Document Intelligence / Azure OpenAI Vision), [Google](../enterprise-ocr-provider-google/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-google`, Cloud Vision / Gemini Vision), [Anthropic Claude](../enterprise-ocr-provider-claude/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-claude`, Messages API & sandboxed CLI), [Antigravity CLI](../enterprise-ocr-provider-antigravity/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-antigravity`), and [OpenAI Codex CLI](../enterprise-ocr-provider-codex/LICENSE.md) (`@open-mercato/enterprise-ocr-provider-codex`). Requires a commercial Enterprise license and `OM_ENABLE_ENTERPRISE_MODULES=true`. **Only** the default OpenAI provider (`@open-mercato/ocr-provider-openai`) is included in MIT Open Mercato Core. [Document OCR providers guide](../../apps/docs/docs/architecture/document-ocr-providers.mdx)
 
-Enable the Agent Orchestrator with `OM_ENABLE_ENTERPRISE_MODULES` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`.
+Enable the Agent Orchestrator with `OM_ENABLE_ENTERPRISE_MODULES` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`. Enable Enterprise Document OCR providers with `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_DOCUMENT_OCR_PROVIDER=<provider-id>`.
 
 ### Enterprise Scalability Toolkit
 

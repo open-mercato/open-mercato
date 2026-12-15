@@ -4,6 +4,9 @@ import fs from 'node:fs'
 import ts from 'typescript-js'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveInstalledPackageRootWithRequire } from './module-package'
+import { redirectMovedCoreModules } from './moved-core-modules'
+
+export { MOVED_CORE_MODULES } from './moved-core-modules'
 
 /**
  * Resolved execution environment for the CLI.
@@ -772,7 +775,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
         ? candidateAppDir
         : cwd
 
-  return {
+  const resolver: PackageResolver = {
     isMonorepo: () => _isMonorepo,
 
     getRootDir: () => rootDir,
@@ -792,7 +795,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
         : discoverPackagesInNodeModules(rootDir)
     },
 
-    loadEnabledModules: () => loadEnabledModulesFromConfig(appDir),
+    loadEnabledModules: () => redirectMovedCoreModules(loadEnabledModulesFromConfig(appDir), resolver),
 
     getModulePaths: (entry: ModuleEntry) => {
       const appBase = path.resolve(appDir, 'src/modules', entry.id)
@@ -823,6 +826,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
       return pkgRootFor(rootDir, from, _isMonorepo, appDir)
     },
   }
+  return resolver
 }
 
 /**

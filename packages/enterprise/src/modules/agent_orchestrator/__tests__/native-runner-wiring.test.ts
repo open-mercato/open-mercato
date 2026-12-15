@@ -27,11 +27,14 @@ const createRunMock = jest.fn<Promise<string>, unknown[]>()
 const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
+const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin: boolean }>, unknown[]>(
+  async () => ({ features: [], isSuperAdmin: false }),
+)
 jest.mock('../lib/runtime/persistence', () => ({
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
-  resolveCallerAcl: async () => ({ features: [], isSuperAdmin: false }),
+  resolveCallerAcl: (...args: unknown[]) => resolveCallerAclMock(...args),
   createRun: (...args: unknown[]) => createRunMock(...args),
   completeRun: (...args: unknown[]) => completeRunMock(...args),
   failRun: (...args: unknown[]) => failRunMock(...args),
@@ -151,6 +154,7 @@ beforeEach(() => {
   completeRunMock.mockReset().mockResolvedValue(undefined)
   failRunMock.mockReset().mockResolvedValue(undefined)
   createProposalMock.mockReset().mockResolvedValue(undefined)
+  resolveCallerAclMock.mockReset().mockResolvedValue({ features: [], isSuperAdmin: false })
   captureNativeRunTraceMock.mockReset().mockResolvedValue(undefined)
   checkOutputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
   checkInputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
@@ -704,6 +708,77 @@ describe('post-run trace capture', () => {
       }).run(agentId, {}, runCtx)
       expect(assembleSpy).toHaveBeenCalledTimes(1)
       expect(assembleSpy.mock.calls[0][1].contentCapture).toEqual({ level: 'full', redactPii: false })
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        effectiveAcl: {
+          mode: 'intersect',
+          effectiveMode: 'caller',
+          fallbackReason: 'no_principal',
+          isSuperAdmin: false,
+        },
+      })
+    } finally {
+      assembleSpy.mockRestore()
+    }
+  })
+
+  it('passes intersected effectiveAcl and runAs into ContextResolver.assemble under toolAcl intersect', async () => {
+    const agentId = 'native.intersect_context_viewer_agent'
+    registerFileAgent({
+      id: agentId,
+      moduleId: 'agent_orchestrator',
+      resultKind: 'research',
+      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
+      tools: [],
+      skills: [],
+      subAgents: [],
+      label: 'Intersect viewer test agent',
+      description: 'Researcher agent for intersect viewer wiring tests.',
+      instructions: 'inform',
+      runtime: 'native',
+      principal: { roleFeatures: ['attachments.view', 'customers.deals.view'], toolAcl: 'intersect' },
+    })
+    registerContextModule({
+      capability: agentId,
+      sources: [
+        {
+          kind: 'entity',
+          tier: 'mandatory',
+          entityType: 'test:intersect_subject',
+          priority: 0,
+          fields: ['id'],
+          provenance: entityProvenance('test:intersect_subject'),
+        },
+      ],
+    })
+    const assembleSpy = jest
+      .spyOn(ContextResolverImpl.prototype, 'assemble')
+      .mockResolvedValue({ bundle: {} as never, payloadRef: null, untrustedSpans: [], citableSources: [] })
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+    const agentUserId = '99999999-9999-4999-8999-999999999999'
+    resolveCallerAclMock.mockResolvedValueOnce({ isSuperAdmin: true, features: ['*'] })
+    const rbacService = {
+      loadAcl: jest.fn(async (userId: string) =>
+        userId === agentUserId
+          ? { isSuperAdmin: false, features: ['attachments.view'] }
+          : { isSuperAdmin: true, features: ['*'] },
+      ),
+    }
+    try {
+      await makeService({ registrations: { rbacService } }).run(agentId, {}, {
+        ...runCtx,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+      })
+      expect(assembleSpy).toHaveBeenCalledTimes(1)
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+        effectiveAcl: {
+          mode: 'intersect',
+          isSuperAdmin: false,
+          features: ['attachments.view'],
+        },
+      })
     } finally {
       assembleSpy.mockRestore()
     }

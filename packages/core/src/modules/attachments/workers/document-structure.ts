@@ -24,6 +24,7 @@ import {
 } from '../lib/documentStructure/engines/registry'
 import {
   applyOcrFallback,
+  DocumentStructureOcrProviderFailedError,
   DocumentStructureOcrUnavailableError,
   resolveEffectiveOcrMode,
   type OcrStructureOptions,
@@ -245,6 +246,13 @@ async function runEngine(
   let cappedPages: number[] = []
   let failedPages: number[] = []
   let ocrSkipped = false
+  let ocrProviderUnavailable = false
+  let ocrProvenance: {
+    providerId: string
+    packageVersion: string | null
+    attemptedPages: number
+    succeededPages: number
+  } | undefined
   if (engine.id === PDF_ENGINE_ID) {
     const outcome = await applyOcrFallback(
       { filePath: input.filePath, result: engineResult, ocr: input.ocrMode, ocrModel: input.ocrModel, signal },
@@ -255,6 +263,8 @@ async function runEngine(
     cappedPages = outcome.cappedPages
     failedPages = outcome.failedPages
     ocrSkipped = outcome.ocrSkipped
+    ocrProviderUnavailable = Boolean(outcome.ocrProviderUnavailable)
+    ocrProvenance = outcome.ocrProvenance
   }
   const pageCapReached =
     finalResult.pageCount !== null && finalResult.pageCharCounts.length < finalResult.pageCount
@@ -265,6 +275,10 @@ async function runEngine(
     ocrCappedPageCount: cappedPages.length,
     ocrFailedPageCount: failedPages.length,
     pageCapReached,
+    ...(ocrProvenance ? { ocrProvider: ocrProvenance } : {}),
+  }
+  if (ocrProviderUnavailable && finalResult.blocks.length === 0) {
+    throw new DocumentStructureOcrProviderFailedError()
   }
   if (ocrSkipped && finalResult.blocks.length === 0) {
     return skippedDraft({ id: engineName, version: engine.version }, 'no_text_layer_ocr_disabled', stats)

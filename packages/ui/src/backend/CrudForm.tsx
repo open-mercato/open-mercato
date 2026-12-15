@@ -94,6 +94,7 @@ import {
   resolveFieldIssueTranslation,
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { withScopedApiRequestHeaders } from './utils/apiCall'
 import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
 import {
@@ -1072,7 +1073,7 @@ function CrudFormImpl<
     if (typeof snake === 'string' && snake.length > 0) return snake
     return null
   }, [disableOptimisticLock, optimisticLockUpdatedAt, initialValues])
-  const { sectionMutationClient, canSubmit, canDelete, runSectionMutation } = useCrudFormSectionMutation(
+  const { sectionMutationClient, canSubmit, canDelete: sectionCanDelete, runSectionMutation } = useCrudFormSectionMutation(
     acceptedSectionPolicy, operation === 'create' && acceptedSectionPolicy
       ? (disableOptimisticLock ? undefined : optimisticLockUpdatedAt) : resolvedOptimisticLockUpdatedAt, formId, formReadOnly,
   )
@@ -1371,10 +1372,38 @@ function CrudFormImpl<
     () => mergeInjectionEventParticipants(injectionWidgets, injectedFieldWidgets),
     [injectionWidgets, injectedFieldWidgets],
   )
+  const injectionWidgetsLoading = primaryInjectionLoading || legacyInjectionLoading || primaryFieldsLoading || legacyFieldsLoading
+  const recordGuardsLoading = Boolean(resolvedInjectionSpotId && injectionContext.resourceKind && injectionContext.resourceId) && injectionWidgetsLoading
+  const canDelete = sectionCanDelete && !recordGuardsLoading
   const { triggerEvent: triggerInjectionEvent } = useInjectionSpotEvents(resolvedInjectionSpotId ?? '', injectionParticipants, {
     context: injectionContext,
-    triggerOnLoad: !isLoading && !primaryInjectionLoading && !legacyInjectionLoading && !primaryFieldsLoading && !legacyFieldsLoading,
+    triggerOnLoad: !isLoading && !injectionWidgetsLoading,
   })
+  const deferredSubmit = React.useRef<{
+    form: HTMLFormElement
+    resourceKind: typeof injectionContext.resourceKind
+    resourceId: typeof injectionContext.resourceId
+    scopeVersion: number
+    generation: number
+    draft: string
+  } | null>(null)
+  React.useEffect(() => {
+    const intent = deferredSubmit.current
+    if (!intent) return
+    const isCurrentDraft = intent.form.isConnected
+      && intent.resourceKind === injectionContext.resourceKind
+      && intent.resourceId === injectionContext.resourceId
+      && intent.scopeVersion === getCurrentOrganizationScopeVersion()
+      && intent.generation === fieldChangeFormGenerationRef.current
+      && intent.draft === createDirtySnapshot(valuesRef.current)
+    if (!canSubmit || formReadOnly || !isCurrentDraft) {
+      deferredSubmit.current = null
+      return
+    }
+    if (recordGuardsLoading) return
+    deferredSubmit.current = null
+    intent.form.requestSubmit()
+  }, [canSubmit, formReadOnly, injectionContext.resourceKind, injectionContext.resourceId, recordGuardsLoading])
   const extendedInjectionEventsEnabled = CRUDFORM_EXTENDED_EVENTS_ENABLED && Boolean(resolvedInjectionSpotId)
 
   // Fields that active injection widgets declare as required (e.g. the SEO helper
@@ -3149,11 +3178,22 @@ function CrudFormImpl<
     void fieldsetManagerRef.current.submit()
   }, [])
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     if (e.target !== e.currentTarget) return
     e.preventDefault()
     if (formReadOnly || !canSubmit) return
     if (submittingRef.current) return
+    if (recordGuardsLoading) {
+      deferredSubmit.current = {
+        form: e.currentTarget,
+        resourceKind: injectionContext.resourceKind,
+        resourceId: injectionContext.resourceId,
+        scopeVersion: getCurrentOrganizationScopeVersion(),
+        generation: fieldChangeFormGenerationRef.current,
+        draft: createDirtySnapshot(valuesRef.current),
+      }
+      return
+    }
     submittingRef.current = true
     setActiveRejection(false)
     let saved = false
@@ -4250,7 +4290,12 @@ function CrudFormImpl<
           className={embedded ? 'min-h-[1px]' : 'min-h-[400px]'}
         >
           {wrapFormBody(
-            <form id={formId} onSubmit={handleSubmit} className={`${densityStackLg} ${dialogFormPadding}`}>
+            <form
+              id={formId}
+              aria-busy={recordGuardsLoading || undefined}
+              onSubmit={handleSubmit}
+              className={`${densityStackLg} ${dialogFormPadding}`}
+            >
             {resolvedInjectionSpotId ? (
               <InjectionSpot
                 spotId={resolvedInjectionSpotId}
@@ -4337,6 +4382,7 @@ function CrudFormImpl<
           <div>
           <form
             id={formId}
+            aria-busy={recordGuardsLoading || undefined}
             onSubmit={handleSubmit}
             className={`${embedded ? densityStackLg : `rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`} ${dialogFormPadding}`}
           >

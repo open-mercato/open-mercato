@@ -46,7 +46,7 @@ const EXPOSURE_HELP_LINES = [
   'Exposure options (override OM_MCP_* env vars):',
   '  --tools <csv>           Allowlist of tool names or prefix globs (e.g. customers.*,search)',
   '  --exclude-tools <csv>   Denylist of tool names or prefix globs',
-  '  --mutation-mode <mode>  direct | deny | approval (default: OM_MCP_MUTATION_MODE, then approval in production / direct otherwise)',
+  '  --mutation-mode <mode>  approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
   '  --no-agent-tools        Hide tools that wrap AI agents',
 ]
 
