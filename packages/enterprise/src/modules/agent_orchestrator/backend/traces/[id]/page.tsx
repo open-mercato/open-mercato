@@ -622,6 +622,11 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       <StatusBadge variant={runStatusVariant(run.status)}>
                         {t(runStatusLabelKey(run.status))}
                       </StatusBadge>
+                      {run.source === 'eval' ? (
+                        <span data-testid="trace-detail-eval-badge">
+                          <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
+                        </span>
+                      ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {evalTotal > 0 ? (

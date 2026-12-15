@@ -8,7 +8,6 @@ import {
   describeQueueRouting,
   getExternalQueueStatus,
   isExternalQueueSelected,
-  redriveExternalQueue,
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
@@ -50,6 +49,7 @@ import {
   resolveLazyRestart,
 } from './lib/auto-spawn-workers'
 import { startLazyWorkerSupervisor } from './lib/queue-worker-supervisor'
+import { runQueueRedrive } from './lib/queue-redrive'
 import { applyEventsSingleDeliveryGuard } from './lib/events-single-delivery'
 import { createPerJobWorkerHandler } from './lib/worker-job-handler'
 import {
@@ -1041,6 +1041,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getKmsDriverManifestPaths },
     { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
+    { getStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
     { getRateLimitAdmissionProviderManifestPaths },
@@ -1059,6 +1060,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/kms-drivers'),
     import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/storage-providers'),
     import('./lib/generators/search-token-providers'),
     import('./lib/generators/scheduler-providers'),
     import('./lib/generators/rate-limit-admission-providers'),
@@ -1114,6 +1116,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      storageProviderInputs: getStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
       rateLimitAdmissionProviderInputs: getRateLimitAdmissionProviderManifestPaths(resolver.getAppDir()),
@@ -1494,7 +1497,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1507,6 +1510,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
       await generateRateLimitAdmissionProviders({ resolver, quiet: true })
@@ -2431,19 +2435,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       },
       {
         command: 'redrive',
-        run: async (args: string[]) => {
-          const [queueName, limitText = '10'] = args
-          const limit = Number(limitText)
-          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
-            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
-          }
-          try {
-            const moved = await redriveExternalQueue(queueName, limit)
-            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
-          } finally {
-            await closeQueueProviders()
-          }
-        },
+        run: runQueueRedrive,
       },
     ],
   } as any)

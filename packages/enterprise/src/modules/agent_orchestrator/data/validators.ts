@@ -262,6 +262,9 @@ export const normalizeRunIdPrefix = normalizeUuidPrefix
 /** The run-list spelling of the same uuid range (`GET /runs?idPrefix=`). */
 export const runIdPrefixRange = uuidPrefixRange
 
+export const runSourceSchema = z.enum(['runtime', 'eval'])
+export type RunSource = z.infer<typeof runSourceSchema>
+
 /** Query schema for GET /runs (list + ?id= detail). */
 export const runListQuerySchema = z
   .object({
@@ -271,6 +274,8 @@ export const runListQuerySchema = z
     /** Run-id prefix search (see `runIdPrefixRange`); ignored when `id` is set. */
     idPrefix: runIdPrefixSchema.optional(),
     agentId: z.string().optional(),
+    /** Run origin (`runtime` for production traffic, `eval` for eval suite replays). */
+    source: runSourceSchema.optional(),
     status: z.enum(['running', 'ok', 'error', 'cancelled']).optional(),
     resultKind: z.enum(['research', 'proposal', 'artifact']).optional(),
     /** The agent's DECLARED type (`agent_runs.agent_type`); runs without one never match. */
@@ -1014,7 +1019,12 @@ export const agentMetricRollupMetricsSchema = z.object({
   overrides: z.number().int().nonnegative(),
   overrideRate: z.number().min(0).max(1).nullable(),
   avgLatencyMs: z.number().nonnegative().nullable(),
-  costMinorTotal: z.number().nonnegative(),
+  /** Null when runs in the window span multiple currencies; see `costMinorByCurrency`. */
+  costMinorTotal: z.number().nonnegative().nullable(),
+  /** Per-ISO-currency minor-unit spend totals (never sums across distinct currencies). */
+  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()).optional(),
+  /** Unambiguous ISO currency code when all priced runs share one currency; else null. */
+  currency: z.string().length(3).nullable().optional(),
   disposedProposals: z.number().int().nonnegative(),
   approveUnchangedRate: z.number().min(0).max(1).nullable(),
   // Additive observability keys (UX data-honesty pass). Optional so rollup rows

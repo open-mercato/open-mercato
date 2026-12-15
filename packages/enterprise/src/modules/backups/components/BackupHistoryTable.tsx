@@ -1,18 +1,22 @@
 'use client'
 
 import * as React from 'react'
+import { Check } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import type { BackupStorageMode } from '@open-mercato/shared/lib/backups/storage-driver'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { cn } from '@open-mercato/shared/lib/utils'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BackupRunStatusBadge, BackupVerifyStatusBadge } from './BackupStatusBadge'
 import { formatBytes, formatUtcTimestamp } from './format'
-import type { BackupStorageMode } from '@open-mercato/shared/lib/backups/storage-driver'
-import type { BackupRunDto } from './types'
+import type { BackupDestinationStatusDto, BackupRunDto } from './types'
 
-interface BackupHistoryTableProps {
+export const FOREIGN_DESTINATION_FILTER = '__foreign__'
+
+export interface BackupHistoryTableProps {
   runs: BackupRunDto[]
   loading: boolean
   hasMore: boolean
@@ -21,6 +25,12 @@ interface BackupHistoryTableProps {
   busyRunId: string | null
   activeProviderId?: string | null
   activeTargetMode?: BackupStorageMode | null
+  multiDestination?: boolean
+  destinations?: BackupDestinationStatusDto[]
+  defaultDestinationId?: string | null
+  foreignArchiveCount?: number
+  selectedDestinationId?: string | null
+  onSelectDestination?: (destinationId: string | null) => void
   onLoadMore: () => void
   onVerify: (run: BackupRunDto) => void
   onResume: (run: BackupRunDto) => void
@@ -37,6 +47,12 @@ export function BackupHistoryTable({
   busyRunId,
   activeProviderId,
   activeTargetMode,
+  multiDestination = false,
+  destinations = [],
+  defaultDestinationId = null,
+  foreignArchiveCount = 0,
+  selectedDestinationId = null,
+  onSelectDestination,
   onLoadMore,
   onVerify,
   onResume,
@@ -45,19 +61,29 @@ export function BackupHistoryTable({
 }: BackupHistoryTableProps) {
   const t = useT()
   const locale = useLocale()
+  const isMultiDestination = multiDestination || destinations.length > 1
+
+  const destinationLabelById = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const dest of destinations) {
+      map.set(dest.id, dest.label)
+    }
+    return map
+  }, [destinations])
 
   const columns = React.useMemo<ColumnDef<BackupRunDto>[]>(
     () => [
       {
         id: 'startedAt',
         header: t('backups.ui.history.columns.started', 'Started'),
+        size: 220,
         cell: ({ row }) => (
-          <div className="flex flex-col">
+          <div className="flex min-w-44 flex-col">
             <span className="whitespace-nowrap text-sm font-medium text-foreground">
               {formatUtcTimestamp(row.original.startedAt ?? row.original.createdAt, locale)}
             </span>
             {row.original.label ? (
-              <span className="text-xs text-muted-foreground">{row.original.label}</span>
+              <span className="truncate text-xs text-muted-foreground">{row.original.label}</span>
             ) : null}
           </div>
         ),
@@ -96,27 +122,49 @@ export function BackupHistoryTable({
         ),
       },
       {
-        id: 'provider',
-        header: t('backups.ui.history.columns.provider', 'Provider'),
+        id: isMultiDestination ? 'destination' : 'provider',
+        header: isMultiDestination
+          ? t('backups.ui.history.columns.destination', 'Destination')
+          : t('backups.ui.history.columns.provider', 'Provider'),
         cell: ({ row }) => {
           const isForeign = row.original.matchesActiveTarget === false
           const providerId = row.original.storageProviderId
+          const matchedId = row.original.matchedDestinationId ?? row.original.storageDestinationId
+          const resolvedLabel =
+            row.original.destinationLabel ??
+            (matchedId ? destinationLabelById.get(matchedId) ?? matchedId : null)
+
+          if (isForeign) {
+            return (
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t('backups.ui.history.previousTarget', 'Previous target')}
+                </span>
+                {providerId ? (
+                  <span className="font-mono text-xs text-muted-foreground">{providerId}</span>
+                ) : null}
+              </div>
+            )
+          }
+
+          if (isMultiDestination && resolvedLabel) {
+            return (
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-foreground">{resolvedLabel}</span>
+                {providerId ? (
+                  <span className="font-mono text-xs text-muted-foreground">{providerId}</span>
+                ) : null}
+              </div>
+            )
+          }
+
           return (
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-1">
               {providerId ? (
                 <span className="font-mono text-xs text-foreground">{providerId}</span>
               ) : (
-                <span className="text-xs text-muted-foreground">
-                  {isForeign
-                    ? t('backups.ui.history.previousTarget', 'Previous target')
-                    : '—'}
-                </span>
+                <span className="text-xs text-muted-foreground">—</span>
               )}
-              {isForeign && providerId ? (
-                <span className="text-xs text-muted-foreground">
-                  {t('backups.ui.history.previousTarget', 'Previous target')}
-                </span>
-              ) : null}
             </div>
           )
         },
@@ -134,7 +182,9 @@ export function BackupHistoryTable({
         id: 'size',
         header: t('backups.ui.history.columns.size', 'Size'),
         cell: ({ row }) => (
-          <span className="whitespace-nowrap text-sm text-foreground">{formatBytes(row.original.sizeBytes, locale)}</span>
+          <span className="whitespace-nowrap text-sm text-foreground">
+            {formatBytes(row.original.sizeBytes, locale)}
+          </span>
         ),
       },
       {
@@ -143,7 +193,7 @@ export function BackupHistoryTable({
         cell: ({ row }) => <BackupVerifyStatusBadge status={row.original.verifyStatus} />,
       },
     ],
-    [locale, t],
+    [destinationLabelById, isMultiDestination, locale, t],
   )
 
   const renderRowActions = React.useCallback(
@@ -203,11 +253,104 @@ export function BackupHistoryTable({
     [busyRunId, canManage, onDelete, onDownloadManifest, onResume, onVerify, t],
   )
 
+  const totalArchives =
+    destinations.reduce((sum, d) => sum + d.archiveCount, 0) + foreignArchiveCount
+
+  const restoreHintDestinationId =
+    selectedDestinationId === FOREIGN_DESTINATION_FILTER
+      ? '<DESTINATION_ID>'
+      : selectedDestinationId
+        ? selectedDestinationId
+        : defaultDestinationId ?? '<DESTINATION_ID>'
+
   return (
     <section
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5 shadow-sm"
       data-testid="backups-history-section"
     >
+      {isMultiDestination && onSelectDestination ? (
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t('backups.ui.history.filterAriaLabel', 'Filter history by destination')}
+          data-testid="backups-history-destination-filters"
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-pressed={selectedDestinationId === null}
+            onClick={() => onSelectDestination(null)}
+            data-testid="backups-history-filter-all"
+            className={cn(
+              'h-auto inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
+              selectedDestinationId === null
+                ? 'border-accent-indigo bg-accent-indigo/5 text-foreground hover:bg-accent-indigo/10 hover:text-accent-indigo'
+                : 'border-border bg-card text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+            )}
+          >
+            {selectedDestinationId === null ? (
+              <Check className="size-3 text-accent-indigo" aria-hidden />
+            ) : null}
+            {t('backups.ui.history.filterAll', 'All ({count})', { count: totalArchives })}
+          </Button>
+
+          {destinations.map((dest) => {
+            const active = selectedDestinationId === dest.id
+            return (
+              <Button
+                key={dest.id}
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-pressed={active}
+                onClick={() => onSelectDestination(active ? null : dest.id)}
+                data-testid={`backups-history-filter-${dest.id}`}
+                className={cn(
+                  'h-auto inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
+                  active
+                    ? 'border-accent-indigo bg-accent-indigo/5 text-foreground hover:bg-accent-indigo/10 hover:text-accent-indigo'
+                    : 'border-border bg-card text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                )}
+              >
+                {active ? <Check className="size-3 text-accent-indigo" aria-hidden /> : null}
+                {`${dest.label} (${dest.archiveCount})`}
+              </Button>
+            )
+          })}
+
+          {foreignArchiveCount > 0 || selectedDestinationId === FOREIGN_DESTINATION_FILTER ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={selectedDestinationId === FOREIGN_DESTINATION_FILTER}
+              onClick={() =>
+                onSelectDestination(
+                  selectedDestinationId === FOREIGN_DESTINATION_FILTER
+                    ? null
+                    : FOREIGN_DESTINATION_FILTER,
+                )
+              }
+              data-testid="backups-history-filter-__foreign__"
+              className={cn(
+                'h-auto inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
+                selectedDestinationId === FOREIGN_DESTINATION_FILTER
+                  ? 'border-accent-indigo bg-accent-indigo/5 text-foreground hover:bg-accent-indigo/10 hover:text-accent-indigo'
+                  : 'border-border bg-card text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+              )}
+            >
+              {selectedDestinationId === FOREIGN_DESTINATION_FILTER ? (
+                <Check className="size-3 text-accent-indigo" aria-hidden />
+              ) : null}
+              {t('backups.ui.history.filterPreviousTarget', 'Previous target ({count})', {
+                count: foreignArchiveCount,
+              })}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <DataTable<BackupRunDto>
         title={t('backups.ui.history.title', 'History')}
         columns={columns}
@@ -216,7 +359,11 @@ export function BackupHistoryTable({
         rowActions={renderRowActions}
         emptyState={
           <TabEmptyState
-            title={t('backups.ui.history.empty', 'No backup runs recorded yet.')}
+            title={
+              selectedDestinationId
+                ? t('backups.ui.history.emptyFiltered', 'No backup runs recorded for this destination yet.')
+                : t('backups.ui.history.empty', 'No backup runs recorded yet.')
+            }
           />
         }
       />
@@ -241,7 +388,15 @@ export function BackupHistoryTable({
         className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
         data-testid="backups-restore-hint"
       >
-        {activeTargetMode === 'remote' && activeProviderId ? (
+        {isMultiDestination ? (
+          <span>
+            {t(
+              'backups.ui.history.restoreHintDestination',
+              'Restore: mercato-backup restore --destination {destinationId} --artifact-id <BACKUP_ID> --target-service <service> (see operator guide). No restore over HTTP.',
+              { destinationId: restoreHintDestinationId },
+            )}
+          </span>
+        ) : activeTargetMode === 'remote' && activeProviderId ? (
           <span>
             {t(
               'backups.ui.history.restoreHintRemote',

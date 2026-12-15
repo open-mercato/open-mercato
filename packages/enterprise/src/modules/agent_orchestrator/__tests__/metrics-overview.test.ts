@@ -138,9 +138,11 @@ function freshRollup(
     tenantId: TENANT_A,
     organizationId: ORG_A,
     agentId,
+    windowKey,
     windowStart: new Date(windowEnd.getTime() - spanMs),
     windowEnd,
     computedAt: new Date(),
+    updatedAt: new Date(),
     metrics: {
       totalRuns,
       evaluatedRuns: 0,
