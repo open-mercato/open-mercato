@@ -67,6 +67,12 @@ const listSchema = z
     createdFrom: z.string().optional(),
     createdTo: z.string().optional(),
     id: z.string().uuid().optional(),
+<<<<<<< HEAD
+=======
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
+    parentCompanyId: companyParentIdSchema.optional(),
+>>>>>>> 6a916cf5bd (fix(documents): verify linked records in the document organization (#7780) (#10127))
     tagIds: z
       .string()
       .optional()
@@ -142,6 +148,12 @@ const crud = makeCrudRoute({
       const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'company' } }
       if (query.id) filters.id = { $eq: query.id }
+<<<<<<< HEAD
+=======
+      if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+      if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
+      if (query.parentCompanyId) filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
+>>>>>>> 6a916cf5bd (fix(documents): verify linked records in the document organization (#7780) (#10127))
       if (query.search) {
         const matchingIds = ctx
           ? await findMatchingEntityIdsBySearchTokensAcrossSources({
