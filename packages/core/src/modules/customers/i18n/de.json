@@ -2226,6 +2226,7 @@
   "customers.identifiers.errors.changed": "Die Unternehmenskennungen haben sich geändert. Aktualisieren Sie die Seite und versuchen Sie es erneut.",
   "customers.identifiers.errors.collection": "Bearbeiten Sie jede Kennung einzeln.",
   "customers.identifiers.errors.country": "Wählen Sie ein Land, in dem dieser Kennungstyp gilt.",
+  "customers.identifiers.errors.draftChanged": "Sie haben beim Speichern eine Kennung geändert. Prüfen Sie Ihre Änderungen und speichern Sie erneut.",
   "customers.identifiers.errors.duplicate": "Diese Kennung ist für dieses Unternehmen bereits vorhanden.",
   "customers.identifiers.errors.notFound": "Unternehmen oder Kennung nicht gefunden.",
   "customers.identifiers.errors.organization": "Wählen Sie eine Organisation aus, um nach Duplikaten zu suchen.",

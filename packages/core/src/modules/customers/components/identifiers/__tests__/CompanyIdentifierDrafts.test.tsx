@@ -53,6 +53,12 @@ const created = { result: { id: 'created-company' }, ok: true, status: 201, cach
 describe('Company create duplicate checks', () => {
   const match = { companyEntityId: '9610a642-a34c-487c-9059-fec205a3da0a', displayName: 'Related company' }
   const duplicate = { ...created, status: 200, result: { matches: [match], truncated: false } }
+  async function renderDraftForm() {
+    const view = renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await screen.findAllByRole('textbox', { name: 'Value' })
+    return view
+  }
+
   beforeEach(() => {
     jest.useFakeTimers()
     jest.mocked(apiCall).mockReset()
@@ -66,7 +72,7 @@ describe('Company create duplicate checks', () => {
 
   it('lets manage-only users create identifiers without calling the view-protected preview', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.manage'] })
-    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await renderDraftForm()
     expect(screen.getByRole('textbox', { name: 'Value' })).toBeEnabled()
     await act(() => jest.advanceTimersByTimeAsync(350))
     await act(async () => { fireEvent.submit(screen.getByRole('form')) })
@@ -74,11 +80,25 @@ describe('Company create duplicate checks', () => {
     expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [draft] }))
   })
 
+  it('rejects a stale company submission when the identifier changes while a guard is pending', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.manage'] })
+    await renderDraftForm()
+    const startSubmit = form.onSubmit
+    const changed = { ...draft, value: 'PL 001-99' }
+    fireEvent.change(screen.getByRole('textbox', { name: 'Value' }), { target: { value: changed.value } })
+    await expect(startSubmit?.({ ...company, identifiers: [changed] })).rejects.toMatchObject({
+      message: en['customers.identifiers.errors.draftChanged'],
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+    await act(async () => { await form.onSubmit?.({ ...company, identifiers: [changed] }) })
+    expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [changed] }))
+  })
+
   it('freezes drafts until the company request fails or the page redirects', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.manage'] })
     const pending = Promise.withResolvers<typeof created>()
     jest.mocked(createCrud).mockReturnValueOnce(pending.promise)
-    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await renderDraftForm()
     const value = screen.getByRole('textbox', { name: 'Value' })
     const remove = screen.getByRole('button', { name: 'Remove identifier 1' })
     const add = screen.getByRole('button', { name: 'Add identifier' })
@@ -97,7 +117,7 @@ describe('Company create duplicate checks', () => {
   it('honors wildcards and drops prior warnings while the new scope has no grants', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
     jest.mocked(apiCall).mockResolvedValueOnce(duplicate)
-    const view = renderWithProviders(<CreateCompanyPage />, { dict: en })
+    const view = await renderDraftForm()
     await act(() => jest.advanceTimersByTimeAsync(350))
     expect(screen.getByRole('alert')).toHaveTextContent(match.displayName)
     view.rerender(<CreateCompanyPage />)
@@ -116,7 +136,7 @@ describe('Company create duplicate checks', () => {
     const pending = Promise.withResolvers<ApiCallResult<unknown>>()
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.*'] })
     jest.mocked(apiCall).mockReturnValueOnce(pending.promise)
-    const view = renderWithProviders(<CreateCompanyPage />, { dict: en })
+    const view = await renderDraftForm()
     const createForm = screen.getByRole<HTMLFormElement>('form')
     fireEvent.submit(createForm)
     expect(apiCall).toHaveBeenCalledTimes(1)
@@ -136,7 +156,7 @@ describe('Company create duplicate checks', () => {
     const identifiers = [draft, { ...draft, value: 'PL 001-24' }]
     mockValues = { ...company, identifiers }
     jest.mocked(apiCall).mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(duplicate)
-    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await renderDraftForm()
     const createForm = screen.getByRole<HTMLFormElement>('form')
     await act(async () => createForm.requestSubmit())
     expect(apiCall).toHaveBeenCalledTimes(2)
@@ -150,7 +170,7 @@ describe('Company create duplicate checks', () => {
   it.each([0, 350])('saves the company once when a preview fails and submit happens after %i ms', async (delay) => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.*'] })
     jest.mocked(apiCall).mockRejectedValueOnce(new Error('Offline'))
-    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    await renderDraftForm()
     await act(() => jest.advanceTimersByTimeAsync(delay))
     await act(async () => { fireEvent.submit(screen.getByRole('form')) })
     await act(() => jest.advanceTimersByTimeAsync(350))

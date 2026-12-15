@@ -32,8 +32,9 @@ export function checkIdentifier(value: unknown, options?: IdentifierEditOptions)
     if (!companyIdentifierDraftSchema.shape.value.safeParse(legacy.data.value).success) {
       return { error: 'value', key: 'customers.identifiers.errors.value' }
     }
-    return legacy.data.value.length <= COMPANY_TAX_ID_MAX_LENGTH
-      ? { draft: legacy.data, normalized: legacy.data.value }
+    const normalized = legacy.data.value.trim()
+    return normalized.length <= COMPANY_TAX_ID_MAX_LENGTH
+      ? { draft: legacy.data, normalized }
       : { error: 'value', key: 'customers.identifiers.errors.primaryLength' }
   }
   const parsed = companyIdentifierDraftSchema.safeParse(value)

@@ -9,7 +9,8 @@ import type { CompanyIdentifierDraft } from '../../../data/validators'
 import en from '../../../i18n/en.json'
 import { createIdentifierDraftsField } from '../CompanyIdentifierDrafts'
 import { CompanyIdentifierEditor, createIdentifierField, readIdentifier, rethrowIdentifierError } from '../CompanyIdentifierEditor'
-import { CompanyIdentifierPreview, useIdentifierPreviews } from '../CompanyIdentifierPreview'
+import { CompanyIdentifierPreview } from '../CompanyIdentifierPreview'
+import { useIdentifierPreviews } from '../useIdentifierPreviews'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 
@@ -24,20 +25,20 @@ function response(matches: typeof match[], truncated: boolean): ApiCallResult<un
 
 function Drafts() {
   const [value, setValue] = React.useState<unknown>([])
-  const field = createIdentifierDraftsField(useIdentifierPreviews())
+  const field = createIdentifierDraftsField(useIdentifierPreviews().previews)
   if (field.type !== 'custom') return null
   return field.component({ id: 'identifiers', value, setValue })
 }
 
-function IdentifierForm({ save }: { save: () => void }) {
+function IdentifierForm({ save, loading = false }: { save: () => void; loading?: boolean }) {
   const [value, setValue] = React.useState<unknown>(input)
-  const previews = useIdentifierPreviews()
+  const { previews } = useIdentifierPreviews()
   const field = createIdentifierField(companyEntityId, undefined, previews)
   if (field.type !== 'custom') return null
   return (
     <div onSubmitCapture={previews.onSubmitCapture}>
       <form aria-label="Identifier" onSubmit={(event) => { event.preventDefault(); save() }}>
-        {field.component({ id: field.id, value, setValue })}
+        {loading ? <div data-identifier-loading role="status" tabIndex={-1} /> : field.component({ id: field.id, value, setValue })}
       </form>
     </div>
   )
@@ -57,7 +58,7 @@ describe('Company identifier fields', () => {
     renderWithProviders(<Drafts />, { dict: en })
     const add = screen.getByRole('button', { name: 'Add identifier' })
     fireEvent.click(add)
-    expect(screen.getByRole('combobox', { name: 'Category' })).toHaveTextContent('Tax')
+    expect(await screen.findByRole('combobox', { name: 'Category' })).toHaveTextContent('Tax')
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Type' }), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: en['customers.identifiers.types.usEin'] }))
     expect(screen.getByRole('combobox', { name: 'Country' })).toHaveTextContent('United States')
@@ -159,6 +160,21 @@ describe('Private company identifier duplicate preview', () => {
     fireEvent.submit(form)
     expect(save).toHaveBeenCalledTimes(1)
     expect(apiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds a prefilled value until its editor can register the duplicate check', async () => {
+    const save = jest.fn()
+    jest.mocked(apiCall).mockResolvedValueOnce(response([match], false))
+    const view = renderWithProviders(<IdentifierForm save={save} loading />, { dict: en })
+    const form = screen.getByRole<HTMLFormElement>('form')
+    fireEvent.submit(form)
+    expect(screen.getByRole('status')).toHaveFocus()
+    expect(save).not.toHaveBeenCalled()
+    view.rerender(<IdentifierForm save={save} />)
+    await act(async () => form.requestSubmit())
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('alert')).toHaveTextContent(match.displayName)
+    expect(save).not.toHaveBeenCalled()
   })
 
   it('joins a pending preview and resumes one guarded submit when there is no match', async () => {

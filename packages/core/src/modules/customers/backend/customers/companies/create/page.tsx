@@ -25,7 +25,7 @@ import { useCustomerAddressCustomFields } from '../../../../components/detail/ho
 import { useCustomerAddressDraftSubmission } from '../../../../components/detail/hooks/useCustomerAddressDraftSubmission'
 import { CustomerAddressDraftRecovery } from '../../../../components/CustomerAddressDraftRecovery'
 import { createIdentifierDraftsField, readIdentifierDrafts } from '../../../../components/identifiers/CompanyIdentifierDrafts'
-import { useIdentifierPreviews } from '../../../../components/identifiers/CompanyIdentifierPreview'
+import { useIdentifierPreviews } from '../../../../components/identifiers/useIdentifierPreviews'
 import { rethrowIdentifierError } from '../../../../components/identifiers/identifierInputs'
 import { resolveReturnTo } from '../../../../lib/returnTo'
 
@@ -41,7 +41,7 @@ export default function CreateCompanyPage() {
   const scope = useOrganizationScopeDetail()
   const { features } = useBackendChromePolicy()
   const [creating, setCreating] = React.useState(false)
-  const previews = useIdentifierPreviews(hasAllFeatures(features, ['customers.companies.view', 'customers.companies.manage']))
+  const { previews, assertCurrent } = useIdentifierPreviews(hasAllFeatures(features, ['customers.companies.view', 'customers.companies.manage']))
   const customFields = useCustomerAddressCustomFields(t)
   const { addressDrafts, recovery, confirmAddressOutcome, submit } = useCustomerAddressDraftSubmission(t, customFields, scope)
 
@@ -110,6 +110,7 @@ export default function CreateCompanyPage() {
                 }
                 throw err
               }
+              assertCurrent(t)
               const identifiers = readIdentifierDrafts(values.identifiers, t)
               if (identifiers.length) payload.identifiers = identifiers
               setCreating(true)

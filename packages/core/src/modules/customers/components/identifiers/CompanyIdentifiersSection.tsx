@@ -22,10 +22,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { listCompanyIdentifierTypes } from '../../lib/companyIdentifierTypes'
 import type { GuardedMutationRunner } from '../detail/hooks/useInteractionMutations'
 import { createIdentifierField, emptyIdentifier, readIdentifier, rethrowIdentifierError } from './CompanyIdentifierEditor'
-import { useIdentifierPreviews } from './CompanyIdentifierPreview'
+import { useIdentifierPreviews } from './useIdentifierPreviews'
 import { canEditRow, identifierPageSchema, type EditableIdentifier, type Identifier } from './identifierRows'
 
 const resource = 'customers/company-identifiers'
+const identifierFormHandle = 'crud-form:customers.customer_company_identifier'
 const pageSize = 20
 
 type Props = {
@@ -46,8 +47,7 @@ function IdentifierDialog({ companyId, row, close, saved, restoreFocus }: {
 }) {
   const t = useT()
   const options = React.useMemo(() => ({
-    legacy: row?.type === 'generic_tax' && row.country === null,
-    isPrimary: row?.isPrimary,
+    legacy: row?.type === 'generic_tax' && row.country === null, isPrimary: row?.isPrimary,
   }), [row])
   const [saving, setSaving] = React.useState(false)
   const active = React.useRef(true)
@@ -60,7 +60,7 @@ function IdentifierDialog({ companyId, row, close, saved, restoreFocus }: {
     active.current = false
     close()
   }
-  const previews = useIdentifierPreviews()
+  const { previews, assertCurrent } = useIdentifierPreviews()
   const fields = React.useMemo(() => [{ ...createIdentifierField(companyId, options, previews), disabled: saving }], [companyId, options, previews, saving])
   const initialValues = React.useMemo(() => row ? {
     id: row.id,
@@ -70,6 +70,7 @@ function IdentifierDialog({ companyId, row, close, saved, restoreFocus }: {
 
   async function submit(values: Record<string, unknown>) {
     if (!active.current) return
+    assertCurrent(t)
     const draft = readIdentifier(values.identifier, t, options)
     setSaving(true)
     try {
@@ -109,7 +110,8 @@ function IdentifierDialog({ companyId, row, close, saved, restoreFocus }: {
         </DialogHeader>
         <CrudForm<Record<string, unknown>>
           embedded
-          entityId="customers:customer_company_identifier"
+          injectionSpotId={identifierFormHandle}
+          replacementHandle={identifierFormHandle}
           resourceKind="customers.company.identifier"
           customFieldsManageMode="hidden"
           fields={fields}

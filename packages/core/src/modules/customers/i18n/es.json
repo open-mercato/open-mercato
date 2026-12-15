@@ -2226,6 +2226,7 @@
   "customers.identifiers.errors.changed": "Los identificadores de la empresa han cambiado. Actualiza la página y vuelve a intentarlo.",
   "customers.identifiers.errors.collection": "Edita cada identificador por separado.",
   "customers.identifiers.errors.country": "Elige un país que admita este tipo de identificador.",
+  "customers.identifiers.errors.draftChanged": "Has modificado un identificador mientras se guardaba. Revisa los cambios y vuelve a guardar.",
   "customers.identifiers.errors.duplicate": "La empresa ya tiene este identificador.",
   "customers.identifiers.errors.notFound": "No se encontró la empresa o el identificador.",
   "customers.identifiers.errors.organization": "Selecciona una organización para buscar duplicados.",

@@ -2226,6 +2226,7 @@
   "customers.identifiers.errors.changed": "The company identifiers have changed. Refresh and try again.",
   "customers.identifiers.errors.collection": "Edit each identifier separately.",
   "customers.identifiers.errors.country": "Choose a country that accepts this identifier type.",
+  "customers.identifiers.errors.draftChanged": "You changed an identifier while saving. Review your changes and save again.",
   "customers.identifiers.errors.duplicate": "This company already has that identifier.",
   "customers.identifiers.errors.notFound": "Company or identifier not found.",
   "customers.identifiers.errors.organization": "Select an organization to check for duplicates.",

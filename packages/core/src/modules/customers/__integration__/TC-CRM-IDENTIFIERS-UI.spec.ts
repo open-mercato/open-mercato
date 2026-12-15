@@ -96,13 +96,17 @@ async function chooseRegistration(page: Page, editor: Locator, value: string) {
 
 async function openTab(page: Page) {
   await expect(page.getByTestId('detail-tabs-row')).toHaveAttribute('aria-busy', 'false')
-  if (await tab(page).isVisible()) {
-    await tab(page).click()
-  } else {
-    await page.getByTestId('detail-tabs-more').click()
-    await page.getByRole('menuitem', { name: 'Identifiers', exact: true }).click()
-  }
-  await expect(tab(page)).toHaveAttribute('aria-selected', 'true')
+  const more = page.getByTestId('detail-tabs-more')
+  const menuItem = page.getByRole('menuitem', { name: 'Identifiers', exact: true })
+  await expect(async () => {
+    if (await tab(page).isVisible()) {
+      await tab(page).click({ timeout: 2_000 })
+    } else {
+      if (!(await menuItem.isVisible())) await more.click({ timeout: 2_000 })
+      await menuItem.click({ timeout: 2_000 })
+    }
+    await expect(tab(page)).toHaveAttribute('aria-selected', 'true', { timeout: 2_000 })
+  }).toPass({ timeout: 15_000 })
 }
 
 async function rowAction(page: Page, value: string, action: 'Edit' | 'Delete') {

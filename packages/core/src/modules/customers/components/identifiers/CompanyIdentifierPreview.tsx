@@ -2,7 +2,6 @@
 
 import * as React from 'react'
 import { z } from 'zod'
-import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail/LoadingMessage'
@@ -10,6 +9,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import type { CompanyIdentifierPreviewInput } from '../../data/validators'
+import type { IdentifierPreviews, PreviewCheck } from './useIdentifierPreviews'
 
 const previewSchema = z.object({
   matches: z.array(z.object({ companyEntityId: z.string().uuid(), displayName: z.string() })).max(20),
@@ -17,58 +17,6 @@ const previewSchema = z.object({
 })
 
 type Preview = 'loading' | 'failed' | 'invalid' | 'organization' | z.infer<typeof previewSchema>
-
-type PreviewCheck = {
-  element: HTMLDivElement
-  ready: boolean
-  run: () => Promise<boolean>
-}
-
-export function useIdentifierPreviews(enabled = true) {
-  return React.useMemo(() => {
-    const checks = new Set<PreviewCheck>()
-    let submission: PreviewCheck[] | undefined
-
-    function cancelSubmission() {
-      submission = undefined
-    }
-
-    function register(check: PreviewCheck) {
-      checks.add(check)
-      cancelSubmission()
-      return () => {
-        checks.delete(check)
-        cancelSubmission()
-      }
-    }
-
-    async function onSubmitCapture(event: React.FormEvent<HTMLElement>) {
-      const form = event.target
-      if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return
-      const pending = [...checks].filter((check) => !check.ready && check.element.closest('form') === form)
-      if (!pending.length) return
-      event.preventDefault()
-      event.stopPropagation()
-      if (submission) return
-      submission = pending
-      const scope = getCurrentOrganizationScopeVersion()
-      const warnings = await Promise.all(pending.map((check) => check.run()))
-      if (submission !== pending) return
-      cancelSubmission()
-      if (!form.isConnected || scope !== getCurrentOrganizationScopeVersion()) return
-      const firstWarning = pending[warnings.indexOf(true)]
-      if (firstWarning) {
-        window.requestAnimationFrame(() => { if (checks.has(firstWarning)) firstWarning.element.focus() })
-      } else {
-        form.requestSubmit()
-      }
-    }
-
-    return { enabled, register, cancelSubmission, onSubmitCapture }
-  }, [enabled])
-}
-
-export type IdentifierPreviews = ReturnType<typeof useIdentifierPreviews>
 
 async function fetchPreview(body: string, isDraft: boolean, signal: AbortSignal): Promise<Preview> {
   try {

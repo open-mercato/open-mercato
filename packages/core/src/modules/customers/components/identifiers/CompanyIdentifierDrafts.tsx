@@ -5,13 +5,17 @@ import { Plus, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { CrudCustomFieldRenderProps, CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail/LoadingMessage'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import type { CompanyIdentifierDraft } from '../../data/validators'
-import { CompanyIdentifierEditor } from './CompanyIdentifierEditor'
-import type { IdentifierPreviews } from './CompanyIdentifierPreview'
+import type { IdentifierPreviews } from './useIdentifierPreviews'
 import { checkIdentifier, editorInputSchema, emptyIdentifier } from './identifierInputs'
+
+const CompanyIdentifierEditor = React.lazy(async () => ({
+  default: (await import('./CompanyIdentifierEditor')).CompanyIdentifierEditor,
+}))
 
 const MAX_DRAFTS = 32
 const draftsSchema = z.array(editorInputSchema.extend({ draftId: z.string().optional() })).max(MAX_DRAFTS)
@@ -39,7 +43,7 @@ export function readIdentifierDrafts(value: unknown, t: TranslateFn): CompanyIde
   })
 }
 
-function CompanyIdentifierDrafts({ value, values, setValue, disabled, error, previews }: CrudCustomFieldRenderProps & {
+function CompanyIdentifierDrafts({ value, values, setValue: commitDrafts, disabled, error, previews }: CrudCustomFieldRenderProps & {
   previews: IdentifierPreviews
 }) {
   const t = useT()
@@ -47,6 +51,11 @@ function CompanyIdentifierDrafts({ value, values, setValue, disabled, error, pre
   const sequence = React.useRef(0)
   const drafts = draftsSchema.safeParse(value).data ?? []
   React.useLayoutEffect(() => { previews.cancelSubmission() }, [previews, values])
+
+  function setValue(next: typeof drafts) {
+    previews.recordEdit()
+    commitDrafts(next)
+  }
 
   function addDraft() {
     const draftId = `${id}-${++sequence.current}`
@@ -69,10 +78,16 @@ function CompanyIdentifierDrafts({ value, values, setValue, disabled, error, pre
               </IconButton>
             </span>
           </legend>
-          <CompanyIdentifierEditor
-            draft={draft} previews={previews} disabled={disabled} showErrors={Boolean(error)} autoFocus={Boolean(draftId)}
-            onChange={(next) => setValue(drafts.map((existing, position) => position === index ? { ...next, draftId } : existing))}
-          />
+          <React.Suspense fallback={(
+            <div data-identifier-loading tabIndex={-1}>
+              <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
+            </div>
+          )}>
+            <CompanyIdentifierEditor
+              draft={draft} previews={previews} disabled={disabled} showErrors={Boolean(error)} autoFocus={Boolean(draftId)}
+              onChange={(next) => setValue(drafts.map((existing, position) => position === index ? { ...next, draftId } : existing))}
+            />
+          </React.Suspense>
         </fieldset>
       ))}
       <Button type="button" variant="outline" disabled={disabled || drafts.length >= MAX_DRAFTS} onClick={addDraft}>

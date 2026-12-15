@@ -14,7 +14,8 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import type { CompanyIdentifierDraft } from '../../data/validators'
 import { isCompanyIdentifierCountry, listCompanyIdentifierTypes } from '../../lib/companyIdentifierTypes'
-import { CompanyIdentifierPreview, type IdentifierPreviews } from './CompanyIdentifierPreview'
+import { CompanyIdentifierPreview } from './CompanyIdentifierPreview'
+import type { IdentifierPreviews } from './useIdentifierPreviews'
 import { checkIdentifier, editorInputSchema, emptyIdentifier, type IdentifierEditOptions } from './identifierInputs'
 
 export { emptyIdentifier, readIdentifier, rethrowIdentifierError } from './identifierInputs'
@@ -175,7 +176,11 @@ export function createIdentifierField(companyEntityId: string, options?: Identif
       <CompanyIdentifierEditor
         {...options} companyEntityId={companyEntityId} previews={previews}
         draft={editorInputSchema.safeParse(value).data ?? emptyIdentifier()}
-        onChange={setValue} disabled={disabled} fieldError={error} autoFocus={autoFocus}
+        onChange={(next) => {
+          previews?.recordEdit()
+          setValue(next)
+        }}
+        disabled={disabled} fieldError={error} autoFocus={autoFocus}
       />
     ),
   }

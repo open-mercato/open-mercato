@@ -1,0 +1,77 @@
+import * as React from 'react'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+
+export type PreviewCheck = {
+  element: HTMLDivElement
+  ready: boolean
+  run: () => Promise<boolean>
+}
+
+export function useIdentifierPreviews(enabled = true) {
+  const latest = React.useRef(0)
+  const [revision, setRevision] = React.useState(0)
+  const previews = React.useMemo(() => {
+    const checks = new Set<PreviewCheck>()
+    let submission: PreviewCheck[] | undefined
+
+    function recordEdit() {
+      cancelSubmission()
+      latest.current += 1
+      setRevision(latest.current)
+    }
+
+    function cancelSubmission() {
+      submission = undefined
+    }
+
+    function register(check: PreviewCheck) {
+      checks.add(check)
+      cancelSubmission()
+      return () => {
+        checks.delete(check)
+        cancelSubmission()
+      }
+    }
+
+    async function onSubmitCapture(event: React.FormEvent<HTMLElement>) {
+      const form = event.target
+      if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return
+      const loading = form.querySelector<HTMLElement>('[data-identifier-loading]')
+      if (loading) {
+        event.preventDefault()
+        event.stopPropagation()
+        loading.focus()
+        return
+      }
+      const pending = [...checks].filter((check) => !check.ready && check.element.closest('form') === form)
+      if (!pending.length) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (submission) return
+      submission = pending
+      const scope = getCurrentOrganizationScopeVersion()
+      const warnings = await Promise.all(pending.map((check) => check.run()))
+      if (submission !== pending) return
+      cancelSubmission()
+      if (!form.isConnected || scope !== getCurrentOrganizationScopeVersion()) return
+      const firstWarning = pending[warnings.indexOf(true)]
+      if (firstWarning) {
+        window.requestAnimationFrame(() => { if (checks.has(firstWarning)) firstWarning.element.focus() })
+      } else {
+        form.requestSubmit()
+      }
+    }
+
+    return { enabled, register, cancelSubmission, onSubmitCapture, recordEdit }
+  }, [enabled])
+
+  function assertCurrent(t: TranslateFn) {
+    if (revision !== latest.current) throw createCrudFormError(t('customers.identifiers.errors.draftChanged'))
+  }
+
+  return { previews, assertCurrent }
+}
+
+export type IdentifierPreviews = ReturnType<typeof useIdentifierPreviews>['previews']
