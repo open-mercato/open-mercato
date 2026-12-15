@@ -78,10 +78,10 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ### Phase 5: API bridges
 
-- [ ] 5.1 Remove deprecated compare-route fields
-- [ ] 5.2 Remove rollup key-drift fallbacks and capped flag
-- [ ] 5.3 Drop the download=1 remnant
-- [ ] 5.4 Clean the deprecation allowlist
+- [x] 5.1 Remove deprecated compare-route fields — e8a740caf2d
+- [x] 5.2 Remove rollup key-drift fallbacks and capped flag — e07b34a00f8
+- [x] 5.3 Drop the download=1 remnant — 17c1038e96e
+- [x] 5.4 Clean the deprecation allowlist — 2c1aafa70ed
 
 ### Phase 6: Validation
 
