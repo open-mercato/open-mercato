@@ -38,6 +38,10 @@ const events = [
   // emails link to /reset/<token> and post to the same confirm endpoint, so
   // those completions arrive with no preceding `auth.password.reset.requested`.
   { id: 'auth.password.reset.completed', label: 'Password Reset Completed', category: 'lifecycle' },
+
+  // Consent evidence events
+  { id: 'auth.consent.granted', label: 'Consent Granted', entity: 'consent', category: 'lifecycle' },
+  { id: 'auth.consent.withdrawn', label: 'Consent Withdrawn', entity: 'consent', category: 'lifecycle' },
 ] as const
 
 export const eventsConfig = createModuleEvents({

@@ -65,6 +65,7 @@ const mockEventBus = { emitEvent: jest.fn() }
 const defaultOrganizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const defaultTenantId = '123e4567-e89b-12d3-a456-426614174000'
 type MockOrganizationScope = {
+  selectionRejected?: boolean
   selectedId: string | null
   filterIds: string[] | null
   allowedIds: string[] | null
@@ -314,6 +315,36 @@ describe('CRUD Factory', () => {
       customFields: { enabled: true, entityId: 'example.todo', pickPrefixed: true },
     },
     del: { idFrom: 'query', softDelete: true },
+  })
+
+  it.each(['GET', 'POST', 'PUT', 'DELETE'] as const)('%s translates a rejected organization selection before any record operation', async (method) => {
+    mockOrganizationScopeOverride = {
+      tenantId: defaultTenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [defaultOrganizationId],
+      selectionRejected: true,
+    }
+    const message = 'Wybrana organizacja jest niedostępna. Wybierz inną organizację i spróbuj ponownie.'
+    mockTranslate.mockImplementation((key: string, fallback?: string) => key === 'api.errors.organizationSelectionInvalid' ? message : fallback ?? key)
+    const response = await route[method](new Request('http://x/api/example/todos?id=missing', {
+      method,
+      ...(method === 'POST' || method === 'PUT' ? {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'missing', title: 'Changed' }),
+      } : {}),
+    }))
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual({ error: message, code: 'organization_selection_invalid' })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.organizationSelectionInvalid', expect.any(String))
+    expect(response.headers.get('set-cookie')).toEqual(method === 'GET' ? expect.stringContaining('om_selected_org=') : null)
+    expect(queryEngine.query).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
+    expect(db).toEqual({})
+    mockTranslate.mockReset().mockImplementation((key: string, fallback?: string) => fallback ?? key)
   })
 
   it('GET returns JSON list via QueryEngine', async () => {
@@ -958,6 +989,108 @@ describe('CRUD Factory', () => {
       const body = await response.json()
       expect(body.items).toEqual([])
       expect(body.total).toBe(0)
+    })
+  })
+
+  describe('list schema with type-changing transforms', () => {
+    const makeTransformRoute = () => {
+      const seen: Array<Record<string, unknown>> = []
+      const transformRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema.extend({
+            onlyOpen: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+          }),
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          buildFilters: (query) => {
+            seen.push({ ...(query as Record<string, unknown>) })
+            return {} as any
+          },
+        },
+      })
+      return { transformRoute, seen }
+    }
+
+    it('parses the query once when no interceptor rewrites it', async () => {
+      const { transformRoute, seen } = makeTransformRoute()
+
+      const response = await transformRoute.GET(new Request('http://x/api/example/todos?onlyOpen=true'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ onlyOpen: true, page: 1, pageSize: 50 }))
+    })
+
+    it('still validates a query an interceptor rewrote', async () => {
+      registerApiInterceptors([{
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.force-page-size',
+          targetRoute: 'example/todos',
+          methods: ['GET'],
+          async before() {
+            return { ok: true, query: { pageSize: '5' } }
+          },
+        }],
+      }])
+      const { transformRoute, seen } = makeTransformRoute()
+
+      const response = await transformRoute.GET(new Request('http://x/api/example/todos'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ pageSize: 5 }))
+    })
+
+    function makeStatusRoute(mutate: (status: unknown[]) => void) {
+      registerApiInterceptors([{
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.mutate-status-in-place',
+          targetRoute: 'example/todos',
+          methods: ['GET'],
+          async before(request: { query?: Record<string, unknown> }) {
+            const status = request.query?.status
+            if (Array.isArray(status)) mutate(status)
+            return { ok: true }
+          },
+        }],
+      }])
+      const seen: Array<Record<string, unknown>> = []
+      const statusRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema.extend({ status: z.array(z.enum(['open', 'done'])).optional() }),
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          buildFilters: (query) => {
+            seen.push({ ...(query as Record<string, unknown>) })
+            return {} as any
+          },
+        },
+      })
+      return { statusRoute, seen }
+    }
+
+    it('rejects an invalid nested value an interceptor writes in place', async () => {
+      const { statusRoute, seen } = makeStatusRoute((status) => { status.push('bogus') })
+
+      const response = await statusRoute.GET(new Request('http://x/api/example/todos?status=open&status=done'))
+
+      expect(response.status).toBe(400)
+      expect(seen).toEqual([])
+    })
+
+    it('applies a valid nested value an interceptor writes in place', async () => {
+      const { statusRoute, seen } = makeStatusRoute((status) => { status.splice(0, status.length, 'done') })
+
+      const response = await statusRoute.GET(new Request('http://x/api/example/todos?status=open&status=done'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ status: ['done'] }))
     })
   })
 

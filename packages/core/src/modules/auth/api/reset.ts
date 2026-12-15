@@ -47,7 +47,11 @@ export async function POST(req: Request) {
     isolateByIdentifierWithoutTrustedIp: true,
   })
   if (rateLimitError) return rateLimitError
-  const parsed = requestPasswordResetSchema.safeParse({ email })
+  const tenantIdField = form.get('tenantId')
+  const parsed = requestPasswordResetSchema.safeParse({
+    email,
+    tenantId: tenantIdField === null ? undefined : tenantIdField,
+  })
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors
     return NextResponse.json({ error: 'Validation failed', fieldErrors }, { status: 422 })
@@ -63,14 +67,14 @@ export async function POST(req: Request) {
     if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
     throw error
   }
-  const requestedEmail = parsed.data.email
+  const { email: requestedEmail, tenantId: requestedTenantId } = parsed.data
   after(async () => {
     try {
       const reset = await runWithFreshDatabaseExecutionContext(
         { kind: 'identity', tenantId: null, source: 'identity', operation: 'auth.reset' },
         () => runWithCacheTenant(null, () => runInOwnedRequestScope(async () => {
           const container = await createRequestContainer()
-          return container.resolve<AuthService>('authService').requestPasswordReset(requestedEmail)
+          return container.resolve<AuthService>('authService').requestPasswordReset(requestedEmail, requestedTenantId)
         })),
       )
       if (!reset) return
@@ -170,10 +174,6 @@ async function sendResetEmail(
 
 export const metadata = { requireAuth: false }
 
-const passwordResetRequestSchema = z.object({
-  email: z.string().email(),
-})
-
 const passwordResetResponseSchema = z.object({
   ok: z.literal(true),
 })
@@ -192,7 +192,7 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Requests a password reset email for the given account. The endpoint always returns `ok: true` to avoid leaking account existence.',
       requestBody: {
         contentType: 'application/x-www-form-urlencoded',
-        schema: passwordResetRequestSchema,
+        schema: requestPasswordResetSchema,
       },
       responses: [
         { status: 200, description: 'Reset request accepted', schema: passwordResetResponseSchema },

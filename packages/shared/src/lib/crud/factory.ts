@@ -32,6 +32,8 @@ import {
 } from './mutation-guard-registry'
 import { recordCrudConflict } from './conflict-metrics'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
+import { getAllOptimisticLockReaders } from './optimistic-lock-store'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from './optimistic-lock-headers'
 import { getAllSyncSubscribers } from './sync-subscriber-store'
 import { getApiInterceptorsForRoute } from './interceptor-registry'
 import { collectSyncSubscribers, runSyncBeforeEvent, runSyncAfterEvent } from './sync-event-runner'
@@ -117,7 +119,8 @@ import {
   parsePendingOperationCapacity,
   type BoundedPendingOperationTracker,
 } from '../telemetry/pending'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 /**
@@ -744,18 +747,50 @@ function attachOperationHeader(res: Response, logEntry: unknown) {
   return res
 }
 
-// An inbound `x-request-id` is caller-controlled, so it is only reused when it still
-// looks like an id. `Headers.get()` yields '' for an empty or whitespace-only header —
-// which `??` would not replace — and an unbounded value carrying spaces or `=` would
-// forge fields in the unquoted `key=value` log line this id exists to be read from.
-const INBOUND_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
-
-function resolveRequestId(request?: Request): string {
-  const inbound = request?.headers.get('x-request-id')?.trim()
-  if (inbound && INBOUND_REQUEST_ID_PATTERN.test(inbound)) return inbound
-  return randomUUID()
+async function attachOptimisticLockResponseHeader(
+  response: Response,
+  input: {
+    request: Request
+    container: AwilixContainer
+    tenantId: string | null | undefined
+    organizationId: string | null
+    resourceKind: string
+    resourceId: string | null | undefined
+    entity?: unknown
+  },
+): Promise<void> {
+  if (!input.request.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)) return
+  if (!input.tenantId || !input.resourceId) return
+  try {
+    let nextUpdatedAt: string | null = null
+    if (input.entity && typeof input.entity === 'object') {
+      const candidate = (input.entity as Record<string, unknown>).updatedAt ?? (input.entity as Record<string, unknown>).updated_at
+      if (candidate instanceof Date && !Number.isNaN(candidate.getTime())) {
+        nextUpdatedAt = candidate.toISOString()
+      } else if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        nextUpdatedAt = candidate.trim()
+      }
+    }
+    if (!nextUpdatedAt) {
+      const reader = getAllOptimisticLockReaders()[input.resourceKind]
+      if (reader) {
+        const em = input.container.resolve('em') as EntityManager
+        const freshEm = typeof em?.fork === 'function' ? em.fork() : em
+        nextUpdatedAt = await reader(freshEm, {
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        })
+      }
+    }
+    if (nextUpdatedAt) {
+      response.headers.set(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, nextUpdatedAt)
+    }
+  } catch {
+    // Non-fatal: never break a committed PUT response if reading the post-commit timestamp fails
+  }
 }
-
 /**
  * Stable, UPPER_SNAKE classification codes for the generic 500/503 fallback
  * bodies below. See `apps/docs/docs/framework/runtime/request-lifecycle.mdx`
@@ -832,10 +867,7 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
       message: err instanceof Error ? err.message : undefined,
       requestId,
     })
-    return json(
-      { error: translate('api.errors.databaseUnavailable', 'Service temporarily unavailable'), code: 'DATABASE_UNAVAILABLE', requestId },
-      { status: 503, headers: { 'Retry-After': '2', 'x-request-id': requestId } },
-    )
+    return buildTransientDbErrorResponse(requestId, translate)
   }
 
   if (isForeignKeyViolation(err)) {
@@ -1013,6 +1045,16 @@ function cleanInterceptorObject(
 ): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object') return undefined
   return Object.fromEntries(Object.entries(value).filter(([, current]) => current !== undefined))
+}
+
+function cloneInterceptorQuery(value: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return structuredClone(value)
+  } catch {
+    // Values that cannot be cloned stay shared; the pre-run snapshot still
+    // detects an in-place rewrite of them.
+    return value
+  }
 }
 
 function isUuid(v: any): v is string {
@@ -2221,7 +2263,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   // org-scoped record operation so the client re-selects. Recovery surfaces
   // (org switcher, nav, profile) are custom routes, not this factory, so they
   // keep working. Returns a 422 Response when rejected, otherwise null.
-  function rejectInvalidOrgSelection(ctx: CrudCtx, action: 'list' | 'create' | 'update' | 'delete'): Response | null {
+  async function rejectInvalidOrgSelection(ctx: CrudCtx, action: 'list' | 'create' | 'update' | 'delete'): Promise<Response | null> {
     if (!ormCfg.orgField) return null
     if (!(ctx.organizationScope as OrganizationScope | null | undefined)?.selectionRejected) return null
     logForbidden({
@@ -2240,9 +2282,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const headers: Record<string, string> = action === 'list'
       ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
       : {}
+    const { translate } = await resolveTranslations()
     return json(
       {
-        error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+        error: translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
         code: 'organization_selection_invalid',
       },
       { status: 422, headers },
@@ -2282,7 +2325,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         finishProfile({ reason: 'unauthorized' })
         return json({ error: 'Unauthorized' }, { status: 401 })
       }
-      const listSelectionRejected = rejectInvalidOrgSelection(ctx, 'list')
+      const listSelectionRejected = await rejectInvalidOrgSelection(ctx, 'list')
       if (listSelectionRejected) {
         finishProfile({ reason: 'organization_selection_invalid' })
         return listSelectionRejected
@@ -2316,11 +2359,16 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return json({ items: [], total: 0, page, pageSize, totalPages: 0 })
       }
 
+      // Interceptors receive shallow copies, so one that edits a nested value in
+      // place (an array from a repeated parameter) would also change `validated`.
+      // Hand them an isolated copy and detect rewrites against a snapshot taken
+      // before they run.
+      const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
       const beforeInterceptors = await applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
-        query: (validated as Record<string, unknown>),
+        query: cloneInterceptorQuery(validated as Record<string, unknown>),
       })
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
@@ -2330,8 +2378,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
       const contributedAccessTerms = beforeInterceptors.accessTerms?.length ? beforeInterceptors.accessTerms : undefined
       const interceptorRewroteQuery = interceptorRequest.query !== undefined
-        && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      if (interceptorRequest.query) {
+        && JSON.stringify(interceptorRequest.query) !== queryBeforeInterceptors
+      // `interceptorRequest.query` carries the already-parsed query even when no
+      // interceptor ran. Parsing that output again fails for schemas whose
+      // transforms change the value type (e.g. 'true' -> true), so re-validate
+      // only a query an interceptor actually rewrote.
+      if (interceptorRewroteQuery && interceptorRequest.query) {
         validated = opts.list.schema.parse(interceptorRequest.query)
       }
       const queryParams = {
@@ -3238,7 +3290,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
       if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const createSelectionRejected = rejectInvalidOrgSelection(requestCtx, 'create')
+      const createSelectionRejected = await rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
       if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
         logForbidden({
@@ -3579,7 +3631,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!opts.update && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const ctx = await withCtx(request)
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const updateSelectionRejected = rejectInvalidOrgSelection(ctx, 'update')
+      const updateSelectionRejected = await rejectInvalidOrgSelection(ctx, 'update')
       if (updateSelectionRejected) return updateSelectionRejected
       if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
         logForbidden({
@@ -3706,6 +3758,14 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const status = action.status ?? 200
         const response = json(resolvedPayload, { status })
         attachOperationHeader(response, logEntry)
+        await attachOptimisticLockResponseHeader(response, {
+          request,
+          container: ctx.container,
+          tenantId: ctx.auth.tenantId,
+          organizationId: scopeOrganizationId,
+          resourceKind,
+          resourceId: candidateId,
+        })
         if (cmdUpdateGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
           await runGuardAfterSuccessCallbacks(cmdUpdateGuardAfterCallbacks, {
             tenantId: ctx.auth.tenantId,
@@ -3927,10 +3987,30 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
         }
         if (afterInterceptors?.ok) {
-          return json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
+          const response = json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
+          await attachOptimisticLockResponseHeader(response, {
+            request,
+            container: ctx.container,
+            tenantId: ctx.auth.tenantId,
+            organizationId: scopeOrganizationId,
+            resourceKind,
+            resourceId: id,
+            entity,
+          })
+          return response
         }
       }
-      return json(payload)
+      const response = json(payload)
+      await attachOptimisticLockResponseHeader(response, {
+        request,
+        container: ctx.container,
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        resourceKind,
+        resourceId: id,
+        entity,
+      })
+      return response
     } catch (e) {
       return await handleError(e, request, metricResourceKind)
     }
@@ -3940,7 +4020,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     try {
       const ctx = await withCtx(request)
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const deleteSelectionRejected = rejectInvalidOrgSelection(ctx, 'delete')
+      const deleteSelectionRejected = await rejectInvalidOrgSelection(ctx, 'delete')
       if (deleteSelectionRejected) return deleteSelectionRejected
       if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
         logForbidden({

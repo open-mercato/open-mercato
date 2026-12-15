@@ -51,6 +51,7 @@ import {
   type StaffTimeTaskUpdateInput,
 } from '../data/validators'
 import { emitStaffEvent } from '../events'
+import { resolveTimesheetAuditUserId, resolveTimesheetStaffUserId } from '../lib/time-tracking/principal'
 import { nextStatusPosition } from '../lib/timesheets-tasks/statusPositions'
 import {
   allocateTaskReference,
@@ -471,10 +472,6 @@ export function applyStatusToTask(task: StaffTimeTask, status: StaffTimeTaskStat
   }
 }
 
-function actorUserId(ctx: CommandRuntimeContext): string | null {
-  return typeof ctx.auth?.sub === 'string' ? ctx.auth.sub : null
-}
-
 const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: string }> = {
   id: staffTimeTaskCommandIds.create,
   async execute(rawInput, ctx) {
@@ -484,7 +481,8 @@ const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: stri
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
     const { translate } = await resolveTranslations()
     const baseEm = ctx.container.resolve('em') as EntityManager
-    const createdByUserId = actorUserId(ctx)
+    const createdByUserId = resolveTimesheetAuditUserId(ctx.auth)
+    const staffUserId = resolveTimesheetStaffUserId(ctx.auth)
 
     let record: StaffTimeTask
     try {
@@ -520,7 +518,7 @@ const createTaskCommand: CommandHandler<StaffTimeTaskCreateInput, { taskId: stri
               // US-C1: the creator owns the task unless the request says otherwise.
               const assigneeStaffMemberId = parsed.assigneeStaffMemberId
                 ? await requireStaffMember(em, parsed.assigneeStaffMemberId, scope, translate)
-                : await resolveStaffMemberIdForUser(em, createdByUserId, scope)
+                : await resolveStaffMemberIdForUser(em, staffUserId, scope)
 
               plan = {
                 project,

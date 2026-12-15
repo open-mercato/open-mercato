@@ -31,6 +31,7 @@ import {
   isEncryptionMetricsActive,
   recordDekCacheMetric,
   recordDecryptDurationMetric,
+  shouldSampleDecryptDuration,
 } from './metrics'
 import { reportTelemetryError } from '../telemetry/runtime'
 import {
@@ -1909,6 +1910,7 @@ export class TenantDataEncryptionService {
       return result
     }
     const metricsActive = isEncryptionMetricsActive()
+    let shouldTimeDecrypt: boolean | undefined
     let decryptDurationMs = 0
     let decryptedAny = false
     const runDecryptFields = (
@@ -1917,6 +1919,10 @@ export class TenantDataEncryptionService {
       deks: readonly TenantDek[],
     ): Record<string, unknown> => {
       if (!metricsActive) return this.decryptFields(target, rules, deks)
+      if (shouldTimeDecrypt === undefined) {
+        shouldTimeDecrypt = shouldSampleDecryptDuration()
+      }
+      if (!shouldTimeDecrypt) return this.decryptFields(target, rules, deks)
       const startedAt = performance.now()
       try {
         return this.decryptFields(target, rules, deks)

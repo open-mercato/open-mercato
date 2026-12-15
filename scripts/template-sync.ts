@@ -435,6 +435,15 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // here is a deliberate follow-up once that is resolved, not a one-line edit.
   // { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,
   },
+  guided_tours: {
+    source: `  { id: 'guided_tours', from: '@open-mercato/guided-tours' },`,
+    template: `  // Guided tours (.ai/specs/2026-12-10-guided-tours-module.md). The package ships
+  // as an opt-in module and stays disabled in the scaffold: a module enabled in the
+  // template ships a generated fact sheet that the standalone AI harness must cover
+  // with an evaluation case (src/lib/module-facts-build.test.ts), so enabling it is
+  // a maintainer call. Install @open-mercato/guided-tours and uncomment the line.
+  // { id: 'guided_tours', from: '@open-mercato/guided-tours' },`,
+  },
   carrier_inpost: {
     source: `  { id: 'carrier_inpost', from: '@open-mercato/carrier-inpost' },`,
     template: `  // InPost shipping carrier provider for the shipping_carriers hub. It stays

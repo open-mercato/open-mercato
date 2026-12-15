@@ -30,6 +30,8 @@ export type AgentRunSeed = {
   createdAt: Date
   /** Forensic completion timestamp (TC-AGENT-HONESTY-001); null/absent = not stamped. */
   completedAt?: Date | null
+  costMinor?: number | null
+  currency?: string | null
 }
 
 export type AgentProposalSeed = {
@@ -51,11 +53,9 @@ export type AgentProposalSeed = {
 /**
  * A proposal the product could actually have produced.
  *
- * `normalizeProposalEnvelope` gives every persisted proposal at least one
- * option — a legacy `{ actions, confidence }` body is wrapped in a single
- * implicit one — and `dispose` REQUIRES `selectedOptionId` for an approve. A
- * seed with neither `options` nor `actions` is therefore a shape the runtime
- * never writes and that nothing can approve: the Caseload has no option to name,
+ * The runtime only ever persists the `{ options[] }` envelope, and `dispose`
+ * REQUIRES `selectedOptionId` for an approve. A seed without `options` is
+ * therefore a shape the runtime never writes and that nothing can approve: the Caseload has no option to name,
  * so it refuses the row before the request, and a hand-built request is refused
  * by the validator. Seeding the envelope is what makes these rows dispositionable.
  */
@@ -83,7 +83,7 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
       chunk.forEach((row, index) => {
         const base = params.length
         tuples.push(
-          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10})`,
+          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12})`,
         )
         params.push(
           ids[start + index],
@@ -96,10 +96,12 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
           row.completedAt ?? null,
           row.source ?? 'runtime',
           row.latencyMs ?? null,
+          row.costMinor ?? null,
+          row.currency ?? null,
         )
       })
       await client.query(
-        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms)
+        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms, cost_minor, currency)
          values ${tuples.join(', ')}`,
         params,
       )

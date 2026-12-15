@@ -311,6 +311,10 @@ export function alignCapturedAmountWithStatus(
   transaction.capturedAmount = decimalToString(authorized)
 }
 
+export function hasCapturedOrReservedFunds(transaction: GatewayTransaction): boolean {
+  return transaction.unifiedStatus === 'partially_captured' || toLedgerAmount(transaction.capturedAmount).gt(0)
+}
+
 /**
  * A cancel voids what is still authorized, never what was already taken. Once part of the
  * authorization is captured (`partially_captured` may come from a webhook that carries no amount)
@@ -321,7 +325,7 @@ export function assertNothingCapturedBeforeCancel(
   transaction: GatewayTransaction,
   translate: TranslateWithFallbackFn,
 ): void {
-  if (transaction.unifiedStatus !== 'partially_captured' && toLedgerAmount(transaction.capturedAmount).lte(0)) return
+  if (!hasCapturedOrReservedFunds(transaction)) return
   throw captureConflict(
     'payment_cancel_captured_funds',
     translate(

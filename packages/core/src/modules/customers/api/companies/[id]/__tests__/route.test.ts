@@ -70,6 +70,15 @@ jest.mock('#generated/entities.ids.generated', () => ({
   },
 }), { virtual: true })
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback: string) =>
+      key === 'customers.errors.invalid_company_id'
+        ? 'Nieprawidłowy identyfikator firmy'
+        : fallback,
+  })),
+}))
+
 describe('GET /api/customers/companies/[id] — company payload fields', () => {
   beforeEach(() => {
     jest.resetModules()
@@ -434,5 +443,16 @@ describe('GET /api/customers/companies/[id] — people count without include=peo
     expect(body.counts.people).toBe(3)
     // The people list itself stays empty without `include=people` — only the count is served.
     expect(body.people).toEqual([])
+  })
+
+  it('returns a localized 400 error for a malformed company id (#6176)', async () => {
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request('http://localhost/api/customers/companies/not-a-uuid'),
+      { params: { id: 'not-a-uuid' } },
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Nieprawidłowy identyfikator firmy' })
   })
 })

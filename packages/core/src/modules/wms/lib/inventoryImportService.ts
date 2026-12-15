@@ -1,17 +1,27 @@
-import { randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash, randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  beginTransactionLifetime,
+  completeTransactionLifetime,
+  type TransactionLifetime,
+  type TransactionOutcome,
+} from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { E } from '#generated/entities.ids.generated'
 import {
   InventoryBalance,
   InventoryLot,
+  InventoryMovement,
   Warehouse,
   WarehouseLocation,
 } from '../data/entities'
 import type {
+  InventoryAdjustInput,
   InventoryImportApplyInput,
   InventoryImportApplyRowInput,
   InventoryImportMode,
@@ -19,6 +29,7 @@ import type {
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope } from '../commands/shared'
 import type { InventoryImportRawRow } from './inventoryImportCsv'
+import { inventoryImportIdentity, type InventoryImportCommandContext } from './inventoryImportIdentity'
 
 type ImportScope = {
   tenantId: string
@@ -113,7 +124,12 @@ async function resolveWarehouse(
     const warehouse = await findOneWithDecryption(
       em,
       Warehouse,
-      { id: row.warehouseId, deletedAt: null },
+      {
+        id: row.warehouseId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
       undefined,
       scope,
     )
@@ -125,7 +141,12 @@ async function resolveWarehouse(
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { code, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      code,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -143,7 +164,12 @@ async function resolveLocation(
     const location = await findOneWithDecryption(
       em,
       WarehouseLocation,
-      { id: row.locationId, deletedAt: null },
+      {
+        id: row.locationId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
       undefined,
       scope,
     )
@@ -158,7 +184,13 @@ async function resolveLocation(
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { warehouse: warehouseId, code, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      warehouse: warehouseId,
+      code,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -238,7 +270,12 @@ async function resolveLot(
     const lot = await findOneWithDecryption(
       em,
       InventoryLot,
-      { id: row.lotId, deletedAt: null },
+      {
+        id: row.lotId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
       undefined,
       scope,
     )
@@ -250,7 +287,13 @@ async function resolveLot(
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
-    { catalogVariantId, lotNumber, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      catalogVariantId,
+      lotNumber,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -273,6 +316,7 @@ async function loadCurrentOnHand(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -548,6 +592,133 @@ export async function validateInventoryImport(
   }
 }
 
+function buildImportRowReferenceId(importBatchId: string, rowNumber: number): string {
+  const seed = `wms:csv-import:${importBatchId.toLowerCase()}:${rowNumber}`
+  const bytes = createHash('sha256').update(seed).digest().subarray(0, 16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x50
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+function resolveRelationId(value: { id?: string } | string | null | undefined): string | null {
+  if (typeof value === 'string') return value
+  return typeof value?.id === 'string' ? value.id : null
+}
+
+const movementQuantityFormat = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  maximumFractionDigits: 4,
+})
+
+function fingerprintImportRow(row: InventoryImportApplyRowInput, mode: InventoryImportMode): string {
+  return createHash('sha256').update(JSON.stringify([
+    mode,
+    row.warehouseId.toLowerCase(),
+    row.locationId.toLowerCase(),
+    row.catalogVariantId.toLowerCase(),
+    row.lotId?.toLowerCase() ?? null,
+    row.serialNumber ?? null,
+    row.quantity,
+    // Revalidation may change the reconcile delta while retaining the same target.
+    mode === 'additive' ? row.delta : null,
+  ])).digest('hex')
+}
+
+function movementMatchesRow(
+  movement: InventoryMovement,
+  row: InventoryImportApplyRowInput,
+  mode: InventoryImportMode,
+  fingerprint: string,
+): boolean {
+  const metadata = movement.metadata
+  const importMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : null
+  if (typeof importMetadata?.csvImportSubmittedRowFingerprint === 'string') {
+    return importMetadata.csvImportSubmittedRowFingerprint === fingerprint
+  }
+  const matchesQuantity = mode === 'reconcile'
+    ? importMetadata?.targetQuantity === row.quantity
+    : importMetadata?.targetQuantity === undefined &&
+      Math.abs(row.delta) >= 0.000001 &&
+      toNumber(movement.quantity) === Number(movementQuantityFormat.format(row.delta))
+  return (
+    matchesQuantity &&
+    resolveRelationId(movement.warehouse) === row.warehouseId.toLowerCase() &&
+    resolveRelationId(movement.locationTo) === row.locationId.toLowerCase() &&
+    movement.catalogVariantId === row.catalogVariantId.toLowerCase() &&
+    resolveRelationId(movement.lot) === (row.lotId?.toLowerCase() ?? null) &&
+    (movement.serialNumber ?? null) === (row.serialNumber ?? null)
+  )
+}
+
+/**
+ * Pre-fix rows (posted before buildImportRowReferenceId existed) carry no deterministic
+ * referenceId, so they can only be recognized by their import batch/row metadata. The
+ * movement table has no index on those JSON fields, so this is loaded once per batch
+ * instead of once per row — a per-row scan does not scale to a multi-thousand-row import.
+ */
+async function loadLegacyImportRowMovementIds(
+  em: EntityManager,
+  scope: ImportScope,
+  importBatchId: string,
+): Promise<Map<number, string>> {
+  const rows = await em.execute<Array<{ id: string; row_number: string | null }>>(
+    `select id, metadata->>'importRowNumber' as row_number
+     from wms_inventory_movements
+     where organization_id = ?
+       and tenant_id = ?
+       and deleted_at is null
+       and type = 'adjust'
+       and reference_type = 'manual'
+       and metadata->>'source' = 'csv_import'
+       and lower(metadata->>'importBatchId') = ?
+     order by created_at asc, id asc`,
+    [scope.organizationId, scope.tenantId, importBatchId.toLowerCase()],
+  )
+  const byRow = new Map<number, string>()
+  for (const row of rows) {
+    const rowNumber = Number(row.row_number)
+    if (!Number.isFinite(rowNumber) || byRow.has(rowNumber)) continue
+    byRow.set(rowNumber, row.id)
+  }
+  return byRow
+}
+
+function buildImportRowLockKey(scope: ImportScope, importBatchId: string, rowNumber: number): string {
+  return [
+    'wms_csv_import_row',
+    scope.tenantId.toLowerCase(),
+    scope.organizationId.toLowerCase(),
+    importBatchId.toLowerCase(),
+    String(rowNumber),
+  ].join(':')
+}
+
+/** Restore the lifetime context after commit and clear the settled ORM handle before effects run. */
+async function withImportRowLock<TResult>(
+  em: EntityManager,
+  key: string,
+  operation: (trx: EntityManager, lifetime: TransactionLifetime) => Promise<TResult>,
+): Promise<TResult> {
+  const completion: { settle?: (outcome: TransactionOutcome) => Promise<void> } = {}
+  let result: TResult
+  try {
+    result = await withAdvisoryXactLock(em, key, async (trx) => {
+      const lifetime = beginTransactionLifetime(trx)
+      completion.settle = AsyncLocalStorage.bind((outcome: TransactionOutcome) => {
+        trx.resetTransactionContext()
+        return completeTransactionLifetime(trx, lifetime, outcome)
+      })
+      return operation(trx, lifetime)
+    })
+  } catch (error) {
+    await completion.settle?.('rolled_back')
+    throw error
+  }
+  await completion.settle?.('committed')
+  return result
+}
+
 export async function applyInventoryImport(
   ctx: CommandRuntimeContext,
   input: InventoryImportApplyInput,
@@ -567,43 +738,88 @@ export async function applyInventoryImport(
   let skipped = 0
   let failed = 0
 
-  for (const row of applyRows) {
-    if (Math.abs(row.delta) < 0.000001) {
-      skipped += 1
-      resultRows.push({ rowNumber: row.rowNumber, status: 'skipped' })
-      continue
-    }
+  let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
 
+  for (const row of applyRows) {
     try {
-      const execution = await commandBus.execute('wms.inventory.adjust', {
-        input: {
-          organizationId: input.organizationId,
-          tenantId: input.tenantId,
-          warehouseId: row.warehouseId,
-          locationId: row.locationId,
-          catalogVariantId: row.catalogVariantId,
-          lotId: row.lotId,
-          serialNumber: row.serialNumber,
-          delta: row.delta,
-          reason: input.reason,
-          referenceType: 'manual' as const,
-          referenceId: randomUUID(),
-          performedBy: input.performedBy,
-          metadata: {
-            importBatchId: input.importBatchId,
-            importRowNumber: row.rowNumber,
-            source: 'csv_import',
-            ...(mode === 'reconcile' ? { targetQuantity: row.quantity } : {}),
+      legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
+      const referenceId = buildImportRowReferenceId(input.importBatchId, row.rowNumber)
+      const legacyMovementId = (await legacyMovementIdsByRow).get(row.rowNumber)
+      const lockKey = buildImportRowLockKey(scope, input.importBatchId, row.rowNumber)
+      const fingerprint = fingerprintImportRow(row, mode)
+
+      const movementId = await withImportRowLock(em, lockKey, async (trx, transactionLifetime) => {
+        const indexedMovement = await findOneWithDecryption(
+          trx,
+          InventoryMovement,
+          { ...scope, type: 'adjust', referenceType: 'manual', referenceId, deletedAt: null },
+          undefined,
+          scope,
+        )
+        const existingMovement =
+          indexedMovement ??
+          (legacyMovementId
+            ? await findOneWithDecryption(
+                trx,
+                InventoryMovement,
+                { ...scope, id: legacyMovementId, deletedAt: null },
+                undefined,
+                scope,
+              )
+            : null)
+
+        if (existingMovement) {
+          if (!movementMatchesRow(existingMovement, row, mode, fingerprint)) {
+            throw new CrudHttpError(409, { error: 'import_row_replay_mismatch', rowNumber: row.rowNumber })
+          }
+          return existingMovement.id
+        }
+        if (Math.abs(row.delta) < 0.000001) return null
+
+        const importMetadata = {
+          importBatchId: input.importBatchId,
+          importRowNumber: row.rowNumber,
+          source: 'csv_import' as const,
+          targetQuantity: mode === 'reconcile' ? row.quantity : undefined,
+        }
+        const commandContext: InventoryImportCommandContext = {
+          ...ctx,
+          transactionalEm: trx,
+          transactionLifetime,
+          [inventoryImportIdentity]: Object.freeze({
+            ...scope,
+            referenceId,
+            metadata: Object.freeze({ ...importMetadata, csvImportSubmittedRowFingerprint: fingerprint }),
+          }),
+        }
+        const { result } = await commandBus.execute<InventoryAdjustInput, { movementId: string }>('wms.inventory.adjust', {
+          input: {
+            organizationId: input.organizationId,
+            tenantId: input.tenantId,
+            warehouseId: row.warehouseId,
+            locationId: row.locationId,
+            catalogVariantId: row.catalogVariantId,
+            lotId: row.lotId,
+            serialNumber: row.serialNumber,
+            delta: row.delta,
+            reason: input.reason,
+            referenceType: 'manual' as const,
+            referenceId,
+            performedBy: input.performedBy,
+            metadata: importMetadata,
           },
-        },
-        ctx,
+          ctx: commandContext,
+        })
+        return result.movementId
       })
+
+      if (movementId === null) {
+        skipped += 1
+        resultRows.push({ rowNumber: row.rowNumber, status: 'skipped' })
+        continue
+      }
       applied += 1
-      resultRows.push({
-        rowNumber: row.rowNumber,
-        status: 'applied',
-        movementId: (execution.result as { movementId?: string }).movementId,
-      })
+      resultRows.push({ rowNumber: row.rowNumber, status: 'applied', movementId })
     } catch (error) {
       failed += 1
       const message =

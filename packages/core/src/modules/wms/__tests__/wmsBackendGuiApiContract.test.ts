@@ -260,7 +260,9 @@ describe('WMS backend GUI <-> list API contract (response shape)', () => {
           sparkline: [1, 2, 5],
         },
       ],
-      monthlyTrends: [{ month: 'May', receive: 3, allocate: 2 }],
+      monthlyTrends: [
+        { month: 'May', monthStart: '2026-05-01T00:00:00.000Z', receive: 3, allocate: 2 },
+      ],
       expiryLots: [
         {
           id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -293,6 +295,13 @@ describe('WMS backend GUI <-> list API contract (response shape)', () => {
     expect(payload.kpis).toHaveLength(2)
     expect(payload.recentActivity[0]?.movementType).toBe('receipt')
     expect(payload.kpis[0]?.deltaSinceYesterday).toBeNull()
-    expect(() => operationalDashboardResponseSchema.parse(payload)).not.toThrow()
+    const parsed = operationalDashboardResponseSchema.parse(payload)
+    expect(parsed.monthlyTrends[0]?.monthStart).toBe('2026-05-01T00:00:00.000Z')
+    expect(() =>
+      operationalDashboardResponseSchema.parse({
+        ...payload,
+        monthlyTrends: [{ month: 'May', receive: 3, allocate: 2 }],
+      }),
+    ).not.toThrow()
   })
 })

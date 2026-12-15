@@ -85,6 +85,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/overview",
         "user-guide/login",
         "user-guide/self-service-onboarding",
+        "user-guide/legal-documents-and-consent",
         "user-guide/users-and-roles",
         "user-guide/api-keys",
         "user-guide/feature-toggles",
@@ -213,6 +214,7 @@ const sidebars: SidebarsConfig = {
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
         "architecture/document-ocr-providers",
+        "architecture/storage-providers",
         "architecture/data-encryption",
       ],
     },
@@ -587,6 +589,15 @@ const sidebars: SidebarsConfig = {
             "framework/workflows/services",
             "framework/workflows/extending",
             "framework/workflows/testing",
+          ],
+        },
+        {
+          type: "category",
+          label: "Guided Tours",
+          items: [
+            "framework/guided-tours/index",
+            "framework/guided-tours/embedded",
+            "framework/guided-tours/standalone",
           ],
         },
         {

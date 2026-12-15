@@ -1836,6 +1836,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "lock_purpose": {
+          "name": "lock_purpose",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "locked_at": {
           "name": "locked_at",
           "type": "timestamptz(6)",
