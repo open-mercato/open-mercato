@@ -42,7 +42,12 @@
       "cache": false,
       "persistent": true
     },
+    "typecheck-dependencies": {
+      "dependsOn": ["^typecheck-dependencies"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig*.json", "generated/**", ".mercato/generated/**", "dist/**/*.d.{ts,mts,cts}"]
+    },
     "typecheck": {
+      "dependsOn": ["typecheck-dependencies"],
       "cache": true,
       "outputs": []
     },
