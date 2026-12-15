@@ -13,7 +13,6 @@ import {
   updateOtelExportSettingsCommand,
 } from '../commands/otelExport'
 import { OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME } from '../lib/trace/otel/exportSettings'
-import { OTEL_EXPORT_HEALTH_CONFIG_NAME } from '../lib/trace/otel/exportHealth'
 import { otelExportSettingsSchema } from '../data/validators'
 import type { PostOtlpTracesInput } from '../lib/trace/otel/otlpHttpClient'
 
@@ -30,6 +29,43 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   }),
 }))
+
+type MockLedgerRow = {
+  scope: { tenantId: string; organizationId: string }
+  agentRunId: string | null
+  destinationId: string | null
+  outcome: 'success' | 'error'
+  errorCode?: string
+  at: string
+}
+
+const mockLedger: MockLedgerRow[] = []
+
+function mockHealthOf(scope: { tenantId: string; organizationId: string }) {
+  const own = mockLedger.filter(
+    (row) => row.scope.tenantId === scope.tenantId && row.scope.organizationId === scope.organizationId,
+  )
+  const lastSuccess = own.filter((row) => row.outcome === 'success').at(-1)
+  const lastError = own.filter((row) => row.outcome === 'error').at(-1)
+  return {
+    lastSuccessAt: lastSuccess?.at ?? null,
+    lastErrorAt: lastError?.at ?? null,
+    lastErrorCode: lastError?.errorCode ?? null,
+  }
+}
+
+jest.mock('../lib/trace/otel/exportHealth', () => {
+  const actual = jest.requireActual('../lib/trace/otel/exportHealth')
+  return {
+    ...actual,
+    recordOtelExportOutcome: jest.fn(async (_container: unknown, record: Omit<MockLedgerRow, 'at'> & { at?: Date }) => {
+      mockLedger.push({ ...record, at: (record.at ?? new Date()).toISOString() })
+    }),
+    readOtelExportHealth: jest.fn(async (_container: unknown, scope: { tenantId: string; organizationId: string }) =>
+      mockHealthOf(scope),
+    ),
+  }
+})
 
 jest.mock('../lib/trace/otel/otlpHttpClient', () => {
   const actual = jest.requireActual('../lib/trace/otel/otlpHttpClient')
@@ -99,8 +135,7 @@ function makeConfigStore(initial?: unknown) {
     },
   )
   const settingsRow = () => rows.get(rowKey(OTEL_EXPORT_CONFIG_NAME, TENANT))
-  const healthRow = () => rows.get(rowKey(OTEL_EXPORT_HEALTH_CONFIG_NAME, TENANT))
-  return { rows, cached, getRecord, setValue, invalidate, settingsRow, healthRow }
+  return { rows, cached, getRecord, setValue, invalidate, settingsRow }
 }
 
 function makeContainer(options: {
@@ -207,6 +242,7 @@ async function runUpdate(
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockLedger.length = 0
   for (const key of OTEL_ENV_KEYS) delete process.env[key]
 })
 
@@ -246,10 +282,22 @@ describe('GET /otel-export/settings', () => {
   test('never returns the endpoint, headers or trace link template', async () => {
     enableDeployment({ OM_AGENT_OTEL_EXPORT_CONTENT: 'allow' })
     const store = makeConfigStore({ enabled: true, agentAllowlist: ['agent.one'] })
-    store.rows.set(rowKey(OTEL_EXPORT_HEALTH_CONFIG_NAME, TENANT), {
-      value: { lastSuccessAt: '2026-10-27T09:00:00.000Z', lastErrorAt: null, lastErrorCode: null },
-      updatedAt: '2026-10-27T09:00:00.000Z',
-    })
+    mockLedger.push(
+      {
+        scope: { tenantId: TENANT, organizationId: ORG },
+        agentRunId: null,
+        destinationId: 'deployment',
+        outcome: 'success',
+        at: '2026-10-27T09:00:00.000Z',
+      },
+      {
+        scope: { tenantId: TENANT, organizationId: '44444444-4444-4444-8444-444444444444' },
+        agentRunId: null,
+        destinationId: 'deployment',
+        outcome: 'success',
+        at: '2026-10-27T09:30:00.000Z',
+      },
+    )
     const { container } = makeContainer({ store })
     createRequestContainer.mockResolvedValue(container)
     getAuthFromRequest.mockResolvedValue(authOf())
@@ -831,7 +879,15 @@ describe('POST /otel-export/test', () => {
     expect(spans[0].spanId).toMatch(/^[0-9a-f]{16}$/)
     expect(spans[0].traceId).not.toMatch(/^0+$/)
     expect(spans[0].spanId).not.toMatch(/^0+$/)
-    expect(store.healthRow()?.value).toMatchObject({ lastSuccessAt: expect.any(String), lastErrorCode: null })
+    expect(mockHealthOf({ tenantId: TENANT, organizationId: ORG })).toMatchObject({ lastSuccessAt: expect.any(String), lastErrorCode: null })
+    expect(mockLedger).toEqual([
+      expect.objectContaining({
+        scope: { tenantId: TENANT, organizationId: ORG },
+        agentRunId: null,
+        destinationId: 'deployment',
+        outcome: 'success',
+      }),
+    ])
   })
 
   test('sends the synthetic span as OTLP/protobuf when the deployment protocol is http/protobuf', async () => {
@@ -901,7 +957,7 @@ describe('POST /otel-export/test', () => {
     expect(JSON.parse(text)).toEqual({ ok: false, httpStatus: null, latencyMs: 0, errorCode: 'endpoint_blocked' })
     expect(text).not.toContain('169.254')
     expect(postOtlpTraces).not.toHaveBeenCalled()
-    expect(store.healthRow()?.value).toMatchObject({ lastErrorCode: 'endpoint_blocked' })
+    expect(mockHealthOf({ tenantId: TENANT, organizationId: ORG })).toMatchObject({ lastErrorCode: 'endpoint_blocked' })
   })
 
   test('an integration destination never falls back to the deployment endpoint', async () => {
@@ -941,6 +997,6 @@ describe('POST /otel-export/test', () => {
     expect(JSON.parse(text)).toEqual({ ok: false, httpStatus: 401, latencyMs: 30, errorCode: 'http_401' })
     expect(text).not.toContain(HEADER_SECRET)
     expect(text).not.toContain('collector.example.test')
-    expect(store.healthRow()?.value).toMatchObject({ lastErrorAt: expect.any(String), lastErrorCode: 'http_401' })
+    expect(mockHealthOf({ tenantId: TENANT, organizationId: ORG })).toMatchObject({ lastErrorAt: expect.any(String), lastErrorCode: 'http_401' })
   })
 })
