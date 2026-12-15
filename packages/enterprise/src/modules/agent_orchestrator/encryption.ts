@@ -67,8 +67,16 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     // Aggregate counters today, but it is the natural home for per-assertion
     // excerpts and sits alongside encrypted siblings — kept encrypted so adding
     // one later cannot silently expose it.
+    // `mock_summary` names the mocked tools, mock ids and the argument keys of
+    // unmatched tool calls, which can echo case input.
     entityId: 'agent_orchestrator:agent_eval_suite_run',
-    fields: [{ field: 'summary' }],
+    fields: [{ field: 'summary' }, { field: 'mock_summary' }],
+  },
+  {
+    // A frozen eval-set manifest is a full copy of the agent's approved cases:
+    // the same input/expected PII `agent_eval_case` encrypts.
+    entityId: 'agent_orchestrator:agent_eval_set_snapshot',
+    fields: [{ field: 'manifest' }],
   },
   {
     // Tool-call request/response summaries are redacted but still echo tool
