@@ -27,7 +27,7 @@
 | 4 | 4.3 | Read promoted run columns in run compare | dispatch | done | fbb4097c186 |
 | 4 | 4.4 | Authorize raw_output artifacts via run.rawOutputKey | inline | done | 5e8427bfc5b |
 | 5 | 5.1 | Filter GET /runs by promoted columns and drop the review-id cap | inline | done | 6b75b2f150a |
-| 6 | 6.1 | Update agent orchestrator docs for the promoted columns | dispatch:cheap | done | pending |
+| 6 | 6.1 | Update agent orchestrator docs for the promoted columns | dispatch:cheap | done | 042d17b2b92 |
 
 ## Goal
 
