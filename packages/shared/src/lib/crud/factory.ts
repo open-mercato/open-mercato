@@ -84,7 +84,17 @@ import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
 import { createLogger } from '../logger'
 import { getForeignKeyViolationConstraint, isForeignKeyViolation, isTransientDbError, readPgSqlState } from '../db/pg-errors'
 import { getTelemetryRuntime } from '../telemetry/runtime'
+<<<<<<< HEAD
 import { createHash, randomUUID } from 'node:crypto'
+=======
+import {
+  createBoundedPendingOperationTracker,
+  parsePendingOperationCapacity,
+  type BoundedPendingOperationTracker,
+} from '../telemetry/pending'
+import { createHash } from 'node:crypto'
+import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
+>>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 type RbacServiceLike = {
@@ -626,6 +636,7 @@ function attachOperationHeader(res: Response, logEntry: unknown) {
   return res
 }
 
+<<<<<<< HEAD
 // An inbound `x-request-id` is caller-controlled, so it is only reused when it still
 // looks like an id. `Headers.get()` yields '' for an empty or whitespace-only header —
 // which `??` would not replace — and an unbounded value carrying spaces or `=` would
@@ -638,6 +649,52 @@ function resolveRequestId(request?: Request): string {
   return randomUUID()
 }
 
+=======
+async function attachOptimisticLockResponseHeader(
+  response: Response,
+  input: {
+    request: Request
+    container: AwilixContainer
+    tenantId: string | null | undefined
+    organizationId: string | null
+    resourceKind: string
+    resourceId: string | null | undefined
+    entity?: unknown
+  },
+): Promise<void> {
+  if (!input.request.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)) return
+  if (!input.tenantId || !input.resourceId) return
+  try {
+    let nextUpdatedAt: string | null = null
+    if (input.entity && typeof input.entity === 'object') {
+      const candidate = (input.entity as Record<string, unknown>).updatedAt ?? (input.entity as Record<string, unknown>).updated_at
+      if (candidate instanceof Date && !Number.isNaN(candidate.getTime())) {
+        nextUpdatedAt = candidate.toISOString()
+      } else if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        nextUpdatedAt = candidate.trim()
+      }
+    }
+    if (!nextUpdatedAt) {
+      const reader = getAllOptimisticLockReaders()[input.resourceKind]
+      if (reader) {
+        const em = input.container.resolve('em') as EntityManager
+        const freshEm = typeof em?.fork === 'function' ? em.fork() : em
+        nextUpdatedAt = await reader(freshEm, {
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        })
+      }
+    }
+    if (nextUpdatedAt) {
+      response.headers.set(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, nextUpdatedAt)
+    }
+  } catch {
+    // Non-fatal: never break a committed PUT response if reading the post-commit timestamp fails
+  }
+}
+>>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 /**
  * Stable, UPPER_SNAKE classification codes for the generic 500/503 fallback
  * bodies below. See `apps/docs/docs/framework/runtime/request-lifecycle.mdx`
@@ -689,10 +746,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
       message: err instanceof Error ? err.message : undefined,
       requestId,
     })
-    return json(
-      { error: translate('api.errors.databaseUnavailable', 'Service temporarily unavailable'), code: 'DATABASE_UNAVAILABLE', requestId },
-      { status: 503, headers: { 'Retry-After': '2', 'x-request-id': requestId } },
-    )
+    return buildTransientDbErrorResponse(requestId, translate)
   }
 
   if (isForeignKeyViolation(err)) {

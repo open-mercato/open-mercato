@@ -86,6 +86,95 @@ describe('payment_gateways status route', () => {
     mockRunGuardAfter.mockResolvedValue(undefined)
   })
 
+<<<<<<< HEAD
+=======
+  it('preserves a not-found refusal if the transaction disappears during refresh', async () => {
+    service.getPaymentStatus.mockRejectedValue(transactionNotFound('Transaction not found'))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Transaction not found' })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it.each([422, 404, 409])('preserves provider failure mapping for an unrelated typed %s error', async (status) => {
+    service.getPaymentStatus.mockRejectedValue(new CrudHttpError(status, { error: 'Provider unavailable', code: 'adapter_error' }))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({
+      error: 'Provider unavailable',
+      requestId: response.headers.get('x-request-id'),
+    })
+    expect(response.headers.get('x-request-id')).toBeTruthy()
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 502 for an unexpected provider error', async () => {
+    service.getPaymentStatus.mockRejectedValue(new Error('Synthetic provider diagnostic'))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+    const requestId = response.headers.get('x-request-id')
+
+    expect(response.status).toBe(502)
+    expect(requestId).toBeTruthy()
+    expect(await response.json()).toEqual({ error: 'Internal server error', requestId })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 with the code and Retry-After when the tenant key is unavailable during refresh', async () => {
+    service.getPaymentStatus.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(await response.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('preserves the actual missing-adapter response during refresh', async () => {
+    const error = 'No gateway adapter registered for provider: unavailable'
+    const transaction = { ...makeTransaction(), providerKey: 'unavailable', organizationId: 'org-1', tenantId: 'tenant-1' }
+    jest.mocked(findOneWithDecryption).mockResolvedValue(transaction as never)
+    const actualService = createPaymentGatewayService({
+      em: { nativeUpdate: jest.fn(async () => 1) } as never,
+      integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
+    })
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ error, requestId: response.headers.get('x-request-id') })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+  it('forwards the actual scoped refusal when the transaction disappears between route and service reads', async () => {
+    const transaction = { ...makeTransaction(), organizationId: 'org-1', tenantId: 'tenant-1' }
+    jest.mocked(findOneWithDecryption).mockReset().mockResolvedValueOnce(transaction as never).mockResolvedValueOnce(null)
+    const actualService = createPaymentGatewayService({
+      em: {} as never,
+      integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
+    })
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Transaction not found' })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
+>>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
   describe('GET (read-only)', () => {
     it('returns stored status WITHOUT polling the provider (a read must not mutate)', async () => {
       const res = await GET(getRequest())

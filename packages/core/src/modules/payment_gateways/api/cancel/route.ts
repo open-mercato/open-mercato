@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+>>>>>>> 4f949c555d (fix(api): sanitize unexpected server errors (#11206) (#11242))
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -78,8 +83,12 @@ export async function POST(req: Request) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
-    const message = err instanceof Error ? err.message : 'Cancel failed'
-    return NextResponse.json({ error: message }, { status: 502 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'payment_gateways',
+      code: 'payment_gateways.cancel_failed',
+      status: 502,
+    })
   }
 }
 
