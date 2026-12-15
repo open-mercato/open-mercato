@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
@@ -29,7 +30,7 @@ export async function POST(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const parsed = calendarSetupRetrySchema.parse(await req.json())
     const container = await createRequestContainer()
@@ -58,7 +59,7 @@ export async function POST(req: Request) {
     const lastCallMs = retryLimiter.get(rateKey)
     if (lastCallMs !== undefined && nowMs - lastCallMs < RETRY_RATE_LIMIT_MS) {
       throw new CrudHttpError(429, {
-        error: 'Retry setup can be called at most once per minute per channel',
+        error: (await resolveTranslations()).t('calendar_sync.errors.retryLimit'),
         code: 'rate_limited',
       })
     }
@@ -68,7 +69,7 @@ export async function POST(req: Request) {
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
       const channel = await readChannelRow(trx, parsed.channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
       if (!channel || channel.userId !== auth.sub) {
-        throw notFound('Channel not found')
+        throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
       }
 
       const existingConn = await trx.findOne(CalendarConnection, {
@@ -87,13 +88,13 @@ export async function POST(req: Request) {
       // Pending setup or no-setup-row branches require a connected calendar channel
       if (channel.deletedAt || channel.status !== 'connected') {
         throw new CrudHttpError(409, {
-          error: 'Channel is not connected',
+          error: (await resolveTranslations()).t('calendar_sync.errors.channelDisconnected'),
           code: 'channel_not_connected',
         })
       }
       if (!hasCalendarProviderAdapter(channel.providerKey)) {
         throw new CrudHttpError(400, {
-          error: 'Channel provider is not a registered calendar provider',
+          error: (await resolveTranslations()).t('calendar_sync.errors.provider'),
           code: 'unsupported_provider',
         })
       }
@@ -164,9 +165,9 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
-    return NextResponse.json({ error: 'Failed to retry calendar setup' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.retrySetupFailed') }, { status: 500 })
   }
 }
 

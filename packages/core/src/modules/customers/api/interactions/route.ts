@@ -32,7 +32,7 @@ import {
 import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../lib/interactionCompatibility'
 import { applyEmailVisibilityFilter } from '../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
-import { matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
+import { matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
 import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
@@ -686,18 +686,6 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       }
 
       const decryptPayload = encryptionService?.decryptEntityPayload?.bind(encryptionService)
-      const matchesActor = (row: Record<string, unknown>): boolean => {
-        if (!actorUserIdLower) return true
-        if (typeof row.owner_user_id === 'string' && row.owner_user_id.toLowerCase() === actorUserIdLower) {
-          return true
-        }
-        const participants = row.participants
-        if (!Array.isArray(participants)) return false
-        return participants.some((entry) =>
-          entry && typeof entry === 'object' && typeof (entry as { userId?: unknown }).userId === 'string'
-          && (entry as { userId: string }).userId.toLowerCase() === actorUserIdLower,
-        )
-      }
       const needsRowMatch = searchNeedsDecryption || actorNeedsDecryption
       const { pageIds, hasMore: encryptedHasMore } = await resolveEncryptedSortPage({
         candidates: candidateRows,
@@ -720,7 +708,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
         matches: needsRowMatch
           ? (row) =>
               (!searchNeedsDecryption || matchesDecryptedSearch(row, searchTerm as string))
-              && (!actorNeedsDecryption || matchesActor(row))
+              && (!actorNeedsDecryption || matchesDecryptedActor(row, actorUserIdLower))
           : undefined,
       })
       hasMore = encryptedHasMore

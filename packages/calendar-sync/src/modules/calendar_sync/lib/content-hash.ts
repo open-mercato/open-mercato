@@ -1,3 +1,4 @@
+import { htmlToPlainText } from '@open-mercato/shared/lib/html/htmlToPlainText'
 import { createHash } from 'node:crypto'
 import { isAllowedMeetingEntryPointUri, isAllowedMeetingUrl } from '@open-mercato/shared/lib/url/meetingEntryPoint'
 import type { CalendarMeetingDetails, NormalizedCalendarEvent } from './provider/types'
@@ -42,38 +43,7 @@ export function computeIdempotencyKey(linkId: string, insertGeneration: number):
 }
 
 export function stripHtmlPreservingLinks(input: string | null | undefined): string | null {
-  if (input == null) return null
-  const trimmed = input.trim()
-  if (!trimmed) return null
-  if (!/[<>]/.test(trimmed)) return trimmed
-
-  let out = trimmed
-  out = out.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-  out = out.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-  out = out.replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
-    const cleanInner = inner.replace(/<[^>]+>/g, '').trim()
-    const cleanHref = href.trim()
-    if (!cleanHref || cleanInner === cleanHref) return cleanInner || cleanHref
-    return cleanInner ? `${cleanInner} (${cleanHref})` : cleanHref
-  })
-  out = out.replace(/<(br|\/p|\/div|\/li|\/tr)\s*\/?>/gi, '\n')
-  out = out.replace(/<li\b[^>]*>/gi, '- ')
-  out = out.replace(/<[^>]+>/g, '')
-  out = out
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-  out = out
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
-    .filter((line, idx, arr) => line.length > 0 || (idx > 0 && arr[idx - 1].length > 0))
-    .join('\n')
-    .trim()
-
-  return out || null
+  return input ? htmlToPlainText(input).replaceAll('\u00a0', ' ') || null : null
 }
 
 export function normalizeEventDescription(

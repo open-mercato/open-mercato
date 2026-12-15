@@ -75,3 +75,9 @@ export const calendarSetupsQuerySchema = z.object({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })
+
+export const calendarScheduleSchema = z.object({
+  _jobOrigin: z.literal('scheduler'),
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+}).transform(({ tenantId, organizationId }) => ({ tenantId, organizationId }))

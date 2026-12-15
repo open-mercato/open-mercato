@@ -295,8 +295,11 @@ function makeEvent(overrides: Partial<NormalizedCalendarEvent> & { isOrganizer?:
 describe('content-hash utilities', () => {
   it('strips HTML tags while preserving anchor URLs and extracts known meeting URLs', () => {
     const clean = stripHtmlPreservingLinks('<p>Join <a href="https://meet.google.com/abc-defg-hij">here</a></p><script>alert(1)</script>')
-    expect(clean).toContain('here (https://meet.google.com/abc-defg-hij)')
+    expect(clean).toContain('here [https://meet.google.com/abc-defg-hij]')
     expect(clean).not.toContain('alert')
+    expect(stripHtmlPreservingLinks('<p>R&amp;D<br>Room&nbsp;1<style>hidden')).toBe('R&D\nRoom 1')
+    expect(stripHtmlPreservingLinks('A &amp; B &lt; 4')).toBe('A & B < 4')
+    expect(stripHtmlPreservingLinks('<script>unclosed')).toBeNull()
     const found = extractMeetingUrlFromText(null, clean)
     expect(found).toEqual({ url: 'https://meet.google.com/abc-defg-hij', provider: 'google_meet' })
   })

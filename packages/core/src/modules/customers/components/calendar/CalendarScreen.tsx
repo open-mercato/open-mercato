@@ -609,7 +609,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
           onViewChange={handleViewChange}
         />
         {externalSourceFailures.length > 0 ? (
-          <Alert variant="warning">
+          <Alert status="warning">
             <AlertDescription>
               {t('customers.calendar.external.sourceLoadFailed', 'Some external calendars could not be loaded.')}
             </AlertDescription>

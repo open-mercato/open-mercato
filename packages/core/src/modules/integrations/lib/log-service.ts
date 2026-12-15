@@ -212,6 +212,32 @@ export function createIntegrationLogService(em: EntityManager) {
       return em.count(IntegrationLog, where)
     },
 
+    async countErrorsByEntity(
+      filter: { tenantId: string; scopeEntityType: string; code: string },
+      entities: ReadonlyArray<{
+        organizationId: string
+        integrationId: string
+        entityId: string
+        createdFrom?: Date | null
+      }>,
+    ): Promise<Map<string, number>> {
+      if (!entities.length) return new Map()
+      const rows = await em.getConnection().execute<{ entity_id: string; total: number }[]>(
+        `select logs.scope_entity_id as entity_id, count(*)::int as total
+         from integration_logs as logs
+         join jsonb_to_recordset(?::jsonb) as targets(
+           "organizationId" uuid, "integrationId" text, "entityId" uuid, "createdFrom" timestamptz
+         ) on logs.organization_id = targets."organizationId"
+           and logs.integration_id = targets."integrationId"
+           and logs.scope_entity_id = targets."entityId"
+           and (targets."createdFrom" is null or logs.created_at >= targets."createdFrom")
+         where logs.tenant_id = ? and logs.scope_entity_type = ? and logs.code = ? and logs.level = 'error'
+         group by logs.scope_entity_id`,
+        [JSON.stringify(entities), filter.tenantId, filter.scopeEntityType, filter.code],
+      )
+      return new Map(rows.map(row => [row.entity_id, row.total]))
+    },
+
     async pruneOlderThan(days: number, scope: IntegrationScope): Promise<number> {
       const threshold = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
       const deletedCount = await em.nativeDelete(IntegrationLog, {

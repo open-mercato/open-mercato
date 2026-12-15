@@ -81,6 +81,7 @@ export async function readChannelRowsByIds(
   em: EntityManager,
   channelIds: string[],
   tenantId: string,
+  organizationId?: string,
 ): Promise<Map<string, ChannelRowSnapshot>> {
   const unique = Array.from(new Set(channelIds.filter(Boolean)))
   const map = new Map<string, ChannelRowSnapshot>()
@@ -88,9 +89,13 @@ export async function readChannelRowsByIds(
   const rows = await findWithDecryption(
     em,
     CommunicationChannel,
-    { id: { $in: unique }, tenantId },
+    {
+      id: { $in: unique },
+      tenantId,
+      ...(organizationId ? { $or: [{ organizationId }, { organizationId: null }] } : {}),
+    },
     undefined,
-    { tenantId, organizationId: null },
+    { tenantId, organizationId: organizationId ?? null },
   )
   for (const row of rows) {
     map.set(row.id, toSnapshot(row))

@@ -1,3 +1,4 @@
+import { findOneExternalEventForLink, findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -325,10 +326,7 @@ async function upsertExternalEventRow(
   const endDate = parseIsoDate(event.end)
   const conference = sanitizeConferenceData(event)
   const attendees = buildExternalAttendees(event.attendees)
-  let ext = await trx.findOne(CalendarExternalEvent, {
-    link: link.id,
-    deletedAt: null,
-  })
+  let ext = await findOneExternalEventForLink(trx, link)
   if (!ext) {
     ext = trx.create(CalendarExternalEvent, {
       tenantId: connection.tenantId,
@@ -1079,7 +1077,7 @@ async function isPlacementLiveAndConsistent(
 ): Promise<boolean> {
   const em = deps.em.fork()
   if (link.placement === 'external') {
-    const ext = await em.findOne(CalendarExternalEvent, { link: link.id, deletedAt: null })
+    const ext = await findOneExternalEventForLink(em, link)
     if (!ext) return false
     const sharedPrimary = await em.findOne(CalendarEventLink, {
       tenantId: link.tenantId,
@@ -1304,7 +1302,7 @@ async function handleExternalCancellation(
     link.icalUid = resolvedIcalUid
     link.instanceKey = instanceKey
 
-    const extRows = await trx.find(CalendarExternalEvent, { link: link.id, deletedAt: null })
+    const extRows = await findExternalEventsForLink(trx, link)
     for (const ext of extRows) ext.deletedAt = now
     await trx.flush()
     return link.id
@@ -1421,7 +1419,7 @@ async function attachToSharedInteraction(
     }
     await trx.flush()
 
-    const extRows = await trx.find(CalendarExternalEvent, { link: link.id, deletedAt: null })
+    const extRows = await findExternalEventsForLink(trx, link)
     for (const ext of extRows) ext.deletedAt = now
     await trx.flush()
 
@@ -1612,11 +1610,11 @@ async function finalizeInteractionPromotion(
       sib.detachedFromInteractionId = null
       sib.statusAtDetach = null
       attachedUserIds.push(sib.connection.userId)
-      const extRows = await trx.find(CalendarExternalEvent, { link: sib.id, deletedAt: null })
+      const extRows = await findExternalEventsForLink(trx, sib)
       for (const ext of extRows) ext.deletedAt = now
     }
 
-    const ownExtRows = await trx.find(CalendarExternalEvent, { link: primary.id, deletedAt: null })
+    const ownExtRows = await findExternalEventsForLink(trx, primary)
     for (const ext of ownExtRows) ext.deletedAt = now
 
     await upsertInteractionStatus(trx, {
@@ -2452,7 +2450,7 @@ async function applyMinimalCancelledEvent(
   if (existing.placement === 'external') {
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       if (fence) await checkHubFence(trx, fence)
-      const extRows = await trx.find(CalendarExternalEvent, { link: existing.id, deletedAt: null })
+      const extRows = await findExternalEventsForLink(trx, existing)
       for (const ext of extRows) ext.deletedAt = now
       const link = await trx.findOne(CalendarEventLink, { id: existing.id, deletedAt: null })
       if (link) {
@@ -2516,7 +2514,7 @@ export async function applyGoneCopyRule(
         persisted.contentHash = null
         persisted.stateChangedAt = now
       }
-      const extRows = await trx.find(CalendarExternalEvent, { link: link.id, deletedAt: null })
+      const extRows = await findExternalEventsForLink(trx, link)
       for (const ext of extRows) ext.deletedAt = now
       await trx.flush()
     })

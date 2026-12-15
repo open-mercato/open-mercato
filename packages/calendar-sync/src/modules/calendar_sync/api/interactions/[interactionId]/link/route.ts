@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { calendarOrganizationId } from '../../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -48,11 +50,11 @@ async function authorizeInteractionAccess(
 
   const described = await access.describeForUser(input)
   if (!described.visible) {
-    return NextResponse.json({ error: 'Interaction not found' }, { status: 404 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.interactionNotFound') }, { status: 404 })
   }
   if (described.baseKind !== 'meeting' && described.baseKind !== 'event') {
     return NextResponse.json(
-      { error: 'Only meetings and events can sync to a calendar', code: 'kind_not_syncable' },
+      { error: (await resolveTranslations()).t('calendar_sync.errors.kindNotSyncable'), code: 'kind_not_syncable' },
       { status: 409 },
     )
   }
@@ -65,20 +67,20 @@ export async function GET(
 ) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }
 
   const resolvedParams = await Promise.resolve(context.params)
   const parsedParams = paramsSchema.safeParse(resolvedParams)
   if (!parsedParams.success) {
-    return NextResponse.json({ error: 'Invalid interaction id' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidInteraction') }, { status: 400 })
   }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope.selectedId ?? auth.orgId ?? null
+  const organizationId = calendarOrganizationId(scope, auth)
   if (!organizationId) {
-    return NextResponse.json({ error: 'Organization scope is required' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') }, { status: 400 })
   }
 
   const denial = await authorizeInteractionAccess(container, {
@@ -156,34 +158,34 @@ export async function PUT(
 ) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }
 
   const resolvedParams = await Promise.resolve(context.params)
   const parsedParams = paramsSchema.safeParse(resolvedParams)
   if (!parsedParams.success) {
-    return NextResponse.json({ error: 'Invalid interaction id' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidInteraction') }, { status: 400 })
   }
 
   let body: unknown
   try {
     body = await req.json()
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidBody') }, { status: 400 })
   }
   const parsedBody = calendarEventLinkUpdateSchema.safeParse(body)
   if (!parsedBody.success) {
     return NextResponse.json(
-      { error: 'Validation failed', details: parsedBody.error.flatten() },
+      { error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: parsedBody.error.flatten() },
       { status: 400 },
     )
   }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope.selectedId ?? auth.orgId ?? null
+  const organizationId = calendarOrganizationId(scope, auth)
   if (!organizationId) {
-    return NextResponse.json({ error: 'Organization scope is required' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') }, { status: 400 })
   }
 
   const denial = await authorizeInteractionAccess(container, {
@@ -258,7 +260,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: calendarEventLinkUpdateSchema },
       responses: [
         { status: 200, description: 'Updated link state', schema: z.record(z.string(), z.unknown()) },
-        { status: 404, description: 'Interaction not found' },
+        { status: 404, description: (await resolveTranslations()).t('calendar_sync.errors.interactionNotFound') },
         { status: 409, description: 'Conflict or precondition failed' },
       ],
     },

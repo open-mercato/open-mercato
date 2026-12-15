@@ -67,7 +67,7 @@ const widget: InjectionWidgetModule & {
           { signal: ctx.signal },
         )
         if (!res.ok || !res.result) {
-          throw new Error('Failed to load external calendar events')
+          throw new Error('[internal] calendar_sync.events.load_failed')
         }
         const batch = Array.isArray(res.result.items) ? res.result.items : []
         collected.push(...batch)

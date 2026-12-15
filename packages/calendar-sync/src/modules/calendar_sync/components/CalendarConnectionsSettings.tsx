@@ -3,6 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { CalendarDays, RefreshCw, RotateCcw } from 'lucide-react'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -198,13 +199,27 @@ export function CalendarConnectionsSettings() {
 
   const handleRetrySetup = async (channelId: string) => {
     try {
-      await apiCallOrThrow('/api/calendar_sync/setups/retry', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ channelId }),
+      const mutationPayload = { channelId }
+      const scopeVersion = getCurrentOrganizationScopeVersion()
+      await runMutation({
+        isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
+        context: {
+          formId: `calendar-sync-retry-${channelId}`,
+          resourceKind: 'calendar_sync.channel_setup',
+          resourceId: channelId,
+          retryLastMutation,
+        },
+        mutationPayload,
+        operation: () => apiCallOrThrow('/api/calendar_sync/setups/retry', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(mutationPayload),
+        }),
+        onSuccess: async () => {
+          flash(t('calendar_sync.connections.retryQueued', 'Setup retry queued'), 'success')
+          await load()
+        },
       })
-      flash(t('calendar_sync.connections.retryQueued', 'Setup retry queued'), 'success')
-      await load()
     } catch {
       flash(t('calendar_sync.errors.retrySetupFailed', 'Could not retry calendar setup'), 'error')
     }
@@ -232,7 +247,7 @@ export function CalendarConnectionsSettings() {
     <div className="space-y-6">
       {ConfirmDialogElement}
       {!automaticSyncAvailable ? (
-        <Alert variant="warning">
+        <Alert status="warning">
           <AlertDescription>
             {t(
               'calendar_sync.connections.automaticSyncUnavailable',
@@ -298,7 +313,7 @@ export function CalendarConnectionsSettings() {
       ))}
 
       {orgRequired.map((conn) => (
-        <Alert key={conn.id} variant="warning">
+        <Alert key={conn.id} status="warning">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
             <span>
               {t(
@@ -361,7 +376,7 @@ export function CalendarConnectionsSettings() {
           </div>
 
           {conn.privacyChangedKeptCount > 0 ? (
-            <Alert variant="warning">
+            <Alert status="warning">
               <AlertDescription>
                 {t(
                   'calendar_sync.connections.privacyChangedKeptAlert',
@@ -373,7 +388,7 @@ export function CalendarConnectionsSettings() {
           ) : null}
 
           {conn.inboundFailuresSinceFullSync > 0 ? (
-            <Alert variant="destructive">
+            <Alert status="error">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {t(

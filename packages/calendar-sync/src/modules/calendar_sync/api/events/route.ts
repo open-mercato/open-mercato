@@ -1,3 +1,6 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { calendarOrganizationId } from '../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -35,12 +38,12 @@ function encodeCursor(startsAt: Date, id: string): string {
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope.selectedId ?? auth.orgId ?? null
+  const organizationId = calendarOrganizationId(scope, auth)
   if (!organizationId) {
     return NextResponse.json({ items: [], nextCursor: null, truncated: false })
   }
@@ -49,7 +52,7 @@ export async function GET(req: Request) {
   const parsed = calendarEventsQuerySchema.safeParse(Object.fromEntries(url.searchParams))
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'Invalid query parameters', details: parsed.error.flatten() },
+      { error: (await resolveTranslations()).t('calendar_sync.errors.invalidQuery'), details: parsed.error.flatten() },
       { status: 400 },
     )
   }
@@ -77,10 +80,10 @@ export async function GET(req: Request) {
     ]
   }
 
-  const rows = await em.find(CalendarExternalEvent, where, {
+  const rows = await findWithDecryption(em, CalendarExternalEvent, where, {
     orderBy: { startsAt: 'ASC', id: 'ASC' },
     limit: limit + 1,
-  })
+  }, { tenantId: auth.tenantId, organizationId })
 
   const hasMore = rows.length > limit
   const pageRows = hasMore ? rows.slice(0, limit) : rows
@@ -90,6 +93,7 @@ export async function GET(req: Request) {
     connIds.length > 0
       ? await em.find(CalendarConnection, {
           id: { $in: connIds },
+          organizationId,
           tenantId: auth.tenantId,
         })
       : []

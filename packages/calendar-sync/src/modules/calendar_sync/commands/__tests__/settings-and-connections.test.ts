@@ -264,3 +264,19 @@ describe('calendar_sync.settings.update command', () => {
     ).rejects.toMatchObject({ status: 409 })
   })
 })
+
+describe('calendar command organization scope', () => {
+  it.each([
+    { filterIds: [], selectedId: null },
+    { allowedIds: [] },
+    { selectionRejected: true },
+    { selectedId: null, filterIds: [CONN_ID] },
+  ])('does not recover the JWT organization after a denied selection %j', async denied => {
+    const em = createEm({})
+    const ctx = makeCtx(em)
+    ctx.organizationScope = { ...ctx.organizationScope!, ...denied }
+    const handler = commandRegistry.get('calendar_sync.connection.update')!
+    await expect(handler.prepare!({ id: CONN_ID }, ctx)).rejects.toMatchObject({ status: 403 })
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+})

@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -40,13 +41,13 @@ export async function GET(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const url = new URL(req.url)
     const query = calendarSetupsQuerySchema.parse(Object.fromEntries(url.searchParams))
     const cursor = decodeCursor(query.cursor)
     if (query.cursor && !cursor) {
-      throw new CrudHttpError(400, { error: 'Invalid cursor' })
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.invalidQuery') })
     }
 
     const container = await createRequestContainer()
@@ -130,9 +131,9 @@ export async function GET(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
-    return NextResponse.json({ error: 'Failed to load calendar setups' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadSetups') }, { status: 500 })
   }
 }
 

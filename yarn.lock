@@ -10549,6 +10549,7 @@ __metadata:
     "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/events": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
@@ -12191,7 +12192,7 @@ __metadata:
     jest: "npm:^30.4.2"
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
-    zod: "npm:^3.25.0 || ^4.0.0"
+    zod: "npm:^4.6.6"
   peerDependencies:
     "@open-mercato/core": "workspace:*"
   languageName: unknown

@@ -1,10 +1,12 @@
 'use client'
 
 import * as React from 'react'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { TagsInput } from '@open-mercato/ui/backend/inputs/TagsInput'
@@ -23,6 +25,13 @@ type OrgSettingsPayload = {
 
 export function CalendarSyncOrgSettings() {
   const t = useT()
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: 'calendar-sync-settings',
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
+  const { organizationId } = useOrganizationScopeDetail()
+  const scopeVersion = useOrganizationScopeVersion()
+  const isCurrent = React.useCallback(() => scopeVersion === getCurrentOrganizationScopeVersion(), [scopeVersion])
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -38,6 +47,7 @@ export function CalendarSyncOrgSettings() {
     setError(null)
     try {
       const payload = await readApiResultOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings')
+      if (!isCurrent()) return
       setSettings({
         autoCreateEnabled: Boolean(payload.autoCreateEnabled),
         autoCreateExcludedDomains: Array.isArray(payload.autoCreateExcludedDomains)
@@ -48,11 +58,11 @@ export function CalendarSyncOrgSettings() {
         updatedAt: payload.updatedAt ?? null,
       })
     } catch {
-      setError(t('calendar_sync.errors.loadSettingsFailed', 'Failed to load calendar sync organization settings.'))
+      if (isCurrent()) setError(t('calendar_sync.errors.loadSettingsFailed', 'Failed to load calendar sync organization settings.'))
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
-  }, [t])
+  }, [isCurrent, t])
 
   React.useEffect(() => {
     void load()
@@ -62,44 +72,43 @@ export function CalendarSyncOrgSettings() {
     event.preventDefault()
     setSaving(true)
     try {
-      const response = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(settings.updatedAt),
-        () =>
-          apiCallOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              autoCreateEnabled: settings.autoCreateEnabled,
-              autoCreateExcludedDomains: settings.autoCreateExcludedDomains,
-              autoCreateMaxAttendees: settings.autoCreateMaxAttendees,
+      const { autoCreateEnabled, autoCreateExcludedDomains, autoCreateMaxAttendees } = settings
+      const mutationPayload = { autoCreateEnabled, autoCreateExcludedDomains, autoCreateMaxAttendees }
+      await runMutation({
+        isCurrent,
+        context: {
+          formId: 'calendar-sync-settings',
+          resourceKind: 'calendar_sync.settings',
+          resourceId: organizationId,
+          retryLastMutation,
+        },
+        mutationPayload,
+        operation: async () => {
+          const { result: saved } = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(settings.updatedAt),
+            () => apiCallOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings', {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(mutationPayload),
             }),
-          }),
-      )
-      const saved = response.result
-      if (saved) {
-        setSettings({
-          autoCreateEnabled: saved.autoCreateEnabled,
-          autoCreateExcludedDomains: saved.autoCreateExcludedDomains,
-          autoCreateMaxAttendees: saved.autoCreateMaxAttendees,
-          updatedAt: saved.updatedAt,
-        })
-      }
-      if (saved?.resyncHint) {
-        flash(
-          t(
-            'calendar_sync.settings.savedWithResyncHint',
-            'Settings saved. Auto-creating people applies to new events only — run a full resync to re-evaluate existing meetings.',
-          ),
-          'success',
-        )
-      } else {
-        flash(t('calendar_sync.settings.saved', 'Calendar sync settings saved'), 'success')
-      }
+          )
+          if (!isCurrent()) return
+          if (saved) setSettings(saved)
+          if (saved?.resyncHint) {
+            flash(
+              t(
+                'calendar_sync.settings.savedWithResyncHint',
+                'Settings saved. Auto-creating people applies to new events only — run a full resync to re-evaluate existing meetings.',
+              ),
+              'success',
+            )
+          } else {
+            flash(t('calendar_sync.settings.saved', 'Calendar sync settings saved'), 'success')
+          }
+        },
+      })
     } catch (err) {
-      if (extractOptimisticLockConflict(err)) {
-        surfaceRecordConflict(err, t)
-        return
-      }
+      if (extractOptimisticLockConflict(err)) return
       flash(t('calendar_sync.errors.saveSettingsFailed', 'Failed to save calendar sync settings'), 'error')
     } finally {
       setSaving(false)
@@ -144,7 +153,7 @@ export function CalendarSyncOrgSettings() {
       </div>
 
       {settings.autoCreateEnabled && settings.autoCreateExcludedDomains.length === 0 ? (
-        <Alert variant="warning">
+        <Alert status="warning">
           <AlertDescription>
             {t(
               'calendar_sync.settings.emptyExcludedDomainsWarning',

@@ -1,3 +1,4 @@
+import type { SubscriberContext } from '@open-mercato/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CalendarEventLink } from '../data/entities'
@@ -22,23 +23,18 @@ type PersonEventPayload = {
   syncOrigin?: string | null
 }
 
-type SubscriberContext = {
-  resolve: <T = unknown>(name: string, options?: { allowUnregistered?: boolean }) => T
-  event?: string
-}
-
 export default async function handle(
   payload: PersonEventPayload,
   ctx: SubscriberContext,
 ): Promise<void> {
-  if (ctx.event && ctx.event !== 'customers.person.created' && ctx.event !== 'customers.person.updated') {
+  if (ctx.eventName !== 'customers.person.created' && ctx.eventName !== 'customers.person.updated') {
     return
   }
   if (payload.syncOrigin === 'calendar_sync') return
 
   const personId = payload.entityId ?? payload.personId ?? payload.id
-  const tenantId = payload.tenantId
-  const organizationId = payload.organizationId
+  const tenantId = ctx.tenantId ?? payload.tenantId
+  const organizationId = ctx.organizationId ?? payload.organizationId
   if (!personId || !tenantId || !organizationId) return
 
   let email = payload.primaryEmail?.trim().toLowerCase() ?? null
@@ -50,7 +46,7 @@ export default async function handle(
           tenantId: string
           organizationId: string
         }) => Promise<Map<string, string> | Record<string, string>>
-      }>('customerPersonEmailMatcher', { allowUnregistered: true })
+      }>('customerPersonEmailMatcher')
       if (matcher?.getPrimaryEmails) {
         const res = await matcher.getPrimaryEmails({
           personIds: [personId],

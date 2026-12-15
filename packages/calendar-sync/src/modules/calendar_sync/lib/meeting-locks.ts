@@ -33,7 +33,7 @@ function sortKeyHash(key: string): string {
 async function acquireAdvisoryXactLock(trx: EntityManager, key: string): Promise<void> {
   const conn = typeof trx.getConnection === 'function' ? trx.getConnection() : null
   if (!conn || typeof conn.execute !== 'function') return
-  await conn.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [key])
+  await conn.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [key], 'all', trx.getTransactionContext?.())
 }
 
 export async function acquireMeetingLock(
@@ -95,7 +95,7 @@ export async function acquireExpandLock(
 export async function assertReadCommitted(trx: EntityManager): Promise<void> {
   const conn = typeof trx.getConnection === 'function' ? trx.getConnection() : null
   if (!conn || typeof conn.execute !== 'function') return
-  const rows = (await conn.execute(`select current_setting('transaction_isolation') as level`)) as Array<{
+  const rows = (await conn.execute(`select current_setting('transaction_isolation') as level`, [], 'all', trx.getTransactionContext?.())) as Array<{
     level?: string
   }>
   const level = rows?.[0]?.level
@@ -148,7 +148,7 @@ export async function checkHubFence(
       spec.kind === 'lease'
         ? [spec.connectionId, spec.tenantId, spec.owner, spec.epoch]
         : [spec.connectionId, spec.tenantId]
-    const rows = (await conn.execute(sql, params)) as Array<{
+    const rows = (await conn.execute(sql, params, 'all', trx.getTransactionContext?.())) as Array<{
       id: string
       channel_id: string
       channel_generation: string

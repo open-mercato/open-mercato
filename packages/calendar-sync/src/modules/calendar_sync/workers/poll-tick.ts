@@ -1,4 +1,6 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { raw, type EntityManager } from '@mikro-orm/postgresql'
+import { scheduledPages, scheduledRows, scheduledPageSize } from '../lib/scheduled-pages'
+import { calendarScheduleSchema } from '../data/validators'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -31,26 +33,46 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & ResolverLike
 
+function pollScope({ tenantId, organizationId }: { tenantId: string; organizationId: string }) {
+  return {
+    tenantId,
+    $or: [
+      { organizationId },
+      {
+        organizationId: null,
+        [raw(alias => `exists (
+          select 1 from users owner_user
+          where owner_user.id = ${alias}.user_id
+            and owner_user.tenant_id = ${alias}.tenant_id
+            and owner_user.organization_id = ?
+            and owner_user.deleted_at is null
+        )`, [organizationId])]: [],
+      },
+    ],
+  }
+}
+
 export default async function handle(
-  _job: QueuedJob<Record<string, unknown>>,
+  job: QueuedJob<Record<string, unknown>>,
   ctx: HandlerContext,
 ): Promise<void> {
+  const scope = calendarScheduleSchema.parse(job.payload)
   const config = readCalendarSyncConfig()
   const em = (ctx.resolve('em') as EntityManager).fork()
   const now = new Date()
 
-  // 1. Scan connections across all tenants (including null-org organization_required rows)
-  const connections = await em.find(CalendarConnection, { deletedAt: null })
-  const byTenant = new Map<string, CalendarConnection[]>()
-  for (const conn of connections) {
-    const list = byTenant.get(conn.tenantId) ?? []
-    list.push(conn)
-    byTenant.set(conn.tenantId, list)
-  }
-
-  for (const [tenantId, tenantConns] of byTenant.entries()) {
-    const channelIds = [...new Set(tenantConns.map((c) => c.channelId))]
-    const channels = await readChannelsByIds(em, channelIds, tenantId)
+  const { tenantId, organizationId } = scope
+  const connections = scheduledPages(
+    after => em.find(CalendarConnection, {
+      ...pollScope(scope),
+      deletedAt: null,
+      ...(after ? { id: { $gt: after } } : {}),
+    }, { orderBy: { id: 'asc' }, limit: scheduledPageSize }),
+    connection => connection.id,
+  )
+  for await (const tenantConns of connections) {
+    const channelIds = [...new Set(tenantConns.map(connection => connection.channelId))]
+    const channels = await readChannelsByIds(em, channelIds, tenantId, organizationId)
 
     for (const conn of tenantConns) {
       const channel = channels.get(conn.channelId) ?? null
@@ -62,14 +84,15 @@ export default async function handle(
           !conn.lastReconcileRequestedAt ||
           now.getTime() - conn.lastReconcileRequestedAt.getTime() >= retryWindowMs
         ) {
-          await runHubReadCommittedTx(em.fork(), async (trx) => {
-            const persisted = await trx.findOne(CalendarConnection, { id: conn.id })
+          const changed = await runHubReadCommittedTx(em.fork(), async (trx) => {
+            const persisted = await trx.findOne(CalendarConnection, { ...pollScope(scope), id: conn.id, deletedAt: null })
             if (persisted) {
               persisted.lastReconcileRequestedAt = now
               await trx.flush()
             }
+            return Boolean(persisted)
           })
-          await enqueueLifecycleReconcile({ channelId: conn.channelId, tenantId })
+          if (changed) await enqueueLifecycleReconcile({ channelId: conn.channelId, tenantId })
         }
         continue
       }
@@ -97,8 +120,8 @@ export default async function handle(
         channel?.status === 'connected' &&
         now.getTime() - conn.statusChangedAt.getTime() >= config.errorRetryMinutes * 60_000
       ) {
-        await runHubReadCommittedTx(em.fork(), async (trx) => {
-          const persisted = await trx.findOne(CalendarConnection, { id: conn.id, status: 'error' })
+        const changed = await runHubReadCommittedTx(em.fork(), async (trx) => {
+          const persisted = await trx.findOne(CalendarConnection, { ...scope, id: conn.id, status: 'error', deletedAt: null })
           if (persisted) {
             persisted.status = 'active'
             persisted.lastError = null
@@ -106,8 +129,9 @@ export default async function handle(
             persisted.statusChangedAt = now
             await trx.flush()
           }
+          return Boolean(persisted)
         })
-        await enqueueInboundSync({ connectionId: conn.id, tenantId })
+        if (changed) await enqueueInboundSync({ connectionId: conn.id, tenantId })
         continue
       }
 
@@ -119,8 +143,14 @@ export default async function handle(
   }
 
   // 2. Pending setups eligible for retry
-  const setups = await em.find(CalendarChannelSetup, {})
-  for (const setup of setups) {
+  const setups = scheduledRows(
+    after => em.find(CalendarChannelSetup, {
+      ...pollScope(scope),
+      ...(after ? { channelId: { $gt: after } } : {}),
+    }, { orderBy: { channelId: 'asc' }, limit: scheduledPageSize }),
+    setup => setup.channelId,
+  )
+  for await (const setup of setups) {
     if (isSetupAttemptEligible(setup, now, config)) {
       await enqueueLifecycleReconcile({ channelId: setup.channelId, tenantId: setup.tenantId })
     }
@@ -129,18 +159,20 @@ export default async function handle(
   // 3. Stale-state sweep for 'deleting' links (safety net + abandonment)
   const staleCutoff = new Date(now.getTime() - config.staleStateMinutes * 60_000)
   const abandonCutoff = new Date(now.getTime() - config.deleteAbandonDays * 24 * 60 * 60 * 1000)
-  const staleDeletingLinks = await em.find(
-    CalendarEventLink,
-    {
+  const staleDeletingLinks = scheduledRows(
+    after => em.find(CalendarEventLink, {
+      ...scope,
+      connection: scope,
       state: 'deleting',
       deletedAt: null,
       stateChangedAt: { $lt: staleCutoff },
-    },
-    { populate: ['connection'], limit: 100 },
+      ...(after ? { id: { $gt: after } } : {}),
+    }, { populate: ['connection'], orderBy: { id: 'asc' }, limit: scheduledPageSize }),
+    link => link.id,
   )
   const demotionDeps = createRuntimeDemotionDeps(ctx, em)
 
-  for (const link of staleDeletingLinks) {
+  for await (const link of staleDeletingLinks) {
     if (!link.interactionId) continue
     const row = await demotionDeps.interactions.findById({
       interactionId: link.interactionId,
@@ -164,9 +196,11 @@ export default async function handle(
       link.connection.statusChangedAt.getTime() < abandonCutoff.getTime()
     const linkDeletingTooLong = link.stateChangedAt.getTime() < abandonCutoff.getTime()
     if (connInactiveTooLong || linkDeletingTooLong) {
-      await runHubReadCommittedTx(em.fork(), async (trx) => {
+      const changed = await runHubReadCommittedTx(em.fork(), async (trx) => {
         const persisted = await trx.findOne(CalendarEventLink, {
+          ...scope,
           id: link.id,
+          deletedAt: null,
           state: 'deleting',
         })
         if (persisted) {
@@ -176,7 +210,9 @@ export default async function handle(
           persisted.stateChangedAt = now
           await trx.flush()
         }
+        return Boolean(persisted)
       })
+      if (!changed) continue
       await demotionDeps.events?.emit('calendar_sync.connection.failed', {
         tenantId: link.tenantId,
         organizationId: link.organizationId,
@@ -187,5 +223,5 @@ export default async function handle(
     }
   }
 
-  logger.debug('Completed calendar_sync poll-tick', { connections: connections.length, setups: setups.length })
+  logger.debug('Completed calendar_sync poll-tick')
 }

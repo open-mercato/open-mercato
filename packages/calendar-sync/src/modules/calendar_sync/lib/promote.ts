@@ -1,3 +1,4 @@
+import { findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -126,7 +127,7 @@ export async function promoteExternalEvent(
         persisted.isPrimary = false
         persisted.state = 'linked'
         persisted.stateChangedAt = now
-        const extRows = await trx.find(CalendarExternalEvent, { link: persisted.id, deletedAt: null })
+        const extRows = await findExternalEventsForLink(trx, persisted)
         for (const ext of extRows) ext.deletedAt = now
         await trx.flush()
       }
@@ -270,7 +271,7 @@ export async function promoteExternalEvent(
     }
     primary.lastSyncedAt = now
 
-    const ownExts = await trx.find(CalendarExternalEvent, { link: primary.id, deletedAt: null })
+    const ownExts = await findExternalEventsForLink(trx, primary)
     for (const ext of ownExts) ext.deletedAt = now
 
     const siblings = await trx.find(
@@ -297,7 +298,7 @@ export async function promoteExternalEvent(
       sib.detachedFromInteractionId = null
       sib.statusAtDetach = null
       siblingUserIds.push(sib.connection.userId)
-      const sibExts = await trx.find(CalendarExternalEvent, { link: sib.id, deletedAt: null })
+      const sibExts = await findExternalEventsForLink(trx, sib)
       for (const ext of sibExts) ext.deletedAt = now
     }
 

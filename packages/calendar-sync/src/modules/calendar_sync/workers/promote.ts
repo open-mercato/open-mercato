@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -94,10 +95,12 @@ export default async function handle(
   )
   if (!candidate) return
 
-  const ext = await em.findOne(CalendarExternalEvent, {
+  const scope = { tenantId: payload.tenantId, organizationId: payload.organizationId }
+  const ext = await findOneWithDecryption(em, CalendarExternalEvent, {
+    ...scope,
     link: candidate.id,
     deletedAt: null,
-  })
+  }, undefined, scope)
   if (!ext || ext.kind === 'focus_time' || ext.kind === 'out_of_office' || ext.isPrivate) {
     return
   }

@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { randomUUID } from 'node:crypto'
 import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -354,11 +355,12 @@ export async function runFencedConnectionCleanup(
       }
     }
 
-    const externalEvents = await trx.find(CalendarExternalEvent, {
+    const externalEvents = await findWithDecryption(trx, CalendarExternalEvent, {
       connectionId: conn.id,
       tenantId: conn.tenantId,
+      organizationId: conn.organizationId ?? null,
       deletedAt: null,
-    })
+    }, undefined, { tenantId: conn.tenantId, organizationId: conn.organizationId })
     for (const ext of externalEvents) {
       ext.deletedAt = now
     }

@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { calendarOrganizationId } from '../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -11,7 +13,8 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { isAutomaticSyncAvailable } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { CalendarConnection, CalendarEventLink } from '../../data/entities'
+import { readConnectionCounts } from '../../lib/connection-counts'
+import { CalendarConnection } from '../../data/entities'
 import { calendarConnectionUpdateSchema } from '../../data/validators'
 import { readChannelRowsByIds } from '../../lib/channel-reader'
 import { getCalendarProviderAdapter } from '../../lib/provider'
@@ -31,12 +34,15 @@ export async function GET(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const url = new URL(req.url)
     const query = listQuerySchema.parse(Object.fromEntries(url.searchParams))
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+    }
     const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
     const em = (container.resolve('em') as EntityManager).fork()
 
@@ -83,51 +89,31 @@ export async function GET(req: Request) {
       logService = undefined
     }
 
-    const items = await Promise.all(
-      connections.map(async (conn) => {
-        const adapter = getCalendarProviderAdapter(conn.providerKey)
-        const channel = channels.get(conn.channelId)
-        const notificationsActive = channel?.channelState?.pushStatus === 'active'
-        const privacyChangedKeptCount = await em.count(CalendarEventLink, {
-          connection: conn.id,
-          tenantId: conn.tenantId,
-          lastError: 'privacy_changed_kept',
-          deletedAt: null,
-        })
-        let inboundFailuresSinceFullSync = 0
-        if (logService && typeof logService.count === 'function' && conn.organizationId) {
-          inboundFailuresSinceFullSync = await logService.count(
-            {
-              integrationId: `channel_${conn.providerKey}`,
-              level: 'error',
-              scopeEntityType: 'calendar_sync.connection',
-              scopeEntityId: conn.id,
-              createdFrom: conn.lastFullSyncAt ?? undefined,
-            },
-            { tenantId: conn.tenantId, organizationId: conn.organizationId },
-          )
-        }
-        return {
-          id: conn.id,
-          channelId: conn.channelId,
-          providerKey: conn.providerKey,
-          providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`,
-          externalCalendarId: conn.externalCalendarId,
-          status: conn.status,
-          shareEventDetails: conn.shareEventDetails,
-          importInteractionType: conn.importInteractionType,
-          pushDefaultEnabled: conn.pushDefaultEnabled,
-          notifyAttendeesDefault: conn.notifyAttendeesDefault,
-          lastFullSyncAt: conn.lastFullSyncAt?.toISOString() ?? null,
-          lastIncrementalSyncAt: conn.lastIncrementalSyncAt?.toISOString() ?? null,
-          lastError: conn.lastError ?? null,
-          notificationsActive,
-          inboundFailuresSinceFullSync,
-          privacyChangedKeptCount,
-          updatedAt: conn.settingsUpdatedAt.toISOString(),
-        }
-      }),
-    )
+    const counts = await readConnectionCounts(em, logService, auth.tenantId, connections)
+    const items = connections.map((conn) => {
+      const adapter = getCalendarProviderAdapter(conn.providerKey)
+      const channel = channels.get(conn.channelId)
+      const notificationsActive = channel?.channelState?.pushStatus === 'active'
+      return {
+        id: conn.id,
+        channelId: conn.channelId,
+        providerKey: conn.providerKey,
+        providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`,
+        externalCalendarId: conn.externalCalendarId,
+        status: conn.status,
+        shareEventDetails: conn.shareEventDetails,
+        importInteractionType: conn.importInteractionType,
+        pushDefaultEnabled: conn.pushDefaultEnabled,
+        notifyAttendeesDefault: conn.notifyAttendeesDefault,
+        lastFullSyncAt: conn.lastFullSyncAt?.toISOString() ?? null,
+        lastIncrementalSyncAt: conn.lastIncrementalSyncAt?.toISOString() ?? null,
+        lastError: conn.lastError ?? null,
+        notificationsActive,
+        inboundFailuresSinceFullSync: counts.failures.get(conn.id) ?? 0,
+        privacyChangedKeptCount: counts.privacy.get(conn.id) ?? 0,
+        updatedAt: conn.settingsUpdatedAt.toISOString(),
+      }
+    })
 
     return NextResponse.json({
       items,
@@ -140,9 +126,9 @@ export async function GET(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
-    return NextResponse.json({ error: 'Failed to load calendar connections' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadConnectionsFailed') }, { status: 500 })
   }
 }
 
@@ -150,13 +136,14 @@ export async function PUT(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const rawBody = await req.json()
     const parsed = calendarConnectionUpdateSchema.parse(rawBody)
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const organizationId = calendarOrganizationId(scope, auth)
+    if (!organizationId) throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -164,7 +151,7 @@ export async function PUT(req: Request) {
       auth: {
         userId: auth.sub,
         tenantId: auth.tenantId,
-        organizationId: rbacOrganizationId ?? auth.orgId ?? null,
+        organizationId,
         organizationScope: scope,
       },
       input: {
@@ -188,7 +175,7 @@ export async function PUT(req: Request) {
         container,
         auth,
         organizationScope: scope,
-        selectedOrganizationId: rbacOrganizationId ?? auth.orgId ?? null,
+        selectedOrganizationId: organizationId,
         organizationIds: scope.filterIds ?? null,
         request: req,
       },
@@ -198,9 +185,9 @@ export async function PUT(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
-    return NextResponse.json({ error: 'Failed to update calendar connection' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.saveConnectionFailed') }, { status: 500 })
   }
 }
 

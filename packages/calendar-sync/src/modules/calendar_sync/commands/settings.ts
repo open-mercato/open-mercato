@@ -1,3 +1,4 @@
+import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -53,7 +54,7 @@ const updateSettingsCommand: CommandHandler<
   id: 'calendar_sync.settings.update',
   async prepare(_rawInput, ctx) {
     const tenantId = ctx.auth?.tenantId
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+    const organizationId = commandOrganizationId(ctx)
     if (!tenantId || !organizationId) return {}
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const existing = await em.findOne(CalendarSyncSettings, {
@@ -82,9 +83,9 @@ const updateSettingsCommand: CommandHandler<
   async execute(rawInput, ctx) {
     const parsed = calendarSyncSettingsUpdateSchema.parse(rawInput)
     const tenantId = ctx.auth?.tenantId
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+    const organizationId = commandOrganizationId(ctx)
     if (!tenantId || !organizationId) {
-      throw badRequest('Organization scope is required')
+      throw badRequest((await resolveTranslations()).t('calendar_sync.errors.organizationRequired'))
     }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -142,7 +143,7 @@ const updateSettingsCommand: CommandHandler<
   },
   async captureAfter(_input, result, ctx) {
     const tenantId = ctx.auth?.tenantId ?? ''
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? ''
+    const organizationId = commandOrganizationId(ctx)
     return {
       id: result.id,
       tenantId,

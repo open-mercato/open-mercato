@@ -2166,6 +2166,8 @@ jobs:
           context: .
           file: Dockerfile
           push: false
+          build-args: |
+            OM_BUILD_NODE_OPTIONS=${{ env.OM_BUILD_NODE_OPTIONS }}
 
       - name: Build opencode container
         uses: useblacksmith/build-push-action@v2

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   apiCall,
@@ -12,7 +13,7 @@ import {
   buildOptimisticLockHeader,
   extractOptimisticLockConflict,
 } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
@@ -58,6 +59,10 @@ export type CalendarSyncEditorFieldProps = {
 
 export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProps) {
   const t = useT()
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: 'calendar-sync-event-link',
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
   const interactionId = context?.recordId ?? (typeof context?.values?.id === 'string' ? context.values.id : null)
   const [open, setOpen] = React.useState(true)
   const [loading, setLoading] = React.useState(false)
@@ -141,28 +146,32 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
       if (!connectionId || (!dirty && !pushEnabled)) return
       try {
         const headers = data?.link?.updatedAt ? buildOptimisticLockHeader(data.link.updatedAt) : {}
-        await withScopedApiRequestHeaders(headers, () =>
-          apiCallOrThrow(`/api/calendar_sync/interactions/${encodeURIComponent(savedId)}/link`, {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              connectionId,
-              pushEnabled,
-              conferenceRequested,
-              notifyAttendees,
+        const mutationPayload = { connectionId, pushEnabled, conferenceRequested, notifyAttendees }
+        const scopeVersion = getCurrentOrganizationScopeVersion()
+        await runMutation({
+          isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
+          context: {
+            formId: `calendar-sync-event-link-${savedId}`,
+            resourceKind: 'calendar_sync.event_link',
+            resourceId: savedId,
+            retryLastMutation,
+          },
+          mutationPayload,
+          operation: () => withScopedApiRequestHeaders(headers, () =>
+            apiCallOrThrow(`/api/calendar_sync/interactions/${encodeURIComponent(savedId)}/link`, {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(mutationPayload),
             }),
-          }),
-        )
-        setDirty(false)
+          ),
+          onSuccess: () => setDirty(false),
+        })
       } catch (err) {
-        if (extractOptimisticLockConflict(err)) {
-          surfaceRecordConflict(err, t)
-          return
-        }
+        if (extractOptimisticLockConflict(err)) return
         flash(t('calendar_sync.editor.saveFailed', 'Could not update calendar sync preferences'), 'error')
       }
     },
-    [conferenceRequested, connectionId, data?.link?.updatedAt, dirty, notifyAttendees, pushEnabled, t],
+    [conferenceRequested, connectionId, data?.link?.updatedAt, dirty, notifyAttendees, pushEnabled, retryLastMutation, runMutation, t],
   )
 
   React.useEffect(() => {
@@ -206,7 +215,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
           ) : (
             <>
               {isReadOnlyAttendee ? (
-                <Alert variant="default">
+                <Alert status="information">
                   <AlertDescription>
                     {t(
                       'calendar_sync.editor.readOnlyAttendee',
@@ -217,7 +226,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
               ) : null}
 
               {data.link?.lastError === 'privacy_changed_kept' ? (
-                <Alert variant="warning">
+                <Alert status="warning">
                   <AlertDescription>
                     {t(
                       'calendar_sync.editor.privacyPaused',
@@ -226,7 +235,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                   </AlertDescription>
                 </Alert>
               ) : data.link?.lastError ? (
-                <Alert variant="destructive">
+                <Alert status="error">
                   <AlertDescription>
                     {t('calendar_sync.editor.syncError', 'Last calendar sync failed: {error}', {
                       error: data.link.lastError,

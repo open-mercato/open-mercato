@@ -1,3 +1,4 @@
+import type { SubscriberContext } from '@open-mercato/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CalendarEventLink, CalendarInteractionStatus } from '../data/entities'
@@ -6,7 +7,7 @@ import { upsertInteractionStatus } from '../lib/interaction-status'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
 import { acquireInteractionLock } from '../lib/meeting-locks'
 import { enqueueOutbound } from '../lib/queues'
-import { createRuntimeDemotionDeps, type ResolverLike } from '../lib/runtime-deps'
+import { createRuntimeDemotionDeps } from '../lib/runtime-deps'
 
 const logger = createLogger('calendar_sync').child({ component: 'subscriber:interaction-outbound' })
 
@@ -24,10 +25,6 @@ type InteractionEventPayload = {
   syncOrigin?: string | null
 }
 
-type SubscriberContext = ResolverLike & {
-  event?: string
-}
-
 const HANDLED_EVENTS = new Set([
   'customers.interaction.created',
   'customers.interaction.updated',
@@ -40,7 +37,7 @@ export default async function handle(
   payload: InteractionEventPayload,
   ctx: SubscriberContext,
 ): Promise<void> {
-  if (ctx.event && !HANDLED_EVENTS.has(ctx.event)) {
+  if (!ctx.eventName || !HANDLED_EVENTS.has(ctx.eventName)) {
     return
   }
   if (payload.syncOrigin === 'calendar_sync') {
@@ -48,15 +45,15 @@ export default async function handle(
   }
 
   const interactionId = payload.interactionId ?? payload.id
-  const tenantId = payload.tenantId
-  const organizationId = payload.organizationId
+  const tenantId = ctx.tenantId ?? payload.tenantId
+  const organizationId = ctx.organizationId ?? payload.organizationId
   if (!interactionId || !tenantId || !organizationId) return
 
   const em = (ctx.resolve('em') as EntityManager).fork()
   const demotionDeps = createRuntimeDemotionDeps(ctx, em)
 
   // Undo of delete or demotion emits customers.interaction.created -> run single restore handler first
-  if (ctx.event === 'customers.interaction.created') {
+  if (ctx.eventName === 'customers.interaction.created') {
     await handleInteractionRestored(demotionDeps, {
       tenantId,
       organizationId,
@@ -147,7 +144,7 @@ export default async function handle(
       tenantId,
       organizationId,
       interactionId,
-      reason: ctx.event ?? 'interaction_changed',
+      reason: ctx.eventName,
     })
   }
 

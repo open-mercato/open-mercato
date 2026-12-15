@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -19,7 +20,7 @@ export async function POST(
   const resolved = await Promise.resolve(context.params)
   const parsed = paramsSchema.safeParse(resolved)
   if (!parsed.success) {
-    return new Response(JSON.stringify({ error: 'Invalid provider' }), {
+    return new Response(JSON.stringify({ error: (await resolveTranslations()).t('calendar_sync.errors.provider') }), {
       status: 400,
       headers: { 'content-type': 'application/json' },
     })

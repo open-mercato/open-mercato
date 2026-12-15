@@ -63,7 +63,8 @@ describe('parseAttendeePersonName & autoCreatePeople', () => {
         }),
       },
       commands: {
-        execute: jest.fn(async (_cmd, input) => {
+        execute: jest.fn(async (_cmd, input, options) => {
+          await options.beforeTransactionalWrite(em)
           createdPayloads.push(input)
           return { entityId: randomUUID() }
         }),
@@ -84,6 +85,8 @@ describe('parseAttendeePersonName & autoCreatePeople', () => {
     expect(ids).toContain(PERSON_ID)
     expect(createdPayloads).toHaveLength(1)
     expect(createdPayloads[0]).toMatchObject({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
       displayName: 'Alex Rivera',
       firstName: 'Alex',
       lastName: 'Rivera',
@@ -94,7 +97,6 @@ describe('parseAttendeePersonName & autoCreatePeople', () => {
     // Verify hashes locked in ascending sorted order
     const expectedHashes = [
       `calendar_sync:attendee:${ORG_ID}:${hashAttendeeEmail('new@client.io')}`,
-      `calendar_sync:attendee:${ORG_ID}:${hashAttendeeEmail('existing@client.io')}`,
     ].sort()
     expect(lockOrder).toEqual(expectedHashes)
   })
@@ -308,8 +310,8 @@ describe('person-changed subscriber', () => {
         primaryEmail: 'client@acme.com',
       },
       {
-        event: 'customers.person.created',
-        resolve: (key: string) => (key === 'em' ? em : undefined),
+        eventName: 'customers.person.created',
+        resolve: <T,>(key: string) => (key === 'em' ? em : undefined) as T,
       },
     )
 

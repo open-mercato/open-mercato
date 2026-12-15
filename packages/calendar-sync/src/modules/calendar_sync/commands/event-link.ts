@@ -1,3 +1,4 @@
+import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -56,7 +57,7 @@ const updateEventLinkCommand: CommandHandler<
   id: 'calendar_sync.event_link.update',
   async prepare(rawInput, ctx) {
     const tenantId = ctx.auth?.tenantId
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+    const organizationId = commandOrganizationId(ctx)
     if (!tenantId || !organizationId || !rawInput.interactionId) return {}
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const existing = await em.findOne(
@@ -89,10 +90,10 @@ const updateEventLinkCommand: CommandHandler<
     const parsed = calendarEventLinkUpdateSchema.parse(rawInput)
     const interactionId = rawInput.interactionId
     const tenantId = ctx.auth?.tenantId
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+    const organizationId = commandOrganizationId(ctx)
     const userId = ctx.auth?.sub
     if (!tenantId || !organizationId || !userId || !interactionId) {
-      throw badRequest('Missing required scope for event link update')
+      throw badRequest((await resolveTranslations()).t('calendar_sync.errors.organizationRequired'))
     }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -114,13 +115,13 @@ const updateEventLinkCommand: CommandHandler<
       )
       if (!connection) {
         throw new CrudHttpError(409, {
-          error: 'Calendar connection not found or not connected',
+          error: (await resolveTranslations()).t('calendar_sync.errors.connectionNotFound'),
           code: 'not_connected',
         })
       }
       if (parsed.pushEnabled && connection.status !== 'active') {
         throw new CrudHttpError(409, {
-          error: 'Calendar connection is not active',
+          error: (await resolveTranslations()).t('calendar_sync.errors.inactive'),
           code: 'connection_inactive',
         })
       }
@@ -128,7 +129,7 @@ const updateEventLinkCommand: CommandHandler<
       const adapter = getCalendarProviderAdapter(connection.providerKey)
       if (parsed.conferenceRequested && adapter && !adapter.capabilities.conference) {
         throw new CrudHttpError(409, {
-          error: 'Selected calendar provider does not support video conferences',
+          error: (await resolveTranslations()).t('calendar_sync.errors.noVideo'),
           code: 'conference_unsupported',
         })
       }
@@ -156,13 +157,13 @@ const updateEventLinkCommand: CommandHandler<
       if (livePrimary) {
         if (livePrimary.connection.id !== connection.id) {
           throw new CrudHttpError(409, {
-            error: 'Only the primary calendar connection can configure sync',
+            error: (await resolveTranslations()).t('calendar_sync.errors.primaryOnly'),
             code: 'not_primary',
           })
         }
         if (livePrimary.origin !== 'crm' && !livePrimary.isOrganizer) {
           throw new CrudHttpError(409, {
-            error: 'Only the meeting organizer can push calendar updates',
+            error: (await resolveTranslations()).t('calendar_sync.errors.organizerOnly'),
             code: 'not_organizer',
           })
         }
@@ -277,7 +278,7 @@ const updateEventLinkCommand: CommandHandler<
       }
 
       if (!parsed.pushEnabled) {
-        throw notFound('No active calendar link exists for this interaction')
+        throw notFound((await resolveTranslations()).t('calendar_sync.errors.noLink'))
       }
 
       // Create new CRM-origin primary link
@@ -344,7 +345,7 @@ const updateEventLinkCommand: CommandHandler<
   buildLog: async ({ result, snapshots, input, ctx }) => {
     const { translate } = await resolveTranslations()
     const tenantId = ctx.auth?.tenantId ?? ''
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? ''
+    const organizationId = commandOrganizationId(ctx)
     return {
       actionLabel: translate(
         'calendar_sync.audit.event_link.update',

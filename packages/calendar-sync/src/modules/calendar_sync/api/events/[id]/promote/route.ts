@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { calendarOrganizationId } from '../../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -27,13 +29,13 @@ export async function POST(
 ) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }
 
   const resolvedParams = await Promise.resolve(context.params)
   const parsedParams = paramsSchema.safeParse(resolvedParams)
   if (!parsedParams.success) {
-    return NextResponse.json({ error: 'Invalid event id' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidEvent') }, { status: 400 })
   }
 
   let body: unknown = {}
@@ -41,7 +43,7 @@ export async function POST(
     const text = await req.text()
     if (text.trim()) body = JSON.parse(text)
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidBody') }, { status: 400 })
   }
 
   const parsedBody = calendarExternalEventPromoteSchema.safeParse({
@@ -50,16 +52,16 @@ export async function POST(
   })
   if (!parsedBody.success) {
     return NextResponse.json(
-      { error: 'Validation failed', details: parsedBody.error.flatten() },
+      { error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: parsedBody.error.flatten() },
       { status: 400 },
     )
   }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope.selectedId ?? auth.orgId ?? null
+  const organizationId = calendarOrganizationId(scope, auth)
   if (!organizationId) {
-    return NextResponse.json({ error: 'Organization scope is required' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') }, { status: 400 })
   }
 
   const guardOutcome = await runRouteMutationGuards({
@@ -125,7 +127,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Promoted interaction reference',
           schema: z.object({ interactionId: z.string().uuid(), created: z.boolean() }),
         },
-        { status: 403, description: 'Event details are hidden' },
+        { status: 403, description: (await resolveTranslations()).t('calendar_sync.errors.eventHidden') },
         { status: 409, description: 'Cannot promote (kind_not_promotable, confirmation_required, no_person)' },
       ],
     },

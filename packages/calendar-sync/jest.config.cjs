@@ -8,6 +8,7 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/events$': '<rootDir>/../events/src/index.ts',
     '^@open-mercato/calendar-sync/provider$': '<rootDir>/src/modules/calendar_sync/lib/provider/index.ts',
     '^@open-mercato/calendar-sync/modules/calendar_sync/lib/provider$': '<rootDir>/src/modules/calendar_sync/lib/provider/index.ts',
     '^@open-mercato/calendar-sync/(.*)$': '<rootDir>/src/$1',

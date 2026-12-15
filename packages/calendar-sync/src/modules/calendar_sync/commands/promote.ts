@@ -1,3 +1,5 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { commandOrganizationId } from '../lib/organization'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -36,40 +38,43 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
     const bodyParsed = calendarExternalEventPromoteSchema.parse(rawInput)
     const externalEventId = bodyParsed.externalEventId
     const tenantId = ctx.auth?.tenantId
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+    const organizationId = commandOrganizationId(ctx)
     const viewerUserId = ctx.auth?.sub
     if (!tenantId || !organizationId || !viewerUserId || !externalEventId) {
-      throw badRequest('Missing required promotion scope')
+      throw badRequest((await resolveTranslations()).t('calendar_sync.errors.organizationRequired'))
     }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const externalEvent = await em.findOne(
+    const externalEvent = await findOneWithDecryption(
+      em,
       CalendarExternalEvent,
       { id: externalEventId, tenantId, organizationId, deletedAt: null },
       { populate: ['link'] },
+      { tenantId, organizationId },
     )
     if (!externalEvent) {
-      throw notFound('External calendar event not found')
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
     }
 
     const conn = await em.findOne(CalendarConnection, {
       id: externalEvent.connectionId,
+      organizationId,
       tenantId,
       deletedAt: null,
     })
     if (!conn) {
-      throw notFound('Calendar connection not found')
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.connectionNotFound'))
     }
 
     // Authorization follows the redaction rule
     if (isExternalEventRedactedForViewer(externalEvent, conn, viewerUserId)) {
-      throw new CrudHttpError(403, { error: 'Event details are hidden', code: 'details_hidden' })
+      throw new CrudHttpError(403, { error: (await resolveTranslations()).t('calendar_sync.errors.eventHidden'), code: 'details_hidden' })
     }
 
     // Focus-time and out-of-office cannot be promoted by anyone
     if (externalEvent.kind === 'focus_time' || externalEvent.kind === 'out_of_office') {
       throw new CrudHttpError(409, {
-        error: 'Availability blocks cannot be promoted to CRM meetings',
+        error: (await resolveTranslations()).t('calendar_sync.errors.notPromotable'),
         code: 'kind_not_promotable',
       })
     }
@@ -77,7 +82,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
     // Owner promoting their own private event requires explicit confirmation
     if (externalEvent.isPrivate && !bodyParsed.confirmSharePrivate) {
       throw new CrudHttpError(409, {
-        error: 'Confirmation required to share a private event with CRM',
+        error: (await resolveTranslations()).t('calendar_sync.errors.confirmPrivate'),
         code: 'confirmation_required',
       })
     }
@@ -115,7 +120,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
     const uniquePersonIds = [...new Set(personIds)]
     if (uniquePersonIds.length === 0) {
       throw new CrudHttpError(409, {
-        error: 'No matching CRM person found for this event',
+        error: (await resolveTranslations()).t('calendar_sync.errors.noMatch'),
         code: 'no_person',
       })
     }
@@ -136,7 +141,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, { interactionId: strin
   buildLog: async ({ result, ctx }) => {
     const { translate } = await resolveTranslations()
     const tenantId = ctx.auth?.tenantId ?? ''
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? ''
+    const organizationId = commandOrganizationId(ctx)
     return {
       actionLabel: translate(
         'calendar_sync.audit.external_event.promote',

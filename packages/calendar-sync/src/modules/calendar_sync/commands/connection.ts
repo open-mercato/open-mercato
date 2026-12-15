@@ -1,3 +1,4 @@
+import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -84,6 +85,7 @@ const updateConnectionCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const conn = await em.findOne(CalendarConnection, {
       id: parsed.id,
+      organizationId: commandOrganizationId(ctx),
       tenantId,
       userId,
       deletedAt: null,
@@ -94,17 +96,17 @@ const updateConnectionCommand: CommandHandler<
     const parsed = calendarConnectionUpdateSchema.parse(rawInput)
     const tenantId = ctx.auth?.tenantId
     const userId = ctx.auth?.sub
-    if (!tenantId || !userId) throw badRequest('Authentication required')
+    if (!tenantId || !userId) throw badRequest((await resolveTranslations()).t('calendar_sync.errors.unauthorized'))
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const updated = await runHubReadCommittedTx(em, async (trx) => {
       const conn = await trx.findOne(
         CalendarConnection,
-        { id: parsed.id, tenantId, userId, deletedAt: null },
+        { id: parsed.id, tenantId, organizationId: commandOrganizationId(ctx), userId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!conn) {
-        throw notFound('Calendar connection not found')
+        throw notFound((await resolveTranslations()).t('calendar_sync.errors.connectionNotFound'))
       }
 
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -136,7 +138,12 @@ const updateConnectionCommand: CommandHandler<
   },
   async captureAfter(_input, result, ctx) {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const conn = await em.findOne(CalendarConnection, { id: result.id, deletedAt: null })
+    const tenantId = ctx.auth?.tenantId
+    const userId = ctx.auth?.sub
+    if (!tenantId || !userId) return null
+    const conn = await em.findOne(CalendarConnection, {
+      id: result.id, tenantId, organizationId: commandOrganizationId(ctx), userId, deletedAt: null,
+    })
     return conn ? captureSnapshot(conn) : null
   },
   async buildLog({ snapshots }) {
@@ -165,7 +172,7 @@ const updateConnectionCommand: CommandHandler<
     await runHubReadCommittedTx(em, async (trx) => {
       const conn = await trx.findOne(
         CalendarConnection,
-        { id: before.id, tenantId: before.tenantId, deletedAt: null },
+        { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!conn) return

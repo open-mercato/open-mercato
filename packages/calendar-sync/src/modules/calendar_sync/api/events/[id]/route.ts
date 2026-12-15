@@ -1,3 +1,6 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { calendarOrganizationId } from '../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -6,7 +9,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CalendarConnection, CalendarExternalEvent } from '../../../data/entities'
-import type { PersonEmailMatcherService } from '../../../lib/apply-normalized-event'
+import { resolvePersonMatcher, type ResolverLike } from '../../../lib/runtime-deps'
 import { isExternalEventRedactedForViewer } from '../../../lib/redaction'
 
 export const metadata = {
@@ -40,35 +43,36 @@ export async function GET(
 ) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') }, { status: 401 })
   }
 
   const resolvedParams = await Promise.resolve(context.params)
   const parsedParams = paramsSchema.safeParse(resolvedParams)
   if (!parsedParams.success) {
-    return NextResponse.json({ error: 'Invalid event id' }, { status: 400 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidEvent') }, { status: 400 })
   }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope.selectedId ?? auth.orgId ?? null
+  const organizationId = calendarOrganizationId(scope, auth)
   if (!organizationId) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.notFound') }, { status: 404 })
   }
 
   const em = (container.resolve('em') as EntityManager).fork()
-  const event = await em.findOne(CalendarExternalEvent, {
+  const event = await findOneWithDecryption(em, CalendarExternalEvent, {
     id: parsedParams.data.id,
     tenantId: auth.tenantId,
     organizationId,
     deletedAt: null,
-  })
+  }, undefined, { tenantId: auth.tenantId, organizationId })
   if (!event) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.notFound') }, { status: 404 })
   }
 
   const conn = await em.findOne(CalendarConnection, {
     id: event.connectionId,
+    organizationId,
     tenantId: auth.tenantId,
   })
 
@@ -94,9 +98,7 @@ export async function GET(
   let matchedMap = new Map<string, string>()
   if (lookupEmails.length > 0) {
     try {
-      const matcher = container.resolve<PersonEmailMatcherService>('customerPersonEmailMatcher', {
-        allowUnregistered: true,
-      })
+      const matcher = resolvePersonMatcher(container as unknown as ResolverLike)
       if (matcher) {
         const res = await matcher.matchPeopleByEmails({
           emails: lookupEmails,
@@ -164,7 +166,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Event details or redacted marker',
           schema: z.record(z.string(), z.unknown()),
         },
-        { status: 404, description: 'Not found' },
+        { status: 404, description: (await resolveTranslations()).t('calendar_sync.errors.notFound') },
       ],
     },
   },

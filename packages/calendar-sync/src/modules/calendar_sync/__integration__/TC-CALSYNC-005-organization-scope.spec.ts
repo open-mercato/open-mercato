@@ -1,0 +1,86 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  createOrganizationFixture, createRoleFixture, createUserFixture,
+  deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { deleteUserAclInDb, setUserAclInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['calendar_sync', 'communication_channels', 'integrations'],
+}
+
+test('TC-CALSYNC-005 denies empty and rejected scopes, isolates connections and counts inbound failures', async ({ request }) => {
+  const admin = await getAuthToken(request, 'superadmin')
+  const { tenantId } = getTokenContext(admin)
+  const stamp = randomUUID()
+  const connectionId = randomUUID()
+  const foreignId = randomUUID()
+  const password = 'Qa-' + randomUUID() + '!8'
+  const organizations: string[] = []
+  const users: string[] = []
+  let roleId: string | null = null
+  try {
+    for (const suffix of ['home', 'other']) {
+      organizations.push(await createOrganizationFixture(request, admin, { tenantId, name: `Calendar ${stamp} ${suffix}` }))
+    }
+    const [home, other] = organizations
+    roleId = await createRoleFixture(request, admin, { tenantId, name: `calendar-${stamp}` })
+    for (const allowed of [[], [home]]) {
+      const email = `calendar-${stamp}-${allowed.length}@example.test`
+      const userId = await createUserFixture(request, admin, { email, password, organizationId: home, roles: [roleId] })
+      users.push(userId)
+      await setUserAclInDb({ userId, tenantId, features: ['calendar_sync.*'], organizations: allowed })
+      const token = await getAuthToken(request, email, password)
+      const settings = '/api/calendar_sync/settings'
+      const homeSettings = await apiRequest(request, 'GET', settings, { token })
+      if (!allowed.length) {
+        expect([400, 403, 422]).toContain(homeSettings.status())
+        continue
+      }
+      expect(homeSettings.status()).toBe(200)
+      const rejected = await apiRequest(request, 'GET', settings, { token, headers: { Cookie: `om_selected_org=${other}` } })
+      expect([400, 403, 422]).toContain(rejected.status())
+
+      await withClient(async client => {
+        for (const [id, organizationId] of [[connectionId, home], [foreignId, other]]) {
+          await client.query(
+            `insert into calendar_sync_connections
+              (id, tenant_id, organization_id, user_id, channel_id, provider_key, external_calendar_id, last_full_sync_at)
+             values ($1, $2, $3, $4, gen_random_uuid(), 'fixture', 'primary', now() - interval '1 day')`,
+            [id, tenantId, organizationId, userId],
+          )
+        }
+        await client.query(
+          `insert into integration_logs
+            (integration_id, scope_entity_type, scope_entity_id, level, message, code, organization_id, tenant_id, created_at)
+           select 'channel_fixture', 'calendar_sync_connection', $1, 'error', 'fixture',
+             'calendar_sync.inbound_event_failed', $2, $3, moment
+           from (values (now()), (now() - interval '2 days')) as moments(moment)`,
+          [connectionId, home, tenantId],
+        )
+      })
+      const list = await apiRequest(request, 'GET', '/api/calendar_sync/connections', { token })
+      expect(list.status()).toBe(200)
+      const body = await readJsonSafe<{ items: unknown[] }>(list)
+      expect(body?.items).toEqual([expect.objectContaining({ id: connectionId, inboundFailuresSinceFullSync: 1 })])
+      const update = await apiRequest(request, 'PUT', '/api/calendar_sync/connections', {
+        token, data: { id: foreignId, shareEventDetails: false },
+      })
+      expect(update.status()).toBe(404)
+    }
+  } finally {
+    await withClient(async client => {
+      await client.query('delete from integration_logs where scope_entity_id = $1 and tenant_id = $2', [connectionId, tenantId])
+      await client.query('delete from calendar_sync_connections where id in ($1, $2) and tenant_id = $3', [connectionId, foreignId, tenantId])
+    })
+    for (const userId of users) {
+      await deleteUserAclInDb(userId)
+      await deleteUserIfExists(request, admin, userId)
+    }
+    await deleteRoleIfExists(request, admin, roleId)
+    for (const organizationId of organizations) await deleteOrganizationIfExists(request, admin, organizationId)
+  }
+})

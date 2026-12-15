@@ -97,6 +97,7 @@
   },
   "devDependencies": {
     "@open-mercato/ai-assistant": "workspace:*",
+    "@open-mercato/events": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@types/jest": "^30.0.0",
     "@types/react": "^19.2.18",

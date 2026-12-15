@@ -1,3 +1,4 @@
+import { CALENDAR_CONNECTION_LOG_SCOPE } from '../lib/log-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
@@ -376,7 +377,7 @@ export default async function handle(
             level: 'error',
             code: 'calendar_sync.inbound_event_failed',
             message: err instanceof Error ? err.message : 'Inbound calendar event failed after max attempts',
-            scopeEntityType: 'calendar_sync_connection',
+            scopeEntityType: CALENDAR_CONNECTION_LOG_SCOPE,
             scopeEntityId: conn.id,
             payload: {
               kind: payload.kind,

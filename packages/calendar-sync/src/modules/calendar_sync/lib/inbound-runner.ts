@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { randomUUID } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -967,11 +968,13 @@ async function runExternalRetentionSweep(
   const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000)
   await runHubReadCommittedTx(em.fork(), async (trx) => {
     const { connection } = await checkHubFence(trx, fence)
-    const oldExts = await trx.find(CalendarExternalEvent, {
+    const oldExts = await findWithDecryption(trx, CalendarExternalEvent, {
       connectionId: connection.id,
+      tenantId: connection.tenantId,
+      organizationId: connection.organizationId ?? null,
       deletedAt: null,
       endsAt: { $lt: cutoff },
-    })
+    }, undefined, { tenantId: connection.tenantId, organizationId: connection.organizationId })
     for (const ext of oldExts) {
       ext.deletedAt = now
     }

@@ -1,8 +1,8 @@
+import { findExternalEventsForLink } from './external-event-reads'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CalendarConnection,
   CalendarEventLink,
-  CalendarExternalEvent,
   CalendarInteractionStatus,
   type CalendarLinkUnlinkReason,
 } from '../data/entities'
@@ -483,10 +483,7 @@ export async function handleInteractionRestored(
         link.replaceNextAt = null
         restoredLinkIds.push(link.id)
 
-        const extRows = await trx.find(CalendarExternalEvent, {
-          link: link.id,
-          deletedAt: null,
-        })
+        const extRows = await findExternalEventsForLink(trx, link)
         for (const ext of extRows) {
           ext.deletedAt = now
         }

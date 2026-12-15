@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { calendarOrganizationId } from '../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -8,7 +10,6 @@ import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CalendarSyncSettings } from '../../data/entities'
 import { calendarSyncSettingsUpdateSchema } from '../../data/validators'
 import { DEFAULT_CALENDAR_SYNC_SETTINGS } from '../../commands/settings'
@@ -23,14 +24,13 @@ export async function GET(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
-    const organizationId = rbacOrganizationId ?? auth.orgId
+    const organizationId = calendarOrganizationId(scope, auth)
     if (!organizationId) {
-      throw new CrudHttpError(400, { error: 'Organization scope is required' })
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
     }
     const em = (container.resolve('em') as EntityManager).fork()
     const row = await em.findOne(CalendarSyncSettings, {
@@ -54,7 +54,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
-    return NextResponse.json({ error: 'Failed to load calendar sync settings' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.loadSettingsFailed') }, { status: 500 })
   }
 }
 
@@ -62,15 +62,14 @@ export async function PUT(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const parsed = calendarSyncSettingsUpdateSchema.parse(await req.json())
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
-    const organizationId = rbacOrganizationId ?? auth.orgId
+    const organizationId = calendarOrganizationId(scope, auth)
     if (!organizationId) {
-      throw new CrudHttpError(400, { error: 'Organization scope is required' })
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
     }
 
     const guardResult = await runRouteMutationGuards({
@@ -127,9 +126,9 @@ export async function PUT(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
-    return NextResponse.json({ error: 'Failed to save calendar sync settings' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.saveSettingsFailed') }, { status: 500 })
   }
 }
 

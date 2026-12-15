@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { ApplyEventDeps, PersonEmailMatcherService } from './apply-normalized-event'
 import { createAutoCreatePeopleHandler } from './auto-create-people'
 import type { DemotionDeps, HubCommandRunner, HubEventEmitter, HubInteractionReader, HubQueueDispatcher } from './demotion'
@@ -104,6 +104,8 @@ export function createRuntimeInteractionReader(resolver: ResolverLike, baseEm: E
          ${includeDeleted ? '' : 'and deleted_at is null'}
          limit 1`,
         [interactionId, tenantId, organizationId],
+        'all',
+        targetEm.getTransactionContext?.(),
       )) as Array<Record<string, unknown>>
       const raw = rows?.[0]
       if (!raw) return null
@@ -138,20 +140,19 @@ export function createRuntimeInteractionReader(resolver: ResolverLike, baseEm: E
         deletedAt: raw.deleted_at ? new Date(String(raw.deleted_at)) : null,
       }
 
-      // Decrypt encrypted customer_interaction fields if TDE service is active
-      try {
-        const encryptionService = tryResolve<TenantDataEncryptionService>(resolver, 'tenantEncryptionService')
-        if (encryptionService && typeof encryptionService.decryptEntityPayload === 'function') {
-          mapped = await encryptionService.decryptEntityPayload(
-            'customers:customer_interaction',
-            mapped,
-            tenantId,
-            organizationId,
-            { em: targetEm },
-          )
+      const encryptionService = tryResolve<TenantDataEncryptionService>(resolver, 'tenantEncryptionService')
+      if (encryptionService) {
+        mapped = await encryptionService.decryptEntityPayload(
+          'customers:customer_interaction',
+          mapped,
+          tenantId,
+          organizationId,
+          { em: targetEm },
+        )
+        for (const field of ['participants', 'meetingDetails']) {
+          const value = mapped[field]
+          if (typeof value === 'string') mapped[field] = parseDecryptedFieldValue(value)
         }
-      } catch {
-        // Best-effort decryption fallback when encryption is disabled in dev/test
       }
 
       return mapped as unknown as InteractionSnapshotRow
@@ -186,6 +187,7 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
         input,
         ctx: {
           container: resolver,
+          syncOrigin: options?.syncOrigin,
           auth: {
             sub: options?.userId ?? 'system:calendar_sync',
             tenantId: options?.tenantId,
@@ -242,9 +244,25 @@ export function createRuntimeQueueDispatcher(): HubQueueDispatcher {
   }
 }
 
+export function resolvePersonMatcher(resolver: ResolverLike): PersonEmailMatcherService | null {
+  const matcher = tryResolve<{
+    matchPeopleByEmails(
+      emails: string[],
+      scope: { tenantId: string; organizationId: string },
+    ): Promise<Array<{ id: string; email: string; displayName: string | null }>>
+  }>(resolver, 'customerPersonEmailMatcher')
+  if (!matcher) return null
+  return {
+    async matchPeopleByEmails({ emails, tenantId, organizationId }) {
+      const matches = await matcher.matchPeopleByEmails(emails, { tenantId, organizationId })
+      return matches.map(({ id, email, displayName }) => ({ personId: id, email, displayName }))
+    },
+  }
+}
+
 export function createRuntimeApplyDeps(resolver: ResolverLike, em: EntityManager): ApplyEventDeps {
   const commands = createRuntimeCommandRunner(resolver)
-  const personMatcher = tryResolve<PersonEmailMatcherService>(resolver, 'customerPersonEmailMatcher')
+  const personMatcher = resolvePersonMatcher(resolver)
   return {
     em,
     commands,

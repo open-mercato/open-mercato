@@ -3,9 +3,11 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { ExternalLink, Link2, MapPin, Plus, UserPlus, Users } from 'lucide-react'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -60,6 +62,14 @@ type CustomerSearchHit = {
 
 export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsProps) {
   const t = useT()
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: 'calendar-sync-promote',
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
+  const createPerson = useGuardedMutation({
+    contextId: 'calendar-sync-create-person',
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [loading, setLoading] = React.useState(true)
   const [detail, setDetail] = React.useState<EventDetailPayload | null>(null)
@@ -132,6 +142,7 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
 
   const runPromote = async (options?: { entityId?: string }) => {
     if (!detail || detail.redacted) return
+    const scopeVersion = getCurrentOrganizationScopeVersion()
     let confirmSharePrivate = false
     if (detail.requiresPrivateConfirmation) {
       const ok = await confirm({
@@ -148,16 +159,29 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
 
     setPromoting(true)
     try {
-      await apiCallOrThrow(`/api/calendar_sync/events/${encodeURIComponent(detail.id)}/promote`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          ...(options?.entityId ? { entityId: options.entityId } : {}),
-          ...(confirmSharePrivate ? { confirmSharePrivate: true } : {}),
+      const mutationPayload = {
+        ...(options?.entityId ? { entityId: options.entityId } : {}),
+        ...(confirmSharePrivate ? { confirmSharePrivate: true } : {}),
+      }
+      await runMutation({
+        isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
+        context: {
+          formId: `calendar-sync-promote-${detail.id}`,
+          resourceKind: 'calendar_sync.external_event',
+          resourceId: detail.id,
+          retryLastMutation,
+        },
+        mutationPayload,
+        operation: () => apiCallOrThrow(`/api/calendar_sync/events/${encodeURIComponent(detail.id)}/promote`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(mutationPayload),
         }),
+        onSuccess: () => {
+          flash(t('calendar_sync.external.promoted', 'Event added to CRM'), 'success')
+          onPromoted?.()
+        },
       })
-      flash(t('calendar_sync.external.promoted', 'Event added to CRM'), 'success')
-      onPromoted?.()
     } catch {
       flash(t('calendar_sync.external.promoteFailed', 'Could not add event to CRM'), 'error')
     } finally {
@@ -172,22 +196,37 @@ export function ExternalEventDetails({ item, onPromoted }: ExternalEventDetailsP
       const tokens = displayName.split(/\s+/).filter(Boolean)
       const firstName = tokens.length >= 2 ? tokens.slice(0, -1).join(' ') : displayName
       const lastName = tokens.length >= 2 ? tokens[tokens.length - 1] : undefined
-      const created = await apiCallOrThrow<{ id?: string; entityId?: string }>('/api/customers/people', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          displayName,
-          firstName,
-          ...(lastName ? { lastName } : {}),
-          primaryEmail: att.email,
-        }),
-      })
-      const entityId = created.result?.entityId ?? created.result?.id
-      if (entityId) {
-        await runPromote({ entityId })
+      const mutationPayload = {
+        displayName,
+        firstName,
+        ...(lastName ? { lastName } : {}),
+        primaryEmail: att.email,
       }
+      const scopeVersion = getCurrentOrganizationScopeVersion()
+      let entityId: string | undefined
+      await createPerson.runMutation({
+        isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
+        context: {
+          formId: `calendar-sync-create-person-${item.id}`,
+          resourceKind: 'customers.person',
+          retryLastMutation: createPerson.retryLastMutation,
+        },
+        mutationPayload,
+        operation: async () => {
+          const created = await apiCallOrThrow<{ id?: string; entityId?: string }>('/api/customers/people', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(mutationPayload),
+          })
+          entityId = created.result?.entityId ?? created.result?.id
+        },
+        onSuccess: async () => {
+          if (entityId) await runPromote({ entityId })
+        },
+      })
     } catch {
       flash(t('calendar_sync.external.promoteFailed', 'Could not add event to CRM'), 'error')
+    } finally {
       setPromoting(false)
     }
   }

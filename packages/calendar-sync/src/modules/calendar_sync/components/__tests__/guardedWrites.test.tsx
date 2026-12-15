@@ -1,0 +1,117 @@
+/** @jest-environment jsdom */
+
+import * as React from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { CalendarSyncOrgSettings } from '../CalendarSyncOrgSettings'
+import { ExternalEventDetails } from '../ExternalEventDetails'
+
+const mockTrigger = jest.fn()
+const mockWrite = jest.fn()
+const mockRead = jest.fn()
+const mockSettings = jest.fn()
+const mockScopedHeaders = jest.fn()
+const mockFlash = jest.fn()
+let mockScopeVersion = 0
+const mockTranslate = (key: string, fallback?: string) => fallback ?? key
+
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
+  getCurrentOrganizationScopeVersion: () => mockScopeVersion,
+}))
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeDetail: () => ({ organizationId: 'org-1' }),
+  useOrganizationScopeVersion: () => mockScopeVersion,
+}))
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  useInjectionSpotEvents: () => ({ triggerEvent: mockTrigger }),
+}))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: (...args: unknown[]) => mockRead(...args),
+  apiCallOrThrow: (...args: unknown[]) => mockWrite(...args),
+  readApiResultOrThrow: (...args: unknown[]) => mockSettings(...args),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, operation: () => Promise<unknown>) => {
+    mockScopedHeaders(headers)
+    return operation()
+  },
+}))
+jest.mock('@open-mercato/ui/backend/detail', () => ({ LoadingMessage: () => null, ErrorMessage: () => null }))
+jest.mock('@open-mercato/ui/backend/inputs/TagsInput', () => ({ TagsInput: () => null }))
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({ useConfirmDialog: () => ({ ConfirmDialogElement: null }) }))
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (...args: unknown[]) => mockFlash(...args) }))
+
+beforeEach(() => {
+  mockScopeVersion = 0
+  jest.clearAllMocks()
+  mockTrigger.mockResolvedValue({ ok: true }).mockResolvedValueOnce({ ok: false })
+})
+
+it('blocks settings writes and preserves the original revision on retry', async () => {
+  const settings = {
+    autoCreateEnabled: false,
+    autoCreateExcludedDomains: [],
+    autoCreateMaxAttendees: 15,
+    updatedAt: '2026-12-15T10:00:00.000Z',
+  }
+  mockSettings.mockResolvedValue(settings)
+  mockWrite.mockResolvedValue({ result: { ...settings, updatedAt: '2026-12-15T11:00:00.000Z' } })
+  render(<CalendarSyncOrgSettings />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Save settings' }))
+  await waitFor(() => expect(mockFlash).toHaveBeenCalledWith(expect.any(String), 'error'))
+  expect(mockWrite).not.toHaveBeenCalled()
+  const context = mockTrigger.mock.calls[0][2]
+  expect(context).toMatchObject({ resourceKind: 'calendar_sync.settings', resourceId: 'org-1' })
+  await act(async () => { expect(await context.retryLastMutation()).toBe(true) })
+  expect(mockWrite).toHaveBeenCalledTimes(1)
+  expect(mockScopedHeaders).toHaveBeenCalledWith(buildOptimisticLockHeader(settings.updatedAt))
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+  await waitFor(() => expect(mockScopedHeaders).toHaveBeenLastCalledWith(buildOptimisticLockHeader('2026-12-15T11:00:00.000Z')))
+})
+
+it('does not replay a blocked settings change in a different organization', async () => {
+  mockSettings.mockResolvedValue({ autoCreateEnabled: false, updatedAt: null })
+  render(<CalendarSyncOrgSettings />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Save settings' }))
+  await waitFor(() => expect(mockFlash).toHaveBeenCalledWith(expect.any(String), 'error'))
+  mockScopeVersion += 1
+  const context = mockTrigger.mock.calls[0][2]
+  await act(async () => { expect(await context.retryLastMutation()).toBe(false) })
+  expect(mockWrite).not.toHaveBeenCalled()
+})
+
+it('retries creation and promotion independently without creating a second person', async () => {
+  const onPromoted = jest.fn()
+  mockRead.mockResolvedValue({
+    ok: true,
+    result: {
+      id: 'event-1',
+      redacted: false,
+      canPromote: true,
+      attendees: [{ email: 'person@example.test', canCreatePerson: true }],
+    },
+  })
+  mockWrite.mockResolvedValueOnce({ result: { id: 'person-1' } }).mockResolvedValueOnce({ result: {} })
+  render(<ExternalEventDetails
+    item={{ id: 'event-1', key: 'event-1', sourceId: 'calendar', kind: 'meeting', redacted: false }}
+    onPromoted={onPromoted}
+  />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Create person' }))
+  await waitFor(() => expect(mockFlash).toHaveBeenCalledWith(expect.any(String), 'error'))
+  expect(mockWrite).not.toHaveBeenCalled()
+  const createContext = mockTrigger.mock.calls[0][2]
+  expect(createContext.resourceKind).toBe('customers.person')
+  mockTrigger.mockImplementation(async (_event, _payload, context) => ({ ok: context.resourceKind === 'customers.person' }))
+  await act(async () => { expect(await createContext.retryLastMutation()).toBe(true) })
+  expect(mockWrite).toHaveBeenCalledTimes(1)
+  expect(onPromoted).not.toHaveBeenCalled()
+  const promoteContext = mockTrigger.mock.calls.at(-1)[2]
+  expect(promoteContext).toMatchObject({ resourceKind: 'calendar_sync.external_event', resourceId: 'event-1' })
+  mockTrigger.mockResolvedValue({ ok: true })
+  await act(async () => { expect(await promoteContext.retryLastMutation()).toBe(true) })
+  expect(mockWrite).toHaveBeenCalledTimes(2)
+  expect(mockWrite).toHaveBeenLastCalledWith('/api/calendar_sync/events/event-1/promote', expect.objectContaining({
+    body: JSON.stringify({ entityId: 'person-1' }),
+  }))
+  expect(onPromoted).toHaveBeenCalledTimes(1)
+})

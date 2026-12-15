@@ -1,3 +1,6 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { calendarOrganizationId } from '../../../lib/organization'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
@@ -36,10 +39,13 @@ export async function POST(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
-      throw new CrudHttpError(401, { error: 'Unauthorized' })
+      throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
     const parsed = calendarConnectionRunSchema.parse(await req.json())
     const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const organizationId = calendarOrganizationId(scope, auth)
+    if (!organizationId) throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -47,7 +53,8 @@ export async function POST(req: Request) {
       auth: {
         userId: auth.sub,
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
+        organizationScope: scope,
       },
       input: {
         resourceKind: 'calendar_sync.connection',
@@ -71,10 +78,10 @@ export async function POST(req: Request) {
           const job = await progressService.createJob(
             {
               jobType: 'calendar_sync.full_resync',
-              name: 'Calendar full resync',
+              name: (await resolveTranslations()).t('calendar_sync.errors.progress'),
               meta: { connectionId: parsed.id },
             },
-            { tenantId: auth.tenantId, organizationId: auth.orgId ?? null, userId: auth.sub },
+            { tenantId: auth.tenantId, organizationId, userId: auth.sub },
           )
           progressJobId = job.id
         }
@@ -86,31 +93,31 @@ export async function POST(req: Request) {
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
       const conn = await trx.findOne(
         CalendarConnection,
-        { id: parsed.id, tenantId: auth.tenantId!, userId: auth.sub!, deletedAt: null },
+        { id: parsed.id, tenantId: auth.tenantId!, organizationId, userId: auth.sub!, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       )
       if (!conn) {
-        throw notFound('Calendar connection not found')
+        throw notFound((await resolveTranslations()).t('calendar_sync.errors.connectionNotFound'))
       }
 
       if (conn.status === 'requires_reauth') {
-        throw new CrudHttpError(409, { error: 'Reconnect required before syncing', code: 'requires_reauth' })
+        throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.reconnect'), code: 'requires_reauth' })
       }
       if (conn.status === 'paused') {
-        throw new CrudHttpError(409, { error: 'Connection is paused; reconnect first', code: 'paused' })
+        throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.reconnect'), code: 'paused' })
       }
       if (!conn.organizationId || conn.lastError === 'organization_required') {
-        throw new CrudHttpError(409, { error: 'Organization is required before syncing', code: 'organization_required' })
+        throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired'), code: 'organization_required' })
       }
       if (conn.status === 'error' && conn.lastError === 'channel_error') {
-        throw new CrudHttpError(409, { error: 'Backing channel is in error state', code: 'channel_error' })
+        throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.channelError'), code: 'channel_error' })
       }
 
       if (parsed.mode === 'full' && conn.fullResyncRequestedAt) {
         const elapsed = now.getTime() - conn.fullResyncRequestedAt.getTime()
         if (elapsed < FULL_RESYNC_COOLDOWN_MS) {
           throw new CrudHttpError(429, {
-            error: 'Full resync can be triggered at most once every 10 minutes',
+            error: (await resolveTranslations()).t('calendar_sync.errors.resyncLimit'),
             code: 'full_resync_rate_limited',
           })
         }
@@ -118,7 +125,7 @@ export async function POST(req: Request) {
 
       const channel = await readChannelRow(trx, conn.channelId, conn.tenantId, LockMode.PESSIMISTIC_READ)
       if (!channel || channel.deletedAt || channel.status !== 'connected') {
-        throw new CrudHttpError(409, { error: 'Backing channel is not connected', code: 'channel_not_connected' })
+        throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.channelDisconnected'), code: 'channel_not_connected' })
       }
 
       if (conn.status === 'error') {
@@ -161,9 +168,9 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     if (err instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: err.issues }, { status: 400 })
+      return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.validation'), details: err.issues }, { status: 400 })
     }
-    return NextResponse.json({ error: 'Failed to enqueue calendar sync' }, { status: 500 })
+    return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.syncQueueFailed') }, { status: 500 })
   }
 }
 

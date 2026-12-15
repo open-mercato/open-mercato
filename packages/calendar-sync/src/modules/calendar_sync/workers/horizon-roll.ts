@@ -1,3 +1,5 @@
+import { scheduledRows, scheduledPageSize } from '../lib/scheduled-pages'
+import { calendarScheduleSchema } from '../data/validators'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -22,48 +24,60 @@ export const metadata: WorkerMeta = {
 type HandlerContext = JobContext & ResolverLike
 
 export default async function handle(
-  _job: QueuedJob<Record<string, unknown>>,
+  job: QueuedJob<Record<string, unknown>>,
   ctx: HandlerContext,
 ): Promise<void> {
+  const scope = calendarScheduleSchema.parse(job.payload)
   const config = readCalendarSyncConfig()
   const em = (ctx.resolve('em') as EntityManager).fork()
   const now = new Date()
   const targetHorizonEnd = new Date(now.getTime() + config.horizonDays * 24 * 60 * 60 * 1000)
   const lagThreshold = new Date(targetHorizonEnd.getTime() - 24 * 60 * 60 * 1000)
 
-  const activeConnections = await em.find(CalendarConnection, {
-    status: 'active',
-    deletedAt: null,
-  })
+  const activeConnections = scheduledRows(
+    after => em.find(CalendarConnection, {
+      ...scope,
+      status: 'active',
+      deletedAt: null,
+      ...(after ? { id: { $gt: after } } : {}),
+    }, { orderBy: { id: 'asc' }, limit: scheduledPageSize }),
+    connection => connection.id,
+  )
 
   let rolled = 0
-  for (const conn of activeConnections) {
-    if (!conn.organizationId) continue
-    const masters = await em.find(CalendarEventLink, {
-      connection: conn.id,
-      placement: 'skipped',
-      skipReason: 'series_master',
-      deletedAt: null,
-      retiredAt: null,
-      expansionFailedAt: null,
-    })
+  for await (const conn of activeConnections) {
+    const masters = scheduledRows(
+      after => em.find(CalendarEventLink, {
+        ...scope,
+        connection: conn.id,
+        placement: 'skipped',
+        skipReason: 'series_master',
+        deletedAt: null,
+        retiredAt: null,
+        expansionFailedAt: null,
+        ...(after ? { id: { $gt: after } } : {}),
+      }, { orderBy: { id: 'asc' }, limit: scheduledPageSize }),
+      master => master.id,
+    )
 
-    for (const master of masters) {
+    for await (const master of masters) {
       if (!master.expandedUntil) continue
       if (master.expandedUntil.getTime() >= lagThreshold.getTime()) continue
       if (master.recurrenceEndsAt && master.recurrenceEndsAt.getTime() <= master.expandedUntil.getTime()) {
         continue
       }
 
-      await runHubReadCommittedTx(em.fork(), async (trx) => {
-        const persisted = await trx.findOne(CalendarEventLink, { id: master.id, deletedAt: null })
-        if (!persisted) return
+      const changed = await runHubReadCommittedTx(em.fork(), async (trx) => {
+        const persisted = await trx.findOne(CalendarEventLink, { ...scope, id: master.id, deletedAt: null })
+        if (!persisted) return false
         persisted.expansionRequestedAt = now
         persisted.expansionRequestedFrom = persisted.expandedUntil ?? now
         persisted.expansionRequestedTo = targetHorizonEnd
         persisted.expansionNextAt = now
         await trx.flush()
+        return true
       })
+      if (!changed) continue
       await enqueueInboundWork({
         kind: 'expand',
         connectionId: conn.id,
@@ -76,5 +90,5 @@ export default async function handle(
     await enqueueInboundSync({ connectionId: conn.id, tenantId: conn.tenantId })
   }
 
-  logger.debug('Completed calendar_sync horizon-roll', { activeConnections: activeConnections.length, rolled })
+  logger.debug('Completed calendar_sync horizon-roll', { rolled })
 }
