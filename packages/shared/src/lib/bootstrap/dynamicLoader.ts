@@ -54,6 +54,13 @@ import {
   type BackupStorageProviderRegistration,
 } from '../backups/storage-driver'
 import {
+  StorageDriverError,
+  registerStorageProviderManifest,
+  validateStorageProviderRegistrations,
+  type StorageProviderManifest,
+  type StorageProviderRegistration,
+} from '../storage/storage-driver'
+import {
   isSearchTokenProviderError,
   prepareSearchTokenProvider,
   SearchTokenProviderError,
@@ -1035,6 +1042,59 @@ export async function loadBackupStorageProviderManifestFromAppRoot(
   return validated
 }
 
+const STORAGE_PROVIDERS_GENERATED_FILE = 'storage-providers.generated.ts'
+
+async function readNodeStorageProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<StorageProviderManifest> {
+  const manifestPath = path.join(generatedDir, STORAGE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    return { storageProviders: [], retiredStorageProviderKeys: [] }
+  }
+
+  const outFile = path.join(
+    generatedDir,
+    `storage-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as StorageProviderManifest
+  } catch (error) {
+    throw new StorageDriverError(
+      'incompatible_driver',
+      '[internal] The storage provider manifest could not be loaded. Check src/providers/storage.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated storage provider manifest from an app checkout. */
+export async function loadStorageProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<{
+  readonly storageProviders: readonly StorageProviderRegistration[]
+  readonly retiredStorageProviderKeys: readonly string[]
+}> {
+  const loaded = await readNodeStorageProviderManifest(appDir, options)
+  const list = Array.isArray(loaded?.storageProviders) ? loaded.storageProviders : []
+  const retired = Array.isArray(loaded?.retiredStorageProviderKeys) ? loaded.retiredStorageProviderKeys : []
+  const validated = validateStorageProviderRegistrations(list, retired)
+  registerStorageProviderManifest(validated.storageProviders, validated.retiredStorageProviderKeys)
+  return validated
+}
+
 const SEARCH_TOKEN_PROVIDERS_GENERATED_FILE = 'search-token-providers.generated.ts'
 
 async function readNodeSearchTokenProviderManifest(
@@ -1405,6 +1465,9 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
         generatedDir: resolved.generatedDir,
       })
     }
+    await loadStorageProviderManifestFromAppRoot(resolved.appDir, {
+      generatedDir: resolved.generatedDir,
+    })
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),
