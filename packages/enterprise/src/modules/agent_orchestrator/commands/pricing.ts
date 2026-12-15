@@ -20,13 +20,22 @@ export const CREATE_PRICING_OVERRIDE_COMMAND_ID = 'agent_orchestrator.pricing.ov
 export const RETIRE_PRICING_OVERRIDE_COMMAND_ID = 'agent_orchestrator.pricing.overrides.retire'
 const RESOURCE_KIND = 'agent_orchestrator.price_override'
 
-const createInputSchema = pricingOverrideCreateSchema.and(z.object({ tenantId: z.string().uuid() }))
+const createInputSchema = pricingOverrideCreateSchema.and(
+  z.object({
+    tenantId: z.string().uuid(),
+    organizationId: z.string().uuid().optional(),
+  }),
+)
 export type CreatePricingOverrideInput = z.infer<typeof createInputSchema>
 
-const retireInputSchema = z.object({ id: z.string().uuid(), tenantId: z.string().uuid() })
+const retireInputSchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid().optional(),
+})
 export type RetirePricingOverrideInput = z.infer<typeof retireInputSchema>
 
-type OverrideUndoPayload = { id: string; tenantId: string }
+type OverrideUndoPayload = { id: string; tenantId: string; organizationId: string }
 
 function assertTenant(ctx: CommandRuntimeContext, tenantId: string): void {
   if (ctx.auth?.tenantId && ctx.auth.tenantId !== tenantId) {
@@ -34,12 +43,32 @@ function assertTenant(ctx: CommandRuntimeContext, tenantId: string): void {
   }
 }
 
+function resolveCommandOrganizationId(ctx: CommandRuntimeContext, inputOrganizationId?: string | null): string {
+  const ctxOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const resolved = inputOrganizationId ?? ctxOrgId
+  if (!resolved || !z.string().uuid().safeParse(resolved).success) {
+    throw new CrudHttpError(400, { error: 'An organization scope is required' })
+  }
+  if (ctxOrgId && ctxOrgId !== resolved) {
+    throw new CrudHttpError(403, { error: '[internal] price override belongs to another organization' })
+  }
+  if (Array.isArray(ctx.organizationIds) && !ctx.organizationIds.includes(resolved)) {
+    throw new CrudHttpError(403, { error: '[internal] price override belongs to another organization' })
+  }
+  return resolved
+}
+
 function forkEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
 
-async function findOverride(em: EntityManager, id: string, tenantId: string): Promise<AgentModelPriceSchedule | null> {
-  return em.findOne(AgentModelPriceSchedule, { id, tenantId, source: 'override' })
+async function findOverride(
+  em: EntityManager,
+  id: string,
+  tenantId: string,
+  organizationId: string,
+): Promise<AgentModelPriceSchedule | null> {
+  return em.findOne(AgentModelPriceSchedule, { id, tenantId, organizationId, source: 'override' })
 }
 
 export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideInput, { id: string }> = {
@@ -48,11 +77,12 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
   async execute(rawInput, ctx) {
     const input = createInputSchema.parse(rawInput)
     assertTenant(ctx, input.tenantId)
+    const organizationId = resolveCommandOrganizationId(ctx, input.organizationId)
     const em = forkEm(ctx)
     const rules = sortRules(input.rules as PriceRule[])
     const row = em.create(AgentModelPriceSchedule, {
       tenantId: input.tenantId,
-      organizationId: null,
+      organizationId,
       provider: input.provider,
       model: input.model,
       source: 'override',
@@ -68,16 +98,17 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
     await em.flush()
     return { id: row.id }
   },
-  async buildLog({ input, result }) {
+  async buildLog({ input, result, ctx }) {
     const parsed = createInputSchema.parse(input)
+    const organizationId = resolveCommandOrganizationId(ctx, parsed.organizationId)
     const { translate } = await resolveTranslations()
-    const undo: OverrideUndoPayload = { id: result.id, tenantId: parsed.tenantId }
+    const undo: OverrideUndoPayload = { id: result.id, tenantId: parsed.tenantId, organizationId }
     return {
       actionLabel: translate('agent_orchestrator.audit.pricing.overrideCreate', 'Add model price override'),
       resourceKind: RESOURCE_KIND,
       resourceId: result.id,
       tenantId: parsed.tenantId,
-      organizationId: null,
+      organizationId,
       snapshotBefore: null,
       snapshotAfter: { provider: parsed.provider, model: parsed.model, rules: parsed.rules },
       payload: { undo },
@@ -87,8 +118,9 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
     if (!payload?.id) return
     assertTenant(ctx, payload.tenantId)
+    const organizationId = resolveCommandOrganizationId(ctx, payload.organizationId)
     const em = forkEm(ctx)
-    const row = await findOverride(em, payload.id, payload.tenantId)
+    const row = await findOverride(em, payload.id, payload.tenantId, organizationId)
     if (!row || row.deletedAt) return
     row.deletedAt = new Date()
     await em.flush()
@@ -101,23 +133,25 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
   async execute(rawInput, ctx) {
     const input = retireInputSchema.parse(rawInput)
     assertTenant(ctx, input.tenantId)
+    const organizationId = resolveCommandOrganizationId(ctx, input.organizationId)
     const em = forkEm(ctx)
-    const row = await findOverride(em, input.id, input.tenantId)
+    const row = await findOverride(em, input.id, input.tenantId, organizationId)
     if (!row || row.deletedAt) throw new CrudHttpError(404, { error: 'Price override not found' })
     row.deletedAt = new Date()
     await em.flush()
     return { id: row.id }
   },
-  async buildLog({ input, result }) {
+  async buildLog({ input, result, ctx }) {
     const parsed = retireInputSchema.parse(input)
+    const organizationId = resolveCommandOrganizationId(ctx, parsed.organizationId)
     const { translate } = await resolveTranslations()
-    const undo: OverrideUndoPayload = { id: result.id, tenantId: parsed.tenantId }
+    const undo: OverrideUndoPayload = { id: result.id, tenantId: parsed.tenantId, organizationId }
     return {
       actionLabel: translate('agent_orchestrator.audit.pricing.overrideRetire', 'Retire model price override'),
       resourceKind: RESOURCE_KIND,
       resourceId: result.id,
       tenantId: parsed.tenantId,
-      organizationId: null,
+      organizationId,
       payload: { undo },
     }
   },
@@ -125,8 +159,9 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
     if (!payload?.id) return
     assertTenant(ctx, payload.tenantId)
+    const organizationId = resolveCommandOrganizationId(ctx, payload.organizationId)
     const em = forkEm(ctx)
-    const row = await findOverride(em, payload.id, payload.tenantId)
+    const row = await findOverride(em, payload.id, payload.tenantId, organizationId)
     if (!row || !row.deletedAt) return
     row.deletedAt = null
     await em.flush()

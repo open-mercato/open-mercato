@@ -34,16 +34,25 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
   if (!auth) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   if (!auth.tenantId) return { error: NextResponse.json({ error: 'A tenant scope is required' }, { status: 400 }) }
   const container = await createRequestContainer()
-  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  let organizationId: string | null
+  try {
+    organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  } catch (err) {
+    if (isCrudHttpError(err)) return { error: NextResponse.json(err.body, { status: err.status }) }
+    throw err
+  }
+  if (!organizationId) {
+    return { error: NextResponse.json({ error: 'An organization scope is required' }, { status: 400 }) }
+  }
   const ctx: CommandRuntimeContext = {
     container,
     auth: { ...auth, orgId: organizationId },
     organizationScope: null,
     selectedOrganizationId: organizationId,
-    organizationIds: organizationId ? [organizationId] : null,
+    organizationIds: [organizationId],
     request: req,
   }
-  return { auth, container, ctx, tenantId: auth.tenantId }
+  return { auth, container, ctx, tenantId: auth.tenantId, organizationId }
 }
 
 export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
@@ -60,7 +69,7 @@ export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
   const commandBus = scope.container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<CreatePricingOverrideInput, { id: string }>(CREATE_PRICING_OVERRIDE_COMMAND_ID, {
-      input: { ...parsed.data, tenantId: scope.tenantId },
+      input: { ...parsed.data, tenantId: scope.tenantId, organizationId: scope.organizationId },
       ctx: scope.ctx,
     })
     return NextResponse.json(result, { status: 201 })
@@ -82,7 +91,7 @@ export async function DELETE(req: Request, handlerCtx: HandlerContext = {}) {
   const commandBus = scope.container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<RetirePricingOverrideInput, { id: string }>(RETIRE_PRICING_OVERRIDE_COMMAND_ID, {
-      input: { id, tenantId: scope.tenantId },
+      input: { id, tenantId: scope.tenantId, organizationId: scope.organizationId },
       ctx: scope.ctx,
     })
     return NextResponse.json(result)

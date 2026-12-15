@@ -42,12 +42,24 @@ export async function unwatchModel(em: EntityManager, scope: WatchScope, input: 
   })
 }
 
-async function listOverrideKeys(em: EntityManager, tenantId: string): Promise<Set<string>> {
-  const rows = (await em.getConnection().execute(
-    `select distinct provider, model from agent_model_price_schedules
-      where tenant_id = ? and source = 'override' and deleted_at is null`,
-    [tenantId],
-  )) as Array<{ provider: string; model: string }>
+async function listOverrideKeys(
+  em: EntityManager,
+  tenantId: string,
+  organizationId?: string | null,
+): Promise<Set<string>> {
+  const rows = (
+    organizationId
+      ? await em.getConnection().execute(
+          `select distinct provider, model from agent_model_price_schedules
+            where tenant_id = ? and (organization_id = ? or organization_id is null) and source = 'override' and deleted_at is null`,
+          [tenantId, organizationId],
+        )
+      : await em.getConnection().execute(
+          `select distinct provider, model from agent_model_price_schedules
+            where tenant_id = ? and organization_id is null and source = 'override' and deleted_at is null`,
+          [tenantId],
+        )
+  ) as Array<{ provider: string; model: string }>
   return new Set(rows.map((row) => `${row.provider}/${row.model}`))
 }
 
@@ -63,7 +75,10 @@ function agentModelSets(): { agentKeys: Set<string>; agentModels: Set<string> } 
 }
 
 export async function loadTrackedModelSets(em: EntityManager, scope: WatchScope): Promise<TrackedModelSets> {
-  const [watchedKeys, overrideKeys] = await Promise.all([listWatchedKeys(em, scope), listOverrideKeys(em, scope.tenantId)])
+  const [watchedKeys, overrideKeys] = await Promise.all([
+    listWatchedKeys(em, scope),
+    listOverrideKeys(em, scope.tenantId, scope.organizationId),
+  ])
   return { watchedKeys, overrideKeys, ...agentModelSets() }
 }
 

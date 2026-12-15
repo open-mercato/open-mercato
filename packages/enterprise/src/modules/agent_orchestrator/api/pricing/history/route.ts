@@ -4,8 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { pricingHistoryQuerySchema } from '../../../data/validators'
 import { listModelHistory } from '../../../lib/pricing/catalogService'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { agentOrchestratorTag } from '../../openapi'
 
 /** Every price version of one model across sources, newest first, with full meter rules. */
@@ -23,7 +25,17 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   if (!parsed.success) return NextResponse.json({ error: 'Invalid query', details: parsed.error.issues }, { status: 400 })
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  const versions = await listModelHistory(em, auth.tenantId ?? null, parsed.data.provider, parsed.data.model)
+  const tenantId = auth.tenantId ?? null
+  let organizationId: string | null = null
+  if (tenantId) {
+    try {
+      organizationId = await resolveRequestOrganizationId({ req, auth, container })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+  }
+  const versions = await listModelHistory(em, tenantId, parsed.data.provider, parsed.data.model, organizationId)
   return NextResponse.json({ items: versions })
 }
 

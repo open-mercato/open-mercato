@@ -4,7 +4,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentModelPriceSchedule } from '../../data/entities'
 import { selectRule } from './costCalculator'
-import { builtinSchedules, envSchedules, modelIdCandidates, pickSchedule, scheduleFromRow } from './priceResolver'
+import { buildOverrideScopeFilter, builtinSchedules, envSchedules, modelIdCandidates, pickSchedule, scheduleFromRow } from './priceResolver'
 import type { PriceMeter, PriceSchedule } from './types'
 
 /**
@@ -60,18 +60,38 @@ export function toCatalogItem(schedule: PriceSchedule, available: boolean, usage
   }
 }
 
-async function loadDbSchedules(em: EntityManager, tenantId: string | null, filter: Record<string, unknown> = {}): Promise<AgentModelPriceSchedule[]> {
-  return findWithDecryption(
+function isVisibleScheduleRow(
+  row: AgentModelPriceSchedule,
+  tenantId: string | null,
+  organizationId: string | null,
+): boolean {
+  if (row.tenantId == null) return true
+  if (!tenantId || row.tenantId !== tenantId) return false
+  if (row.organizationId == null) return true
+  return Boolean(organizationId && row.organizationId === organizationId)
+}
+
+async function loadDbSchedules(
+  em: EntityManager,
+  tenantId: string | null,
+  filter: Record<string, unknown> = {},
+  organizationId: string | null = null,
+): Promise<AgentModelPriceSchedule[]> {
+  const rows = await findWithDecryption(
     em,
     AgentModelPriceSchedule,
     {
       ...filter,
       deletedAt: null,
-      $or: [{ tenantId: null }, ...(tenantId ? [{ tenantId, source: 'override' }] : [])],
+      $or: [
+        { tenantId: null },
+        ...(tenantId ? [buildOverrideScopeFilter(tenantId, organizationId)] : []),
+      ],
     },
     { orderBy: { effectiveFrom: 'desc' }, limit: 20_000 },
-    { tenantId, organizationId: null },
+    { tenantId, organizationId },
   )
+  return rows.filter((row) => isVisibleScheduleRow(row, tenantId, organizationId))
 }
 
 export type ModelUsage = { runs: number; agents: number; costMicros: number; providers: string[] }
@@ -154,6 +174,7 @@ export type CatalogQuery = {
   onlyUsed?: boolean
   models?: readonly string[]
   usage?: ReadonlyMap<string, ModelUsage>
+  organizationId?: string | null
 }
 
 export async function listEffectiveCatalog(
@@ -161,9 +182,16 @@ export async function listEffectiveCatalog(
   tenantId: string | null,
   query: CatalogQuery,
   availableKeys: ReadonlySet<string>,
+  organizationId?: string | null,
 ): Promise<CatalogItem[]> {
+  const effectiveOrganizationId = organizationId !== undefined ? organizationId : (query.organizationId ?? null)
   const models = query.models && query.models.length > 0 ? new Set(query.models) : null
-  const rows = await loadDbSchedules(em, tenantId, models ? { model: { $in: [...models] } } : {})
+  const rows = await loadDbSchedules(
+    em,
+    tenantId,
+    models ? { model: { $in: [...models] } } : {},
+    effectiveOrganizationId,
+  )
   const all: PriceSchedule[] = [...rows.map(scheduleFromRow), ...envSchedules(), ...builtinSchedules()].filter(
     (schedule) => !models || models.has(schedule.model),
   )
@@ -184,7 +212,7 @@ export async function listEffectiveCatalog(
     const model = rest.join('/')
     if (query.provider && provider !== query.provider) continue
     if (needle && !key.toLowerCase().includes(needle)) continue
-    const picked = pickSchedule(schedules, { model, provider, at: now })
+    const picked = pickSchedule(schedules, { model, provider, tenantId, organizationId: effectiveOrganizationId, at: now })
     if (!picked) continue
     const available = availableKeys.has(key) || availableKeys.has(`*/${model}`)
     if (query.onlyAvailable && !available) continue
@@ -218,15 +246,24 @@ export async function listModelHistory(
   tenantId: string | null,
   provider: string,
   model: string,
+  organizationId: string | null = null,
 ): Promise<Array<PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean }>> {
   const rows = await findWithDecryption(
     em,
     AgentModelPriceSchedule,
-    { model, provider, $or: [{ tenantId: null }, ...(tenantId ? [{ tenantId, source: 'override' }] : [])] },
+    {
+      model,
+      provider,
+      $or: [
+        { tenantId: null },
+        ...(tenantId ? [buildOverrideScopeFilter(tenantId, organizationId)] : []),
+      ],
+    },
     { orderBy: { effectiveFrom: 'desc' }, limit: 200 },
-    { tenantId, organizationId: null },
+    { tenantId, organizationId },
   )
-  const fromDb = rows.map((row) => ({
+  const visibleRows = rows.filter((row) => isVisibleScheduleRow(row, tenantId, organizationId))
+  const fromDb = visibleRows.map((row) => ({
     ...scheduleFromRow(row),
     notes: row.notes ?? null,
     retiredAt: row.deletedAt ? row.deletedAt.toISOString() : null,

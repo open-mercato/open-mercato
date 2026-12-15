@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { pricingCatalogQuerySchema } from '../../../data/validators'
 import { modelIdCandidates } from '../../../lib/pricing/modelIds'
 import { availableKeySet, listEffectiveCatalog, listProviderModels, loadModelUsage, unpricedProviderModels, type CatalogItem } from '../../../lib/pricing/catalogService'
@@ -34,7 +35,15 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   const em = (container.resolve('em') as EntityManager).fork()
   const query = parsed.data
   const tenantId = auth.tenantId ?? null
-  const organizationId = tenantId ? await resolveRequestOrganizationId({ req, auth, container }) : null
+  let organizationId: string | null = null
+  if (tenantId) {
+    try {
+      organizationId = await resolveRequestOrganizationId({ req, auth, container })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+  }
   const providers = await listProviderModels({ refresh: query.refresh })
   const availableKeys = availableKeySet(providers)
   const tracked: TrackedModelSets | null =
@@ -48,7 +57,9 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
       ? trackedModelIds(tracked ?? { watchedKeys: new Set(), agentKeys: new Set(), agentModels: new Set(), overrideKeys: new Set() }, usage.keys())
       : undefined
   const catalog =
-    models && models.length === 0 ? [] : await listEffectiveCatalog(em, tenantId, { models, usage }, availableKeys)
+    models && models.length === 0
+      ? []
+      : await listEffectiveCatalog(em, tenantId, { models, usage }, availableKeys, organizationId)
   const isTracked = (item: CatalogItem) => (tracked ? isTrackedItem(item, tracked) : item.usage != null || item.source === 'override')
   const needle = query.q?.trim().toLowerCase() ?? ''
   const matching = (needle ? catalog.filter((item) => item.key.toLowerCase().includes(needle)) : catalog).filter(
@@ -70,7 +81,7 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
     const providerModelIds = providers.flatMap((listing) => listing.models.flatMap((model) => modelIdCandidates(model)))
     const priced = trackedOnly
       ? providerModelIds.length > 0
-        ? await listEffectiveCatalog(em, tenantId, { models: providerModelIds, usage }, availableKeys)
+        ? await listEffectiveCatalog(em, tenantId, { models: providerModelIds, usage }, availableKeys, organizationId)
         : []
       : catalog
     unpricedModels = unpricedProviderModels(providers, priced)

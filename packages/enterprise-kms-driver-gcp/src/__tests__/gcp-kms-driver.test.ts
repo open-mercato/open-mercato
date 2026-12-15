@@ -272,4 +272,96 @@ describe('@open-mercato/enterprise-kms-driver-gcp', () => {
     expect(wrapped.kekRef).toBe(CRYPTO_KEY_V1)
     await adapter.close()
   })
+
+  it('restricts apiEndpoint to canonical Google KMS hosts and gates loopback behind allowInsecureLocalEndpoint', () => {
+    const allowedCanonical = [
+      'cloudkms.googleapis.com',
+      'cloudkms.googleapis.com:443',
+      'europe-west3-cloudkms.googleapis.com',
+      'europe-west3-cloudkms.googleapis.com:443',
+      'cloudkms.europe-west3.rep.googleapis.com',
+      'private.googleapis.com',
+      'restricted.googleapis.com',
+      'cloudkms.p.googleapis.com',
+      'us-central1-cloudkms.p.googleapis.com:443',
+    ]
+    for (const apiEndpoint of allowedCanonical) {
+      const res = gcpKmsDriverSettingsSchema.safeParse({
+        cryptoKeyName: CRYPTO_KEY,
+        deploymentNamespace: 'prod-eu',
+        apiEndpoint,
+      })
+      expect(res.success).toBe(true)
+    }
+
+    const rejected = [
+      'attacker.example.com',
+      'cloudkms.googleapis.com.evil.com',
+      'evil-cloudkms.googleapis.com:8443',
+      'cloudkms.googleapis.com:80',
+      'https://cloudkms.googleapis.com',
+      'http://localhost:8080',
+      'user@cloudkms.googleapis.com',
+      'cloudkms.googleapis.com/v1',
+      'cloudkms.googleapis.com?x=1',
+      'cloudkms.googleapis.com#frag',
+      'cloudkms.googleapis.com ',
+      ' cloudkms.googleapis.com',
+      'cloudkms.googleapis.com extra',
+      'localhost',
+      'localhost:8080',
+      '127.0.0.1:8080',
+      '[::1]:8080',
+    ]
+    for (const apiEndpoint of rejected) {
+      const res = gcpKmsDriverSettingsSchema.safeParse({
+        cryptoKeyName: CRYPTO_KEY,
+        deploymentNamespace: 'prod-eu',
+        apiEndpoint,
+      })
+      expect(res.success).toBe(false)
+    }
+
+    for (const apiEndpoint of ['localhost:8080', '127.0.0.1:9000', '[::1]:9000', 'localhost']) {
+      const res = gcpKmsDriverSettingsSchema.safeParse({
+        cryptoKeyName: CRYPTO_KEY,
+        deploymentNamespace: 'dev-local',
+        apiEndpoint,
+        allowInsecureLocalEndpoint: true,
+      })
+      expect(res.success).toBe(true)
+    }
+
+    for (const badLocal of ['localhost:0', 'localhost:65536', 'attacker.example.com:8080', 'http://127.0.0.1:8080']) {
+      const res = gcpKmsDriverSettingsSchema.safeParse({
+        cryptoKeyName: CRYPTO_KEY,
+        deploymentNamespace: 'dev-local',
+        apiEndpoint: badLocal,
+        allowInsecureLocalEndpoint: true,
+      })
+      expect(res.success).toBe(false)
+    }
+
+    // Adapter itself enforces apiEndpoint allowlist even if schema parsing is bypassed
+    const { client } = createFakeGcpKmsClient()
+    const valid = gcpKmsDriverSettingsSchema.safeParse({
+      cryptoKeyName: CRYPTO_KEY,
+      deploymentNamespace: 'prod-eu',
+    })
+    if (!valid.success) throw new Error('expected valid settings')
+
+    expect(() =>
+      createGcpKmsEnvelopeAdapter(
+        { ...valid.data, apiEndpoint: 'attacker.example.com:443' },
+        { client },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'kek_not_allowed' }))
+
+    expect(() =>
+      createGcpKmsEnvelopeAdapter(
+        { ...valid.data, apiEndpoint: '127.0.0.1:8080', allowInsecureLocalEndpoint: false },
+        { client },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'kek_not_allowed' }))
+  })
 })
