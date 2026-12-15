@@ -96,6 +96,47 @@ export async function loadCustomerMergeRecords(
   })
 }
 
+const CUSTOMER_ADDRESS_ENTITY_ID = 'customers:customer_address'
+const CUSTOMER_COMPANY_BILLING_ENTITY_ID = 'customers:customer_company_billing'
+
+async function projectNonNullRecord(
+  recordAccess: RecordReadGuard | undefined,
+  entityId: string,
+  record: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!recordAccess?.isActive) return record
+  const nonNull: Record<string, unknown> = {}
+  const nullKeys: string[] = []
+  for (const [key, value] of Object.entries(record)) {
+    if (value === null || value === undefined) {
+      if (value === null) nullKeys.push(key)
+    } else {
+      nonNull[key] = value
+    }
+  }
+  const projected = Object.keys(nonNull).length > 0
+    ? await recordAccess.projectRecord(entityId, nonNull)
+    : {}
+  const result: Record<string, unknown> = { ...projected }
+  for (const key of nullKeys) {
+    result[key] = null
+  }
+  return result
+}
+
+async function projectCustomFieldMap(
+  recordAccess: RecordReadGuard | undefined,
+  entityIds: readonly string[],
+  values: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!recordAccess?.isActive || Object.keys(values).length === 0) return values
+  let current = values
+  for (const entityId of entityIds) {
+    current = await projectNonNullRecord(recordAccess, entityId, current)
+  }
+  return current
+}
+
 export async function loadCustomerMergePreviews(
   em: EntityManager,
   kind: CustomerMergeKind,
@@ -103,6 +144,7 @@ export async function loadCustomerMergePreviews(
   scope: EntityMergeScope,
   recordAccess?: RecordReadGuard,
 ) {
+  const profileEntityId = customerMergeProfileEntityId(kind)
   const entityIds = records.map((record) => record.entity.id)
   const profileIds = records.map((record) => record.profile.id)
   const loadValues = (entityId: string, ids: string[]) => loadCustomFieldValues({
@@ -111,13 +153,16 @@ export async function loadCustomerMergePreviews(
     organizationIdByRecord: Object.fromEntries(ids.map((id) => [id, scope.organizationId])),
     tenantFallbacks: [scope.tenantId],
   })
-  const [addresses, entityValues, profileValues, routing] = await Promise.all([
+  const [rawAddresses, entityValues, profileValues, routing] = await Promise.all([
     findWithDecryption(em, CustomerAddress, { ...scope, entity: { $in: entityIds } }, { orderBy: { createdAt: 'ASC' } }, scope),
     loadValues(CUSTOMER_ENTITY_ID, entityIds),
-    loadValues(customerMergeProfileEntityId(kind), profileIds),
+    loadValues(profileEntityId, profileIds),
     kind === 'person' ? resolvePersonCustomFieldRouting(em, scope.tenantId, scope.organizationId)
       : resolveCompanyCustomFieldRouting(em, scope.tenantId, scope.organizationId),
   ])
+  const addresses = recordAccess
+    ? await recordAccess.filterRows(CUSTOMER_ADDRESS_ENTITY_ID, rawAddresses, (address) => address.id)
+    : rawAddresses
   const owners = await findWithDecryption(em, User, { tenantId: scope.tenantId, id: { $in: records.flatMap((record) => record.entity.ownerUserId ? [record.entity.ownerUserId] : []) } }, {}, scope)
   const rawCompanies = kind === 'person' ? await findWithDecryption(em, CustomerEntity, { ...scope, kind: 'company', deletedAt: null,
     id: { $in: records.flatMap((record) => (record.profile as CustomerPersonProfile).company?.id ? [(record.profile as CustomerPersonProfile).company!.id] : []) },
@@ -125,27 +170,81 @@ export async function loadCustomerMergePreviews(
   const companies = recordAccess
     ? await recordAccess.filterRows(CUSTOMER_ENTITY_ID, rawCompanies, (company) => company.id)
     : rawCompanies
+  const projectedCompanies = recordAccess?.isActive && companies.length > 0
+    ? await recordAccess.projectRows(
+      CUSTOMER_ENTITY_ID,
+      companies.map((company) => ({
+        id: company.id,
+        ...(company.displayName != null ? { displayName: company.displayName } : {}),
+      })),
+    )
+    : companies.map((company) => ({ id: company.id, displayName: company.displayName }))
+  const companyLabelById = new Map(
+    projectedCompanies.map((company) => [
+      company.id,
+      typeof company.displayName === 'string' ? company.displayName : null,
+    ]),
+  )
+  const readableCompanyIds = new Set(companies.map((company) => company.id))
   const mergeValues = kind === 'person' ? mergePersonCustomFieldValues : mergeCompanyCustomFieldValues
-  return records.map((record) => ({
-    id: record.entity.id,
-    profileId: record.profile.id,
-    organizationId: record.entity.organizationId,
-    createdAt: record.entity.createdAt.toISOString(),
-    updatedAt: record.entity.updatedAt.toISOString(),
-    fields: customerMergeFields(record),
-    fieldLabels: {
-      ownerUserId: owners.find((owner) => owner.id === record.entity.ownerUserId)?.name ?? null,
-      companyEntityId: companies.find((company) => company.id === (record.profile as CustomerPersonProfile).company?.id)?.displayName ?? null,
-    },
-    customFields: normalizeCustomFieldResponse(mergeValues(routing,
-      entityValues[record.entity.id] ?? {}, profileValues[record.profile.id] ?? {})) ?? {},
-    addresses: addresses.filter((address) => address.entity.id === record.entity.id).map((address) => ({
-      id: address.id, name: address.name ?? null, purpose: address.purpose ?? null,
-      companyName: address.companyName ?? null, addressLine1: address.addressLine1,
-      addressLine2: address.addressLine2 ?? null, city: address.city ?? null,
-      region: address.region ?? null, postalCode: address.postalCode ?? null, country: address.country ?? null,
-      buildingNumber: address.buildingNumber ?? null, flatNumber: address.flatNumber ?? null,
-      latitude: address.latitude ?? null, longitude: address.longitude ?? null, isPrimary: address.isPrimary,
-    })),
+  const fieldEntityIds = kind === 'company'
+    ? [CUSTOMER_ENTITY_ID, profileEntityId, CUSTOMER_COMPANY_BILLING_ENTITY_ID]
+    : [CUSTOMER_ENTITY_ID, profileEntityId]
+  const customFieldEntityIds = [CUSTOMER_ENTITY_ID, profileEntityId]
+
+  return Promise.all(records.map(async (record) => {
+    const rawFields: Record<string, unknown> = { ...customerMergeFields(record) }
+    const linkedCompanyId = kind === 'person'
+      ? (record.profile as CustomerPersonProfile).company?.id ?? null
+      : null
+    const companyReadable = linkedCompanyId !== null && (!recordAccess?.isActive || readableCompanyIds.has(linkedCompanyId))
+    if (kind === 'person' && !companyReadable) {
+      rawFields.companyEntityId = null
+    }
+    let projectedFields = rawFields
+    if (recordAccess?.isActive) {
+      for (const entityId of fieldEntityIds) {
+        projectedFields = await projectNonNullRecord(recordAccess, entityId, projectedFields)
+      }
+    }
+
+    const rawEntityCustom = await projectCustomFieldMap(recordAccess, [CUSTOMER_ENTITY_ID], entityValues[record.entity.id] ?? {})
+    const rawProfileCustom = await projectCustomFieldMap(recordAccess, [profileEntityId], profileValues[record.profile.id] ?? {})
+    const normalizedCustom = normalizeCustomFieldResponse(mergeValues(routing, rawEntityCustom, rawProfileCustom)) ?? {}
+    const projectedCustomFields = await projectCustomFieldMap(recordAccess, customFieldEntityIds, normalizedCustom)
+
+    const recordAddresses = addresses
+      .filter((address) => address.entity.id === record.entity.id)
+      .map((address): Record<string, unknown> => ({
+        id: address.id, name: address.name ?? null, purpose: address.purpose ?? null,
+        companyName: address.companyName ?? null, addressLine1: address.addressLine1,
+        addressLine2: address.addressLine2 ?? null, city: address.city ?? null,
+        region: address.region ?? null, postalCode: address.postalCode ?? null, country: address.country ?? null,
+        buildingNumber: address.buildingNumber ?? null, flatNumber: address.flatNumber ?? null,
+        latitude: address.latitude ?? null, longitude: address.longitude ?? null, isPrimary: address.isPrimary,
+      }))
+    const projectedAddresses = recordAccess?.isActive
+      ? await Promise.all(recordAddresses.map((address) => projectNonNullRecord(recordAccess, CUSTOMER_ADDRESS_ENTITY_ID, address)))
+      : recordAddresses
+
+    const ownerVisible = record.entity.ownerUserId != null && projectedFields.ownerUserId === record.entity.ownerUserId
+    const companyVisible = companyReadable && linkedCompanyId !== null && projectedFields.companyEntityId === linkedCompanyId
+
+    return {
+      id: record.entity.id,
+      profileId: record.profile.id,
+      organizationId: record.entity.organizationId,
+      createdAt: record.entity.createdAt.toISOString(),
+      updatedAt: record.entity.updatedAt.toISOString(),
+      fields: projectedFields,
+      fieldLabels: {
+        ownerUserId: ownerVisible
+          ? owners.find((owner) => owner.id === record.entity.ownerUserId)?.name ?? null
+          : null,
+        companyEntityId: companyVisible ? companyLabelById.get(linkedCompanyId) ?? null : null,
+      },
+      customFields: projectedCustomFields,
+      addresses: projectedAddresses,
+    }
   }))
 }
