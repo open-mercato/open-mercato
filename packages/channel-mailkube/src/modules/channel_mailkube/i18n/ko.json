@@ -1,0 +1,8 @@
+{
+  "channel_mailkube.credentials.apiKey.helpText": "Mailkube API 키입니다. 각 키는 확인된 발신 도메인 하나에 속합니다.",
+  "channel_mailkube.credentials.apiKey.label": "API 키",
+  "channel_mailkube.credentials.fromAddress.helpText": "API 키가 속한 도메인의 발신 주소입니다.",
+  "channel_mailkube.credentials.fromAddress.label": "보낸 사람 주소",
+  "channel_mailkube.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_mailkube.optionalRequires.integrations": "테넌트 관리 Mailkube 자격 증명"
+}

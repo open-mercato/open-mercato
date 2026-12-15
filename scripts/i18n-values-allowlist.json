@@ -12,6 +12,7 @@
     "channel_imap.credentials.fromAddress.placeholder": "name@example.com",
     "channel_imap.credentials.imapHost.placeholder": "imap.fastmail.com",
     "channel_imap.credentials.smtpHost.placeholder": "smtp.fastmail.com",
+    "channel_mailkube.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
     "channel_ms365.credentials.tenantId.placeholder": "organizations",
     "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",

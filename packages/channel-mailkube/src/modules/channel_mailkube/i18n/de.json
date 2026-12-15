@@ -1,0 +1,8 @@
+{
+  "channel_mailkube.credentials.apiKey.helpText": "Mailkube-API-Schlüssel. Jeder Schlüssel gehört zu genau einer verifizierten Absenderdomäne.",
+  "channel_mailkube.credentials.apiKey.label": "API-Schlüssel",
+  "channel_mailkube.credentials.fromAddress.helpText": "Absenderadresse auf der Domäne, zu der der API-Schlüssel gehört.",
+  "channel_mailkube.credentials.fromAddress.label": "Absenderadresse",
+  "channel_mailkube.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_mailkube.optionalRequires.integrations": "Mandantenverwaltete Mailkube-Zugangsdaten"
+}
