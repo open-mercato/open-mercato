@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesSettings } from '../data/entities'
 import {
   DEFAULT_ORDER_NUMBER_FORMAT,
@@ -275,16 +277,21 @@ export class SalesDocumentNumberGenerator {
     const rows = await this.em.getConnection().execute<{ id: string; uses_counter: boolean }[]>(
       `
         insert into sales_document_sequences (id, organization_id, tenant_id, document_kind, current_value, uses_counter, created_at, updated_at)
-        values (gen_random_uuid(), ?, ?, ?, 0, ?, now(), now())
+        select gen_random_uuid(), organization.id, organization.tenant_id, ?, 0, ?, now(), now()
+          from organizations as organization
+         where organization.id = ? and organization.tenant_id = ? and organization.deleted_at is null
         on conflict (organization_id, tenant_id, document_kind)
         do update set updated_at = now()
         returning id, uses_counter
       `,
-      [scope.organizationId, scope.tenantId, kind, usesCounter]
+      [kind, usesCounter, scope.organizationId, scope.tenantId]
     )
     const registry = rows?.[0]
     if (!registry) {
-      throw new Error('[internal] Could not resolve a sales document sequence registry row')
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('api.errors.forbidden', 'Forbidden'),
+      })
     }
     if (!registry.uses_counter && !usesCounter) {
       await createDocumentSequence(this.em, registry.id)

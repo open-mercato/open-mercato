@@ -171,6 +171,8 @@ export function createPostgresSchedulerTriggerProvider(
     let oldestPendingAt: Date | null = null
     let pendingCount = 0
     let attentionRequiredCount = 0
+    let unclaimedCount: number | undefined
+    let oldestUnclaimedAt: Date | null | undefined
     let lastErrorCode: string | null = null
 
     try {
@@ -192,6 +194,8 @@ export function createPostgresSchedulerTriggerProvider(
       oldestPendingAt = publishResult.oldestPendingAt
       pendingCount = publishResult.pendingCount
       attentionRequiredCount = publishResult.attentionRequiredCount
+      unclaimedCount = publishResult.unclaimedCount
+      oldestUnclaimedAt = publishResult.oldestUnclaimedAt
       lastErrorCode = publishResult.lastErrorCode ?? null
 
       const now = Date.now()
@@ -241,6 +245,7 @@ export function createPostgresSchedulerTriggerProvider(
           oldestPendingAt,
           pendingCount,
           attentionRequiredCount,
+          ...(unclaimedCount !== undefined ? { unclaimedCount, oldestUnclaimedAt } : {}),
           lastErrorCode,
           signal,
         })
@@ -276,6 +281,7 @@ export function createPostgresSchedulerTriggerProvider(
     capabilities: Object.freeze({
       activeClock: true,
       requiredExecutionBaseline: 'async',
+      executionTransport: 'routed-queue',
       supportsNativeInspection: false,
       supportsExecutionHistory: true,
     }),
@@ -368,6 +374,7 @@ export const postgresSchedulerTriggerProvider: SchedulerTriggerProviderDefinitio
   capabilities: Object.freeze({
     activeClock: true,
     requiredExecutionBaseline: 'async',
+    executionTransport: 'routed-queue',
     supportsNativeInspection: false,
     supportsExecutionHistory: true,
   }),

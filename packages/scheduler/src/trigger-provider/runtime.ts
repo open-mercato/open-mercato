@@ -4,6 +4,7 @@ import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { schedulerExecutionBacklogSchema } from './health.js'
 import {
   SCHEDULER_TRIGGER_PROVIDER_CONTRACT_VERSION,
   SchedulerTriggerProviderError,
@@ -48,6 +49,7 @@ const packageMetadataSchema = z.object({
 const capabilitiesSchema = z.object({
   activeClock: z.boolean(),
   requiredExecutionBaseline: z.enum(['async', 'local']),
+  executionTransport: z.enum(['baseline-only', 'routed-queue']).optional(),
   supportsNativeInspection: z.boolean().optional(),
   supportsExecutionHistory: z.boolean().optional(),
 })
@@ -57,6 +59,7 @@ const healthSnapshotSchema = z.object({
   observedAt: z.string().datetime({ offset: true }).nullable(),
   reasonCode: reasonCodeSchema.optional(),
   attentionRequiredCount: z.number().int().min(0).optional(),
+  executionBacklog: schedulerExecutionBacklogSchema.optional(),
 })
 
 export type SchedulerTriggerEnv = Record<string, string | undefined>
@@ -205,11 +208,22 @@ export function setSchedulerTriggerProviderRegistrations(
   indexRegistrations(registrations)
 }
 
+function isSchedulerExecutionExternallySelected(env: SchedulerTriggerEnv): boolean {
+  return isExternalQueueSelected('scheduler-execution', env)
+}
+
 function resolveContextKey(env: SchedulerTriggerEnv, selection: SchedulerTriggerSelection): string {
+  let externalExecution = false
+  try {
+    externalExecution = isSchedulerExecutionExternallySelected(env)
+  } catch {
+    externalExecution = false
+  }
   return JSON.stringify([
     selection.mode,
     selection.providerId,
     selection.queueBaseline,
+    externalExecution,
     parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false),
   ])
 }
@@ -250,27 +264,31 @@ function assertExecutionRouteCompatible(
   context: { providerId: string; packageName: string },
   env: SchedulerTriggerEnv,
 ): void {
+  let externalExecutionSelected = false
+  try {
+    externalExecutionSelected = isSchedulerExecutionExternallySelected(env)
+  } catch (error) {
+    throw new SchedulerTriggerProviderError('incompatible_execution_route', undefined, {
+      ...context,
+      cause: error,
+    })
+  }
+  if (externalExecutionSelected) {
+    if (capabilities.executionTransport !== 'routed-queue') {
+      throw new SchedulerTriggerProviderError(
+        'incompatible_execution_route',
+        `[internal] Scheduler trigger provider "${context.providerId}" does not support externally routed "scheduler-execution" queues.`,
+        context,
+      )
+    }
+    return
+  }
   if (capabilities.requiredExecutionBaseline !== selection.queueBaseline) {
     throw new SchedulerTriggerProviderError(
       'incompatible_execution_route',
       `[internal] Scheduler trigger provider "${context.providerId}" requires the "${capabilities.requiredExecutionBaseline}" execution queue baseline, but the effective baseline is "${selection.queueBaseline}".`,
       context,
     )
-  }
-  try {
-    if (isExternalQueueSelected('scheduler-execution', env)) {
-      throw new SchedulerTriggerProviderError(
-        'incompatible_execution_route',
-        `[internal] Scheduler trigger provider "${context.providerId}" requires the reserved "scheduler-execution" queue on the "${capabilities.requiredExecutionBaseline}" baseline.`,
-        context,
-      )
-    }
-  } catch (error) {
-    if (isSchedulerTriggerProviderError(error)) throw error
-    throw new SchedulerTriggerProviderError('incompatible_execution_route', undefined, {
-      ...context,
-      cause: error,
-    })
   }
 }
 
@@ -402,9 +420,26 @@ async function bootstrapTriggerProviders(
   }
 
   if (selection.mode === 'default') {
+    let externalExecutionSelected = false
+    try {
+      externalExecutionSelected = isSchedulerExecutionExternallySelected(env)
+    } catch (error) {
+      throw new SchedulerTriggerProviderError('incompatible_execution_route', undefined, {
+        providerId: selection.providerId,
+        cause: error,
+      })
+    }
+    if (externalExecutionSelected) {
+      throw new SchedulerTriggerProviderError(
+        'incompatible_execution_route',
+        `[internal] Routing "scheduler-execution" to an external queue driver requires an explicit occurrence-fenced trigger provider (such as "open-mercato/postgres") via OM_SCHEDULER_TRIGGER_PROVIDER.`,
+        { providerId: selection.providerId },
+      )
+    }
     const capabilities: SchedulerTriggerProviderCapabilities = {
       activeClock: selection.queueBaseline === 'local',
       requiredExecutionBaseline: selection.queueBaseline,
+      executionTransport: 'baseline-only',
       supportsNativeInspection: selection.queueBaseline === 'async',
       supportsExecutionHistory: selection.queueBaseline === 'async',
     }
@@ -585,6 +620,7 @@ export function normalizeTriggerHealthSnapshot(
     ...(parsed.data.attentionRequiredCount !== undefined
       ? { attentionRequiredCount: parsed.data.attentionRequiredCount }
       : {}),
+    ...(parsed.data.executionBacklog ? { executionBacklog: parsed.data.executionBacklog } : {}),
   }
 }
 
@@ -660,6 +696,7 @@ export async function readSchedulerTriggerStatus(options: {
         state: normalized.state,
         observedAt: normalized.observedAt,
         ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
+        ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
       },
       ...(normalized.attentionRequiredCount !== undefined
         ? { attentionRequiredCount: normalized.attentionRequiredCount }
@@ -676,6 +713,7 @@ export async function readSchedulerTriggerStatus(options: {
         state: fixtureOverride.state,
         observedAt: fixtureOverride.observedAt,
         ...(fixtureOverride.reasonCode ? { reasonCode: fixtureOverride.reasonCode } : {}),
+        ...(fixtureOverride.executionBacklog ? { executionBacklog: fixtureOverride.executionBacklog } : {}),
       },
       ...(fixtureOverride.attentionRequiredCount !== undefined
         ? { attentionRequiredCount: fixtureOverride.attentionRequiredCount }
@@ -719,6 +757,7 @@ export async function readSchedulerTriggerStatus(options: {
       state: normalized.state,
       observedAt: normalized.observedAt,
       ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
+      ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
     }
     host.healthCache = {
       key: cacheKey,

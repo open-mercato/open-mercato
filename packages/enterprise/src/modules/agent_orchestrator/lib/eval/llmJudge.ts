@@ -41,8 +41,8 @@ export function createModelJudge(container: AwilixContainer): JudgeFn {
   return async ({ rubric, runOutput, expected }) => {
     const resolution = createModelFactory(container).resolveModel({
       moduleId: 'agent_orchestrator',
-      ...(rubric.model ? { model: rubric.model } : {}),
-    } as Parameters<ReturnType<typeof createModelFactory>['resolveModel']>[0])
+      ...(rubric.model ? { callerOverride: rubric.model } : {}),
+    })
 
     const schema = buildVerdictSchema(rubric)
     const prompt = buildJudgePrompt(rubric, runOutput, expected ?? null)
