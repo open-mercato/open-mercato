@@ -398,7 +398,7 @@ None.
   - Integration: `TC-AGENT-OTEL-001/002` (delivery to a fake OTLP receiver, opt-out sends nothing); the CLI dry-run is a unit test.
 - Deviations:
   - **No queue job-id dedupe**: the queue only supports `delayMs`. Delivery is at-least-once with deterministic ids, and a retry re-sends every chunk of the run.
-  - **Export health** (`lastSuccessAt`, `lastErrorAt`, `lastErrorCode`) lives in module config `otel_export_health` (no DDL). There is no per-tenant settings cache.
+  - **Export health** (`lastSuccessAt`, `lastErrorAt`, `lastErrorCode`) is derived per organization from the append-only `agent_trace_exports` ledger (latest row per status); it replaced the single-slot `otel_export_health` module config (2026-12-15). There is no per-tenant settings cache.
   - **`content: 'full'` is always refused** with 422: `content_export_not_allowed` when the deployment denies content, else `content_export_unavailable` (Phase 2).
   - **The deployment counts as enabled** only with the switch on, `http/json`, and a usable http(s) endpoint. The client never follows redirects.
   - **Data the mapper cannot export yet:** no `om.proposal.option_count` (options live in the encrypted payload), no guardrail `rule_id` (no column), no process re-run link (no reader). The re-run link is emitted only when the original's trace id is known; otherwise the run span gets `om.run.rerun_of`. No code writes `proposal-execution:<id>` effector spans today, so `om.proposal.execute` stays empty until something does.
@@ -436,3 +436,6 @@ None.
   - **Judge results:** the `llm-judge` worker re-enqueues the run whenever the run has committed judge results (written now, or by an earlier delivery of the same job), so the `gen_ai.evaluation.result` events reach the backend. A failed export enqueue fails the judge job, and its queue retry re-sends the committed results.
   - **Native tool content:** native trace capture keeps the AI SDK `toolCallId` and stores it on the tool span as `gen_ai.tool.call.id`, so the 2026-10-30 tool-content deviation now applies to OpenCode runs only (follow-up: OpenCode needs the call id and tool-call parts in its reconstructed message artifacts).
   - Tests: `otel-export-job.test.ts`, `otel-export-proposal-disposed.test.ts`, `llm-judge-otel-export.test.ts`, `native-trace-capture.test.ts`, `otel-map-agent-run.test.ts`. Integration: `TC-AGENT-OTEL-005-late-results.spec.ts` (gated like TC-AGENT-OTEL-002) proves a late decision and a late judge result traverse the real subscriber, judge worker and export queue and reach the OTLP receiver on the run's original trace id.
+
+### 2026-12-15
+- Export health moves out of the single-slot `otel_export_health` module config (a read-modify-write that let concurrent jobs overwrite each other) into the append-only `agent_trace_exports` ledger: one row per recorded outcome (status, sanitized error code, attempt, destination kind; `agent_run_id` null for a test span). Health is the latest row per status for the selected organization. The migration deletes the old module-config rows. The unused `content_export_unavailable` code is removed.
