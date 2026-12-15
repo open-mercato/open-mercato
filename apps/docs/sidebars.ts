@@ -147,6 +147,7 @@ const sidebars: SidebarsConfig = {
                 "user-guide/communication-channels-imap",
                 "user-guide/communication-channels-discord",
                 "user-guide/customers-email",
+                "user-guide/calendar-sync-google",
               ],
             },
             "user-guide/akeneo-pim",
@@ -442,6 +443,7 @@ const sidebars: SidebarsConfig = {
             "framework/modules/building-gateway-provider",
             "framework/modules/communication-channels",
             "framework/modules/building-communication-channel-provider",
+            "framework/modules/building-calendar-sync-provider",
           ],
         },
         {

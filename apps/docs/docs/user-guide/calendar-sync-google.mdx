@@ -1,0 +1,101 @@
+---
+title: Calendar Sync & Google Calendar
+description: Administrator and user guide — enable the MIT Calendar Sync Hub and the Enterprise Google Calendar provider, configure OAuth, privacy redaction, CRM promotion, and Google Meet links.
+sidebar_label: Calendar Sync (Google Calendar)
+---
+
+# Calendar Sync & Google Calendar
+
+Open Mercato synchronizes external calendars with the CRM Calendar through two companion packages:
+
+- **Calendar Sync Hub (`@open-mercato/calendar-sync`, MIT Open Source)** — provider-neutral two-way sync engine, privacy redaction, CRM promotion, auto-create rules, and user/organization settings UI.
+- **Google Calendar Provider (`@open-mercato/enterprise-channel-google-calendar`, Enterprise Edition)** — connects Google Calendar accounts with OAuth 2.0, incremental `syncToken` polling, sliced recurring-instance expansion, push watch notifications, and automatic Google Meet link creation.
+
+:::info Enterprise Edition Requirement
+`@open-mercato/calendar-sync` and `@open-mercato/google-auth` are MIT open source. The first-party Google Calendar provider (`@open-mercato/enterprise-channel-google-calendar`) is a commercial Enterprise package and activates only when `OM_ENABLE_ENTERPRISE_MODULES=true` is set in a licensed environment.
+:::
+
+---
+
+## Part 1 — Administrator setup (Google Cloud OAuth)
+
+### 1. Enable the Google Calendar API
+
+In the [Google Cloud Console](https://console.cloud.google.com/), select your project, search for **Google Calendar API**, and click **Enable**.
+
+### 2. Configure OAuth scopes and redirect URI
+
+In **APIs & Services → OAuth consent screen**, add these exact scopes:
+
+| Scope | Purpose |
+|---|---|
+| `https://www.googleapis.com/auth/calendar.events` | Read, create, update, and cancel calendar events |
+| `https://www.googleapis.com/auth/userinfo.email` | Identify the connected Google account email |
+| `https://www.googleapis.com/auth/userinfo.profile` | Display the user's account name |
+
+In **APIs & Services → Credentials → OAuth 2.0 Client IDs**, add the callback URL to **Authorized redirect URIs**:
+
+```text
+https://app.example.com/api/communication_channels/oauth/google_calendar/callback
+```
+
+For local development also add:
+
+```text
+http://localhost:3000/api/communication_channels/oauth/google_calendar/callback
+```
+
+### 3. Register credentials in Open Mercato
+
+Open **Integrations → Google Calendar → Credentials** and enter your **Client ID** and **Client Secret**.
+
+:::tip Sharing an existing Gmail OAuth app
+If your workspace already configured **Gmail** (`@open-mercato/channel-gmail`), Google Calendar automatically falls back to the saved Gmail OAuth Client ID and Secret when dedicated Google Calendar credentials are left empty. Make sure the Google Calendar API is enabled and the `google_calendar/callback` redirect URI is listed on that OAuth client.
+:::
+
+### 4. Optional environment variables
+
+```bash
+# Activate Enterprise modules (required for @open-mercato/enterprise-channel-google-calendar)
+OM_ENABLE_ENTERPRISE_MODULES=true
+
+# Optional sync window & polling tuning (@open-mercato/calendar-sync)
+OM_CALENDAR_SYNC_LOOKBACK_DAYS=30
+OM_CALENDAR_SYNC_LOOKAHEAD_DAYS=90
+OM_CALENDAR_SYNC_POLL_INTERVAL_SECONDS=300
+```
+
+When your app has a public HTTPS URL (`APP_URL`), the provider registers a Google Calendar push watch targeting `POST /api/calendar_sync/webhook/google_calendar` and renews it automatically. Without a public webhook URL, incremental polling keeps calendars synchronized automatically.
+
+---
+
+## Part 2 — Organization settings
+
+Administrators with `calendar_sync.configure` can open **Settings → Calendar Sync** (`/backend/calendar-sync/settings`) to control how external calendar attendees become CRM contacts:
+
+- **Auto-create CRM people** — off by default. When enabled, unknown external meeting attendees can be created as CRM Person records (`source: calendar_sync:<provider>`).
+- **Excluded domains** — comma/line-separated list of internal or partner email domains that are never auto-created (for example, your own company domain).
+- **Maximum attendees for auto-create** — caps auto-creation on large all-hands or webinar meetings (default `15`).
+
+---
+
+## Part 3 — Connecting your calendar (End users)
+
+1. Open **Profile → Communication Channels** (`/backend/profile/communication-channels`) and click **Connect Google Calendar**.
+2. Approve the Google OAuth prompt.
+3. Manage sync preferences under **Profile → Calendar Sync** (`/backend/profile/calendar-sync`):
+   - **Share event details with teammates** — controls whether colleagues see non-private external event titles or only `Busy` blocks.
+   - **Default interaction type** — choose whether matched meetings import as `Meeting` or `Event`.
+   - **Push CRM meetings by default** — automatically mirror new CRM meetings to your connected calendar.
+   - **Notify attendees by default** — send provider invitations when pushing meetings from CRM.
+   - **Run incremental / full resync** — trigger an on-demand sync or retry pending setup.
+
+---
+
+## Privacy, CRM placement, and Google Meet
+
+- **Customer-matched meetings** (at least one attendee matches a CRM Person email) become shared CRM `CustomerInteraction` records with meeting URL, dial-in details, and linked people.
+- **Unmatched, private, Focus Time, and Out of Office events** stay as external calendar items:
+  - Private events are redacted to `{ kind: 'busy', redacted: true }` for every other user in the organization — private titles and descriptions never leave the server for other viewers.
+  - External events can be promoted to CRM from the calendar event peek panel (**Create person**, **Link to existing customer**, or **Add to CRM** with explicit confirmation for private events).
+- **Google Meet** — when creating or editing a CRM meeting on `/backend/calendar`, expand the **Calendar sync** section to toggle sync and request a Google Meet link; the hub writes the generated `meetingUrl` back to the CRM record automatically.

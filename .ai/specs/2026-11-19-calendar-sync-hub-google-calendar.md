@@ -2814,3 +2814,11 @@ None blocking. (`CustomerInteraction.participants` encryption, previously a foll
 
 - **Verdict: approve.** All rev 3.27 items were confirmed resolved.
 - 3 minor and 4 nit items were addressed in rev 3.29.
+
+### Implementation — 2026-12-15 (PR #12649)
+
+- Implemented all 9 phases across standalone npm workspace packages per maintainer package-boundary directive:
+  - **`@open-mercato/calendar-sync` (`packages/calendar-sync`, MIT OSS):** provider-neutral Calendar Sync Hub (`calendar_sync` module, `calendar-provider.v1` contract, conformance suite, 7 entities + migrations, inbound/outbound/promotion/demotion/webhook/notification engine, UI pages, widgets, 5-locale i18n, Phase 9 CalDAV-like & Graph-like readiness tests).
+  - **`@open-mercato/google-auth` (`packages/google-auth`, MIT OSS):** shared Google OAuth client, credentials, error classification, and userinfo transport library (re-exported by `@open-mercato/channel-gmail` for 100% BC).
+  - **`@open-mercato/enterprise-channel-google-calendar` (`packages/enterprise-channel-google-calendar`, Enterprise):** commercial Google Calendar provider (`private: true`, commercial `LICENSE.md`, fail-closed runtime gate requiring `OM_ENABLE_ENTERPRISE_MODULES=true`, conformance suite, OAuth/Gmail fallback, watch lifecycle, Google Meet support, connect widget, 5-locale i18n).
+- Added Playwright integration tests (`TC-CALSYNC-001..004`, `TC-GCAL-001`, `TC-CAL-016-meeting-fields`, `TC-CAL-017-external-calendar-items`, `TC-CHANNEL-EMAIL-033-calendar-exclusion`) and documentation (`building-calendar-sync-provider.mdx`, `calendar-sync-google.mdx`).

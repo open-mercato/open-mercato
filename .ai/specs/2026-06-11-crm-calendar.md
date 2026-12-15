@@ -450,3 +450,8 @@ None.
 - Added an explicit IANA timezone selector and nullable `customer_interactions.timezone` storage. `scheduledAt` remains an instant; null-zone legacy records retain browser-local behavior, while explicit zones restore local editor fields and preserve recurrence wall time across DST.
 - Visit reuses the standard Customers type panel and adds module-owned availability feedback. Weekly availability templates are evaluated before their next-occurrence DTSTART anchor without changing dated one-off schedules or existing planner caller defaults.
 - Integration coverage: TC-CAL-014 exercises API zone persistence/validation, editor restoration and changing zone, and Warsaw DST recurrence; TC-EXAMPLE-018 covers staff/resource weekly and dated availability, direct-save rejection, and metadata-only updates. Live execution is pending the approved timezone migration and test gate.
+
+### 2026-12-15 — Calendar Sync Hub extension points & meeting fields
+
+- Implemented Part A of `.ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md` (PR #12649): `CustomerInteraction` meeting fields (`meetingUrl`, `meetingProvider`, `meetingDetails`) with TDE encryption and `isAllowedMeetingEntryPointUri` scheme allowlist (`@open-mercato/shared/lib/url/meetingEntryPoint`), `includeLinked=true` filter backed by a GIN index on `linked_entities`, `customerPersonEmailMatcher` & `customerInteractionAccess` services, `calendar:customers.item-sources` and `section:customers.calendar-peek.external-details` extension points, external item rendering/conflict checks/peek details, participant "Create person", and email-only composer channel filters.
+- Integration coverage added: `TC-CAL-016-meeting-fields.spec.ts` and `TC-CAL-017-external-calendar-items.spec.ts`.
