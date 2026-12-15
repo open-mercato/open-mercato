@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server'
 import { raw } from '@mikro-orm/core'
+import { z } from 'zod'
 import { Resend } from 'resend'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { RATE_LIMIT_UNAVAILABLE_FALLBACK, RATE_LIMIT_UNAVAILABLE_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -19,6 +24,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('inbox_ops').child({ component: 'reply-send' })
+const budgetSubjectSchema = z.uuid()
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['inbox_ops.replies.send'] },
@@ -105,6 +111,15 @@ export async function POST(req: Request) {
       }, { status: 503 })
     }
 
+    const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    const apiKeyBudgetSubject = ctx.auth?.isApiKey
+      ? budgetSubjectSchema.safeParse(ctx.auth.userId ?? ctx.auth.keyId)
+      : null
+    if (!budget || apiKeyBudgetSubject?.success === false) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) }, { status: 503 })
+    }
+
     const headers: Record<string, string> = {}
     const inReplyTo = inReplyToMessageId || email?.messageId
     if (inReplyTo) {
@@ -164,6 +179,18 @@ export async function POST(req: Request) {
       } catch (releaseError) {
         logger.error('Failed to release send claim', { err: releaseError })
       }
+    }
+
+    let budgetResponse: Response | null
+    try {
+      budgetResponse = await budget.reserve({ tenantId: ctx.tenantId, userId: apiKeyBudgetSubject?.data ?? ctx.userId }, toAddress)
+    } catch (error) {
+      await releaseSendClaim()
+      throw error
+    }
+    if (budgetResponse) {
+      await releaseSendClaim()
+      return budgetResponse
     }
 
     const resend = new Resend(apiKey)
@@ -239,8 +266,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Missing required payload fields' },
         { status: 404, description: 'Reply action not found' },
         { status: 409, description: 'Action in invalid state for sending, or a send is already in progress / completed for this reply' },
+        { status: 429, description: 'External email budget exhausted' },
         { status: 502, description: 'Email delivery failed' },
-        { status: 503, description: 'Email service not configured or disabled' },
+        { status: 503, description: 'Email delivery or external email budget unavailable' },
       ],
     },
   },

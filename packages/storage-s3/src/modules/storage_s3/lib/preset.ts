@@ -1,6 +1,9 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  inspectStoredCredentials,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 
 const S3_INTEGRATION_ID = 'storage_s3'
@@ -102,8 +105,8 @@ export async function applyS3EnvPreset(params: {
 
   const force = params.force ?? preset.force
   if (!force) {
-    const existing = await params.credentialsService.getRaw(S3_INTEGRATION_ID, params.scope)
-    if (existing) {
+    const existing = await inspectStoredCredentials(params.credentialsService, S3_INTEGRATION_ID, params.scope, { via: 'getRaw' })
+    if (existing.state !== 'absent') {
       return {
         status: 'skipped',
         reason: 'S3 credentials already exist. Use OM_INTEGRATION_STORAGE_S3_FORCE_PRECONFIGURE=true to overwrite.',

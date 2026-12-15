@@ -1,6 +1,7 @@
 import { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { SsoConfig } from '../data/entities'
+import { findEligibleConfigForDomain } from '../lib/domain-proofs'
 
 export class HrdService {
   constructor(private em: EntityManager) {}
@@ -22,5 +23,12 @@ export class HrdService {
     if (rows.length !== 1) return null
 
     return this.em.map(SsoConfig, rows[0] as Record<string, unknown>)
+  }
+
+  async findVerifiedConfigByEmailDomain(email: string, tenantId?: string | null): Promise<{ config: SsoConfig; domain: string } | null> {
+    const domain = email.split('@')[1]?.trim().toLowerCase()
+    if (!domain) return null
+    const config = await findEligibleConfigForDomain(this.em, { domain, tenantId: tenantId ?? null })
+    return config ? { config, domain } : null
   }
 }

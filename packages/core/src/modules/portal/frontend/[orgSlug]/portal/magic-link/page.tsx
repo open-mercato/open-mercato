@@ -8,6 +8,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { replaceWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { resolveMfaRedirect } from '@open-mercato/core/modules/portal/lib/mfaRedirect'
 
 type Props = { params: { orgSlug: string } }
 
@@ -26,13 +27,18 @@ export default function PortalMagicLinkPage({ params }: Props) {
     setSubmitting(true)
     setError(null)
     try {
-      const result = await apiCall<{ ok: boolean; error?: string }>('/api/customer_accounts/magic-link/verify', {
+      const result = await apiCall<{ ok: boolean; error?: string; mfa_required?: boolean; redirect?: string }>('/api/customer_accounts/magic-link/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ token }),
       })
       if (result.ok && result.result?.ok) {
+        const mfaRedirect = resolveMfaRedirect(result.result, orgSlug)
+        if (mfaRedirect) {
+          replaceWithPageReload(mfaRedirect)
+          return
+        }
         replaceWithPageReload(`/${orgSlug}/portal/dashboard`)
         return
       }

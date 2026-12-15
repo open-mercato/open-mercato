@@ -36,7 +36,7 @@ jest.mock('@open-mercato/shared/modules/registry', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => isEnabled(),
-    getDek: (...args: unknown[]) => getDek(...args),
+    getWriteDek: (...args: unknown[]) => getDek(...args),
     encryptEntityPayload: (...args: unknown[]) => encryptEntityPayload(...args),
   })),
   parseDecryptedFieldValue: (decrypted: string) => decrypted,

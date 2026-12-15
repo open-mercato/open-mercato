@@ -1,0 +1,10 @@
+{
+  "channel_gmail.credentials.clientId.helpText": "W Google Cloud Console wybierz APIs & Services → Credentials → OAuth 2.0 Client ID. Ustaw Authorized Redirect URI na <yourdomain>/api/communication_channels/oauth/gmail/callback.",
+  "channel_gmail.credentials.clientId.label": "Identyfikator klienta OAuth",
+  "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+  "channel_gmail.credentials.clientSecret.helpText": "Powiązany z powyższym identyfikatorem klienta. Przechowywany w postaci zaszyfrowanej.",
+  "channel_gmail.credentials.clientSecret.label": "Sekret klienta OAuth",
+  "channel_gmail.credentials.scopes.helpText": "Pozostaw puste, aby użyć domyślnych zakresów gmail.modify i userinfo.email do wysyłania, odbierania i zarządzania etykietami.",
+  "channel_gmail.credentials.scopes.label": "Zakresy OAuth (oddzielone przecinkami)",
+  "channel_gmail.credentials.scopes.placeholder": "https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/userinfo.email"
+}

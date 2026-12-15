@@ -35,6 +35,7 @@ function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'per
     create: overrides.create ?? jest.fn((_entity, payload) => payload),
     persist: overrides.persist ?? jest.fn(),
     flush: overrides.flush ?? jest.fn(async () => {}),
+    isInTransaction: jest.fn(() => true),
   }
 }
 
@@ -86,6 +87,7 @@ describe('messages attachments helpers', () => {
         tenantId: 'tenant-1',
         $or: [{ organizationId: 'org-1' }, { organizationId: null }],
       }),
+      expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
     )
     expect(attachments[0].entityId).toBe('messages:message')
     expect(attachments[0].recordId).toBe('message-1')
@@ -167,6 +169,7 @@ describe('messages attachments helpers', () => {
         tenantId: 'tenant-1',
         $or: [{ organizationId: 'org-1' }, { organizationId: null }],
       }),
+      expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
     )
     expect(attachments[0].entityId).toBe('messages:message')
     expect(attachments[0].recordId).toBe('message-1')
@@ -339,5 +342,85 @@ describe('messages attachments helpers', () => {
     )
     expect(em.persist).toHaveBeenCalledTimes(2)
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('rewrites source messages:message assignments to the forwarded target message while preserving other metadata', async () => {
+    const sourceAttachment = {
+      id: 'att-1',
+      recordId: 'source-msg',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      fileName: 'contract.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 12,
+      storageDriver: 'local',
+      storagePath: '/tmp/contract.pdf',
+      storageMetadata: {
+        tags: ['confidential'],
+        assignments: [
+          { type: 'messages:message', id: 'source-msg', label: 'Original' },
+          { type: 'customers:customer_company', id: 'company-1' },
+        ],
+      },
+      url: '/f/contract.pdf',
+      partitionCode: 'privateAttachments',
+    }
+
+    const em = createEm({
+      find: jest.fn(async () => [sourceAttachment]),
+    })
+
+    const copiedCount = await copyAttachmentsForForward(
+      em as never,
+      'source-msg',
+      'target-msg',
+      'tenant-1',
+    )
+
+    expect(copiedCount).toBe(1)
+    expect(em.create).toHaveBeenCalledWith(
+      Attachment,
+      expect.objectContaining({
+        entityId: 'messages:message',
+        recordId: 'target-msg',
+        storageMetadata: {
+          tags: ['confidential'],
+          assignments: [
+            { type: 'messages:message', id: 'target-msg', label: 'Original' },
+            { type: 'customers:customer_company', id: 'company-1' },
+          ],
+        },
+      }),
+    )
+    // Source attachment metadata must not be mutated in place
+    expect(sourceAttachment.storageMetadata.assignments[0].id).toBe('source-msg')
+  })
+
+  it('rewrites a stale messages:message assignment when moving an attachment between messages', async () => {
+    const attachments: AttachmentLike[] = [
+      {
+        id: 'att-1',
+        entityId: 'messages:message',
+        recordId: 'old-message',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        fileName: 'a.txt',
+        fileSize: 4,
+        mimeType: 'text/plain',
+        url: '/api/attachments/file/att-1',
+        storageMetadata: {
+          assignments: [{ type: 'messages:message', id: 'old-message' }],
+        },
+      },
+    ]
+    const em = createEm({ find: jest.fn(async () => attachments) })
+
+    await linkAttachmentsToMessage(em as never, 'new-message', ['att-1'], 'org-1', 'tenant-1')
+
+    expect(attachments[0].entityId).toBe('messages:message')
+    expect(attachments[0].recordId).toBe('new-message')
+    expect(attachments[0].storageMetadata).toEqual({
+      assignments: [{ type: 'messages:message', id: 'new-message' }],
+    })
   })
 })

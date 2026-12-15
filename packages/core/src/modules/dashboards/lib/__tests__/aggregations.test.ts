@@ -20,6 +20,26 @@ import { analyticsConfig as catalogAnalyticsConfig } from '../../../catalog/anal
 
 const testRegistry = createAnalyticsRegistry([salesAnalyticsConfig, customersAnalyticsConfig, catalogAnalyticsConfig])
 
+it('keeps the same server scope predicate in aggregate, currency and encrypted-group source reads', () => {
+  const options = {
+    entityType: 'sales:orders',
+    metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' as const },
+    scope: { tenantId: 'tenant', organizationIds: ['organization'] },
+    registry: testRegistry,
+    authorizationPredicate: { sql: 'organization_id = ? AND id <> ?', params: ['organization', 'forbidden-record'] },
+  }
+  const queries = [
+    buildAggregationQuery(options),
+    buildDistinctCurrencyQuery(options),
+    buildGroupSourceRowsQuery({ ...options, groupColumn: 'status', rowLimit: 100 }),
+  ]
+  for (const query of queries) {
+    expect(query).not.toBeNull()
+    expect(query?.sql).toContain('(organization_id = ? AND id <> ?)')
+    expect(query?.params).toEqual(expect.arrayContaining(['tenant', 'organization', 'forbidden-record']))
+  }
+})
+
 describe('aggregations', () => {
   describe('isValidGranularity', () => {
     it('returns true for valid granularities', () => {

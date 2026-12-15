@@ -1,4 +1,4 @@
-import type { AwilixContainer } from 'awilix'
+import { asValue, createContainer } from 'awilix'
 import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
@@ -6,15 +6,19 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { registerSyncSubscribers } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertEntityAclForRequest } from '@open-mercato/core/modules/entities/lib/entityAcl'
 import { classifyRecordsEntity } from '@open-mercato/core/modules/entities/lib/entityClassification'
+import { catalogAttachmentAssignmentLinks } from '@open-mercato/core/modules/catalog/lib/attachment-assignment-links'
+import { customerAttachmentAssignmentLinks } from '@open-mercato/core/modules/customers/lib/attachment-assignment-links'
+import { salesAttachmentAssignmentLinks } from '@open-mercato/core/modules/sales/lib/attachment-assignment-links'
 import { applyAssignmentEnrichments, resolveAssignmentEnrichments } from '../assignmentDetails'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  getModules: () => [{ id: 'catalog' }, { id: 'sales' }, { id: 'customers' }, { id: 'entities' }, { id: 'query_index' }],
+  getModules: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/entityIds', () => ({
   getEntityIds: () => ({
@@ -56,7 +60,13 @@ const em = {
     },
   }),
 }
-const container = { resolve: (key: string) => key === 'em' ? em : { userHasAllFeatures } } as unknown as AwilixContainer
+const container = createContainer().register({
+  em: asValue(em),
+  rbacService: asValue({ userHasAllFeatures }),
+  'attachmentAssignmentLinks.catalog': asValue(catalogAttachmentAssignmentLinks),
+  'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
+  'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),
+})
 const query = jest.fn()
 const opts = {
   tenantId, organizationId, authorization: { auth, container },
@@ -70,6 +80,7 @@ function grant(...features: string[]) {
 beforeEach(() => {
   jest.resetAllMocks()
   registerSyncSubscribers([])
+  jest.mocked(getModules).mockReturnValue(['catalog', 'sales', 'customers', 'entities', 'query_index'].map((id) => ({ id })))
   grant('attachments.view', 'attachments.manage')
   jest.mocked(getApiInterceptorsForRoute).mockReturnValue([])
   jest.mocked(classifyRecordsEntity).mockImplementation(async (_em, entityId) => (
@@ -116,6 +127,35 @@ it('authorizes wildcard read grants and augments the requested same-scope produc
     omitAutomaticTenantOrgScope: true,
     filters: { id: { $in: [localId] }, 'base.tenant_id': tenantId, 'base.organization_id': organizationId },
   }))
+})
+
+it('keeps a disabled owner opaque even if its resolver is registered', async () => {
+  jest.mocked(getModules).mockReturnValue(['attachments', 'entities', 'query_index'].map((id) => ({ id })))
+  grant('catalog.products.view', 'entities.records.view')
+  query.mockResolvedValue({ items: [{ id: localId, title: 'Disabled product' }] })
+  const result = await resolveAssignmentEnrichments([product], opts)
+  expect(result).toEqual(new Map())
+  expect(query).not.toHaveBeenCalled()
+})
+
+it('keeps a system target opaque when its owner does not register a link provider', async () => {
+  const emptyContainer = createContainer().register({ em: asValue(em), rbacService: asValue({ userHasAllFeatures }) })
+  grant('catalog.products.view', 'entities.records.view')
+  const result = await resolveAssignmentEnrichments([product], {
+    ...opts, authorization: { auth, container: emptyContainer },
+  })
+  expect(result).toEqual(new Map())
+  expect(query).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['customers.companies.view', 'customers:customer_entity', { kind: 'company', display_name: 'Company' }, 'Company', `/backend/customers/companies/${localId}`],
+  ['sales.channels.view', 'sales:sales_channel', { name: 'Channel' }, 'Channel', `/backend/sales/channels/${localId}/edit`],
+])('preserves labels and links when authorized by %s', async (feature, type, fields, label, href) => {
+  grant(feature)
+  query.mockResolvedValue({ items: [{ id: localId, ...fields }] })
+  const result = await resolveAssignmentEnrichments([{ id: localId, type }], opts)
+  expect(result.get(`${type}:${localId}`)).toEqual({ label, href })
 })
 
 it('keeps CRM kinds without the corresponding grant out of the lookup', async () => {
@@ -279,9 +319,7 @@ postgresSuite('assignment enrichment with the initialized query engine', () => {
   it('verifies that a variant parent is also in scope', async () => {
     grant('catalog.products.view')
     const variantType = 'catalog:catalog_product_variant'
-    const pgContainer = { resolve: (key: string) => (
-      key === 'em' ? { ...em, getKysely: () => db } : { userHasAllFeatures }
-    ) } as unknown as AwilixContainer
+    const pgContainer = container.createScope().register('em', asValue({ ...em, getKysely: () => db }))
     const assignments = [{ type: variantType, id: localId }, { type: variantType, id: foreignId }]
     const pgOpts = { ...opts, authorization: { auth, container: pgContainer }, queryEngine: engine }
     const result = await resolveAssignmentEnrichments(assignments, pgOpts)

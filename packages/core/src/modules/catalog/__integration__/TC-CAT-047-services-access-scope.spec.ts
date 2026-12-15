@@ -70,14 +70,14 @@ async function deleteServiceInOrgIfExists(
 }
 
 test.describe('TC-CAT-047: catalog services access control and organization scope', () => {
-  test('denies callers without the services features and hides other organizations services', async ({ request }) => {
+  test('denies callers without the services features and hides other organizations services', async ({ request, page }) => {
     test.slow();
     const adminToken = await getAuthToken(request, 'admin');
     const superadminToken = await getAuthToken(request, 'superadmin');
     const { tenantId } = getTokenContext(adminToken);
     const stamp = `${Date.now()}${randomUUID().replace(/-/g, '').slice(0, 6)}`;
     const searchToken = `qasvcscope${stamp}`;
-    const password = 'Valid1!Pass';
+    const password = 'QaValid1!Pass';
 
     let orgAId: string | null = null;
     let orgBId: string | null = null;
@@ -163,6 +163,29 @@ test.describe('TC-CAT-047: catalog services access control and organization scop
         await listIds(request, orgAViewerToken, `ids=${encodeURIComponent(`${serviceAId},${serviceBId}`)}`),
         'naming the org-B service in ids does not leak it',
       ).toEqual([serviceAId]);
+
+      const viewerLogin = await page.request.post('/api/auth/login', {
+        form: { email: orgAViewerEmail, password },
+      });
+      expect(viewerLogin.ok(), 'the service viewer can sign in').toBe(true);
+      const baseUrl = process.env.BASE_URL || 'http://localhost:3000';
+      await page.context().addCookies([
+        { name: 'om_selected_tenant', value: tenantId, url: baseUrl },
+        { name: 'om_selected_org', value: orgAId, url: baseUrl },
+      ]);
+      await page.goto('/backend/catalog/services');
+      const serviceTitle = `QA ${searchToken} A`;
+      const serviceRow = page.getByRole('row').filter({ hasText: serviceTitle });
+      await expect(serviceRow).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Create', exact: true })).toHaveCount(0);
+      await serviceRow.getByText(serviceTitle, { exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/backend/catalog/services/${serviceAId}/edit$`));
+      await page.goto('/backend/catalog/services');
+      await serviceRow.getByRole('button', { name: /actions/i }).click();
+      const viewAction = page.getByRole('menuitem', { name: 'View', exact: true });
+      await expect(viewAction).toHaveAttribute('href', `/backend/catalog/services/${serviceAId}/edit`);
+      await expect(page.getByRole('menuitem', { name: 'Edit', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toHaveCount(0);
 
       const adminInOrgB = await apiRequestWithSelectedOrg(
         request,

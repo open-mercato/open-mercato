@@ -11,6 +11,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs', 'customers', 'dashboards', 'entities'] }
+
 type ActionItem = { id: string; organizationId: string | null; resourceId: string | null }
 type ActionsBody = { items?: ActionItem[] }
 type RecordItem = { id: string }

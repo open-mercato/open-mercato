@@ -79,6 +79,7 @@ For the complete current convention-file catalog, load `om-module-scaffold` → 
 - Put subscribers and workers in their named directories with `metadata` plus a default handler.
 - Keep convention files at the module root. Root files such as `events.ts`, `search.ts`, `ai-agents.ts`, and `ai-tools.ts` are exact discovery names.
 - Run `yarn generate` after any structural/discovered change; never repair a registry by hand.
+- Use `yarn mercato module doctor` to diagnose the active module set.
 
 ## Installed Framework Context
 

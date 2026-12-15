@@ -10,7 +10,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -186,6 +186,25 @@ async function resolveEmployeesAccessDenial(req: Request): Promise<Response | nu
   }
 }
 
+const projectMemberListFields = [
+  F.id,
+  F.organization_id,
+  F.tenant_id,
+  F.time_project_id,
+  F.staff_member_id,
+  F.role,
+  F.status,
+  F.assigned_start_date,
+  F.assigned_end_date,
+  F.is_assigner,
+  F.created_at,
+  F.updated_at,
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  projectMemberListFields, undefined,
+  { allowCustomFields: true, nativeFields: Object.values(F) },
+)
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -200,37 +219,14 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: 'staff:staff_time_project_member',
-    fields: [
-      F.id,
-      F.organization_id,
-      F.tenant_id,
-      F.time_project_id,
-      F.staff_member_id,
-      F.role,
-      F.status,
-      F.assigned_start_date,
-      F.assigned_end_date,
-      F.is_assigner,
-      F.created_at,
-      F.updated_at,
-    ],
+    fields: projectMemberListFields,
     sortFieldMap: {
       createdAt: F.created_at,
       updatedAt: F.updated_at,
       assignedStartDate: F.assigned_start_date,
     },
     buildFilters: async (query, ctx) => {
-      // Consume the client-supplied advanced filter here (deletes every
-      // `filter[...]` key from `query`) so the CRUD factory's own merge step
-      // (`{ ...existingFilters, ...advancedWhere }` in advanced-filter-integration.ts)
-      // becomes a no-op. Condition field names are never validated there, so
-      // `filter[conditions][0][field]=time_project_id` would otherwise silently
-      // overwrite the project scope below and let a caller authorized for the
-      // URL's project read a different project's roster instead. AND-combining
-      // via `mergeAdvancedFilterTree` keeps the project scope in its own `$and`
-      // branch, where no client-supplied condition can reach it. Same pattern
-      // as `devices/api/route.ts` and `customers/people/route.ts`.
-      const advancedFilterTree = consumeAdvancedFilterState(query)
+      const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
       const filters: Record<string, unknown> = {}
       // The URL segment is authoritative: `?timeProjectId=` must never redirect
       // a caller, already authorized against the URL's project, onto a

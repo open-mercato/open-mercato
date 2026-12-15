@@ -3,7 +3,9 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { TRACE_CAPTURE_LEVELS, traceCapturePolicySchema } from '../../../data/validators'
 import {
@@ -63,9 +65,10 @@ export async function PUT(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   const allowed = await hasTraceCaptureWriteAccess(container, auth, {
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   })
   if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
@@ -87,10 +90,10 @@ export async function PUT(req: Request) {
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: { ...auth, orgId: organizationId },
     organizationScope: null,
-    selectedOrganizationId: auth.orgId ?? null,
-    organizationIds: auth.orgId ? [auth.orgId] : null,
+    selectedOrganizationId: organizationId,
+    organizationIds: organizationId ? [organizationId] : null,
     request: req,
   }
 
@@ -105,6 +108,10 @@ export async function PUT(req: Request) {
     return NextResponse.json({ ...result, ...deploymentLevels() })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
     throw err
   }
 }

@@ -8,6 +8,12 @@ import {
   getAttachmentStoragePolicy,
   registerExternalCredentialEnhancer,
 } from '@open-mercato/core/modules/attachments/lib/drivers'
+import {
+  registerStorageCredentialEnhancer,
+  registerStorageProviderMetadata,
+  type StorageCredentialEnhancer,
+} from '@open-mercato/shared/lib/storage/storage-host'
+import { S3_STORAGE_PROVIDER_DESCRIPTOR } from '../../driver'
 import { validateS3StorageConfiguration } from './lib/storage-validation'
 import { S3StorageDriver } from './lib/s3-driver'
 import { createStorageService } from './lib/storage-service'
@@ -25,6 +31,7 @@ type IntegrationCredentialsService = {
 // Module-level registration — runs at import time, before any DI container is built.
 // This avoids the singleton-proxy resolution issue when registering via DI.
 registerStorageDriverValidator('s3', validateS3StorageConfiguration)
+registerStorageProviderMetadata('s3', S3_STORAGE_PROVIDER_DESCRIPTOR)
 registerExternalStorageDriver('s3', (config: Record<string, unknown>) => {
   logger.debug('Creating S3StorageDriver', {
     bucket: config.bucket,
@@ -40,7 +47,7 @@ registerExternalStorageDriver('s3', (config: Record<string, unknown>) => {
 function registerCredentialEnhancer(
   resolveCredentials: (scope: { tenantId: string; organizationId: string }) => Promise<Record<string, unknown> | null>,
 ) {
-  registerExternalCredentialEnhancer('s3', async (config, scope) => {
+  const enhancer: StorageCredentialEnhancer = async (config, scope) => {
     const scopedConfig = {
       ...config,
       organizationId: scope.organizationId,
@@ -62,6 +69,7 @@ function registerCredentialEnhancer(
         region: config.region ?? (creds.region ? String(creds.region) : undefined),
         endpoint: config.endpoint ?? (creds.endpoint ? String(creds.endpoint) : undefined),
         forcePathStyle: config.forcePathStyle ?? Boolean(creds.forcePathStyle),
+        ...(config.pathPrefix !== undefined ? { pathPrefix: config.pathPrefix } : {}),
         accessKeyId: creds.accessKeyId ? String(creds.accessKeyId) : undefined,
         secretAccessKey: creds.secretAccessKey ? String(creds.secretAccessKey) : undefined,
         sessionToken: creds.sessionToken ? String(creds.sessionToken) : undefined,
@@ -71,7 +79,11 @@ function registerCredentialEnhancer(
       logger.warn('Credential enhancer failed, using scoped partition config', { err })
       return scopedConfig
     }
-  })
+  }
+
+  registerStorageProviderMetadata('s3', S3_STORAGE_PROVIDER_DESCRIPTOR)
+  registerExternalCredentialEnhancer('s3', enhancer)
+  registerStorageCredentialEnhancer('s3', enhancer)
 }
 
 function registerServices(container: AppContainer) {

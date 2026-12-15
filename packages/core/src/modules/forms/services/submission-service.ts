@@ -193,6 +193,11 @@ export type GetCurrentArgs = Scope & {
    */
   surface?: 'admin' | 'runtime'
   /**
+   * Id recorded in the access-audit row when it differs from `viewerUserId`
+   * (an API-key caller). Authorization keeps using `viewerUserId`.
+   */
+  auditActorId?: string | null
+  /**
    * TRUSTED INTERNAL CALLERS ONLY: return the full decoded payload with no role
    * slice.
    *
@@ -235,6 +240,7 @@ export type AuditAccessHook = (args: {
   tenantId: string
   viewerUserId: string | null
   viewerRole: string | null
+  auditActorId?: string | null
   surface: 'admin' | 'runtime'
   scope: 'submission' | 'revision'
 }) => Promise<void> | void
@@ -245,7 +251,7 @@ export type SubmissionServiceOptions = {
   encryptionService: EncryptionService
   rolePolicyService: RolePolicyService
   /** Pluggable event emitter — wires to the typed forms events catalog. */
-  emitEvent: <K extends keyof SubmissionEvents>(eventId: K, payload: Parameters<SubmissionEvents[K]>[0]) => Promise<void> | void
+  emitEvent: <K extends keyof SubmissionEvents>(eventId: K, payload: Parameters<SubmissionEvents[K]>[0], scope?: Scope) => Promise<void> | void
   /** Phase 2b replaces this with a real audit logger. Phase 1c uses a no-op. */
   auditAccess?: AuditAccessHook
   logger?: StructuredLogger
@@ -798,7 +804,10 @@ export class SubmissionService {
       return submission
     })
 
-    await this.safeEmit('forms.submission.submitted', { submissionId: result.id })
+    await this.safeEmit('forms.submission.submitted', { submissionId: result.id }, {
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+    })
     return result
   }
 
@@ -998,6 +1007,7 @@ export class SubmissionService {
       tenantId: args.tenantId,
       viewerUserId: args.viewerUserId ?? null,
       viewerRole: args.viewerRole ?? null,
+      auditActorId: args.auditActorId ?? null,
       surface: args.surface ?? 'runtime',
       scope: 'submission',
     })
@@ -1011,7 +1021,7 @@ export class SubmissionService {
     }
   }
 
-  async listRevisions(args: Scope & { submissionId: string; viewerUserId?: string | null; viewerRole?: string | null }): Promise<{
+  async listRevisions(args: Scope & { submissionId: string; viewerUserId?: string | null; viewerRole?: string | null; auditActorId?: string | null }): Promise<{
     submission: FormSubmission
     revisions: FormSubmissionRevision[]
   }> {
@@ -1038,6 +1048,7 @@ export class SubmissionService {
       tenantId: args.tenantId,
       viewerUserId: args.viewerUserId ?? null,
       viewerRole: args.viewerRole ?? null,
+      auditActorId: args.auditActorId ?? null,
       surface: 'admin',
       scope: 'revision',
     })
@@ -1144,9 +1155,10 @@ export class SubmissionService {
   private async safeEmit<K extends keyof SubmissionEvents>(
     eventId: K,
     payload: Parameters<SubmissionEvents[K]>[0],
+    ...eventOptions: [scope?: Scope]
   ): Promise<void> {
     try {
-      await this.emitEvent(eventId, payload)
+      await this.emitEvent(eventId, payload, ...eventOptions)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown emit error'
       this.logger.warn({ event: 'forms.submission.event_emit_failed', eventId, message }, 'forms event emission failed')

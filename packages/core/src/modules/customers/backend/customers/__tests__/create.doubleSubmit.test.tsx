@@ -5,6 +5,8 @@ import { act, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
+import type { CrudCustomFieldRenderProps } from '@open-mercato/ui/backend/CrudForm'
+import type { CustomerFormFieldOptions } from '../../../components/formConfig'
 import CreateCompanyPage from '../companies/create/page'
 import CreatePersonPage from '../people/create/page'
 
@@ -36,18 +38,43 @@ jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
   fetchCustomFieldDefs: async () => [],
-  fetchCustomFieldFormStructure: async () => ({ definitions: [], metadata: {} }),
 }))
-jest.mock('../../../components/formConfig', () => ({
-  createCompanyFormSchema: () => undefined,
-  createPersonFormSchema: () => undefined,
-  createCompanyFormFields: () => [{ id: 'displayName', label: 'Name', type: 'text' }],
-  createPersonFormFields: () => [{ id: 'displayName', label: 'Name', type: 'text' }],
-  createCompanyFormGroups: () => undefined,
-  createPersonFormGroups: () => undefined,
-  buildCompanyPayload: (values: Record<string, unknown>) => values,
-  buildPersonPayload: (values: Record<string, unknown>) => values,
+jest.mock('@open-mercato/ui/backend/utils/customFieldForms', () => ({
+  fetchCustomFieldFormStructure: async () => ({ fields: [], definitions: [], metadata: {} }),
 }))
+jest.mock('../../../components/formConfig', () => {
+  const createFields = (_translate: (key: string) => string, options?: CustomerFormFieldOptions) => [
+    { id: 'displayName', label: 'Name', type: 'text' },
+    {
+      id: 'addresses',
+      label: 'Addresses',
+      type: 'custom',
+      component: ({ setValue }: CrudCustomFieldRenderProps) => (
+        <input
+          aria-label="Address company name"
+          disabled={options?.addressDrafts?.customFields.structure.status !== 'ready'}
+          onChange={(event) => setValue([{
+            id: 'staged-address',
+            addressLine1: ' Portowa 3 ',
+            companyName: event.target.value,
+            country: 'pl',
+            isPrimary: true,
+          }])}
+        />
+      ),
+    },
+  ]
+  return {
+    createCompanyFormSchema: () => undefined,
+    createPersonFormSchema: () => undefined,
+    createCompanyFormFields: createFields,
+    createPersonFormFields: createFields,
+    createCompanyFormGroups: () => undefined,
+    createPersonFormGroups: () => undefined,
+    buildCompanyPayload: (values: Record<string, unknown>) => values,
+    buildPersonPayload: (values: Record<string, unknown>) => values,
+  }
+})
 
 describe.each([
   ['company', CreateCompanyPage, 'customers/companies', '/backend/customers/companies-v2/new-record', '/backend/customers/companies'],
@@ -67,6 +94,30 @@ describe.each([
     fireEvent.change(view.getByRole('textbox', { name: 'Name' }), { target: { value: 'New customer' } })
     return { ...view, form }
   }
+
+  it.each([
+    ['Warehouse Świętek', 'Warehouse Świętek'],
+    ['  Warehouse Świętek  ', 'Warehouse Świętek'],
+    ['   ', undefined],
+  ])('submits the staged address company name %j as %j', async (input, expected) => {
+    const { form, getByRole } = renderCreatePage()
+    const companyName = getByRole('textbox', { name: 'Address company name' })
+    await waitFor(() => expect(companyName).toBeEnabled())
+    fireEvent.change(companyName, { target: { value: input } })
+    await act(async () => { fireEvent.submit(form) })
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith(detailHref))
+
+    const addressCalls = jest.mocked(createCrud).mock.calls.filter(([path]) => path === 'customers/addresses')
+    expect(addressCalls).toHaveLength(1)
+    expect(addressCalls[0][1]).toEqual({
+      entityId: 'new-record',
+      organizationId: 'org-1',
+      addressLine1: 'Portowa 3',
+      country: 'PL',
+      isPrimary: true,
+      ...(expected === undefined ? {} : { companyName: expected }),
+    })
+  })
 
   it('ignores click, keyboard and direct submissions after save resolves until navigation unmounts the form', async () => {
     const { container, form, getByRole } = renderCreatePage()
@@ -92,7 +143,13 @@ describe.each([
     jest.mocked(createCrud).mockRejectedValueOnce(new Error('Save failed'))
     const { container, form, getByRole } = renderCreatePage()
     await act(async () => { fireEvent.submit(form) })
-    await waitFor(() => expect(container.querySelector('button[type="submit"]')).toBeEnabled())
+    await waitFor(() => {
+      expect(createCrud).toHaveBeenCalledTimes(1)
+      const errorBanner = container.querySelector('[data-crud-form-error]')
+      expect(errorBanner).toHaveTextContent('Save failed')
+      expect(errorBanner).toHaveFocus()
+      expect(container.querySelector('button[type="submit"]')).toBeEnabled()
+    })
     expect(pushMock).not.toHaveBeenCalled()
 
     getByRole('textbox', { name: 'Name' }).focus()

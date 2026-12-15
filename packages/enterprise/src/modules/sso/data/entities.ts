@@ -48,14 +48,83 @@ export class SsoConfig {
   @Property({ name: 'app_role_mappings', type: 'jsonb', default: '{}' })
   appRoleMappings: Record<string, string> = {}
 
+  @Property({ name: 'mfa_assurance_acr_values', type: 'jsonb', default: '[]' })
+  mfaAssuranceAcrValues: string[] = []
+
+  @Property({ name: 'mfa_assurance_amr_values', type: 'jsonb', default: '[]' })
+  mfaAssuranceAmrValues: string[] = []
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({
+    name: 'updated_at',
+    type: Date,
+    onCreate: () => new Date(),
+    onUpdate: (config: SsoConfig) => {
+      const currentTime = config?.updatedAt instanceof Date ? config.updatedAt.getTime() : Number.NaN
+      const nextTime = Number.isFinite(currentTime) ? Math.max(Date.now(), currentTime + 1) : Date.now()
+      return new Date(nextTime)
+    },
+  })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'sso_domain_proofs' })
+// Partial unique indexes (active claim per config+domain, one verified claim per domain) — managed by migration
+@Index({ name: 'sso_domain_proofs_config_idx', properties: ['ssoConfigId'] })
+@Index({ name: 'sso_domain_proofs_domain_idx', properties: ['domain'] })
+export class SsoDomainProof {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'sso_config_id', type: 'uuid' })
+  ssoConfigId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ type: 'text' })
+  domain!: string
+
+  @Property({ name: 'challenge_issued_at', type: Date, nullable: true })
+  challengeIssuedAt?: Date | null
+
+  @Property({ name: 'challenge_expires_at', type: Date, nullable: true })
+  challengeExpiresAt?: Date | null
+
+  @Property({ name: 'last_checked_at', type: Date, nullable: true })
+  lastCheckedAt?: Date | null
+
+  @Property({ name: 'last_check_result', type: 'text', nullable: true })
+  lastCheckResult?: string | null
+
+  @Property({ name: 'verified_at', type: Date, nullable: true })
+  verifiedAt?: Date | null
+
+  @Property({ name: 'verified_by_user_id', type: 'uuid', nullable: true })
+  verifiedByUserId?: string | null
+
+  @Property({ name: 'released_at', type: Date, nullable: true })
+  releasedAt?: Date | null
+
+  @Property({ name: 'released_by_user_id', type: 'uuid', nullable: true })
+  releasedByUserId?: string | null
+
+  @Property({ name: 'release_reason', type: 'text', nullable: true })
+  releaseReason?: string | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
-
-  @Property({ name: 'deleted_at', type: Date, nullable: true })
-  deletedAt?: Date | null
 }
 
 @Entity({ tableName: 'sso_identities' })

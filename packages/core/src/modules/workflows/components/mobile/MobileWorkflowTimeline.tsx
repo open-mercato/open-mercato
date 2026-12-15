@@ -2,13 +2,14 @@
 
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { NODE_TYPE_ICONS, type NodeType } from '../../lib/node-type-icons'
-import { CheckCircle2, Circle, AlertCircle, Loader2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Circle, Clock3, Flag, Loader2 } from 'lucide-react'
+import { toWorkflowStatus, type WorkflowStatus } from '../../lib/status-colors'
 
 export interface TimelineStep {
   id: string
   label: string
   type: string
-  status: 'completed' | 'active' | 'pending' | 'failed' | 'skipped'
+  status: 'completed' | 'active' | 'pending' | 'failed' | 'skipped' | 'waiting' | 'needs_attention'
   duration?: string | null
 }
 
@@ -52,7 +53,39 @@ const STATUS_CONFIG = {
     iconColor: 'text-status-warning-icon',
     dotColor: 'bg-status-warning-icon',
   },
+  waiting: {
+    borderColor: 'border-l-status-warning-border',
+    bgColor: 'bg-status-warning-bg',
+    icon: Clock3,
+    iconColor: 'text-status-warning-icon',
+    dotColor: 'bg-status-warning-icon',
+  },
+  needs_attention: {
+    borderColor: 'border-l-status-error-border',
+    bgColor: 'bg-status-warning-bg',
+    icon: Flag,
+    iconColor: 'text-status-error-icon',
+    dotColor: 'bg-status-error-icon',
+  },
 } as const
+
+const TIMELINE_STATUS = {
+  completed: 'completed',
+  in_progress: 'active',
+  pending: 'pending',
+  failed: 'failed',
+  paused: 'waiting',
+  not_started: 'pending',
+  error: 'failed',
+  working: 'active',
+  waiting: 'waiting',
+  needs_attention: 'needs_attention',
+} as const satisfies Record<WorkflowStatus, TimelineStep['status']>
+
+export function resolveMobileTimelineStatus(status: unknown): TimelineStep['status'] {
+  if (status === 'skipped') return status
+  return TIMELINE_STATUS[toWorkflowStatus(typeof status === 'string' ? status : undefined)]
+}
 
 export function MobileWorkflowTimeline({ steps }: MobileWorkflowTimelineProps) {
   const t = useT()

@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveActiveOrganizationId, organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveOptionalDecisionModel } from '@open-mercato/shared/lib/ai/decision-model'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { CatalogCategorizationService } from '../../../../lib/aiCategorization/categorizationService'
@@ -31,14 +33,6 @@ type RouteContext = { params: Promise<{ id: string }> | { id: string } }
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
-function resolvePort(container: Awaited<ReturnType<typeof createRequestContainer>>): CatalogDecisionModelPort | null {
-  try {
-    return container.resolve('decisionModelService') as CatalogDecisionModelPort
-  } catch {
-    return null
-  }
-}
-
 export async function POST(req: Request, routeContext: RouteContext) {
   try {
     const { id: rawProductId } = paramsSchema.parse(await routeContext.params)
@@ -47,10 +41,10 @@ export async function POST(req: Request, routeContext: RouteContext) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const tenantId = auth.tenantId
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
     if (!organizationId) return organizationScopeRequiredResponse()
 
-    const container = await createRequestContainer()
     const categorizationService = container.resolve('catalogCategorizationService') as CatalogCategorizationService
     const status = await categorizationService.getStatus({ tenantId })
     if (!status.effective) {
@@ -104,7 +98,7 @@ export async function POST(req: Request, routeContext: RouteContext) {
         .map(toTreeWalkCategory)
     }
 
-    const port = resolvePort(container)
+    const port = resolveOptionalDecisionModel<CatalogDecisionModelPort>(container)
     if (!port) {
       return NextResponse.json({ outcome: 'error', code: 'unavailable' }, { status: 200 })
     }

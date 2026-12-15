@@ -2,7 +2,12 @@ import { asValue, createContainer } from 'awilix'
 import { z } from 'zod'
 import { CommandBus, registerCommand, unregisterCommand } from '../../../commands'
 import { registerCommandInterceptors } from '../../../commands/command-interceptor-store'
-import { registerTelemetryErrorReporter } from '../../../telemetry/runtime'
+import {
+  registerTelemetryErrorReporter,
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../../telemetry/runtime'
 import type { CrudFormSectionMutationSurfaceFact } from '../../../../modules/form-section-facts'
 import { defineCrudFormSectionSink, type CrudFormSectionHostProvider, type CrudFormSectionServerModule, type CrudFormSectionSink } from '../../../../modules/form-sections'
 import { loadCustomFieldDefinitionIndex } from '../../custom-fields'
@@ -16,6 +21,8 @@ import { getCrudFormSectionManifest, registerCrudFormSectionManifest } from '../
 import { runCrudFormSectionMutation, type CrudFormSectionMutationFacadeOptions, type CrudFormSectionMutationIdentity } from '../mutation-facade'
 import { buildCrudFormSectionPolicyHeaders, crudFormSectionPolicyHeaderNames, parseCrudFormSectionPolicyHeaders } from '../policy-headers'
 import { encodeCurrentCrudFormSectionPolicyToken } from '../policy-token'
+import type { KmsService } from '../../../encryption/kms'
+import { TenantDataEncryptionService } from '../../../encryption/tenantDataEncryptionService'
 
 jest.mock('../../custom-fields', () => ({
   ...jest.requireActual('../../custom-fields'),
@@ -465,18 +472,103 @@ describe('CrudForm section guarded mutation', () => {
     expect(setup.execute).not.toHaveBeenCalled()
   })
 
-  it('preserves the known legacy optimistic-lock conflict response', async () => {
-    const setup = fixture()
-    const lockConflict = {
-      error: 'record_modified', code: 'optimistic_lock_conflict',
-      currentUpdatedAt: '2026-11-21T00:00:00.000Z', expectedUpdatedAt: expectedDate,
+  it.each(['legacy', 'registered'] as const)('preserves the %s guard response and emits one optimistic-lock conflict counter', async (guardType) => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const setup = fixture()
+      const lockConflict = {
+        error: 'record_modified', code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-11-21T00:00:00.000Z', expectedUpdatedAt: expectedDate,
+      }
+      const body = { ...lockConflict, fieldErrors: { sku: 'example.errors.sku' } }
+      const validate = async () => ({ ok: false, status: 409, body })
+      if (guardType === 'legacy') {
+        setup.container.register('crudMutationGuardService', asValue({
+          validateMutation: validate,
+          afterMutationSuccess: jest.fn(),
+        }))
+        await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({ status: 409, body: lockConflict })
+      } else {
+        registerMutationGuards([{ moduleId: 'example', guards: [{
+          id: 'example.conflict', targetEntity: 'example.offer', operations: ['update'], validate,
+        }] }])
+        await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({
+          status: 422,
+          body: { error: 'mutation_guard_rejected', code: 'mutation_guard_rejected', details: body },
+        })
+      }
+      expect(setup.execute).not.toHaveBeenCalled()
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'example.offer' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
     }
-    setup.container.register('crudMutationGuardService', asValue({
-      validateMutation: async () => ({ ok: false, status: 409, body: lockConflict }),
-      afterMutationSuccess: jest.fn(),
-    }))
-    await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({ status: 409, body: lockConflict })
-    expect(setup.execute).not.toHaveBeenCalled()
+  })
+
+  it('normalizes legacy record_lock_conflict to 422 mutation_guard_rejected while emitting one record_lock counter', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const setup = fixture()
+      const recordLockConflict = {
+        error: 'Record was modified by another user',
+        code: 'record_lock_conflict',
+        lock: null,
+        conflict: { id: 'conflict-1' },
+      }
+      setup.container.register('crudMutationGuardService', asValue({
+        validateMutation: async () => ({ ok: false, status: 409, body: recordLockConflict }),
+        afterMutationSuccess: jest.fn(),
+      }))
+      await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({
+        status: 422,
+        body: {
+          error: 'mutation_guard_rejected',
+          code: 'mutation_guard_rejected',
+          details: recordLockConflict,
+        },
+      })
+      expect(setup.execute).not.toHaveBeenCalled()
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'record_lock', path: 'crud', 'resource.kind': 'example.offer' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 
   it('rejects guard-modified inactive leaves before starting a write', async () => {
@@ -1154,5 +1246,99 @@ describe('scoped extension sinks', () => {
       ...detail, _extensions: { example: { ...values, __updatedAt: expectedDate } },
     })
     expect(load).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('write-key pin around an ambient section mutation (D13)', () => {
+  const originalEnv = { ...process.env }
+  const keyBytes = Buffer.alloc(32, 3).toString('base64')
+
+  function pinnedSetup(keyAvailableAtStart: boolean) {
+    const setup = fixture()
+    const state = { available: keyAvailableAtStart }
+    const kms: KmsService = {
+      isHealthy: () => state.available,
+      getTenantDek: async (keyId: string) => (state.available ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+      createTenantDek: async (keyId: string) => (state.available ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+      getCachedTenantDek: () => null,
+    }
+    const encryption = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
+    const sealedWith: Array<{ write: string; key: string | null }> = []
+    const seal = async (write: string) => {
+      const dek = await encryption.requireWriteDek(scope.tenantId)
+      sealedWith.push({ write, key: dek?.key ?? null })
+    }
+    const loseKey = () => {
+      state.available = false
+      encryption.invalidateDek(scope.tenantId)
+    }
+    setup.container.register({
+      tenantEncryptionService: asValue(encryption),
+      actionLogService: asValue({ log: jest.fn(async () => { await seal('action_log'); return { id: 'log-1' } }) }),
+      dataEngine: asValue({
+        flushOrmEntityChanges: jest.fn(async () => { await seal('index_document') }),
+        createCommandTransactionScope: () => ({
+          dataEngine: { flushOrmEntityChanges: jest.fn(async () => undefined) },
+          complete: async (outcome: string) => {
+            if (outcome === 'committed') await seal('index_document')
+          },
+        }),
+      }),
+    })
+    const commit = setup.em.commit
+    setup.em.commit = async () => {
+      loseKey()
+      await commit()
+    }
+    registerCommand<OfferCommandInput, Result>({
+      id: delegatedTarget.id,
+      buildLog: () => ({ resourceKind: 'example.offer', resourceId: 'offer-1', tenantId: scope.tenantId }),
+      async execute(input, context) {
+        if (!context.transactionalEm) throw new Error('[internal] Expected a transactional EntityManager')
+        await context.beforeTransactionalWrite?.(context.transactionalEm, input)
+        setup.events.push('write')
+        return { id: input.targetId ?? 'offer-1' }
+      },
+    })
+    return { setup, sealedWith }
+  }
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'yes' }
+    delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete process.env.OM_KMS_DRIVER
+  })
+
+  afterAll(() => {
+    process.env = { ...originalEnv }
+  })
+
+  it('seals the audit row and the deferred index document with the pinned key when the key is lost before the outer commit', async () => {
+    const { setup, sealedWith } = pinnedSetup(true)
+
+    await expect(runCrudFormSectionMutation({
+      ...setup.options,
+      ...runThroughCommandBus(setup, surface, 'offer-1'),
+    })).resolves.toEqual({ id: 'offer-1' })
+
+    expect(setup.events).toEqual(expect.arrayContaining(['write', 'commit']))
+    expect(sealedWith.length).toBeGreaterThanOrEqual(2)
+    expect(sealedWith).toEqual(expect.arrayContaining([
+      { write: 'action_log', key: keyBytes },
+      { write: 'index_document', key: keyBytes },
+    ]))
+    expect(sealedWith.every(({ key }) => key === keyBytes)).toBe(true)
+  })
+
+  it('refuses before the outer transaction writes anything when no key is available at the start', async () => {
+    const { setup, sealedWith } = pinnedSetup(false)
+
+    await expect(runCrudFormSectionMutation({
+      ...setup.options,
+      ...runThroughCommandBus(setup, surface, 'offer-1'),
+    })).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+
+    expect(setup.events).toEqual([])
+    expect(sealedWith).toEqual([])
   })
 })

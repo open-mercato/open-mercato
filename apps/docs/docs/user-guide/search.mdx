@@ -140,13 +140,13 @@ Use the reindex buttons in **Settings > Module Configuration > Search Settings**
 
 ## Encryption-Aware Indexing
 
-The search module automatically protects sensitive data:
+Each entity's `search.ts` defines which fields are eligible for plaintext fulltext and vector indexing.
 
-- **Searchable fields**: Sent to external providers (names, titles, descriptions)
-- **Hash-only fields**: Indexed locally via tokens only (emails, phones)
-- **Excluded fields**: Never indexed (SSN, tax IDs, bank accounts)
+- **Searchable fields** can be included in the plaintext index (names, titles, descriptions).
+- **Hash-only fields** stay out of plaintext field selection for hash-based lookup (emails, phones).
+- **Excluded fields** stay out of fulltext and vector field selection (SSNs, bank account details).
 
-Field policies are defined per entity in the module's `search.ts` configuration.
+PostgreSQL token indexing has a separate policy. Use the [token index blocklist](../framework/database/hybrid-search.mdx#excluding-fields-from-the-token-index) to keep a field out of `search_tokens`.
 
 ## Tenant Isolation
 
