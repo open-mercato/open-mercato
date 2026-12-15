@@ -35,7 +35,9 @@ registered — lives in [Notification Delivery](./notification-delivery.mdx).
 
 ## Email sender configuration
 
-Notification emails use the Communications Hub system email transport. Omit `SYSTEM_EMAIL_PROVIDER` or set it to `resend` for the Resend channel provider, or set `SYSTEM_EMAIL_PROVIDER=ses` for the Amazon SES channel provider. SES uses the AWS SDK credential chain and `AWS_SES_REGION` / `AWS_REGION` when present.
+Notification emails use the Communications Hub system email transport. Omit `SYSTEM_EMAIL_PROVIDER` or set it to `resend` for the Resend channel provider, or set `SYSTEM_EMAIL_PROVIDER=ses` for the Amazon SES channel provider or `SYSTEM_EMAIL_PROVIDER=mailkube` for the Mailkube channel provider. SES uses the AWS SDK credential chain and `AWS_SES_REGION` / `AWS_REGION` when present.
+
+Mailkube (`SYSTEM_EMAIL_PROVIDER=mailkube`) reads its key from `OM_INTEGRATION_MAILKUBE_API_KEY`. A Mailkube key belongs to one verified sending domain, so the sender must be an address on that domain; sends with the instance key always use the instance sender. Tenants can save their own key and From address under Integrations, and both are checked against Mailkube when saved. Mailkube refuses a message body with disallowed markup, too many links, or a link to a domain flagged by a link-reputation check (`body_content_rejected`, `link_reputation_blocked`), and accepts at most 50 `to` addresses per message. Mailkube throttles sends per key and per organization (see https://docs.mailkube.com/api-reference/rate-limits); set `OM_SYSTEM_EMAIL_DELIVERY=queued` so throttled and failed sends are retried. Re-apply the env preset with `yarn mercato seed:defaults --module channel_mailkube`.
 
 Notification emails resolve their sender in this order:
 
