@@ -32,8 +32,8 @@ Supersede PR #12587 on top of current `main` with zero merge conflicts and green
 
 ### Phase 1: Supersede PR #12587 and tighten probe coverage
 
-- [ ] 1.1 Apply PR #12587 upload stream probe and tests onto latest main
-- [ ] 1.2 Tighten probe edge cases and unit test assertions
+- [x] 1.1 Apply PR #12587 upload stream probe and tests onto latest main — a5483cff7e
+- [x] 1.2 Tighten probe edge cases and unit test assertions — e447a312a4
 
 ### Phase 2: Validation and live integration verification
 
