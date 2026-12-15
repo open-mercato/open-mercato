@@ -27,6 +27,7 @@ import {
 import { EventBlock, formatTimeRange, resolveEventTone } from './EventBlock'
 import { EventPeekPopover } from './EventPeekPopover'
 import { OverflowBlock } from './OverflowBlock'
+import { resolveCalendarJoinUrl } from '../../lib/calendar/externalItems'
 import type { CalendarItem, TimeGridProps } from './types'
 
 const HOUR_HEIGHT_PX = 120
@@ -213,6 +214,7 @@ export function TimeGrid({
   typeIcons,
   onItemClick,
   onCancelItem,
+  onExternalMutated,
   onJoin,
   onNavigate,
   onCreateRange,
@@ -473,7 +475,7 @@ export function TimeGrid({
                       side={peekSide}
                       item={item}
                       open={selectedId === item.id}
-                      joinUrl={resolveJoinUrl(item.location)}
+                      joinUrl={resolveCalendarJoinUrl(item)}
                       aiSummaries={aiSummaries}
                       canManage={canManage}
                       typeIcon={typeIcons?.[item.interactionType]}
@@ -481,6 +483,7 @@ export function TimeGrid({
                       onJoin={onJoin}
                       onEdit={onItemClick}
                       onCancel={onCancelItem}
+                      onExternalMutated={onExternalMutated}
                     >
                       <AllDayChip
                         item={item}
@@ -607,7 +610,7 @@ export function TimeGrid({
                       side={peekSide}
                       item={block.item}
                       open={selectedId === block.item.id}
-                      joinUrl={resolveJoinUrl(block.item.location)}
+                      joinUrl={resolveCalendarJoinUrl(block.item)}
                       aiSummaries={aiSummaries}
                       canManage={canManage}
                       typeIcon={typeIcons?.[block.item.interactionType]}
@@ -615,6 +618,7 @@ export function TimeGrid({
                       onJoin={onJoin}
                       onEdit={onItemClick}
                       onCancel={onCancelItem}
+                      onExternalMutated={onExternalMutated}
                     >
                       <EventBlock
                         item={block.item}

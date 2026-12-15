@@ -63,7 +63,10 @@ export function mapInteractionToCalendarItem(
   if (!timing) return null
 
   const location = payload.location ?? null
-  const platform = detectPlatform(location)
+  const meetingUrl = payload.meetingUrl ?? null
+  const meetingProvider = payload.meetingProvider ?? null
+  const meetingDetails = payload.meetingDetails ?? null
+  const platform = detectPlatform(meetingUrl ?? location)
 
   return {
     id: payload.id,
@@ -73,6 +76,9 @@ export function mapInteractionToCalendarItem(
     status: narrowStatus(payload.status),
     ...timing,
     location,
+    meetingUrl,
+    meetingProvider,
+    meetingDetails,
     platform,
     locationKind: detectLocationKind(location, platform),
     participants: mapParticipants(payload),

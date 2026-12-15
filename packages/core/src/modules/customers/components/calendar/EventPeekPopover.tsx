@@ -7,19 +7,25 @@ import {
   CalendarX,
   CheckSquare,
   Clock,
+  ExternalLink,
   Globe,
+  Lock,
   Mail,
   MapPin,
   Maximize2,
   Notebook,
   Pencil,
+  Phone,
   PhoneCall,
+  Plane,
   Repeat,
+  Target,
   Users,
   Video,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { isAllowedMeetingUrl } from '@open-mercato/shared/lib/url/meetingEntryPoint'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Avatar, AvatarStack } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -28,6 +34,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primit
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { resolveRegisteredLucideIcon } from '@open-mercato/ui/backend/icons/lucideRegistryRuntime'
+import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
+import { extensionPoints } from '../../extension-points'
+import {
+  resolveRenderableMeetingEntryPoints,
+  type CalendarExternalItemDetailsProps,
+} from '../../lib/calendar/externalItems'
 import { formatTimeRange, readableTypeColor } from './EventBlock'
 import type { CalendarCategory, CalendarItem, CalendarPlatform } from './types'
 
@@ -81,7 +93,13 @@ export type EventPeekPopoverProps = {
   onEdit(item: CalendarItem): void
   /** Cancels the event in place; offered for planned events only. */
   onCancel?(item: CalendarItem): void | Promise<void>
+  /** Refreshes the calendar when an external item is mutated (e.g. promoted to CRM). */
+  onExternalMutated?(): void
   children: React.ReactNode
+}
+
+function EmptyExternalDetails(_props: CalendarExternalItemDetailsProps): React.ReactElement | null {
+  return null
 }
 
 type MetaRowProps = { icon: LucideIcon; children: React.ReactNode }
@@ -107,11 +125,24 @@ export function EventPeekPopover({
   onJoin,
   onEdit,
   onCancel,
+  onExternalMutated,
   children,
 }: EventPeekPopoverProps) {
   const t = useT()
   const locale = useLocale()
-  const title = item.title || t('customers.calendar.grid.untitled', 'Untitled')
+  const ExternalDetailsPanel = useRegisteredComponent<CalendarExternalItemDetailsProps>(
+    extensionPoints.hosts.calendarExternalItemDetails.componentId,
+    EmptyExternalDetails,
+  )
+  const ext = item.external ?? null
+  const isBusyRedacted = Boolean(ext && (ext.redacted || ext.kind === 'busy'))
+  const title = isBusyRedacted
+    ? t('customers.calendar.external.busy', 'Busy')
+    : ext?.kind === 'focus_time'
+      ? (item.title || t('customers.calendar.external.focusTime', 'Focus time'))
+      : ext?.kind === 'out_of_office'
+        ? (item.title || t('customers.calendar.external.outOfOffice', 'Out of office'))
+        : (item.title || t('customers.calendar.grid.untitled', 'Untitled'))
   const dateLabel = React.useMemo(
     () => new Intl.DateTimeFormat(locale, { weekday: 'short', month: 'short', day: 'numeric' }).format(item.start),
     [locale, item.start],
@@ -119,9 +150,17 @@ export function EventPeekPopover({
   const timeRange = item.allDay
     ? t('customers.calendar.grid.allDay', 'All day')
     : formatTimeRange(locale, item.start, item.end)
-  const TypeIcon = resolveEventTypeIcon(item, typeIcon)
+  const TypeIcon = ext
+    ? (isBusyRedacted || ext.isPrivate
+        ? Lock
+        : ext.kind === 'focus_time'
+          ? Target
+          : ext.kind === 'out_of_office'
+            ? Plane
+            : CalendarDays)
+    : resolveEventTypeIcon(item, typeIcon)
 
-  const attendeeCount = item.participants.length
+  const attendeeCount = ext ? (ext.attendeeCount ?? 0) : item.participants.length
   const attendeesLabel =
     attendeeCount === 1
       ? t('customers.calendar.peek.attendee', '1 attendee')
@@ -138,8 +177,18 @@ export function EventPeekPopover({
     return { icon: MapPin, label: item.location }
   })()
 
-  const showJoin = Boolean(joinUrl)
-  const canCancel = canManage && Boolean(onCancel) && item.status === 'planned'
+  const safeJoinUrl = joinUrl && isAllowedMeetingUrl(joinUrl) ? joinUrl : null
+  const showJoin = Boolean(safeJoinUrl)
+  const safeExternalUrl = ext && !ext.redacted && ext.externalUrl && isAllowedMeetingUrl(ext.externalUrl)
+    ? ext.externalUrl
+    : null
+  const providerLabel = ext?.sourceLabelKey ? t(ext.sourceLabelKey, ext.sourceLabelKey) : null
+  const entryPoints = React.useMemo(
+    () => resolveRenderableMeetingEntryPoints(item.meetingDetails),
+    [item.meetingDetails],
+  )
+  const isReadOnlyExternal = Boolean(ext)
+  const canCancel = !isReadOnlyExternal && canManage && Boolean(onCancel) && item.status === 'planned'
   const editLabel = t('customers.calendar.peek.edit', 'Edit')
 
   const close = () => onOpenChange(false)
@@ -166,7 +215,7 @@ export function EventPeekPopover({
               <StatusBadge variant="success" dot>{t('customers.calendar.peek.done', 'Done')}</StatusBadge>
             ) : null}
           </div>
-          {canManage ? (
+          {!isReadOnlyExternal && canManage ? (
             <IconButton
               type="button"
               variant="ghost"
@@ -182,12 +231,27 @@ export function EventPeekPopover({
           ) : null}
         </div>
 
-        {showJoin ? (
-          <div className="px-4 pb-3">
-            <Button type="button" size="sm" onClick={() => onJoin(item)}>
-              <Video className="size-4" aria-hidden />
-              {t('customers.calendar.peek.join', 'Join')}
-            </Button>
+        {showJoin || safeExternalUrl ? (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
+            {showJoin ? (
+              <Button type="button" size="sm" onClick={() => onJoin(item)}>
+                <Video className="size-4" aria-hidden />
+                {t('customers.calendar.peek.join', 'Join')}
+              </Button>
+            ) : null}
+            {safeExternalUrl ? (
+              <a
+                href={safeExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted"
+              >
+                <ExternalLink className="size-3.5" aria-hidden />
+                {providerLabel
+                  ? t('customers.calendar.external.openInProvider', 'Open in {provider}', { provider: providerLabel })
+                  : t('customers.calendar.external.openExternal', 'Open external event')}
+              </a>
+            ) : null}
           </div>
         ) : null}
 
@@ -207,18 +271,54 @@ export function EventPeekPopover({
               <span className="truncate">{locationRow.label}</span>
             </MetaRow>
           ) : null}
+          {entryPoints.length > 0 ? (
+            <MetaRow icon={Phone}>
+              <span className="flex flex-col gap-1">
+                {entryPoints.map((ep, index) => (
+                  <span key={`${ep.type}:${ep.uri}:${index}`} className="truncate">
+                    {ep.isSafeLink ? (
+                      <a
+                        href={ep.uri}
+                        target={ep.type === 'video' || ep.type === 'more' ? '_blank' : undefined}
+                        rel={ep.type === 'video' || ep.type === 'more' ? 'noopener noreferrer' : undefined}
+                        className="underline hover:text-primary"
+                      >
+                        {ep.label || ep.uri}
+                      </a>
+                    ) : (
+                      <span>{ep.label || ep.uri}</span>
+                    )}
+                    {ep.pin ? <span className="ml-1 text-muted-foreground">({ep.pin})</span> : null}
+                  </span>
+                ))}
+              </span>
+            </MetaRow>
+          ) : null}
           {aiSummaries && attendeeCount > 0 ? (
             <MetaRow icon={Users}>
-              <AvatarStack size="xs" max={MAX_VISIBLE_AVATARS} className="shrink-0 gap-px [&>*:not(:first-child)]:-ml-1">
-                {item.participants.slice(0, MAX_VISIBLE_AVATARS).map((participant, index) => (
-                  <Avatar key={participant.userId ?? participant.email ?? index} size="xs" label={participantLabel(participant)} />
-                ))}
-              </AvatarStack>
+              {item.participants.length > 0 ? (
+                <AvatarStack size="xs" max={MAX_VISIBLE_AVATARS} className="shrink-0 gap-px [&>*:not(:first-child)]:-ml-1">
+                  {item.participants.slice(0, MAX_VISIBLE_AVATARS).map((participant, index) => (
+                    <Avatar key={participant.userId ?? participant.email ?? index} size="xs" label={participantLabel(participant)} />
+                  ))}
+                </AvatarStack>
+              ) : null}
               <span className="text-muted-foreground">{attendeesLabel}</span>
             </MetaRow>
           ) : null}
         </ul>
 
+        {ext && !ext.redacted ? (
+          <ExternalDetailsPanel
+            item={ext}
+            onPromoted={() => {
+              close()
+              onExternalMutated?.()
+            }}
+          />
+        ) : null}
+
+        {!isReadOnlyExternal ? (
         <div className="flex items-center gap-2 border-t border-border px-4 py-3">
           {canManage ? (
             <Button
@@ -258,6 +358,7 @@ export function EventPeekPopover({
             </Button>
           ) : null}
         </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   )

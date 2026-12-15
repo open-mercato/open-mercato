@@ -14,10 +14,17 @@ import {
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { extensionPoints } from '../../extension-points'
 import { countByCategory } from '../../lib/calendar/categories'
 import { findConflicts } from '../../lib/calendar/conflicts'
+import {
+  resolveCalendarJoinUrl,
+  resolveExternalSourcesFromWidgets,
+} from '../../lib/calendar/externalItems'
 import { getVisibleRange } from '../../lib/calendar/range'
 import { calendarStaffAvailabilityCandidates, findStaffAvailabilityConflicts, formatStaffAvailabilityConflict } from '../../lib/calendar/staffAvailability'
 import { AgendaList } from './AgendaList'
@@ -98,14 +105,6 @@ function buildTimezoneLabel(): string {
   return `${timeZone} (GMT${offset})`
 }
 
-function resolveJoinUrl(location: string | null): string | null {
-  const trimmed = location?.trim() ?? ''
-  if (!trimmed) return null
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  if (/^www\./i.test(trimmed)) return `https://${trimmed}`
-  return null
-}
-
 function asEditableItem(item: CalendarItem): CalendarItem {
   return item.isRecurringOccurrence ? { ...item, id: item.raw.id } : item
 }
@@ -143,11 +142,18 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const [hasLoadedOnce, setHasLoadedOnce] = React.useState(false)
   const { preferences, setPreferences, hydrated: preferencesHydrated, userId: currentUserId } = useCalendarPreferences()
 
+  const { widgets: itemSourceWidgets } = useInjectionWidgets(extensionPoints.hosts.calendarItemSources.spotId)
+  const externalSources = React.useMemo(
+    () => resolveExternalSourcesFromWidgets(itemSourceWidgets.map((widget) => widget.module)),
+    [itemSourceWidgets],
+  )
   const range = React.useMemo(
     () => getVisibleRange(view, anchor, agendaHorizonDays),
     [view, anchor, agendaHorizonDays],
   )
-  const { items, isLoading, error, truncated, typeLabels, typeColors, typeIcons, refetch } = useCalendarItems(range)
+  const { items, isLoading, error, truncated, externalSourceFailures, typeLabels, typeColors, typeIcons, refetch } = useCalendarItems(range, {
+    externalSources,
+  })
 
   // Mount the (closed) editor once the screen is idle so its chunk, the type
   // catalog and the custom-field structure are warm before the first open.
@@ -253,7 +259,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     const now = new Date()
     const nowMs = now.getTime()
     return baseItems
-      .filter((item) => item.start.getTime() >= nowMs)
+      .filter((item) => !item.external && item.start.getTime() >= nowMs)
       .sort((first, second) => first.start.getTime() - second.start.getTime())
       .slice(0, UPCOMING_CARDS_COUNT)
       .map((item) => {
@@ -310,7 +316,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
 
   const openEditEditor = React.useCallback(
     (item: CalendarItem) => {
-      if (!canManage) return
+      if (!canManage || item.external) return
       setCreateRange(null)
       setEditorMounted(true)
       setEditor({ open: true, mode: 'edit', item: asEditableItem(item) })
@@ -387,8 +393,8 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   }, [])
 
   const handleJoin = React.useCallback((item: CalendarItem) => {
-    const url = resolveJoinUrl(item.location)
-    if (url) window.open(url, '_blank', 'noopener')
+    const url = resolveCalendarJoinUrl(item)
+    if (url) window.open(url, '_blank', 'noopener,noreferrer')
   }, [])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -559,6 +565,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
         onNavigate={handleTimeGridNavigate}
         typeIcons={typeIcons}
         onCancelItem={handleCancelItem}
+        onExternalMutated={refetch}
         onCreate={canManage ? openCreateEditor : undefined}
         onCreateRange={canManage ? handleCreateRange : undefined}
       />
@@ -601,6 +608,13 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
           onTabChange={setTab}
           onViewChange={handleViewChange}
         />
+        {externalSourceFailures.length > 0 ? (
+          <Alert variant="warning">
+            <AlertDescription>
+              {t('customers.calendar.external.sourceLoadFailed', 'Some external calendars could not be loaded.')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {truncated ? (
           <p className="text-xs text-muted-foreground" role="status">
             {t('customers.calendar.notice.truncated', 'Showing first {count} items for this range.', {

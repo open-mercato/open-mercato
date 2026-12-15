@@ -118,8 +118,17 @@ function AgendaRow({
   const locale = useLocale()
   const canceled = item.status === 'canceled'
   const done = item.status === 'done'
-  const title = eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
-  const typeLabel = typeLabels?.[item.interactionType] ?? deriveTypeLabel(item.interactionType)
+  const ext = item.external ?? null
+  const title = ext && (ext.redacted || ext.kind === 'busy')
+    ? t('customers.calendar.external.busy', 'Busy')
+    : eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
+  const typeLabel = ext?.kind === 'focus_time'
+    ? t('customers.calendar.external.focusTime', 'Focus time')
+    : ext?.kind === 'out_of_office'
+      ? t('customers.calendar.external.outOfOffice', 'Out of office')
+      : ext?.kind === 'busy'
+        ? t('customers.calendar.external.busy', 'Busy')
+        : (typeLabels?.[item.interactionType] ?? deriveTypeLabel(item.interactionType))
   const platformLabels: Record<string, string> = {
     zoom: t('customers.calendar.platformFull.zoom', 'Zoom'),
     meet: t('customers.calendar.platformFull.meet', 'Google Meet'),
@@ -141,9 +150,10 @@ function AgendaRow({
       aria-label={`${title}, ${ariaTime}`}
       aria-description={conflictDescription}
       title={conflictDescription}
-      onClick={() => onItemClick(item)}
+      onClick={() => { if (!ext) onItemClick(item) }}
       className={cn(
         'h-auto w-full justify-start whitespace-normal rounded-none bg-background px-3 py-3 text-left transition-colors hover:bg-muted/30 sm:gap-3.5 sm:px-5',
+        ext && !ext.busy && 'border-l-2 border-dashed border-border',
         canceled && 'opacity-60',
         conflictDescription && 'ring-1 ring-inset ring-status-warning-icon',
       )}

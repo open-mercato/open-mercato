@@ -177,6 +177,7 @@ export type EditorFormState = {
   repeatUntilDate: string
   category: string | null
   location: string
+  meetingUrl?: string
   participants: EditorParticipant[]
   resources: EditorResource[]
   preservedLinkedEntities: EditorLinkedEntity[]
@@ -269,6 +270,7 @@ export function createDefaultFormState(
     repeatUntilDate: '',
     category: null,
     location: '',
+    meetingUrl: '',
     participants: [],
     resources: [],
     preservedLinkedEntities: [],
@@ -352,6 +354,9 @@ export function buildInteractionPayload(state: EditorFormState, options: BuildPa
     durationMinutes: config.hasEnd && !(state.allDay && config.hasAllDay) ? computeDurationMinutes(state) : null,
     allDay: config.hasAllDay ? state.allDay : null,
     location: config.location ? state.location.trim() || null : null,
+    ...(state.kind === 'meeting' || state.kind === 'event'
+      ? { meetingUrl: state.meetingUrl?.trim() || null }
+      : {}),
     recurrenceRule,
     recurrenceEnd: recurrenceEnd?.toISOString() ?? null,
     participants:
@@ -374,6 +379,8 @@ export function buildInteractionPayload(state: EditorFormState, options: BuildPa
       ...state.resources.map((resource) => ({ id: resource.id, type: RESOURCE_LINK_TYPE, label: resource.label })),
     ]
     payload.linkedEntities = linkedEntities.length > 0 ? linkedEntities : null
+  } else if (state.preservedLinkedEntities.length > 0) {
+    payload.linkedEntities = state.preservedLinkedEntities
   }
   return payload
 }
@@ -461,6 +468,7 @@ export function parseItemToFormState(item: CalendarItem): EditorFormState {
     ...(item.raw.recurrenceEnd && isCalendarTimezone(raw.timezone) ? { repeatUntilDate: calendarInstantToWallTime(new Date(item.raw.recurrenceEnd), timezone).date } : {}),
     category: item.interactionType,
     location: item.location ?? '',
+    meetingUrl: item.meetingUrl ?? readUnknownString(raw.meetingUrl) ?? '',
     participants: parseParticipants(item),
     resources,
     preservedLinkedEntities,

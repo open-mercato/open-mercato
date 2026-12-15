@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { Globe, MapPin } from 'lucide-react'
+import { CalendarDays, Globe, Lock, MapPin, Plane, Target } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Avatar, AvatarStack } from '@open-mercato/ui/primitives/avatar'
@@ -52,7 +52,36 @@ function softTintStyle(color: string): React.CSSProperties {
   return { backgroundColor: `color-mix(in srgb, ${color} ${TINT_MIX_PERCENT}%, transparent)` }
 }
 
+const BUSY_HATCH_BACKGROUND =
+  'repeating-linear-gradient(45deg, transparent 0px, transparent 6px, var(--border) 6px, var(--border) 7px)'
+
 export function resolveEventTone(item: CalendarItem, nowMs: number): EventTone {
+  if (item.external) {
+    const ext = item.external
+    if (ext.redacted || ext.kind === 'busy') {
+      return {
+        surfaceClassName: 'bg-muted/70 border border-border',
+        titleClassName: 'text-muted-foreground',
+        subClassName: 'text-muted-foreground',
+        accentColor: null,
+        style: { backgroundImage: BUSY_HATCH_BACKGROUND },
+      }
+    }
+    if (!ext.busy) {
+      return {
+        surfaceClassName: 'bg-transparent border border-dashed border-border',
+        titleClassName: 'text-foreground',
+        subClassName: 'text-muted-foreground',
+        accentColor: null,
+      }
+    }
+    return {
+      surfaceClassName: 'bg-muted/50 border border-border/80',
+      titleClassName: 'text-foreground',
+      subClassName: 'text-muted-foreground',
+      accentColor: null,
+    }
+  }
   if (item.status === 'canceled') {
     return {
       surfaceClassName: 'bg-muted/60',
@@ -179,7 +208,25 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
   const t = useT()
   const locale = useLocale()
   const tone = resolveEventTone(item, nowMs)
-  const title = item.title || t('customers.calendar.grid.untitled', 'Untitled')
+  const ext = item.external ?? null
+  const isBusyRedacted = Boolean(ext && (ext.redacted || ext.kind === 'busy'))
+  const title = isBusyRedacted
+    ? t('customers.calendar.external.busy', 'Busy')
+    : ext?.kind === 'focus_time'
+      ? (item.title || t('customers.calendar.external.focusTime', 'Focus time'))
+      : ext?.kind === 'out_of_office'
+        ? (item.title || t('customers.calendar.external.outOfOffice', 'Out of office'))
+        : (item.title || t('customers.calendar.grid.untitled', 'Untitled'))
+  const ExternalGlyph = isBusyRedacted || ext?.isPrivate
+    ? Lock
+    : ext?.kind === 'focus_time'
+      ? Target
+      : ext?.kind === 'out_of_office'
+        ? Plane
+        : ext
+          ? CalendarDays
+          : null
+  const externalSourceLabel = ext?.sourceLabelKey ? t(ext.sourceLabelKey, ext.sourceLabelKey) : undefined
   const timeRange = formatTimeRange(locale, item.start, item.end)
   const visibleTime = compact ? formatTimeLabel(locale, item.start) : timeRange
   const fullLabel = `${title}, ${timeRange}`
@@ -214,8 +261,17 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
       {...buttonProps}
     >
       <EventAccentBar color={tone.accentColor ?? null} />
-      <span className={cn('w-full text-xs font-semibold leading-4', wrapTitle || compact ? 'line-clamp-2' : 'truncate', tone.titleClassName)}>
-        {title}
+      <span className={cn('flex w-full items-center gap-1 text-xs font-semibold leading-4', tone.titleClassName)}>
+        {ExternalGlyph ? (
+          <ExternalGlyph
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-label={externalSourceLabel}
+            aria-hidden={externalSourceLabel ? undefined : true}
+          />
+        ) : null}
+        <span className={cn('min-w-0 flex-1', wrapTitle || compact ? 'line-clamp-2' : 'truncate')}>
+          {title}
+        </span>
       </span>
       {showTime ? (
         <span className={cn('w-full truncate text-overline tracking-wide', tone.subClassName)}>

@@ -5,6 +5,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { expandOccurrences } from '../../lib/calendar/recurrence'
 import { getFetchWindow } from '../../lib/calendar/range'
 import { mapInteractionToCalendarItem } from '../../lib/calendar/mapItem'
+import { fetchExternalCalendarItems, type CalendarItemSource } from '../../lib/calendar/externalItems'
 import { fetchCalendarCandidates, MAX_WINDOW_ITEMS } from '@open-mercato/core/helpers/calendar/interactionCandidates'
 import type { CalendarInteractionPayload, CalendarItem, CalendarRange } from './types'
 
@@ -24,6 +25,7 @@ type ActivityTypeDictionaryEntry = {
 
 export type UseCalendarItemsOptions = {
   maxItems?: number
+  externalSources?: readonly CalendarItemSource[]
 }
 
 export type UseCalendarItemsResult = {
@@ -31,17 +33,23 @@ export type UseCalendarItemsResult = {
   isLoading: boolean
   error: string | null
   truncated: boolean
+  externalSourceFailures: Array<{ id: string; labelKey: string }>
   typeLabels: Record<string, string>
   typeColors: Record<string, string | null>
   typeIcons: Record<string, string | null>
   refetch: () => void
 }
 
+const EMPTY_EXTERNAL_SOURCES: readonly CalendarItemSource[] = []
+
 export function useCalendarItems(
   range: CalendarRange,
-  { maxItems = MAX_WINDOW_ITEMS }: UseCalendarItemsOptions = {},
+  { maxItems = MAX_WINDOW_ITEMS, externalSources = EMPTY_EXTERNAL_SOURCES }: UseCalendarItemsOptions = {},
 ): UseCalendarItemsResult {
   const [payloads, setPayloads] = React.useState<CalendarInteractionPayload[]>([])
+  const [externalItems, setExternalItems] = React.useState<CalendarItem[]>([])
+  const [externalTruncated, setExternalTruncated] = React.useState(false)
+  const [externalSourceFailures, setExternalSourceFailures] = React.useState<Array<{ id: string; labelKey: string }>>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [truncated, setTruncated] = React.useState(false)
@@ -97,14 +105,25 @@ export function useCalendarItems(
       setError(null)
       try {
         const fetchWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
-        const result = await fetchCalendarCandidates(fetchWindow, controller.signal, itemLimit)
+        const [result, externalResult] = await Promise.all([
+          fetchCalendarCandidates(fetchWindow, controller.signal, itemLimit),
+          externalSources.length > 0
+            ? fetchExternalCalendarItems(externalSources, fetchWindow, controller.signal)
+            : Promise.resolve({ items: [] as CalendarItem[], truncated: false, failedSources: [] as Array<{ id: string; labelKey: string }> }),
+        ])
         if (cancelled) return
         setPayloads(result.payloads)
         setTruncated(result.truncated)
+        setExternalItems(externalResult.items)
+        setExternalTruncated(externalResult.truncated)
+        setExternalSourceFailures(externalResult.failedSources)
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
         setPayloads([])
+        setExternalItems([])
         setTruncated(false)
+        setExternalTruncated(false)
+        setExternalSourceFailures([])
         setError(err instanceof Error ? err.message : '[internal] calendar interactions fetch failed')
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -115,7 +134,7 @@ export function useCalendarItems(
       cancelled = true
       controller.abort()
     }
-  }, [fromTime, toTime, itemLimit, reloadToken])
+  }, [fromTime, toTime, itemLimit, reloadToken, externalSources])
 
   const items = React.useMemo(() => {
     const expansionWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
@@ -125,12 +144,25 @@ export function useCalendarItems(
       if (!item) continue
       mapped.push(...expandOccurrences(item, expansionWindow))
     }
+    if (externalItems.length > 0) {
+      mapped.push(...externalItems)
+    }
     return mapped
-  }, [payloads, typeColors, fromTime, toTime])
+  }, [payloads, externalItems, typeColors, fromTime, toTime])
 
   const refetch = React.useCallback(() => {
     setReloadToken((token) => token + 1)
   }, [])
 
-  return { items, isLoading, error, truncated, typeLabels, typeColors, typeIcons, refetch }
+  return {
+    items,
+    isLoading,
+    error,
+    truncated: truncated || externalTruncated,
+    externalSourceFailures,
+    typeLabels,
+    typeColors,
+    typeIcons,
+    refetch,
+  }
 }

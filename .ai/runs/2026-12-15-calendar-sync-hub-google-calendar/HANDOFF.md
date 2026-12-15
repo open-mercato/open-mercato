@@ -1,26 +1,8 @@
-# Handoff — 2026-12-15-calendar-sync-hub-google-calendar
+# Handoff — Calendar Sync Hub + Google Calendar Provider
 
-**Last updated:** 2026-12-15T09:58:00Z
-**Branch:** feat/calendar-sync-hub-google-calendar
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** none — initial run folder creation
-
-## What just happened
-- Resolved spec `.ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md` from merged PR #10009.
-- Created branch `feat/calendar-sync-hub-google-calendar` off `origin/main` and seeded the run folder.
-
-## Next concrete action
-- Commit the run folder, open and claim the draft PR referencing #10009, install dependencies, and execute Phase 1 Step 1.1.
-
-## Blockers / open questions
-- none
-
-## Environment caveats
-- Dev runtime runnable: yes (local PostgreSQL/Redis/Meilisearch containers available on localhost)
-- Browser / UI checks: enabled (Playwright installed; headless mode)
-- Database/migration state: clean (branched from origin/main)
-
-## Worktree
-- Path: /Users/piotrkarwatka/Projects/mercato-development/.ai/cezar/worktrees/bb0f1e31-438b-49bf-88e9-6f53cef6db09
-- Created this run: no (reused Cezar linked worktree)
+- **Run ID:** `bb0f1e31-438b-49bf-88e9-6f53cef6db09`
+- **PR:** #12649 (`Refs #10009`)
+- **Branch:** `feat/calendar-sync-hub-google-calendar`
+- **Completed:** Phase 1 (Steps 1.1–1.3) and Phase 2 (Steps 2.1–2.3) — 6/20 steps done.
+- **Next:** Phase 3 Step 3.1 — Scaffold standalone MIT OSS `@open-mercato/calendar-sync` (`packages/calendar-sync`) with `calendar-provider.v1` contract, registry, typed errors, `buildInstanceKey`, and `runCalendarProviderConformanceSuite`.
+- **Active lock:** `refs/om-locks/pr-12649` (`SHA=464cab7f9ba17df3848a104c1f525cef4e4ebac2`, comment `7730737849`).

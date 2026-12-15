@@ -144,7 +144,7 @@ export function OverflowBlock({
             const rowTone = resolveEventTone(item, nowMs)
             const title = item.title || untitled
             const timeRange = formatTimeRange(locale, item.start, item.end)
-            const joinUrl = resolveJoinUrl(item.location)
+            const joinUrl = resolveJoinUrl(item.meetingUrl ?? item.location)
             const conflictDescription = showConflicts ? conflictDescriptions?.get(item.id) : undefined
             const rowClassName = cn(
               'flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-start',

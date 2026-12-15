@@ -1,6 +1,21 @@
 import type { CalendarInteractionPayload } from '@open-mercato/core/helpers/calendar/interactionPayload'
+import type { CustomerInteractionMeetingDetails } from '../../data/entities'
+import type {
+  CalendarExternalItem,
+  CalendarExternalItemDetailsProps,
+  CalendarExternalItemKind,
+  CalendarItemSource,
+  CalendarItemSourceWidget,
+} from '../../lib/calendar/externalItems'
 
 export { calendarInteractionPayloadSchema, type CalendarInteractionPayload } from '@open-mercato/core/helpers/calendar/interactionPayload'
+export type {
+  CalendarExternalItem,
+  CalendarExternalItemDetailsProps,
+  CalendarExternalItemKind,
+  CalendarItemSource,
+  CalendarItemSourceWidget,
+}
 
 export type CalendarView = 'day' | 'week' | 'month' | 'agenda'
 
@@ -30,6 +45,9 @@ export interface CalendarItem {
   end: Date
   allDay: boolean
   location: string | null
+  meetingUrl?: string | null
+  meetingProvider?: string | null
+  meetingDetails?: CustomerInteractionMeetingDetails | null
   platform: CalendarPlatform | null
   locationKind: CalendarLocationKind | null
   participants: CalendarParticipant[]
@@ -39,6 +57,7 @@ export interface CalendarItem {
   color: string | null
   isRecurringOccurrence: boolean
   updatedAt: string | null
+  external?: CalendarExternalItem | null
   raw: CalendarInteractionPayload
 }
 
@@ -65,6 +84,8 @@ export interface TimeGridProps {
   onJoin(item: CalendarItem): void
   /** Cancels a planned event from the block peek; omitted when the host has no cancel flow. */
   onCancelItem?(item: CalendarItem): void | Promise<void>
+  /** Refreshes the calendar after an external item action (e.g. promotion) completes. */
+  onExternalMutated?(): void
   onNavigate(deltaDays: number): void
   onCreate?: () => void
   onCreateRange?(start: Date, end: Date): void
