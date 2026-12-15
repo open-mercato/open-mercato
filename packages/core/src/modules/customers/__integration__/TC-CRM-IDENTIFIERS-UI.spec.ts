@@ -211,15 +211,15 @@ test('TC-CRM-IDENTIFIERS-UI adds an identifier from detail and keeps the newer v
   expect(await rows(id)).toMatchObject([{ id: before.id, rawValue: newer }])
 })
 
-async function showCompanyField(page: Page, group: string, label: RegExp) {
-  const section = page.getByRole('button', { name: group, exact: true }).first()
+async function showIdentityField(page: Page, label: RegExp) {
+  const section = page.getByRole('button', { name: /^Identity$/i }).first()
   await expect(section).toBeVisible()
   if (await section.getAttribute('aria-expanded') !== 'true') await section.click()
   return page.getByRole('textbox', { name: label })
 }
 
 test('TC-CRM-IDENTIFIERS-UI refreshes VAT and the parent edit version after primary edits and deletion', async ({
-  page, company, rows,
+  page, company, rows, request, admin,
 }) => {
   test.slow()
   const id = await company(`Keystone Parts ${unique()}`)
@@ -235,7 +235,7 @@ test('TC-CRM-IDENTIFIERS-UI refreshes VAT and the parent edit version after prim
   const create = await mutate(page, identifiers, 'POST', () => valueField(dialog).press('ControlOrMeta+Enter'))
   expect(create.status()).toBe(201)
   await expect(item(page, raw)).toContainText('Primary tax ID')
-  const taxId = await showCompanyField(page, 'Business profile', /^VAT ID/)
+  const taxId = await showIdentityField(page, /^VAT ID/)
   await expect(taxId).toHaveValue(digits)
   await rowAction(page, raw, 'Edit')
   const edit = page.getByRole('dialog', { name: 'Edit identifier', exact: true })
@@ -249,12 +249,17 @@ test('TC-CRM-IDENTIFIERS-UI refreshes VAT and the parent edit version after prim
   await expect(confirm.getByText(/also clears the company/)).toBeVisible()
   await confirm.getByRole('button', { name: 'Delete identifier' }).click()
   await expect(taxId).toHaveValue('')
-  const name = await showCompanyField(page, 'Identity', /^Display name/i)
+  const refreshed = await apiRequest(request, 'GET', `${companies}/${id}`, { token: admin })
+  expect(refreshed.ok()).toBeTruthy()
+  const detailBody = await readJsonSafe<{ company: { updatedAt: string } }>(refreshed)
+  expect(detailBody?.company.updatedAt).toBeTruthy()
+  const name = await showIdentityField(page, /^Display name/i)
   await fillControlledInput(name, `Keystone Holdings ${unique()}`)
   await expect(add(page)).toBeDisabled()
   await expect(page.getByText('Save or discard your company changes before editing identifiers.')).toBeVisible()
   const parent = await mutate(page, companies, 'PUT', () => name.press('ControlOrMeta+Enter'))
   expect(parent.status()).toBe(200)
+  expect(await parent.request().headerValue(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(detailBody?.company.updatedAt)
   expect(parent.request().postDataJSON()).not.toHaveProperty('taxId')
   await expect(add(page)).toBeEnabled()
   expect(await rows(id)).toEqual([])

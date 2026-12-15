@@ -16,6 +16,11 @@ const mockContainer = jest.fn()
 const mockAuth = jest.fn()
 const mockOrganization = jest.fn()
 const mockFindOne = jest.fn()
+const mockGuards = jest.fn().mockReturnValue([])
+
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-store', () => ({
+  getAllMutationGuardInstances: () => mockGuards(),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: () => mockContainer() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: () => mockAuth() }))
@@ -229,9 +234,33 @@ describe('company identifier routes', () => {
     mockOrganization.mockResolvedValueOnce({ ...organizationScope, selectedId: otherId, filterIds: [otherId], allowedIds: [otherId] })
     expect((await DELETE(request('DELETE', `?id=${id}`))).status).toBe(404)
     expect(mockFindOne.mock.calls[0][2]).toEqual({ tenantId: otherId, organizationId, id, deletedAt: null })
-    expect(mockFindOne.mock.calls[1][2]).toEqual({ tenantId, organizationId: otherId, id, deletedAt: null })
+    expect(mockFindOne.mock.calls[1][2]).toEqual({ tenantId, organizationId: otherId, id })
     expect(query).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each([parentOrganizationId, null])('runs guards and callbacks as the verified owner with selected organization %s', async (selectedId) => {
+    const { execute } = setup()
+    const ids = [parentOrganizationId, organizationId]
+    mockOrganization.mockResolvedValue({ tenantId, selectedId, filterIds: ids, allowedIds: ids })
+    const validate = jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true })
+    const afterSuccess = jest.fn().mockResolvedValue(undefined)
+    const guard = { id: 'test', targetEntity: '*', operations: ['create', 'update', 'delete'], validate, afterSuccess }
+    mockGuards.mockReturnValueOnce([guard]).mockReturnValueOnce([guard]).mockReturnValueOnce([guard])
+    expect((await POST(request('POST', '', { companyEntityId, ...draft }))).status).toBe(201)
+    expect((await PUT(request('PUT', '', { id, value: '00-99' }))).status).toBe(200)
+    expect((await DELETE(request('DELETE', `?id=${id}`))).status).toBe(200)
+    for (const callback of [validate, afterSuccess]) {
+      expect(callback.mock.calls.map(([entry]) => [entry.operation, entry.organizationId])).toEqual([
+        ['create', organizationId], ['update', organizationId], ['delete', organizationId],
+      ])
+    }
+    for (const [, { ctx }] of execute.mock.calls) {
+      expect(ctx).toMatchObject({
+        selectedOrganizationId: organizationId, organizationIds: [organizationId],
+        organizationScope: { selectedId: organizationId, filterIds: [organizationId] },
+      })
+    }
   })
 
   it('uses the allowed descendants of a selected parent and excludes siblings even when they are otherwise allowed', async () => {

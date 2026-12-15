@@ -29,7 +29,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
         event.preventDefault()
         void props.onSubmit?.(values)
       }}>
-        {field.component({ id: field.id, value: values.identifiers, values, setValue: jest.fn() })}
+        {field.component({ id: field.id, value: values.identifiers, values, setValue: jest.fn(), disabled: field.disabled === true })}
       </form>
     )
   },
@@ -72,6 +72,26 @@ describe('Company create duplicate checks', () => {
     await act(async () => { fireEvent.submit(screen.getByRole('form')) })
     expect(apiCall).not.toHaveBeenCalled()
     expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [draft] }))
+  })
+
+  it('freezes drafts until the company request fails or the page redirects', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.manage'] })
+    const pending = Promise.withResolvers<typeof created>()
+    jest.mocked(createCrud).mockReturnValueOnce(pending.promise)
+    renderWithProviders(<CreateCompanyPage />, { dict: en })
+    const value = screen.getByRole('textbox', { name: 'Value' })
+    const remove = screen.getByRole('button', { name: 'Remove identifier 1' })
+    const add = screen.getByRole('button', { name: 'Add identifier' })
+    let request: unknown
+    await act(async () => { request = form.onSubmit?.(company) })
+    for (const control of [value, remove, add]) expect(control).toBeDisabled()
+    await act(async () => {
+      pending.reject({ status: 422, message: 'Rejected' })
+      await expect(request).rejects.toBeDefined()
+    })
+    for (const control of [value, remove, add]) expect(control).toBeEnabled()
+    await act(async () => { await form.onSubmit?.(company) })
+    for (const control of [value, remove, add]) expect(control).toBeDisabled()
   })
 
   it('honors wildcards and drops prior warnings while the new scope has no grants', async () => {
@@ -149,7 +169,7 @@ describe('Company create identifier drafts', () => {
 
   it('omits empty drafts so legacy create payloads remain unchanged', async () => {
     jest.mocked(createCrud).mockResolvedValue(created)
-    await form.onSubmit?.({ displayName: company.displayName, identifiers: [] })
+    await act(async () => { await form.onSubmit?.({ displayName: company.displayName, identifiers: [] }) })
     expect(createCrud).toHaveBeenCalledWith('customers/companies', { displayName: company.displayName, organizationId: 'company-org' })
   })
 
@@ -165,7 +185,7 @@ describe('Company create identifier drafts', () => {
     })
     expect(createCrud).not.toHaveBeenCalled()
     jest.mocked(createCrud).mockResolvedValue(created)
-    await form.onSubmit?.(company)
+    await act(async () => { await form.onSubmit?.(company) })
     expect(createCrud).toHaveBeenCalledTimes(1)
     expect(createCrud).toHaveBeenCalledWith('customers/companies', {
       displayName: company.displayName, organizationId: 'company-org', identifiers: [draft],

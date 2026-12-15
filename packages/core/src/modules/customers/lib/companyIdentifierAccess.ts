@@ -9,6 +9,7 @@ import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type RecordAccessMeta } fro
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { assertFound, badRequest, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { enforceRecordGoneIsConflict, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { asValue } from 'awilix'
@@ -149,7 +150,8 @@ export async function requireCompanyIdentifierAccess(
   const { translate } = await resolveTranslations()
   const message = translate('customers.identifiers.errors.notFound')
   const { where, decryption } = lookupScope(ctx, message)
-  const active = target.includeDeleted ? {} : { deletedAt: null }
+  const versionedWrite = target.id && (target.mode ?? 'manage') === 'manage' && readOptimisticLockExpected(ctx.request)
+  const active = target.includeDeleted || versionedWrite ? {} : { deletedAt: null }
   const owner = target.id ? assertFound(await findOneWithDecryption(em, CustomerCompanyIdentifier, {
     id: target.id, ...where, ...active,
     ...(target.companyEntityId ? { companyEntityId: target.companyEntityId } : {}),
@@ -171,6 +173,10 @@ export async function requireCompanyIdentifierAccess(
   const identifier = assertFound(await findOneWithDecryption(em, CustomerCompanyIdentifier,
     { ...scope, id: owner.id, companyEntityId: company.id, ...active },
     { refresh: true, ...(target.lockParent ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {}) }, scope), message)
+  if (identifier.deletedAt && !target.includeDeleted) {
+    enforceRecordGoneIsConflict({ resourceKind: COMPANY_IDENTIFIER_RESOURCE_KIND, resourceId: identifier.id, request: ctx.request })
+    throw notFound(message)
+  }
   return { company, scope, access, identifier }
 }
 

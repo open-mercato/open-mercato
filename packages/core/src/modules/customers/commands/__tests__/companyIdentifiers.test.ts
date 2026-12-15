@@ -216,7 +216,7 @@ describe('company identifier commands', () => {
     const { undo, redo } = await logged('update', { id, value: 'DE-99' })
     expect(row).toMatchObject({ rawValue: 'DE-99', value: 'DE99', verifiedAt: null, verificationSource: null })
     expect(profile.taxId).toBe('DE99')
-    expect(em.findOne).toHaveBeenCalledWith(CustomerCompanyIdentifier, { ...scope, companyEntityId, id, deletedAt: null },
+    expect(em.findOne).toHaveBeenCalledWith(CustomerCompanyIdentifier, { ...scope, companyEntityId, id },
       { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
     expect(enforce).toHaveBeenCalledWith(expect.objectContaining({ resourceId: id, current: updatedAt }))
     ctx.request = undefined
@@ -244,14 +244,18 @@ describe('company identifier commands', () => {
   })
 
   it('keeps verification on a no-op, clears it on a spelling change, and never promotes another tax row implicitly', async () => {
-    const { execute, rows, profile, effect } = fixture()
+    const { execute, rows, profile, effect, company } = fixture()
     const { id } = await execute('create', tax)
+    const primaryVersion = company.updatedAt
     await execute('create', { ...tax, value: 'DE038' })
     rows[0].verifiedAt = originalVersion
     await execute('update', { id, value: tax.value })
     expect(rows[0].verifiedAt).toBe(originalVersion)
     expect(effect).toHaveBeenCalledTimes(6)
+    expect(company.updatedAt).toEqual(primaryVersion)
     await execute('update', { id, value: 'DE0042' })
+    expect(profile.taxId).toBe('DE0042')
+    expect(company.updatedAt.getTime()).toBeGreaterThan(primaryVersion.getTime())
     expect(rows[0].verifiedAt).toBeNull()
     await expect(execute('update', { id, value: 'A'.repeat(65) })).rejects.toMatchObject({ status: 422 })
     await execute('update', { id, category: 'registration', type: 'de_hrb' })
@@ -309,6 +313,17 @@ describe('company identifier commands', () => {
     await expect(undo()).rejects.toMatchObject({ status: 409 })
     expect(rows[0].value).toBe('DE02')
     expect(profile.taxId).toBe('DE02')
+  })
+
+  it('treats a versioned edit of an authorized deleted row as a conflict even after preflight', async () => {
+    const { execute, ctx } = fixture()
+    const { id, updatedAt } = await execute('create', tax)
+    await execute('delete', { id })
+    await expect(execute('update', { id, value: 'DE900' })).rejects.toMatchObject({ status: 404 })
+    ctx.request = versionRequest(updatedAt)
+    await expect(execute('update', { id, value: 'DE900' })).rejects.toMatchObject({ status: 409 })
+    await expect(execute('delete', { id })).rejects.toMatchObject({ status: 409 })
+    await expect(execute('delete', { id: randomUUID() })).rejects.toMatchObject({ status: 404 })
   })
 
   it('undoes a soft delete but rejects an occupied mirror or a duplicate during restore', async () => {

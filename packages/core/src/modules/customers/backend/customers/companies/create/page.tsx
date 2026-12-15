@@ -40,6 +40,7 @@ export default function CreateCompanyPage() {
   const searchParams = useSearchParams()
   const scope = useOrganizationScopeDetail()
   const { features } = useBackendChromePolicy()
+  const [creating, setCreating] = React.useState(false)
   const previews = useIdentifierPreviews(hasAllFeatures(features, ['customers.companies.view', 'customers.companies.manage']))
   const customFields = useCustomerAddressCustomFields(t)
   const { addressDrafts, recovery, confirmAddressOutcome, submit } = useCustomerAddressDraftSubmission(t, customFields, scope)
@@ -47,8 +48,8 @@ export default function CreateCompanyPage() {
   const formSchema = React.useMemo(() => createCompanyFormSchema(companyFormOptions), [])
   const fields = React.useMemo(() => [
     ...createCompanyFormFields(t, { ...companyFormOptions, addressDrafts }),
-    createIdentifierDraftsField(previews),
-  ], [addressDrafts, previews, t])
+    { ...createIdentifierDraftsField(previews), disabled: creating },
+  ], [addressDrafts, creating, previews, t])
   const groups = React.useMemo(() => {
     const identifiers: CrudFormGroup = {
       id: 'identifiers',
@@ -111,10 +112,12 @@ export default function CreateCompanyPage() {
               }
               const identifiers = readIdentifierDrafts(values.identifiers, t)
               if (identifiers.length) payload.identifiers = identifiers
+              setCreating(true)
               try {
                 const { result } = await createCrud<{ id?: string; entityId?: string }>('customers/companies', payload)
                 return result
               } catch (error) {
+                setCreating(false)
                 rethrowIdentifierError(error, 'identifiers')
               }
             })

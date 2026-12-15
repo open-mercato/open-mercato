@@ -192,9 +192,9 @@ async function writeIdentifier(write: Write, ctx: CommandRuntimeContext): Promis
       if (before) row.updatedAt = new Date(Math.max(Date.now(), before.updatedAt.getTime() + 1))
       if (wasPrimary || next?.isPrimary) {
         const taxId = next?.isPrimary ? next.value : null
+        company.updatedAt = new Date(Math.max(Date.now(), company.updatedAt.getTime() + 1))
         if (profile.taxId !== taxId) {
           profile.taxId = taxId
-          company.updatedAt = new Date(Math.max(Date.now(), company.updatedAt.getTime() + 1))
           mirrorChanged = true
         }
       }

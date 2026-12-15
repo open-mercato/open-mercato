@@ -31,9 +31,14 @@ const deleteRequest = z.object({
 })
 
 async function authorizeMutation<T extends { id?: string; companyEntityId?: string }>(ctx: CrudCtx, input: T) {
-  await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), ctx, {
-    id: input.id, companyEntityId: input.companyEntityId,
+  const { scope } = await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), ctx, {
+    id: input.id, companyEntityId: input.companyEntityId, mode: 'manage',
   })
+  ctx.selectedOrganizationId = scope.organizationId
+  ctx.organizationIds = [scope.organizationId]
+  if (ctx.organizationScope) {
+    ctx.organizationScope = { ...ctx.organizationScope, selectedId: scope.organizationId, filterIds: ctx.organizationIds }
+  }
   return input
 }
 

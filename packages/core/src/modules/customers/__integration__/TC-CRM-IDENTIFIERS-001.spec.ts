@@ -126,6 +126,33 @@ test('TC-CRM-IDENTIFIERS-001 atomically saves drafts and preserves the primary t
   expect((await crm.list(legacy)).items.find((row) => row.isPrimary)).toMatchObject({ type: 'generic_tax', value: '00 X-5' })
 })
 
+test('TC-CRM-IDENTIFIERS-001 rejects a stale VAT clear after reformatting the primary', async ({ crm }) => {
+  const id = await crm.create({ identifiers: [vat] })
+  const before = await crm.detail(id)
+  const [primary] = (await crm.list(id)).items
+  await status(crm.send('PUT', identifiers, { id: primary.id, value: 'DE00193' }, primary.updatedAt))
+  const after = await crm.detail(id)
+  expect(after.company.updatedAt).not.toBe(before.company.updatedAt)
+  expect(after.profile.taxId).toBe(before.profile.taxId)
+  const conflict = await json(crm.send('PUT', companies, { id, taxId: null }, before.company.updatedAt), 409)
+  expect(conflict).toMatchObject({ code: OPTIMISTIC_LOCK_CONFLICT_CODE })
+  expect((await crm.list(id)).items).toMatchObject([{ id: primary.id, rawValue: 'DE00193', isPrimary: true }])
+})
+
+test('TC-CRM-IDENTIFIERS-001 surfaces a conflict for a versioned child write after clearing VAT', async ({ crm }) => {
+  const id = await crm.create({ identifiers: [vat] })
+  const [primary] = (await crm.list(id)).items
+  const path = `${identifiers}?id=${primary.id}`
+  await status(crm.send('PUT', companies, { id, taxId: null }))
+  await status(crm.send('GET', path), 404)
+  await status(crm.send('DELETE', path), 404)
+  const edit = crm.send('PUT', identifiers, { id: primary.id, value: 'DE123' }, primary.updatedAt)
+  expect(await json(edit, 409)).toMatchObject({ code: OPTIMISTIC_LOCK_CONFLICT_CODE })
+  const remove = crm.send('DELETE', path, undefined, primary.updatedAt)
+  expect(await json(remove, 409)).toMatchObject({ code: OPTIMISTIC_LOCK_CONFLICT_CODE })
+  expect((await crm.list(id)).items).toEqual([])
+})
+
 test('TC-CRM-IDENTIFIERS-001 validates manual entry, serializes duplicate creation and rejects stale child writes', async ({ crm }) => {
   const companyEntityId = await crm.create()
   const parent = await crm.detail(companyEntityId)

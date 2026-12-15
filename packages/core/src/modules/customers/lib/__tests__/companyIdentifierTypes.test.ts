@@ -62,6 +62,15 @@ describe('company identifier contract', () => {
     expect(normalizeCompanyIdentifier({ ...draft, type: 'eu_vat' })).toEqual({ error: 'country' })
   })
 
+  it('accepts only positive normalization versions that fit the database column', () => {
+    const descriptor = { ...listCompanyIdentifierTypes()[0], type: 'example.tax' }
+    for (const version of [0, 0.1, 2_147_483_648]) {
+      expect(() => registerCompanyIdentifierType({ ...descriptor, version })).toThrow()
+    }
+    const remove = registerCompanyIdentifierType({ ...descriptor, version: 2_147_483_647 })
+    remove()
+  })
+
   it('applies optional versioned rules only while the descriptor is registered', () => {
     const input = { ...draft, type: 'test:local_tax', country: 'PL', value: 'a- 0005' }
     const remove = registerCompanyIdentifierType({
@@ -96,6 +105,14 @@ describe('company identifier equality', () => {
   it('never persists or queries an unkeyed lookup hash', () => {
     expect(hashCompanyIdentifier('ABC', 'org')).toBeNull()
     expect(companyIdentifierHashCandidates('ABC', 'org')).toEqual([])
+  })
+
+  it('treats mixed-case organization UUIDs as the same lookup scope', () => {
+    process.env.LOOKUP_HASH_PEPPER = 'test-first'
+    const organizationId = 'c65a648c-8911-4ecd-83fd-1ef9ee3c0341'
+    const digest = hashCompanyIdentifier('IDa', organizationId)
+    expect(hashCompanyIdentifier('IDa', organizationId.toUpperCase())).toBe(digest)
+    expect(companyIdentifierHashCandidates('IDa', organizationId.toUpperCase())).toContain(digest)
   })
 
   it('preserves case, separates organizations and supports key rotation', () => {

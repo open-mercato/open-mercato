@@ -55,7 +55,7 @@ export function registerCompanyIdentifierType(descriptor: CompanyIdentifierType)
   if (
     !COMPANY_IDENTIFIER_TYPE_PATTERN.test(descriptor.type) || descriptor.type.length > 64 ||
     descriptor.type === 'generic_tax' || descriptors.has(descriptor.type) ||
-    !Number.isSafeInteger(descriptor.version) || descriptor.version < 1 ||
+    !Number.isSafeInteger(descriptor.version) || descriptor.version < 1 || descriptor.version > 2_147_483_647 ||
     !descriptor.labelKey || descriptor.labelKey.length > 180 ||
     descriptor.countries?.some((code) => !countries.has(code))
   ) throw new Error('[internal] Invalid or duplicate company identifier descriptor')
