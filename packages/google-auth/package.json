@@ -25,10 +25,13 @@
     }
   },
   "dependencies": {
-    "@open-mercato/core": "workspace:*",
     "zod": "^3.25.0 || ^4.0.0"
   },
+  "peerDependencies": {
+    "@open-mercato/core": "workspace:*"
+  },
   "devDependencies": {
+    "@open-mercato/core": "workspace:*",
     "@types/jest": "^30.0.0",
     "esbuild": "^0.28.2",
     "glob": "^14.0.6",

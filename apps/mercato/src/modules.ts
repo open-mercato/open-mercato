@@ -140,6 +140,9 @@ export const enabledModules: ModuleEntry[] = [
   // (Slack, WhatsApp, Email) to the unified Messages inbox. Provider packages
   // (channel-slack, channel-whatsapp, future email providers) register adapters here.
   { id: 'communication_channels', from: '@open-mercato/core' },
+  // Provider-neutral Calendar Sync Hub (MIT OSS) — bidirectional calendar sync,
+  // privacy redaction, CRM promotion, and calendar-provider.v1 registry.
+  { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },
   // Push notification rails — `push` delivery strategy + delivery log + send-push worker.
   // Fans out to `devices` tokens and sends through the `communication_channels` hub.
   { id: 'push_notifications', from: '@open-mercato/core' },
@@ -315,4 +318,9 @@ if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_EN
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ENCRYPTION_KEYS, true)) {
   enabledModules.push({ id: 'encryption_keys', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled) {
+  // Enterprise Google Calendar provider for the OSS calendar_sync hub.
+  enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
 }

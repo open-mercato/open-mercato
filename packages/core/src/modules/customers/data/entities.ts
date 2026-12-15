@@ -634,6 +634,20 @@ export class CustomerActivity {
   deal?: CustomerDeal | null
 }
 
+export type CustomerInteractionMeetingEntryPoint = {
+  type: 'video' | 'phone' | 'sip' | 'more'
+  uri: string
+  label?: string
+  pin?: string
+  regionCode?: string
+}
+
+export type CustomerInteractionMeetingDetails = {
+  conferenceId?: string
+  entryPoints?: CustomerInteractionMeetingEntryPoint[]
+  notes?: string
+}
+
 @Entity({ tableName: 'customer_interactions' })
 @Index({
   name: 'customer_interactions_entity_status_scheduled_idx',
@@ -667,20 +681,6 @@ export class CustomerActivity {
   expression:
     `create index "customer_interactions_email_channel_idx" on "customer_interactions" ("channel_id", "entity_id") where "interaction_type" = 'email' and "channel_id" is not null and "deleted_at" is null`,
 })
-export type CustomerInteractionMeetingEntryPoint = {
-  type: 'video' | 'phone' | 'sip' | 'more'
-  uri: string
-  label?: string
-  pin?: string
-  regionCode?: string
-}
-
-export type CustomerInteractionMeetingDetails = {
-  conferenceId?: string
-  entryPoints?: CustomerInteractionMeetingEntryPoint[]
-  notes?: string
-}
-
 @Index({
   name: 'customer_interactions_deal_idx',
   expression:

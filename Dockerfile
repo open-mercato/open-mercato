@@ -102,6 +102,7 @@ COPY packages/cache-provider-redis/package.json ./packages/cache-provider-redis/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
+COPY packages/calendar-sync/package.json ./packages/calendar-sync/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
@@ -135,6 +136,7 @@ COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-channel-google-calendar/package.json ./packages/enterprise-channel-google-calendar/
 COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
 COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
@@ -171,6 +173,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
@@ -318,6 +321,7 @@ COPY packages/cache-provider-redis/package.json ./packages/cache-provider-redis/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
+COPY packages/calendar-sync/package.json ./packages/calendar-sync/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
@@ -351,6 +355,7 @@ COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-channel-google-calendar/package.json ./packages/enterprise-channel-google-calendar/
 COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
 COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
@@ -387,6 +392,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
@@ -538,6 +544,9 @@ COPY --from=dev-build /app/packages/create-app/dist /opt/prebuilt/dist/create-ap
 # The documents-collab sidecar runs `dist/server/documents-collab-server.js` out of the shared
 # pkg_documents_dist volume, so this package must be seedable like the rest.
 COPY --from=dev-build /app/packages/documents/dist /opt/prebuilt/dist/documents
+COPY --from=dev-build /app/packages/calendar-sync/dist /opt/prebuilt/dist/calendar-sync
+COPY --from=dev-build /app/packages/google-auth/dist /opt/prebuilt/dist/google-auth
+COPY --from=dev-build /app/packages/enterprise-channel-google-calendar/dist /opt/prebuilt/dist/enterprise-channel-google-calendar
 
 # Entrypoint scripts are also bind-mounted at runtime (.:/app); baking them in
 # keeps the image runnable/consistent on its own and matches the runner stage.

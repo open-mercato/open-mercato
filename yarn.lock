@@ -10130,6 +10130,7 @@ __metadata:
     "@open-mercato/assisted-selling": "workspace:*"
     "@open-mercato/availability": "workspace:*"
     "@open-mercato/cache": "workspace:*"
+    "@open-mercato/calendar-sync": "workspace:*"
     "@open-mercato/carrier-inpost": "workspace:*"
     "@open-mercato/cart": "workspace:*"
     "@open-mercato/channel-apns": "workspace:*"
@@ -10150,6 +10151,7 @@ __metadata:
     "@open-mercato/documents": "workspace:*"
     "@open-mercato/ecommerce": "workspace:*"
     "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/enterprise-channel-google-calendar": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-antigravity": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-azure": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-claude": "workspace:*"
@@ -10163,6 +10165,7 @@ __metadata:
     "@open-mercato/gateway-autopay": "workspace:*"
     "@open-mercato/gateway-stripe": "workspace:*"
     "@open-mercato/gateway-tpay": "workspace:*"
+    "@open-mercato/google-auth": "workspace:*"
     "@open-mercato/guided-tours": "workspace:*"
     "@open-mercato/gus-regon": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
@@ -10539,6 +10542,37 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/calendar-sync@workspace:*, @open-mercato/calendar-sync@workspace:packages/calendar-sync":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/calendar-sync@workspace:packages/calendar-sync"
+  dependencies:
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/carrier-inpost@workspace:*, @open-mercato/carrier-inpost@workspace:packages/carrier-inpost":
   version: 0.0.0-use.local
   resolution: "@open-mercato/carrier-inpost@workspace:packages/carrier-inpost"
@@ -10738,6 +10772,7 @@ __metadata:
   dependencies:
     "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/google-auth": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
     "@types/jest": "npm:^30.0.0"
@@ -11417,6 +11452,35 @@ __metadata:
     zod: "npm:^4.6.6"
   peerDependencies:
     "@open-mercato/cache": ">=0.11.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-channel-google-calendar@workspace:*, @open-mercato/enterprise-channel-google-calendar@workspace:packages/enterprise-channel-google-calendar":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-channel-google-calendar@workspace:packages/enterprise-channel-google-calendar"
+  dependencies:
+    "@open-mercato/calendar-sync": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/google-auth": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
 
@@ -12112,6 +12176,23 @@ __metadata:
     "@open-mercato/ui": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/google-auth@workspace:*, @open-mercato/google-auth@workspace:packages/google-auth":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/google-auth@workspace:packages/google-auth"
+  dependencies:
+    "@open-mercato/core": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^3.25.0 || ^4.0.0"
+  peerDependencies:
+    "@open-mercato/core": "workspace:*"
   languageName: unknown
   linkType: soft
 

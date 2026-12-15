@@ -7,11 +7,11 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { runMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
-import { CalendarConnection } from '../../data/entities'
-import { calendarConnectionRunSchema } from '../../data/validators'
-import { readChannelRow } from '../../lib/channel-reader'
-import { runHubReadCommittedTx } from '../../lib/lifecycle'
-import { enqueueInboundSync } from '../../lib/queues'
+import { CalendarConnection } from '../../../data/entities'
+import { calendarConnectionRunSchema } from '../../../data/validators'
+import { readChannelRow } from '../../../lib/channel-reader'
+import { runHubReadCommittedTx } from '../../../lib/lifecycle'
+import { enqueueInboundSync } from '../../../lib/queues'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },

@@ -1,5 +1,5 @@
-import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToOne, PrimaryKey, PrimaryKeyProp, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { OptionalProps, PrimaryKeyProp } from '@mikro-orm/core'
+import { Entity, Index, ManyToOne, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import type { CalendarMeetingDetails } from '../lib/provider/types'
 
 export type CalendarConnectionStatus = 'active' | 'paused' | 'error' | 'requires_reauth'
@@ -566,7 +566,7 @@ export class CalendarEventLink {
   @Property({ name: 'managed_person_ids', type: 'jsonb', nullable: true })
   managedPersonIds?: string[] | null
 
-  @Property({ name: 'attendee_email_hashes', type: 'text[]', default: '{}' })
+  @Property({ name: 'attendee_email_hashes', type: 'text[]', defaultRaw: `'{}'` })
   attendeeEmailHashes: string[] = []
 
   @Property({ name: 'external_version', type: 'text', nullable: true })
@@ -855,7 +855,7 @@ export class CalendarSyncSettings {
   @Property({ name: 'auto_create_enabled', type: 'boolean', default: false })
   autoCreateEnabled: boolean = false
 
-  @Property({ name: 'auto_create_excluded_domains', type: 'jsonb', default: '[]' })
+  @Property({ name: 'auto_create_excluded_domains', type: 'jsonb', defaultRaw: `'[]'::jsonb` })
   autoCreateExcludedDomains: string[] = []
 
   @Property({ name: 'auto_create_max_attendees', type: 'int', default: 15 })

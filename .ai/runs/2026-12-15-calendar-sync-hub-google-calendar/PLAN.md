@@ -29,7 +29,7 @@
 | 6 | 6.2 | Add webhook route, notifications, Full resync progress job, and integration wiring | inline | done | step 6.2 |
 | 7 | 7.1 | Extract OSS @open-mercato/google-auth package and re-export from channel-gmail | inline | done | step 7.1 |
 | 7 | 7.2 | Create Enterprise @open-mercato/enterprise-channel-google-calendar package with conformance tests | inline | done | step 7.2 |
-| 7 | 7.3 | Wire workspace deps, modules.ts, template sync, Dockerfile, env examples, and enterprise docs | inline | todo | — |
+| 7 | 7.3 | Wire workspace deps, modules.ts, template sync, Dockerfile, env examples, and enterprise docs | inline | done | step 7.3 |
 | 8 | 8.1 | Add Playwright integration tests for customers, communication_channels, hub, and Google provider | inline | todo | — |
 | 8 | 8.2 | Add documentation, spec updates, and second-provider (CalDAV/Graph) readiness tests | inline | todo | — |
 

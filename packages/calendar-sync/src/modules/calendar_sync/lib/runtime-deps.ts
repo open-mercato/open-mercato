@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { createDecryptionHelper } from '@open-mercato/shared/lib/encryption/find'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { ApplyEventDeps, PersonEmailMatcherService } from './apply-normalized-event'
 import { createAutoCreatePeopleHandler } from './auto-create-people'
 import type { DemotionDeps, HubCommandRunner, HubEventEmitter, HubInteractionReader, HubQueueDispatcher } from './demotion'
@@ -138,14 +138,17 @@ export function createRuntimeInteractionReader(resolver: ResolverLike, baseEm: E
         deletedAt: raw.deleted_at ? new Date(String(raw.deleted_at)) : null,
       }
 
-      // Decrypt encrypted customer_interaction fields if TDE helper is active
+      // Decrypt encrypted customer_interaction fields if TDE service is active
       try {
-        const helper = createDecryptionHelper(targetEm)
-        if (helper && typeof helper.decryptRecord === 'function') {
-          mapped = (await helper.decryptRecord('customers:customer_interaction', mapped, {
+        const encryptionService = tryResolve<TenantDataEncryptionService>(resolver, 'tenantEncryptionService')
+        if (encryptionService && typeof encryptionService.decryptEntityPayload === 'function') {
+          mapped = await encryptionService.decryptEntityPayload(
+            'customers:customer_interaction',
+            mapped,
             tenantId,
             organizationId,
-          })) as Record<string, unknown>
+            { em: targetEm },
+          )
         }
       } catch {
         // Best-effort decryption fallback when encryption is disabled in dev/test

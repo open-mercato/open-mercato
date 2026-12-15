@@ -405,6 +405,28 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },`,
   },
+  calendar_sync: {
+    source: `  // Provider-neutral Calendar Sync Hub (MIT OSS) — bidirectional calendar sync,
+  // privacy redaction, CRM promotion, and calendar-provider.v1 registry.
+  { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },`,
+    template: `  // Optional Calendar Sync Hub (MIT OSS, .ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md).
+  // Stays commented out in the scaffold until standalone-harness coverage lands
+  // (packages/create-app/src/lib/module-facts-build.test.ts). To enable it in an app,
+  // first run yarn add @open-mercato/calendar-sync, then uncomment the registration.
+  // { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },`,
+  },
+  channel_google_calendar: {
+    source: `if (enterpriseModulesEnabled) {
+  // Enterprise Google Calendar provider for the OSS calendar_sync hub.
+  enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
+}`,
+    template: `// Optional Enterprise Google Calendar provider for the OSS calendar_sync hub.
+// Requires an Enterprise license, @open-mercato/enterprise-channel-google-calendar,
+// and OM_ENABLE_ENTERPRISE_MODULES=true.
+// if (enterpriseModulesEnabled) {
+//   enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
+// }`,
+  },
   // template-sync didn't know the ledger module was deliberately kept
   // commented out in the template (see the comment in
   // packages/create-app/template/src/modules.ts), so `template-sync --check`

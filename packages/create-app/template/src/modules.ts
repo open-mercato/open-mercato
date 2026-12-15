@@ -191,6 +191,11 @@ export const enabledModules: ModuleEntry[] = [
   // (Slack, WhatsApp, Email) to the unified Messages inbox. Provider packages
   // (channel-slack, channel-whatsapp, future email providers) register adapters here.
   { id: 'communication_channels', from: '@open-mercato/core' },
+  // Optional Calendar Sync Hub (MIT OSS, .ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md).
+  // Stays commented out in the scaffold until standalone-harness coverage lands
+  // (packages/create-app/src/lib/module-facts-build.test.ts). To enable it in an app,
+  // first run yarn add @open-mercato/calendar-sync, then uncomment the registration.
+  // { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },
   // Push notification rails — `push` delivery strategy + delivery log + send-push worker.
   // Fans out to `devices` tokens and sends through the `communication_channels` hub.
   { id: 'push_notifications', from: '@open-mercato/core' },
@@ -359,3 +364,10 @@ if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_EN
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ENCRYPTION_KEYS, true)) {
   enabledModules.push({ id: 'encryption_keys', from: '@open-mercato/enterprise' })
 }
+
+// Optional Enterprise Google Calendar provider for the OSS calendar_sync hub.
+// Requires an Enterprise license, @open-mercato/enterprise-channel-google-calendar,
+// and OM_ENABLE_ENTERPRISE_MODULES=true.
+// if (enterpriseModulesEnabled) {
+//   enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
+// }
