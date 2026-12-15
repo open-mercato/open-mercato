@@ -21,6 +21,7 @@ import { createModelJudge, runLlmJudgeForRun, type JudgeCaseLinkage } from './ll
 import {
   EVAL_SET_CASE_MISSING,
   EVAL_SET_UNRESOLVED,
+  loadEvalSetSnapshotRef,
   loadSnapshotManifest,
   resolveManifestCaseAssertions,
   type EvalSetManifest,
@@ -180,10 +181,21 @@ async function loadSuiteManifest(
   unresolvedVersions?: Set<string>,
 ): Promise<SuiteManifest> {
   const snapshotId = suiteRun?.evalSetSnapshotId
-  if (!suiteRun || !snapshotId) return { pinned: false }
+  if (!suiteRun) return { pinned: false }
+  if (!snapshotId) {
+    const summary = suiteRun.summary
+    const wasFrozen = summary !== null && typeof summary === 'object' && '__evalSet' in summary
+    return suiteRun.manifestHash || wasFrozen ? { pinned: true, manifest: null } : { pinned: false }
+  }
   const cacheKey = evalSetManifestCacheKey(scope, snapshotId)
   const cached = manifestCache.get(cacheKey)
-  if (cached) return { pinned: true, manifest: cached }
+  if (cached) {
+    const snapshot = await loadEvalSetSnapshotRef(em, scope, snapshotId)
+    if (snapshot && cached.agentId === suiteRun.agentDefinitionId) return { pinned: true, manifest: cached }
+    manifestCache.delete(cacheKey)
+    unresolvedVersions?.add(cacheKey)
+    return { pinned: true, manifest: null }
+  }
   if (unresolvedVersions?.has(cacheKey)) return { pinned: true, manifest: null }
   const manifest = await loadSnapshotManifest(em, scope, suiteRun.agentDefinitionId, snapshotId)
   if (manifest) manifestCache.set(cacheKey, manifest)

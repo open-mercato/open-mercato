@@ -26,6 +26,13 @@ const errorSchema = z.object({ error: z.string() })
 
 type RouteContext = { params: Promise<{ id: string }> }
 
+function publicSummary(summary: unknown): unknown {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return summary ?? null
+  const metrics = { ...summary } as Record<string, unknown>
+  delete metrics.__evalSet
+  return metrics
+}
+
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -98,7 +105,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       // The run this one was compared against. Without it the UI can show THAT a
       // regression happened but not what it regressed from.
       baseline_suite_run_id: suiteRun.baselineSuiteRunId ?? null,
-      summary: suiteRun.summary ?? null,
+      summary: publicSummary(suiteRun.summary),
       eval_set_snapshot_id: suiteRun.evalSetSnapshotId ?? null,
       manifest_hash: suiteRun.manifestHash ?? null,
       eval_set: evalSet

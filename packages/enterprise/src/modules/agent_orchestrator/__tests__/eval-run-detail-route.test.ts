@@ -101,7 +101,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
       trigger: 'manual',
       status: 'completed',
       evalSetSnapshotId: null,
-      summary: null,
+      summary: { passed: 1, __evalSet: { body: { cases: [] } } },
       createdAt: new Date('2026-10-26T10:00:00.000Z'),
     })
     const response = await GET(new Request(`http://localhost/api/agent_orchestrator/eval-runs/${SUITE_RUN_ID}`), {
@@ -109,6 +109,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     })
     const payload = (await response.json()) as { run: Record<string, unknown> }
     expect(payload.run.eval_set).toBeNull()
+    expect(payload.run.summary).toEqual({ passed: 1 })
     expect(snapshotFindOne).not.toHaveBeenCalled()
   })
 })

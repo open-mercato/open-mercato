@@ -280,6 +280,38 @@ describe('replay from the frozen eval-set manifest', () => {
     expect(judgeArgs.expected).toEqual({ answer: 'edited expected' })
   })
 
+  it.each([
+    { manifestHash: `sha256:${'a'.repeat(64)}` },
+    { summary: { __evalSet: { version: `sha256:${'b'.repeat(64)}` } } },
+  ])('never substitutes live cases for a pre-migration frozen suite %j', async (legacy) => {
+    const { em, storeFor } = createFakeEm(liveSeed())
+    storeFor(AgentEvalSuiteRun).push({ ...suiteRun(CARRIER_ID, null), ...legacy })
+    storeFor(AgentEvalCaseRun).push(pendingCaseRun('cr-1', CARRIER_ID))
+    editLiveRows(storeFor)
+    const { runtime, container } = harness(em)
+
+    await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+
+    expect(runtime.run).not.toHaveBeenCalled()
+    expect(storeFor(AgentEvalCaseRun)[0].errorMessage).toContain('eval_set_unresolved')
+  })
+
+  it('stops using a warm manifest after another worker erases the snapshot', async () => {
+    const { em, storeFor } = createFakeEm(liveSeed())
+    const { manifest, version } = await freezeManifest(em, SCOPE, { agentId: AGENT })
+    storeFor(AgentEvalSetSnapshot).push(snapshotRow(manifest, version))
+    storeFor(AgentEvalSuiteRun).push(suiteRun(CARRIER_ID, SNAPSHOT_ID), suiteRun(FOLLOWER_ID, SNAPSHOT_ID))
+    storeFor(AgentEvalCaseRun).push(pendingCaseRun('cr-1', CARRIER_ID), pendingCaseRun('cr-2', FOLLOWER_ID))
+    const { runtime, container } = harness(em)
+
+    await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+    storeFor(AgentEvalSetSnapshot).splice(0)
+    await executeCaseRun(container, 'cr-2', SCOPE, 'user-1')
+
+    expect(runtime.run).toHaveBeenCalledTimes(1)
+    expect(storeFor(AgentEvalCaseRun)[1].errorMessage).toContain('eval_set_unresolved')
+  })
+
   it('errors the case with eval_set_unresolved when the snapshot cannot be loaded', async () => {
     const { em, storeFor } = createFakeEm(liveSeed())
     storeFor(AgentEvalSuiteRun).push(suiteRun(FOLLOWER_ID, SNAPSHOT_ID))

@@ -99,7 +99,7 @@ describe('agent_eval_set_snapshots schema, migration and snapshot sync', () => {
 
   it('backfills manifest_hash only from sha256 pins', () => {
     expect(upSql).toContain(
-      `set "manifest_hash" = "eval_set_version" where "manifest_hash" is null and "eval_set_version" like 'sha256:%'`,
+      `set "manifest_hash" = "eval_set_version" where "manifest_hash" is null and "eval_set_version" ~ '^sha256:[0-9a-f]{64}$'`,
     )
   })
 

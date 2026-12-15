@@ -26,7 +26,7 @@ export class Migration20261215180000_agent_eval_set_snapshots extends Migration 
     // A snapshot-pinned run's pin IS the manifest hash it replayed; label pins and
     // ad-hoc runs keep a null hash (their frozen body is encrypted and unreadable here).
     this.addSql(
-      `update "agent_eval_suite_runs" set "manifest_hash" = "eval_set_version" where "manifest_hash" is null and "eval_set_version" like 'sha256:%';`,
+      `update "agent_eval_suite_runs" set "manifest_hash" = "eval_set_version" where "manifest_hash" is null and "eval_set_version" ~ '^sha256:[0-9a-f]{64}$';`,
     )
     // The agent version a run measured comes from plain agent_runs columns, so it is
     // stamped here the way suite completion stamps it: the newest versioned case run.
