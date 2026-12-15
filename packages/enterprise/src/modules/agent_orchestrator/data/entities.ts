@@ -1857,11 +1857,66 @@ export class AgentRunArtifact {
 export type EvalSuiteTrigger = 'manual' | 'ci' | 'scheduled'
 export type EvalSuiteStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type EvalSuiteOutcome = 'passed' | 'failed' | 'advisory'
+export type EvalSetSnapshotSource = 'db' | 'file'
+export type EvalSuiteModelMode = 'live' | 'scripted' | 'mixed'
 
 /**
- * One execution of an evaluation over a set of cases. Append-only (no
- * `updated_at`/`deleted_at`) and retained >=6 years: gate-run summaries are legal
- * records, not CI-log ephemera.
+ * One frozen eval-set manifest, stored once per (organization, agent, content
+ * hash). Suite runs reference it by `eval_set_snapshot_id`, so a manifest is
+ * written on its first freeze and every later run of the same content reuses the
+ * row. Immutable: the version IS the content hash, so a changed manifest is a new
+ * row, never an update. `manifest` is encrypted — it carries decrypted case inputs.
+ */
+@Entity({ tableName: 'agent_eval_set_snapshots' })
+@Index({ name: 'agent_eval_set_snapshots_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+@Unique({
+  name: 'agent_eval_set_snapshots_version_uq',
+  properties: ['organizationId', 'agentDefinitionId', 'version'],
+})
+export class AgentEvalSetSnapshot {
+  [OptionalProps]?: 'label' | 'source' | 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'agent_definition_id', type: 'varchar', length: 100 })
+  agentDefinitionId!: string
+
+  /** `sha256:<hex>` hash of the normalized manifest. */
+  @Property({ name: 'version', type: 'varchar', length: 100 })
+  version!: string
+
+  @Property({ name: 'label', type: 'varchar', length: 100, nullable: true })
+  label?: string | null
+
+  @Property({ name: 'source', type: 'varchar', length: 20, nullable: true })
+  source?: EvalSetSnapshotSource | null
+
+  @Property({ name: 'case_count', type: 'integer' })
+  caseCount!: number
+
+  @Property({ name: 'assertion_count', type: 'integer' })
+  assertionCount!: number
+
+  @Property({ name: 'manifest', type: 'jsonb' })
+  manifest!: unknown
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+/**
+ * One execution of an evaluation over a set of cases, retained >=6 years:
+ * gate-run summaries are legal records, not CI-log ephemera. Never deleted, but
+ * not append-only either — the replay worker and the complete/cancel commands
+ * move `status`, `outcome`, scores, `summary` and the run-metadata columns, so
+ * `updated_at` tracks the last write.
  *
  * `releaseId` is nullable so ONE entity serves both planes — an ad-hoc workbench
  * run has no release and pins no dataset snapshot, while a CI gate run has both.
@@ -1874,12 +1929,19 @@ export type EvalSuiteOutcome = 'passed' | 'failed' | 'advisory'
   name: 'agent_eval_suite_runs_agent_version_idx',
   properties: ['organizationId', 'agentDefinitionId', 'evalSetVersion', 'createdAt'],
 })
+@Index({
+  name: 'agent_eval_suite_runs_manifest_hash_idx',
+  properties: ['organizationId', 'agentDefinitionId', 'manifestHash'],
+})
+@Index({ name: 'agent_eval_suite_runs_snapshot_idx', properties: ['evalSetSnapshotId'] })
 @Index({ name: 'agent_eval_suite_runs_release_idx', properties: ['releaseId', 'createdAt'] })
 export class AgentEvalSuiteRun {
   [OptionalProps]?:
     | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'scoreVariance'
     | 'safetyRegressions' | 'baselineSuiteRunId' | 'summary' | 'triggeredBy'
-    | 'startedAt' | 'finishedAt' | 'errorCount' | 'createdAt'
+    | 'startedAt' | 'finishedAt' | 'errorCount' | 'createdAt' | 'updatedAt'
+    | 'evalSetSnapshotId' | 'manifestHash' | 'agentVersion' | 'callSettings'
+    | 'toolSummary' | 'mockSummary' | 'modelMode'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1940,7 +2002,38 @@ export class AgentEvalSuiteRun {
   @Property({ name: 'baseline_suite_run_id', type: 'uuid', nullable: true })
   baselineSuiteRunId?: string | null
 
-  /** Per-assertion pass/fail plus judge counts. Encrypted: may quote agent output. */
+  /** FK id -> agent_eval_set_snapshots: the frozen manifest this run replays. */
+  @Property({ name: 'eval_set_snapshot_id', type: 'uuid', nullable: true })
+  evalSetSnapshotId?: string | null
+
+  /**
+   * Content hash of the manifest this run actually replayed. Unlike
+   * `evalSetVersion` (the pin the caller asked for, possibly a free label) it is
+   * set for every run that froze a manifest.
+   */
+  @Property({ name: 'manifest_hash', type: 'varchar', length: 100, nullable: true })
+  manifestHash?: string | null
+
+  /** Agent version the suite measured, stamped on completion from its agent runs. */
+  @Property({ name: 'agent_version', type: 'varchar', length: 50, nullable: true })
+  agentVersion?: string | null
+
+  /** Eval-run model call overrides (temperature, seed); null keeps the agent's own settings. */
+  @Property({ name: 'call_settings', type: 'jsonb', nullable: true })
+  callSettings?: unknown | null
+
+  /** Record/replay tool-mode counts (`EvalRunToolSummary`); null for live-tool runs. */
+  @Property({ name: 'tool_summary', type: 'jsonb', nullable: true })
+  toolSummary?: unknown | null
+
+  /** Per-case tool-mock usage (`EvalRunMockSummary`). Encrypted: names tools and unmatched calls. */
+  @Property({ name: 'mock_summary', type: 'jsonb', nullable: true })
+  mockSummary?: unknown | null
+
+  @Property({ name: 'model_mode', type: 'varchar', length: 20, nullable: true })
+  modelMode?: EvalSuiteModelMode | null
+
+  /** Per-assertion pass/fail plus judge counts and deltas. Encrypted: may quote agent output. */
   @Property({ name: 'summary', type: 'jsonb', nullable: true })
   summary?: unknown | null
 
@@ -1956,6 +2049,9 @@ export class AgentEvalSuiteRun {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }
 
 export type EvalCaseRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error' | 'skipped'
