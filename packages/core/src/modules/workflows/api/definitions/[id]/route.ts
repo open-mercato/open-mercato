@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -180,7 +181,8 @@ export async function PUT(
     const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
     const customized = params.id.startsWith('code:')
     if (isWriteScopeRejected(scope, tenantId, organizationId)) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
 
     // Check edit permission
@@ -311,7 +313,8 @@ export async function DELETE(
     const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
     const customized = params.id.startsWith('code:')
     if (isWriteScopeRejected(scope, tenantId, organizationId)) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
 
     // Check delete permission

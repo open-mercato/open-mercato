@@ -53,22 +53,26 @@ export async function refreshAttachmentCopySources(
   filter: FilterQuery<Attachment>,
   scope: DecryptionScope,
 ): Promise<Attachment[]> {
-  const candidatesByReference = new Map<string, AttachmentStorageReference[]>()
-  for (const candidate of candidates) {
-    const { id, partitionCode, storagePath } = candidate
-    const key = JSON.stringify([partitionCode, storagePath])
-    const group = candidatesByReference.get(key) ?? []
-    group.push({ id, partitionCode, storagePath })
-    candidatesByReference.set(key, group)
-  }
-  const lockedCandidates = new Map<string, AttachmentStorageReference>()
-  const groups = [...candidatesByReference.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-  for (const [, group] of groups) {
-    const lockedIds = new Set(await lockAttachmentStorageReferences(em, group[0]))
-    for (const candidate of group) {
-      if (lockedIds.has(candidate.id)) lockedCandidates.set(candidate.id, candidate)
-    }
-  }
+  if (candidates.length === 0) return []
+  const snapshots = candidates.map(({ id, partitionCode, storagePath }) => ({ id, partitionCode, storagePath }))
+  const references = [...new Map(snapshots.map((source) => [
+    JSON.stringify([source.partitionCode, source.storagePath]), source,
+  ])).values()]
+  const rows = references.length === 1
+    ? await selectAttachmentStorageReferences(em, references[0]).forUpdate().execute()
+    : await em.getKysely<AttachmentStorageReferenceDatabase>()
+      .selectFrom('attachments')
+      .select('id')
+      .where((expression) => expression.or(references.map(({ partitionCode, storagePath }) =>
+        expression.and({ partition_code: partitionCode, storage_path: storagePath }),
+      )))
+      .orderBy('partition_code')
+      .orderBy('storage_path')
+      .orderBy('id')
+      .forUpdate()
+      .execute()
+  const lockedIds = new Set(rows.map((row) => row.id))
+  const lockedCandidates = new Map(snapshots.filter(({ id }) => lockedIds.has(id)).map((source) => [source.id, source]))
   if (lockedCandidates.size === 0) return []
 
   const sources = await findWithDecryption(

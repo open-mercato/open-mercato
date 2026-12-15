@@ -30,10 +30,10 @@ type AttachmentLike = {
 
 function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'persist' | 'flush', jest.Mock>> = {}) {
   const lockQuery = {
-    select: jest.fn(() => lockQuery),
-    where: jest.fn(() => lockQuery),
-    orderBy: jest.fn(() => lockQuery),
-    forUpdate: jest.fn(() => lockQuery),
+    select: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    forUpdate: jest.fn().mockReturnThis(),
     execute: jest.fn(async () => ['att-1', 'att-2', 'att-global', 'att-bad'].map((id) => ({ id }))),
   }
   return {
@@ -378,7 +378,10 @@ describe('messages attachments helpers', () => {
       }),
       { fields: ['id', 'partitionCode', 'storagePath'] },
     )
-    expect(em.lockQuery.forUpdate).toHaveBeenCalledTimes(2)
+    expect(em.lockQuery.forUpdate).toHaveBeenCalledTimes(1)
+    expect(em.lockQuery.execute).toHaveBeenCalledTimes(1)
+    expect(em.lockQuery.orderBy.mock.calls).toEqual([['partition_code'], ['storage_path'], ['id']])
+    expect(em.persist.mock.calls.map(([copy]) => copy.storagePath)).toEqual([firstAttachment.storagePath, secondAttachment.storagePath])
     expect(em.persist).toHaveBeenCalledTimes(2)
     expect(em.flush).toHaveBeenCalledTimes(1)
   })

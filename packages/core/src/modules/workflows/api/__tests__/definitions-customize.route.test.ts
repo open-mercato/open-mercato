@@ -20,6 +20,10 @@ import {
   registerCodeWorkflows,
 } from '../../lib/code-registry'
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key === 'api.errors.forbidden' ? 'Zabronione' : key }),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
@@ -314,6 +318,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
         { method: 'PUT', body: JSON.stringify({ enabled: false }) },
       ), uuidContext)
       expect(putRes.status).toBe(403)
+      expect(await putRes.json()).toEqual({ error: 'Zabronione' })
 
       resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
       const delRes = await deleteDefinition(new NextRequest(
@@ -321,6 +326,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
         { method: 'DELETE' },
       ), uuidContext)
       expect(delRes.status).toBe(403)
+      expect(await delRes.json()).toEqual({ error: 'Zabronione' })
 
       expect(mockEm.transactional).not.toHaveBeenCalled()
       expect(mockActionLogService.log).not.toHaveBeenCalled()
