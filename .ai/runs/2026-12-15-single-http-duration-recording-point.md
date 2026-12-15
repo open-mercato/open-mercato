@@ -51,8 +51,8 @@ Consolidate all 12 manual `getTelemetryRuntime()?.recordHttpDuration(...)` call 
 
 ### Phase 1: Consolidate duration recording in API dispatcher and sync template
 
-- [ ] 1.1 Refactor API dispatcher to single isolated recordHttpDuration call site
-- [ ] 1.2 Sync API dispatcher to create-app template via yarn template:sync:fix
+- [x] 1.1 Refactor API dispatcher to single isolated recordHttpDuration call site — 9788ef5a67
+- [x] 1.2 Sync API dispatcher to create-app template via yarn template:sync:fix — 9788ef5a67
 
 ### Phase 2: Add dispatcher telemetry tests and CLI pre-telemetry fixture
 
