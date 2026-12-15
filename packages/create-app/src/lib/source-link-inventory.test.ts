@@ -268,15 +268,15 @@ test('the inventory covers exactly the checked topic registry, in both direction
     assert.equal(record.requirement, topic?.requirement)
   }
   assert.equal(inventory.derived.recordCount, inventory.records.length)
-  assert.equal(inventory.derived.sourceRequiredCount, 147)
-  assert.equal(inventory.records.length, 173)
-  assert.equal(inventory.derived.renderedLinkCount, 149)
+  assert.equal(inventory.derived.sourceRequiredCount, 148)
+  assert.equal(inventory.records.length, 174)
+  assert.equal(inventory.derived.renderedLinkCount, 150)
 })
 
 test('every source-required record resolves to a file a generated app really contains', () => {
   const inventory = checkedInventory()
   const sourceRequired = inventory.records.filter((record) => record.requirement === 'source-required')
-  assert.equal(sourceRequired.length, 147)
+  assert.equal(sourceRequired.length, 148)
   for (const record of sourceRequired) {
     assert.ok(record.href, `${record.topicId} must record the exact rendered href`)
 
