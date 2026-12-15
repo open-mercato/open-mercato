@@ -38,7 +38,11 @@ function rebuildResponse(
   headers.delete('content-length')
   if (extraHeaders) {
     for (const [name, value] of Object.entries(extraHeaders)) {
-      headers.set(name, value)
+      if (name.toLowerCase() === 'set-cookie') {
+        headers.append(name, value)
+      } else {
+        headers.set(name, value)
+      }
     }
   }
   return new Response(body, {
@@ -98,15 +102,5 @@ export async function runRequestScopeAfterInterceptors(args: RunRequestScopeAfte
     response: { statusCode: response.status, body, headers: headerRecord },
     context: { ...args.context, responseKind },
   })
-  const normalizedSeed: Record<string, string> = {}
-  for (const [name, value] of Object.entries(headerRecord)) {
-    normalizedSeed[name.toLowerCase()] = value
-  }
-  const mutatedHeaders: Record<string, string> = {}
-  for (const [name, value] of Object.entries(result.headers)) {
-    if (normalizedSeed[name] !== value) {
-      mutatedHeaders[name] = value
-    }
-  }
-  return rebuildResponse(response, JSON.stringify(result.body), result.statusCode, mutatedHeaders)
+  return rebuildResponse(response, JSON.stringify(result.body), result.statusCode, result.mutatedHeaders)
 }

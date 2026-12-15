@@ -9,14 +9,17 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  SELECTED_TENANT_COOKIE,
+} from '@open-mercato/shared/lib/scope/cookies'
 
 export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'devices'] }
 
 // TC-DEV-010: browser-level coverage for the device owner picker and owner column (#5633).
-// TC-DEV-009 covers `/api/auth/users` batch lookup at the API level; this spec exercises the
-// two UI surfaces built on top of it:
+// Exercises the UI surfaces built on top of `/api/auth/users` batch resolution:
 // 1. Register device combobox owner field (`allowCustomValues: false` — out-of-list values revert
-//    on blur and cannot submit);
+//    on blur and cannot register a device);
 // 2. Devices list and detail owner resolution via `useDeviceUserLabels` (including incremental
 //    `resolvedIdsRef` resolution across page 2 at `pageSize=50`);
 // 3. ACL degradation when a role holds `devices.admin` without `auth.users.list` (page stays
@@ -24,7 +27,8 @@ export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'device
 
 const ADMIN_DEVICES_PATH = '/api/devices/admin/devices'
 const RAW_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-/i
-const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:5001'
+const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
+const TEST_PASSWORD = 'Sup3rSecret!pass'
 
 let fixtureCounter = 0
 function uniqueSuffix(): string {
@@ -54,17 +58,15 @@ async function deactivateDeviceIfExists(request: APIRequestContext, token: strin
   await apiRequest(request, 'DELETE', `${ADMIN_DEVICES_PATH}/${id}`, { token }).catch(() => undefined)
 }
 
-async function typeIntoCombobox(page: Page, input: Locator, text: string): Promise<void> {
+async function typeIntoCombobox(input: Locator, text: string): Promise<void> {
   await expect(input).toBeVisible({ timeout: 15_000 })
   await expect(input).toBeEnabled({ timeout: 15_000 })
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  await expect(async () => {
     await input.click()
     await input.fill('')
     await input.fill(text)
-    if ((await input.inputValue().catch(() => '')) === text) return
-    await page.waitForTimeout(250)
-  }
-  await expect(input).toHaveValue(text, { timeout: 5_000 })
+    await expect(input).toHaveValue(text, { timeout: 1_500 })
+  }).toPass({ timeout: 15_000 })
 }
 
 async function loginAsScopedUser(
@@ -82,13 +84,28 @@ async function loginAsScopedUser(
     data: form.toString(),
   })
   expect(response.ok(), `login as custom-role user should succeed (got ${response.status()})`).toBeTruthy()
+  const cookieUrl = page.url().startsWith('http') ? new URL(page.url()).origin : BASE_URL
   await page.context().addCookies([
-    { name: 'om_demo_notice_ack', value: 'ack', url: BASE_URL, sameSite: 'Lax' as const },
-    { name: 'om_cookie_notice_ack', value: 'ack', url: BASE_URL, sameSite: 'Lax' as const },
-    { name: 'om_feedback_suppress', value: '1', url: BASE_URL, sameSite: 'Lax' as const },
-    { name: 'om_selected_tenant', value: tenantId, url: BASE_URL, sameSite: 'Lax' as const },
-    { name: 'om_selected_org', value: organizationId, url: BASE_URL, sameSite: 'Lax' as const },
+    { name: 'om_demo_notice_ack', value: 'ack', url: cookieUrl, sameSite: 'Lax' as const },
+    { name: 'om_cookie_notice_ack', value: 'ack', url: cookieUrl, sameSite: 'Lax' as const },
+    { name: 'om_feedback_suppress', value: '1', url: cookieUrl, sameSite: 'Lax' as const },
+    { name: SELECTED_TENANT_COOKIE, value: tenantId, url: cookieUrl, sameSite: 'Lax' as const },
+    { name: SELECTED_ORGANIZATION_COOKIE, value: organizationId, url: cookieUrl, sameSite: 'Lax' as const },
   ])
+}
+
+async function assertAllOwnerCellsResolved(page: Page, label: string): Promise<void> {
+  // Column 3 (`td:nth-child(3)`) is the `userId` owner column (after `deviceId` and `platform`).
+  const ownerLinks = page.locator('table tbody tr td:nth-child(3) a[href^="/backend/users/"]')
+  await expect(ownerLinks.first()).toBeVisible({ timeout: 15_000 })
+  await expect(async () => {
+    const count = await ownerLinks.count()
+    expect(count, `${label} should render at least one owner cell`).toBeGreaterThan(0)
+    for (let i = 0; i < count; i += 1) {
+      const text = (await ownerLinks.nth(i).innerText()).trim()
+      expect(RAW_UUID_PATTERN.test(text), `${label} owner cell "${text}" should not be a raw UUID`).toBe(false)
+    }
+  }).toPass({ timeout: 15_000 })
 }
 
 test.describe('TC-DEV-010: device owner picker and owner column render names, not raw ids', () => {
@@ -109,20 +126,21 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
 
     try {
       // -- Setup ---------------------------------------------------------------
-      const alicePassword = 'Sup3rSecret!pass'
+      const aliceName = `TC DEV 010 Alice ${suffix}`
+      const bobName = `TC DEV 010 Bob ${suffix}`
       aliceId = await createUserFixture(request, adminToken, {
         email: `tc-dev-010-alice-${suffix}@example.test`,
-        password: alicePassword,
+        password: TEST_PASSWORD,
         organizationId: scope.organizationId,
         roles: [],
-        name: `TC DEV 010 Alice ${suffix}`,
+        name: aliceName,
       })
       bobId = await createUserFixture(request, adminToken, {
         email: `tc-dev-010-bob-${suffix}@example.test`,
-        password: 'Sup3rSecret!pass',
+        password: TEST_PASSWORD,
         organizationId: scope.organizationId,
         roles: [],
-        name: `TC DEV 010 Bob ${suffix}`,
+        name: bobName,
       })
 
       const degradedRoleName = `qa_tc_dev_010_${suffix}`
@@ -130,10 +148,9 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       // Deliberately omit `auth.users.list`: `devices.admin`'s `dependsOn` is declarative-only,
       // so this role genuinely lacks user-directory access.
       await setRoleAclFeatures(request, adminToken, { roleId: degradedRoleId, features: ['devices.admin'] })
-      const degradedPassword = 'Sup3rSecret!pass'
       degradedRoleUserId = await createUserFixture(request, adminToken, {
         email: `tc-dev-010-degraded-${suffix}@example.test`,
-        password: degradedPassword,
+        password: TEST_PASSWORD,
         organizationId: scope.organizationId,
         roles: [degradedRoleName],
         name: `TC DEV 010 Degraded ${suffix}`,
@@ -145,8 +162,7 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
 
       const userField = page.locator('[data-crud-field-id="userId"]').first()
       const userInput = userField.getByRole('combobox').first()
-      const aliceName = `TC DEV 010 Alice ${suffix}`
-      await typeIntoCombobox(page, userInput, aliceName)
+      await typeIntoCombobox(userInput, aliceName)
 
       const options = page.getByRole('option')
       await expect(options).toHaveCount(1, { timeout: 10_000 })
@@ -164,17 +180,21 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       await page.waitForURL(/\/backend\/devices$/, { timeout: 15_000 })
       await expect(page.getByText('Device registered', { exact: true })).toBeVisible({ timeout: 10_000 })
 
-      const created = await apiRequest(request, 'GET', `${ADMIN_DEVICES_PATH}?userId=${aliceId}`, { token: adminToken })
-      const createdItems = (await readJsonSafe<{ items?: Array<{ id: string; deviceId: string }> }>(created))?.items ?? []
-      createdDeviceId = createdItems.find((item) => item.deviceId === deviceIdValue)?.id ?? null
-      expect(createdDeviceId, 'the device just registered through the form should exist').toBeTruthy()
+      await expect
+        .poll(async () => {
+          const created = await apiRequest(request, 'GET', `${ADMIN_DEVICES_PATH}?userId=${aliceId}`, { token: adminToken })
+          const createdItems = (await readJsonSafe<{ items?: Array<{ id: string; deviceId: string }> }>(created))?.items ?? []
+          createdDeviceId = createdItems.find((item) => item.deviceId === deviceIdValue)?.id ?? null
+          return createdDeviceId
+        }, { timeout: 15_000 })
+        .toBeTruthy()
 
       // -- Out-of-list values are rejected ---------------------------------------
       await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
       const userField2 = page.locator('[data-crud-field-id="userId"]').first()
       const userInput2 = userField2.getByRole('combobox').first()
       const bogusUuid = '00000000-0000-4000-8000-000000000000'
-      await typeIntoCombobox(page, userInput2, bogusUuid)
+      await typeIntoCombobox(userInput2, bogusUuid)
       await expect(page.getByRole('option')).toHaveCount(0, { timeout: 5_000 })
       await userInput2.blur()
       // `allowCustomValues: false` reverts typed text that does not match a known option.
@@ -198,21 +218,44 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
 
       await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(deviceIdValue)).toBeVisible({ timeout: 15_000 })
+      await expect(page.locator('table tbody tr td:nth-child(3)').filter({ hasText: bobName }).first()).toBeVisible({ timeout: 15_000 })
+      await assertAllOwnerCellsResolved(page, 'initial list')
 
-      const bobName = `TC DEV 010 Bob ${suffix}`
-      await expect
-        .poll(async () => (await page.getByText(bobName).count()) > 0, { timeout: 15_000 })
-        .toBe(true)
+      // Detail page shows the display name, not the raw id.
+      await page.goto(`/backend/devices/${apiRegisteredDeviceId}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText(bobName)).toBeVisible({ timeout: 15_000 })
 
-      const userCells = page.locator('table tbody tr td:nth-child(2)')
-      const cellCount = await userCells.count()
-      for (let i = 0; i < cellCount; i += 1) {
-        const text = (await userCells.nth(i).innerText()).trim()
-        expect(RAW_UUID_PATTERN.test(text), `owner cell "${text}" should not be a raw UUID`).toBe(false)
+      // -- Degradation (devices.admin without auth.users.list) --------------------
+      // Verified before inserting 50 pagination devices so `deviceIdValue` stays on page 1.
+      await loginAsScopedUser(
+        page,
+        `tc-dev-010-degraded-${suffix}@example.test`,
+        TEST_PASSWORD,
+        scope.tenantId,
+        scope.organizationId,
+      )
+      await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
+      await expect(page).not.toHaveURL(/\/login/)
+      await expect(page.getByText(deviceIdValue)).toBeVisible({ timeout: 15_000 })
+      const degradedOwnerLinks = page.locator('table tbody tr td:nth-child(3) a[href^="/backend/users/"]')
+      await expect(degradedOwnerLinks.first()).toBeVisible({ timeout: 15_000 })
+      const degradedCount = await degradedOwnerLinks.count()
+      let sawRawId = false
+      for (let i = 0; i < degradedCount; i += 1) {
+        const text = (await degradedOwnerLinks.nth(i).innerText()).trim()
+        if (RAW_UUID_PATTERN.test(text)) sawRawId = true
       }
+      expect(sawRawId, 'at least one owner cell should fall back to a bare id without auth.users.list').toBe(true)
 
-      // -- Owner column across pagination (pageSize=50 -> 51 devices pushes page 2)
-      // Exercises `useDeviceUserLabels`' incremental resolution of newly visible rows.
+      await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
+      const degradedUserField = page.locator('[data-crud-field-id="userId"]').first()
+      const degradedUserInput = degradedUserField.getByRole('combobox').first()
+      await typeIntoCombobox(degradedUserInput, aliceName)
+      await expect(page.getByRole('option')).toHaveCount(0, { timeout: 5_000 })
+
+      // -- Owner column across pagination (pageSize=50 -> 51+ devices pushes page 2)
+      // Exercises `useDeviceUserLabels` incremental resolution when advancing to page 2.
+      await login(page, 'admin')
       for (let i = 0; i < 50; i += 1) {
         paginationDeviceIds.push(
           await registerDeviceForUser(request, adminToken, {
@@ -223,68 +266,17 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
       }
 
       await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
-      await page.getByRole('button', { name: /Filters/i }).click()
-      const filterPanel = page.locator('.fixed.inset-0')
-      await expect(filterPanel).toBeVisible()
-      const filterUserInput = filterPanel.getByRole('combobox').first()
-      await typeIntoCombobox(page, filterUserInput, bobName)
-      await expect(filterPanel.getByRole('option', { name: new RegExp(bobName) })).toBeVisible({ timeout: 10_000 })
-      await filterPanel.getByRole('option', { name: new RegExp(bobName) }).first().click()
-      await filterPanel.getByRole('button', { name: /Apply/i }).first().click()
-      await expect(filterPanel).toBeHidden()
-
-      await expect
-        .poll(async () => (await page.getByText(bobName).count()) > 0, { timeout: 15_000 })
-        .toBe(true)
-      const page1Cells = page.locator('table tbody tr td:nth-child(2)')
-      const page1Count = await page1Cells.count()
-      for (let i = 0; i < page1Count; i += 1) {
-        const text = (await page1Cells.nth(i).innerText()).trim()
-        expect(RAW_UUID_PATTERN.test(text), `page 1 owner cell "${text}" should not be a raw UUID`).toBe(false)
-      }
+      await assertAllOwnerCellsResolved(page, 'page 1')
 
       const nextPageButton = page.getByRole('button', { name: 'Next page' })
-      await expect(nextPageButton).toBeEnabled({ timeout: 10_000 })
-      await nextPageButton.click()
-      await expect
-        .poll(async () => (await page.getByText(bobName).count()) > 0, { timeout: 15_000 })
-        .toBe(true)
-      const page2Cells = page.locator('table tbody tr td:nth-child(2)')
-      const page2Count = await page2Cells.count()
-      for (let i = 0; i < page2Count; i += 1) {
-        const text = (await page2Cells.nth(i).innerText()).trim()
-        expect(RAW_UUID_PATTERN.test(text), `page 2 owner cell "${text}" should not be a raw UUID`).toBe(false)
-      }
-
-      // Detail page shows the display name, not the raw id.
-      await page.goto(`/backend/devices/${apiRegisteredDeviceId}`, { waitUntil: 'domcontentloaded' })
-      await expect(page.getByText(bobName)).toBeVisible({ timeout: 15_000 })
-
-      // -- Degradation (devices.admin without auth.users.list) --------------------
-      await loginAsScopedUser(
-        page,
-        `tc-dev-010-degraded-${suffix}@example.test`,
-        degradedPassword,
-        scope.tenantId,
-        scope.organizationId,
+      await expect(nextPageButton).toBeEnabled({ timeout: 15_000 })
+      const page2ResponsePromise = page.waitForResponse(
+        (resp) => resp.url().includes(ADMIN_DEVICES_PATH) && resp.url().includes('page=2') && resp.ok(),
+        { timeout: 15_000 },
       )
-      await page.goto('/backend/devices', { waitUntil: 'domcontentloaded' })
-      await expect(page).not.toHaveURL(/\/login/)
-      await expect(page.getByText(deviceIdValue)).toBeVisible({ timeout: 15_000 })
-      const degradedCells = page.locator('table tbody tr td:nth-child(2)')
-      const degradedCount = await degradedCells.count()
-      let sawRawId = false
-      for (let i = 0; i < degradedCount; i += 1) {
-        const text = (await degradedCells.nth(i).innerText()).trim()
-        if (RAW_UUID_PATTERN.test(text)) sawRawId = true
-      }
-      expect(sawRawId, 'at least one owner cell should fall back to a bare id without auth.users.list').toBe(true)
-
-      await page.goto('/backend/devices/create', { waitUntil: 'domcontentloaded' })
-      const degradedUserField = page.locator('[data-crud-field-id="userId"]').first()
-      const degradedUserInput = degradedUserField.getByRole('combobox').first()
-      await typeIntoCombobox(page, degradedUserInput, aliceName)
-      await expect(page.getByRole('option')).toHaveCount(0, { timeout: 5_000 })
+      await nextPageButton.click()
+      await page2ResponsePromise
+      await assertAllOwnerCellsResolved(page, 'page 2')
     } finally {
       await deactivateDeviceIfExists(request, adminToken, createdDeviceId)
       await deactivateDeviceIfExists(request, adminToken, apiRegisteredDeviceId)

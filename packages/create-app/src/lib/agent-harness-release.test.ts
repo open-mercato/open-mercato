@@ -1432,6 +1432,53 @@ test('release command requires one explicit primary runner and rejects a duplica
   assert.match(duplicate.stderr, /must differ/)
 })
 
+test('release command validates --reasoning-effort level and requires a codex lane', () => {
+  const unusedTargets = path.join(os.tmpdir(), 'om-release-unused-targets')
+  const invalidLevel = spawnSync(process.execPath, [
+    releaseScript, '--runner', 'codex', '--reasoning-effort', 'ultra',
+    '--prepare-targets', unusedTargets, '--acknowledge-writes',
+  ], { encoding: 'utf8' })
+  assert.equal(invalidLevel.status, 2, `${invalidLevel.stdout}\n${invalidLevel.stderr}`)
+  assert.match(invalidLevel.stderr, /--reasoning-effort must be minimal, low, medium, high, or xhigh/)
+
+  const claudeOnly = spawnSync(process.execPath, [
+    releaseScript, '--runner', 'claude', '--reasoning-effort', 'high',
+    '--prepare-targets', unusedTargets, '--acknowledge-writes',
+  ], { encoding: 'utf8' })
+  assert.equal(claudeOnly.status, 2, `${claudeOnly.stdout}\n${claudeOnly.stderr}`)
+  assert.match(claudeOnly.stderr, /--reasoning-effort applies only when a codex lane is selected/)
+})
+
+test('release plan, schema, and codex lanes record and forward non-null reasoningEffort', () => {
+  const input = releaseInputs()
+  const plan = release.buildReleasePlan({ ...input, reasoningEffort: 'high' })
+  assert.deepEqual(plan.violations, [])
+  assert.deepEqual(plan.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null, reasoningEffort: 'high' })
+
+  const claudeWithPortability = releaseInputs()
+  claudeWithPortability.primaryRunner = 'claude'
+  claudeWithPortability.portabilityRunner = 'codex'
+  const claudePlan = release.buildReleasePlan({ ...claudeWithPortability, reasoningEffort: 'medium' })
+  assert.deepEqual(claudePlan.violations, [])
+  assert.deepEqual(claudePlan.runnerPolicy, { primaryRunner: 'claude', portabilityRunner: 'codex', reasoningEffort: 'medium' })
+
+  const schema = JSON.parse(fs.readFileSync(releaseSchema, 'utf8')) as {
+    properties: {
+      runnerPolicy: {
+        required: string[]
+        properties: { reasoningEffort: { type: string[]; enum: Array<string | null> } }
+      }
+    }
+  }
+  assert.ok(schema.properties.runnerPolicy.required.includes('reasoningEffort'))
+  assert.deepEqual(schema.properties.runnerPolicy.properties.reasoningEffort.enum, ['minimal', 'low', 'medium', 'high', 'xhigh', null])
+
+  const releaseSource = fs.readFileSync(releaseScript, 'utf8')
+  assert.match(releaseSource, /writableStep\.runner === 'codex' && options\.reasoningEffort \? \['--reasoning-effort', options\.reasoningEffort\] : \[\]/)
+  assert.match(releaseSource, /reviewStep\.runner === 'codex' && options\.reasoningEffort \? \['--reasoning-effort', options\.reasoningEffort\] : \[\]/)
+  assert.match(fs.readFileSync(releaseDoc, 'utf8'), /runnerPolicy[\s\S]{0,160}reasoningEffort/)
+})
+
 test('release preflight names newly writable business coverage instead of assuming a fixed matrix size', () => {
   const input = releaseInputs()
   input.cases.push({

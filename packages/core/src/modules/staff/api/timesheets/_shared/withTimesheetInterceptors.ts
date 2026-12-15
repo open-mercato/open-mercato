@@ -91,7 +91,10 @@ export type TimesheetInterceptorSession = {
    */
   respondWithDescriptor(
     descriptor: Record<string, unknown>,
-  ): Promise<{ ok: true; descriptor: Record<string, unknown> } | { ok: false; response: NextResponse }>
+  ): Promise<
+    | { ok: true; descriptor: Record<string, unknown>; headers: Record<string, string> }
+    | { ok: false; response: NextResponse }
+  >
 }
 
 export type TimesheetInterceptorRun =
@@ -225,7 +228,7 @@ export async function runTimesheetInterceptors(args: {
           return NextResponse.json(body, { status: statusCode })
         },
         async respondWithDescriptor(descriptor) {
-          return { ok: true, descriptor }
+          return { ok: true, descriptor, headers: {} }
         },
       },
     }
@@ -288,7 +291,7 @@ export async function runTimesheetInterceptors(args: {
             }),
           }
         }
-        return { ok: true, descriptor: after.body }
+        return { ok: true, descriptor: after.body, headers: after.headers }
       },
     },
   }

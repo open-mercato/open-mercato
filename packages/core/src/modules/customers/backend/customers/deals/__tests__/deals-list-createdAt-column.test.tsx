@@ -41,7 +41,7 @@ jest.mock('@tanstack/react-virtual', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => {
-  const apiCallMock = jest.fn(async () => ({
+  const apiCallMock = jest.fn<Promise<{ ok: boolean; status: number; result: unknown; response: unknown; cacheStatus: unknown }>, unknown[]>(async () => ({
     ok: true,
     status: 200,
     result: { items: [] },
@@ -50,9 +50,9 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => {
   }))
   return {
     apiCall: apiCallMock,
-    apiCallOrThrow: jest.fn(async (...args: unknown[]) => (apiCallMock as any)(...args)),
+    apiCallOrThrow: jest.fn(async (...args: unknown[]) => apiCallMock(...args)),
     readApiResultOrThrow: jest.fn(async (...args: unknown[]) => {
-      const call = await (apiCallMock as any)(...args)
+      const call = await apiCallMock(...args)
       return call.result
     }),
     withScopedApiRequestHeaders: (_headers: unknown, run: () => unknown) => run(),

@@ -5082,3 +5082,59 @@ test('catalog validation binds each semantic oracle to its own fixed runner', ()
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('catalog validation rejects missing, empty, or malformed routing timeoutFloors', () => {
+  const cases: Array<{ label: string; mutate: (routing: Record<string, unknown>) => void; expected: RegExp }> = [
+    {
+      label: 'missing timeoutFloors',
+      mutate: (routing) => { delete routing.timeoutFloors },
+      expected: /routing matrix must declare runner timeout floors/,
+    },
+    {
+      label: 'empty timeoutFloors',
+      mutate: (routing) => { routing.timeoutFloors = [] },
+      expected: /routing matrix must declare runner timeout floors/,
+    },
+    {
+      label: 'unknown runner',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'gemini', timeoutMs: 600_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'timeout below minimum',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'claude', timeoutMs: 30_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'invalid reasoningEffort',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'codex', reasoningEffort: 'ultra', timeoutMs: 600_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'invalid modelPattern',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'codex', modelPattern: 'bad pattern', timeoutMs: 600_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'unexpected floor property',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'claude', timeoutMs: 600_000, extra: true }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+  ]
+
+  for (const scenario of cases) {
+    const root = stageApp()
+    try {
+      const matrixPath = path.join(root, '.ai', 'harness', 'release-matrix.json')
+      const matrix = JSON.parse(fs.readFileSync(matrixPath, 'utf8')) as { routing: Record<string, unknown> }
+      scenario.mutate(matrix.routing)
+      fs.writeFileSync(matrixPath, `${JSON.stringify(matrix, null, 2)}\n`)
+
+      const result = runEvaluator(root, ['--all'])
+      assert.equal(result.status, 1, `${scenario.label}: ${result.stdout}\n${result.stderr}`)
+      assert.match(result.stderr, scenario.expected, scenario.label)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+})

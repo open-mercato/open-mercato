@@ -256,6 +256,9 @@ describe('runCustomRouteAfterInterceptors', () => {
     ['an invalid header name', { 'x foo': 'v' }],
     ['a value carrying CRLF', { 'x-foo': 'a\r\nx-injected: 1' }],
     ['a value outside Latin-1', { 'x-foo': 'café €' }],
+    ['an array instead of a header map', ['a']],
+    ['a non-string header value', { 'x-foo': 42 }],
+    ['a prototype-pollution header name', JSON.parse('{"__proto__":"polluted"}')],
   ])('fails with the runner\'s attributed error on %s', async (_label, headers) => {
     registerApiInterceptors([
       {

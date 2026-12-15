@@ -34,6 +34,7 @@ export type RunInterceptorsAfterResult = {
   statusCode: number
   body: Record<string, unknown>
   headers: Record<string, string>
+  mutatedHeaders?: Record<string, string>
 }
 
 function sanitizeObject(input?: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -85,6 +86,7 @@ function toErrorBody(interceptorId: string, error: unknown): Record<string, unkn
 // site that builds the response rather than here — which is why the merge below validates
 // instead of letting the throw escape the runner's attribution.
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 class InvalidInterceptorHeaderError extends Error {
   constructor(name: string) {
@@ -93,39 +95,47 @@ class InvalidInterceptorHeaderError extends Error {
   }
 }
 
+function isPlainHeaderMap(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 /**
- * Merge interceptor-returned headers over the ones accumulated so far.
- *
- * Header names are case-insensitive, so the merge lower-cases them. Without that,
- * `{ 'X-Foo': 'a' }` and `{ 'x-foo': 'b' }` survive as two distinct object keys and
- * `new Headers(obj)` APPENDS them into `x-foo: a, b` — a concatenation rather than the
- * last-wins collision rule `InterceptorAfterResult.headers` documents.
- *
- * Values are rejected on exactly what `new Headers()` rejects — NUL, CR, LF and code points
- * above U+00FF — so the failure is attributed here and nothing it accepts starts failing.
+ * Validate and normalize interceptor-returned headers into a lowercase map.
+ * Rejects arrays, non-plain objects, non-string values, prototype keys, invalid RFC 9110
+ * header names, and values containing NUL, CR, LF, or code points above U+00FF.
  */
-function mergeResponseHeaders(
-  current: Record<string, string>,
-  incoming: Record<string, string>,
-): Record<string, string> {
-  const merged = { ...current }
+function parseIncomingResponseHeaders(incoming: unknown): Record<string, string> {
+  if (!isPlainHeaderMap(incoming)) {
+    throw new InvalidInterceptorHeaderError('<headers>')
+  }
+  const parsed = Object.create(null) as Record<string, string>
   for (const [rawName, rawValue] of Object.entries(incoming)) {
-    const name = String(rawName).toLowerCase()
-    const value = String(rawValue)
-    if (!HEADER_NAME_PATTERN.test(name) || /[\0\r\n]|[^\x00-\xFF]/.test(value)) {
+    if (typeof rawValue !== 'string') {
       throw new InvalidInterceptorHeaderError(rawName)
     }
-    merged[name] = value
+    const name = rawName.toLowerCase()
+    if (
+      FORBIDDEN_HEADER_KEYS.has(name) ||
+      !HEADER_NAME_PATTERN.test(name) ||
+      /[\0\r\n]|[^\x00-\xFF]/.test(rawValue)
+    ) {
+      throw new InvalidInterceptorHeaderError(rawName)
+    }
+    parsed[name] = rawValue
   }
-  return merged
+  return Object.fromEntries(Object.entries(parsed))
 }
 
 function normalizeResponseHeaders(input?: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {}
+  const out = Object.create(null) as Record<string, string>
   for (const [name, value] of Object.entries(input ?? {})) {
-    out[String(name).toLowerCase()] = String(value)
+    const normalized = String(name).toLowerCase()
+    if (FORBIDDEN_HEADER_KEYS.has(normalized)) continue
+    out[normalized] = String(value)
   }
-  return out
+  return Object.fromEntries(Object.entries(out))
 }
 
 export async function runApiInterceptorsBefore(args: {
@@ -294,6 +304,7 @@ export async function runApiInterceptorsAfter(args: {
   const requestScope = args.scope === 'request'
   let body: Record<string, unknown> = { ...(args.response.body ?? {}) }
   let headers: Record<string, string> = normalizeResponseHeaders(args.response.headers)
+  const mutatedHeaders: Record<string, string> = {}
   let statusCode = args.response.statusCode
 
   const interceptors = getApiInterceptorsForRoute(routePath, method, args.scope)
@@ -319,8 +330,10 @@ export async function runApiInterceptorsAfter(args: {
       } else if (result.merge && typeof result.merge === 'object') {
         body = { ...body, ...result.merge }
       }
-      if (result.headers && typeof result.headers === 'object') {
-        headers = mergeResponseHeaders(headers, result.headers)
+      if (result.headers !== undefined) {
+        const incoming = parseIncomingResponseHeaders(result.headers)
+        headers = { ...headers, ...incoming }
+        Object.assign(mutatedHeaders, incoming)
       }
       if (requestScope && result.statusCode !== undefined) {
         if (!isReplacementStatus(result.statusCode)) {
@@ -335,26 +348,32 @@ export async function runApiInterceptorsAfter(args: {
         if (process.env.NODE_ENV !== 'production') {
           timeoutBody.interceptorId = interceptor.id
         }
+        const mutated = Object.keys(mutatedHeaders).length > 0 ? { mutatedHeaders } : {}
         return {
           ok: false,
           statusCode: 504,
           body: timeoutBody,
           headers,
+          ...mutated,
         }
       }
+      const mutated = Object.keys(mutatedHeaders).length > 0 ? { mutatedHeaders } : {}
       return {
         ok: false,
         statusCode: 500,
         body: toErrorBody(interceptor.id, error),
         headers,
+        ...mutated,
       }
     }
   }
 
+  const mutated = Object.keys(mutatedHeaders).length > 0 ? { mutatedHeaders } : {}
   return {
     ok: true,
     statusCode,
     body,
     headers,
+    ...mutated,
   }
 }

@@ -234,7 +234,7 @@ export function getSelectedOrganizationFromRequest(req: Request | { cookies?: { 
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
     const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
-    return val ?? null
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -247,7 +247,7 @@ export function getSelectedTenantFromRequest(
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
     const val = cookieContainer.get(SELECTED_TENANT_COOKIE)?.value
-    return val ?? null
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null

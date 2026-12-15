@@ -55,6 +55,14 @@ function packageSourceRoots(): string[] {
   return roots
 }
 
+/** Strip string literals and comments while preserving newlines so bracket scanning never trips on prose. */
+function stripStringsAndComments(source: string): string {
+  return source.replace(
+    /\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g,
+    (match) => match.replace(/[^\n]/g, ' '),
+  )
+}
+
 /** The source from `start` until the bracket opened there closes, or the end of an arrow expression. */
 function scanBody(source: string, start: number): string {
   let depth = 0
@@ -93,10 +101,10 @@ function resultVariables(source: string): string[] {
   return Array.from(new Set([...source.matchAll(binding)].map((match) => match[1])))
 }
 
-/** Every `NextResponse.json(` argument list in the source, balanced-paren scanned. */
+/** Every `NextResponse.json(` / `Response.json(` argument list in the source, balanced-paren scanned. */
 function responseCalls(source: string): string[] {
   const calls: string[] = []
-  const opener = /\bNextResponse\.json\s*\(/g
+  const opener = /\b(?:Next)?Response\.json\s*\(/g
   let match: RegExpExecArray | null
   while ((match = opener.exec(source))) {
     let depth = 1
@@ -137,7 +145,7 @@ describe('after-interceptor response headers reach every caller\'s response', ()
   it.each(
     files.map((file) => [relative(packagesDir, file).split(sep).join('/'), file] as const),
   )('%s forwards the interceptor headers on every response built from the result', (_name, file) => {
-    const source = readFileSync(file, 'utf8')
+    const source = stripStringsAndComments(readFileSync(file, 'utf8'))
     const variables = resultVariables(source)
     if (!variables.length) {
       throw new Error(
