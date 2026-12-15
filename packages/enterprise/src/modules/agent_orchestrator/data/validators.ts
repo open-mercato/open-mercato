@@ -1014,7 +1014,8 @@ export type GuardrailCheckListQuery = z.infer<typeof guardrailCheckListQuerySche
 /**
  * The `metrics` jsonb shape stored on an AgentMetricRollup row — the same KPIs
  * the /agents/:id/metrics endpoint computes live, precomputed per window. Null
- * rates mean "no denominator" (e.g. no evaluated runs) rather than zero.
+ * rates mean "no denominator" (e.g. no evaluated runs) rather than zero. A stored
+ * row that does not parse is treated as no fresh rollup and live-computed.
  */
 export const agentMetricRollupMetricsSchema = z.object({
   totalRuns: z.number().int().nonnegative(),
@@ -1026,18 +1027,15 @@ export const agentMetricRollupMetricsSchema = z.object({
   /** Null when runs in the window span multiple currencies; see `costMinorByCurrency`. */
   costMinorTotal: z.number().nonnegative().nullable(),
   /** Per-ISO-currency minor-unit spend totals (never sums across distinct currencies). */
-  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()).optional(),
+  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()),
   /** Unambiguous ISO currency code when all priced runs share one currency; else null. */
-  currency: z.string().length(3).nullable().optional(),
+  currency: z.string().length(3).nullable(),
   disposedProposals: z.number().int().nonnegative(),
   approveUnchangedRate: z.number().min(0).max(1).nullable(),
-  // Additive observability keys (UX data-honesty pass). Optional so rollup rows
-  // written before the upgrade still parse for the original KPIs — readers MUST
-  // treat a missing key as "no fresh rollup for that metric" and live-compute.
-  errorRuns: z.number().int().nonnegative().optional(),
-  errorRate: z.number().min(0).max(1).nullable().optional(),
-  p95LatencyMs: z.number().nonnegative().nullable().optional(),
-  evalPassedRuns: z.number().int().nonnegative().optional(),
+  errorRuns: z.number().int().nonnegative(),
+  errorRate: z.number().min(0).max(1).nullable(),
+  p95LatencyMs: z.number().nonnegative().nullable(),
+  evalPassedRuns: z.number().int().nonnegative(),
 })
 export type AgentMetricRollupMetrics = z.infer<typeof agentMetricRollupMetricsSchema>
 
