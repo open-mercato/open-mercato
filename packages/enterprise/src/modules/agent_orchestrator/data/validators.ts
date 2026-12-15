@@ -1211,6 +1211,8 @@ export const citableSourceSchema = z.object({
   sourceRef: z.string().min(1),
   locator: z.string().min(1),
   score: z.number(),
+  /** Redacted candidate text held in memory for `evidence_quote` (`fromCitableSources`); never persisted to `agent_context_bundles`. */
+  text: z.string().optional(),
 })
 export type CitableSource = z.infer<typeof citableSourceSchema>
 
@@ -1288,6 +1290,53 @@ const integrityRuleDisplayShape = {
   description: z.string().trim().min(1).max(600).optional(),
 }
 
+export const evidenceQuoteToolResultSourceSchema = z
+  .object({
+    /** Tool names whose successful results supply candidate source text (`a__b` ≡ `a.b`). */
+    tools: z.array(z.string().min(1).max(200)).min(1),
+    /** Optional path into each tool result to candidate records (e.g. `items[*]`). Omit when reading from the tool result root. */
+    items: integrityPathSchema.optional(),
+    /** Optional path to the text field (relative to each `items` record, or from the tool result root when `items` is omitted). Omit when the addressed node is already a string. */
+    text: integrityPathSchema.optional(),
+    /** Optional binding from an output item field to a key field on each candidate record. */
+    match: z
+      .object({
+        itemPath: integrityPathSchema,
+        resultPath: integrityPathSchema,
+      })
+      .strict()
+      .optional(),
+    /** Include in-process `delegate_agent` sub-run tool calls (native runner). */
+    includeSubRuns: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((source, ctx) => {
+    if (source.match && !source.text) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: 'Declare text path when match is set on fromToolResult',
+      })
+    }
+  })
+export type EvidenceQuoteToolResultSource = z.infer<typeof evidenceQuoteToolResultSourceSchema>
+
+export const evidenceQuoteCitableSourcesSchema = z
+  .object({
+    /** Optional filter by context source kind (`entity` | `document` | `retrieval`). Omit to search all kinds. */
+    sourceKinds: z.array(contextSourceKind).min(1).optional(),
+    /** Optional binding from an output item field to `sourceRef` or `locator` on each `CitableSource`. */
+    match: z
+      .object({
+        itemPath: integrityPathSchema,
+        field: z.enum(['sourceRef', 'locator']).default('sourceRef'),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+export type EvidenceQuoteCitableSources = z.infer<typeof evidenceQuoteCitableSourcesSchema>
+
 export const evidenceQuoteRuleSchema = z.object({
   id: integrityRuleIdSchema,
   ...integrityRuleDisplayShape,
@@ -1298,10 +1347,12 @@ export const evidenceQuoteRuleSchema = z.object({
   quote: integrityPathSchema,
   /** Where recomputed offsets are written back, relative to each item. */
   offsets: z.object({ start: integrityPathSchema, end: integrityPathSchema }).strict().optional(),
-  /** The quoted source: a run-input path, or an item path naming the input field. */
+  /** The quoted source: a run-input path, an item path naming the input field, successful tool results, or context citable sources. */
   source: z.union([
     z.object({ input: integrityPathSchema }).strict(),
     z.object({ fromItem: integrityPathSchema }).strict(),
+    z.object({ fromToolResult: evidenceQuoteToolResultSourceSchema }).strict(),
+    z.object({ fromCitableSources: evidenceQuoteCitableSourcesSchema }).strict(),
   ]),
   normalize: integrityNormalizeMode.default('nfkc_ws'),
   caseInsensitive: z.boolean().default(false),
