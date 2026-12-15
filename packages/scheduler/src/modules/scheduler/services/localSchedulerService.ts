@@ -98,8 +98,12 @@ export class LocalSchedulerService {
     await this.runPoll()
     if (!this.isRunning) return
 
-    // Schedule recurring polls
+    // Schedule recurring polls without overlapping an in-flight batch
     this.pollTimer = setInterval(() => {
+      if (this.activePolls.size > 0) {
+        logger.debug('Scheduler tick skipped: previous poll still active')
+        return
+      }
       this.runPoll().catch((error) => {
         logger.error('Poll error', { err: error })
       })
@@ -174,7 +178,7 @@ export class LocalSchedulerService {
             try {
               const em = container.resolve<EntityManager>('em')
               const persisted = await em.findOne(ScheduledJob, { id: schedule.id, deletedAt: null, isEnabled: true })
-              if (!persisted) return
+              if (!persisted || !persisted.nextRunAt || persisted.nextRunAt.getTime() > Date.now()) return
               assertScheduleEnvelope(persisted, {
                 scheduleId: schedule.id, scopeType: schedule.scopeType,
                 tenantId: schedule.tenantId, organizationId: schedule.organizationId,
