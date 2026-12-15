@@ -261,6 +261,7 @@
   "messages.objects.record": "Powiązany rekord",
   "messages.openMessageA11y": "Otwórz wiadomość od {sender}",
   "messages.openMessageDetailedA11y": "Otwórz wiadomość {subject} od {sender}, wysłaną {sentAt}",
+  "messages.optionalRequires.scheduler": "Zaplanowane wysyłanie wiadomości i automatyczne ponawianie dostarczenia e-mail",
   "messages.placeholders.attachmentIds": "Wklej UUID załącznika i naciśnij Enter",
   "messages.placeholders.body": "Napisz wiadomość...",
   "messages.placeholders.externalEmail": "name@example.com",

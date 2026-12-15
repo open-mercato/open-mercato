@@ -261,6 +261,7 @@
   "messages.objects.record": "Registro vinculado",
   "messages.openMessageA11y": "Abrir mensaje de {sender}",
   "messages.openMessageDetailedA11y": "Abrir mensaje {subject} de {sender}, enviado {sentAt}",
+  "messages.optionalRequires.scheduler": "Envío programado de mensajes y reintentos automáticos de correo electrónico",
   "messages.placeholders.attachmentIds": "Pega el UUID del adjunto y pulsa Enter",
   "messages.placeholders.body": "Escribe tu mensaje...",
   "messages.placeholders.externalEmail": "name@example.com",

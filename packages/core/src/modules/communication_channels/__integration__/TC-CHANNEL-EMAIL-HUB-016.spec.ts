@@ -24,6 +24,8 @@ import {
   useRaisedExternalEmailBudget,
 } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'customers', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-016 — "Send later" from the CRM email dialog.
  *

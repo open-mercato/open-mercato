@@ -261,6 +261,7 @@
   "messages.objects.record": "연결된 레코드",
   "messages.openMessageA11y": "{sender}님의 메시지 열기",
   "messages.openMessageDetailedA11y": "{sender}님이 {sentAt}에 보낸 {subject} 메시지 열기",
+  "messages.optionalRequires.scheduler": "예약 메시지 발송 및 자동 이메일 재시도 주기",
   "messages.placeholders.attachmentIds": "첨부 파일 UUID를 붙여넣고 Enter를 누르세요",
   "messages.placeholders.body": "메시지를 작성하세요...",
   "messages.placeholders.externalEmail": "name@example.com",

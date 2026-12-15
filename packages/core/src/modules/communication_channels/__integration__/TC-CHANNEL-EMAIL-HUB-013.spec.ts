@@ -21,6 +21,8 @@ import {
   useRaisedExternalEmailBudget,
 } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-013 — scheduled message through the sender's own mailbox.
  *

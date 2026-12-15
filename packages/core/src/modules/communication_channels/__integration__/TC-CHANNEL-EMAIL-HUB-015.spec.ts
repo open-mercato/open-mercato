@@ -21,6 +21,8 @@ import {
   useRaisedExternalEmailBudget,
 } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-015 — the sender's mailbox needs re-authentication at release.
  *

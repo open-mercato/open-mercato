@@ -4,6 +4,8 @@ import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { QA_COPY_RECIPIENT, QA_RECIPIENTS, useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-011 — "send separately" cannot be combined with copies.
  *

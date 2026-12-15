@@ -261,6 +261,7 @@
   "messages.objects.record": "Verknüpfter Datensatz",
   "messages.openMessageA11y": "Nachricht von {sender} öffnen",
   "messages.openMessageDetailedA11y": "Nachricht {subject} von {sender} öffnen, gesendet {sentAt}",
+  "messages.optionalRequires.scheduler": "Geplanter Nachrichtenversand und automatische E-Mail-Wiederholungsversuche",
   "messages.placeholders.attachmentIds": "Anhang-UUID einfügen und Enter drücken",
   "messages.placeholders.body": "Nachricht schreiben...",
   "messages.placeholders.externalEmail": "name@example.com",

@@ -261,6 +261,7 @@
   "messages.objects.record": "Linked record",
   "messages.openMessageA11y": "Open message from {sender}",
   "messages.openMessageDetailedA11y": "Open message {subject} from {sender}, sent {sentAt}",
+  "messages.optionalRequires.scheduler": "Scheduled message delivery and automatic email retry ticks",
   "messages.placeholders.attachmentIds": "Paste attachment UUID and press Enter",
   "messages.placeholders.body": "Write your message...",
   "messages.placeholders.externalEmail": "name@example.com",

@@ -17,6 +17,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { QA_COPY_RECIPIENT, QA_RECIPIENTS, useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'customers', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-012 — mailbox CC and CRM interactions per link.
  *

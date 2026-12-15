@@ -13,6 +13,8 @@ import {
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { readMessageScheduleRow, QA_RECIPIENTS, useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-014 — a saved draft is sent through the sender's mailbox.
  *

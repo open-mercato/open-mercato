@@ -17,6 +17,8 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { QA_RECIPIENTS, useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-010 — "send separately" through a connected mailbox.
  *
