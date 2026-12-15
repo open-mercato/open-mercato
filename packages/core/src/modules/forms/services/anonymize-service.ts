@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
+  FormAccessAudit,
   FormAttachment,
   FormInvitation,
   FormSubmission,
@@ -62,13 +63,25 @@ export type AnonymizeScope = {
  *
  * Irreversible per spec — the command surface forbids undo.
  */
+export type AnonymizeMode = 'sensitive' | 'erasure'
+
+export type AnonymizeOptions = {
+  mode?: AnonymizeMode
+}
+
 export class AnonymizeService {
   constructor(private readonly options: AnonymizeServiceOptions) {}
 
-  async anonymize(submissionId: string, scope: AnonymizeScope): Promise<{
+  async anonymize(
+    submissionId: string,
+    scope: AnonymizeScope,
+    options?: AnonymizeOptions,
+  ): Promise<{
     revisionsAnonymized: number
     submissionAnonymizedAt: Date
+    filesToDelete?: string[]
   }> {
+    const mode: AnonymizeMode = options?.mode ?? 'sensitive'
     const em = this.options.em
     const submission = await em.findOne(FormSubmission, {
       id: submissionId,
@@ -92,10 +105,18 @@ export class AnonymizeService {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
     })
+    const accessAudits =
+      mode === 'erasure'
+        ? await em.find(FormAccessAudit, {
+            submissionId: submission.id,
+            organizationId: submission.organizationId,
+          })
+        : []
 
-    const pendingRevisions = revisions.filter((revision) => !revision.anonymizedAt)
+    const pendingRevisions =
+      mode === 'erasure' ? revisions : revisions.filter((revision) => !revision.anonymizedAt)
     let compiled: CompiledFormVersion | null = null
-    if (pendingRevisions.length > 0) {
+    if (mode === 'sensitive' && pendingRevisions.length > 0) {
       const formVersion = await em.findOne(FormVersion, {
         id: submission.formVersionId,
         organizationId: scope.organizationId,
@@ -113,19 +134,32 @@ export class AnonymizeService {
     }
 
     let anonymizedCount = 0
-    const now = submission.anonymizedAt ?? new Date()
+    const now = mode === 'erasure' ? new Date() : (submission.anonymizedAt ?? new Date())
     for (const revision of pendingRevisions) {
       const plaintext = await this.options.encryption.decrypt(submission.organizationId, revision.data)
       const decoded = JSON.parse(plaintext.toString('utf-8')) as Record<string, unknown>
-      const tombstoned = applyTombstone(decoded, compiled as CompiledFormVersion)
+      const tombstoned =
+        mode === 'erasure'
+          ? applyFullTombstone(decoded)
+          : applyTombstone(decoded, compiled as CompiledFormVersion)
       const buffer = Buffer.from(JSON.stringify(tombstoned), 'utf-8')
       const reencrypted = await this.options.encryption.encrypt(submission.organizationId, buffer)
       revision.data = reencrypted
       revision.anonymizedAt = now
+      if (mode === 'erasure') {
+        revision.changeSummary = null
+      }
       anonymizedCount += 1
     }
 
+    const fileIdSet = new Set<string>()
+    if (submission.pdfSnapshotAttachmentId) {
+      fileIdSet.add(submission.pdfSnapshotAttachmentId)
+    }
     for (const attachment of attachments) {
+      if (attachment.fileId) {
+        fileIdSet.add(attachment.fileId)
+      }
       attachment.removedAt = attachment.removedAt ?? now
       attachment.payloadInline = null
       attachment.fileId = null
@@ -141,18 +175,38 @@ export class AnonymizeService {
       invitation.recipientRef = null
     }
 
+    for (const audit of accessAudits) {
+      audit.ip = null
+      audit.ua = null
+    }
+
     submission.anonymizedAt = now
     submission.pdfSnapshotAttachmentId = null
-    submission.submitMetadata = {
-      anonymized_at: now.toISOString(),
-    }
+    submission.submitMetadata =
+      mode === 'erasure'
+        ? {
+            anonymized_at: now.toISOString(),
+            erasure_mode: 'erasure',
+          }
+        : {
+            anonymized_at: now.toISOString(),
+          }
     await em.flush()
 
     return {
       revisionsAnonymized: anonymizedCount,
       submissionAnonymizedAt: now,
+      ...(mode === 'erasure' ? { filesToDelete: Array.from(fileIdSet) } : {}),
     }
   }
+}
+
+function applyFullTombstone(decoded: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  for (const key of Object.keys(decoded)) {
+    result[key] = ANONYMIZED_TOKEN
+  }
+  return result
 }
 
 function applyTombstone(

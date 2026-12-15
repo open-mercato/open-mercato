@@ -35,9 +35,8 @@ export const AI_PENDING_ACTION_APPROVE_FEATURE = 'ai_assistant.pending_actions.a
  * Allowed state-machine edges for `AiPendingAction.status`:
  *
  * ```
- *     pending ──┬─▶ confirmed ──▶ executing ──▶ failed
- *               │                        └──▶ (terminal success keeps status = 'confirmed'
- *               │                               and stores executionResult.recordId)
+ *     pending ──┬─▶ confirmed ──▶ executing ──┬─▶ failed
+ *               │                             └─▶ confirmed (terminal success with executionResult)
  *               ├─▶ cancelled
  *               └─▶ expired
  * ```

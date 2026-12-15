@@ -9,6 +9,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'sales',
     entityType: 'order',
+    previewRequiredFeatures: ['sales.orders.view'],
     messageTypes: objectMessageTypes,
     entityId: 'sales:sales_order',
     optionLabelField: 'number',
@@ -39,6 +40,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'sales',
     entityType: 'quote',
+    previewRequiredFeatures: ['sales.quotes.view'],
     messageTypes: objectMessageTypes,
     entityId: 'sales:sales_quote',
     optionLabelField: 'number',
@@ -69,6 +71,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'sales',
     entityType: 'channel',
+    previewRequiredFeatures: ['sales.channels.view'],
     messageTypes: objectMessageTypes,
     entityId: 'sales:sales_channel',
     optionLabelField: 'name',

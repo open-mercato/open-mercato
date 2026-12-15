@@ -14,9 +14,10 @@
  *   did.
  */
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, afterAll } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
+import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 
 jest.mock('../find-definition', () => ({
   findDefinitionForInstance: jest.fn(),
@@ -124,13 +125,13 @@ function makeEm(task: Row, instance: Row | null) {
   })
 
   const flush = jest.fn(async () => undefined)
+  const nativeUpdate = jest.fn(async () => 1)
   const create = jest.fn((_entity: unknown, data: Row) => {
     const row = { ...data }
     events.push(row)
     return row
   })
   const persist = jest.fn(() => ({ flush }))
-  const nativeUpdate = jest.fn(async () => 1)
 
   return {
     em: { findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
@@ -361,5 +362,97 @@ describe('completeUserTask on a live run is unchanged', () => {
     )
     expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
     expect(executeWorkflow).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('workflows.instance.resumed bus emission (#7186)', () => {
+  let busEmit: jest.Mock
+
+  beforeEach(() => {
+    busEmit = jest.fn(async () => {})
+    setGlobalEventBus({ emit: busEmit as never })
+  })
+
+  afterAll(() => {
+    setGlobalEventBus({ emit: async () => {} })
+  })
+
+  const resumedCalls = () => busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.resumed')
+
+  test('completing the task of a PAUSED run emits resumed exactly once', async () => {
+    const instance = makeInstance('PAUSED')
+    const harness = makeEm(makeTask(), instance)
+
+    await complete(harness.em)
+
+    expect(resumedCalls()).toHaveLength(1)
+    expect(resumedCalls()[0][1]).toMatchObject({
+      id: INSTANCE_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      workflowId: 'refunds',
+      status: 'RUNNING',
+    })
+    expect(resumedCalls()[0][1]).not.toHaveProperty('context')
+  })
+
+  test('overlapping completions of one PAUSED run: the task close is the claim, so only the winner records, publishes and drives', async () => {
+    let row: Row = { ...makeInstance('PAUSED'), waitVersion: 3 }
+    let taskOpen = true
+    const claim = async (entity: { name?: string }, where: Row, data: Row) => {
+      if (entity?.name === 'UserTask') {
+        if (!taskOpen) return 0
+        taskOpen = false
+        return 1
+      }
+      if (!Object.entries(where).every(([key, value]) => row[key] === value)) return 0
+      row = { ...row, status: data.status, waitVersion: (row.waitVersion as number) + 1 }
+      return 1
+    }
+    const first = makeEm(makeTask(), { ...row })
+    const second = makeEm(makeTask(), { ...row })
+    first.nativeUpdate.mockImplementation(claim as never)
+    second.nativeUpdate.mockImplementation(claim as never)
+
+    const results = await Promise.allSettled([complete(first.em), complete(second.em)])
+
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    const loser = results.find((result) => result.status === 'rejected') as PromiseRejectedResult
+    expect(loser.reason).toMatchObject({ code: 'TASK_NOT_FOUND' })
+    const completedAudits = [...first.events, ...second.events].filter((event) => event.eventType === 'USER_TASK_COMPLETED')
+    expect(completedAudits).toHaveLength(1)
+    expect(resumedCalls()).toHaveLength(1)
+    expect(transitionHandler.executeTransition).toHaveBeenCalledTimes(1)
+    expect(executeWorkflow).toHaveBeenCalledTimes(1)
+    const winner = first.events.length > 0 ? first : second
+    expect(winner.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: INSTANCE_ID, tenantId: TENANT, organizationId: ORG, status: 'PAUSED', currentStepId: 'review', waitVersion: 3 },
+      expect.objectContaining({ status: 'RUNNING' }),
+    )
+  })
+
+  test('a run another caller already resumed is neither driven nor announced again', async () => {
+    const harness = makeEm(makeTask(), makeInstance('PAUSED'))
+    harness.nativeUpdate.mockImplementation((async (entity: { name?: string }) =>
+      entity?.name === 'UserTask' ? 1 : 0) as never)
+
+    await complete(harness.em)
+
+    expect(resumedCalls()).toHaveLength(0)
+    expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
+    expect(executeWorkflow).not.toHaveBeenCalled()
+  })
+
+  test('completing the task of a RUNNING run emits nothing', async () => {
+    await complete(makeEm(makeTask(), makeInstance('RUNNING')).em)
+
+    expect(resumedCalls()).toHaveLength(0)
+  })
+
+  test('completing a branch task of a FORKED run emits nothing', async () => {
+    await complete(makeEm(makeTask({ branchInstanceId: BRANCH_INSTANCE_ID }), makeInstance('FORKED')).em)
+
+    expect(resumedCalls()).toHaveLength(0)
   })
 })

@@ -125,6 +125,8 @@ function toSafeCount(value: unknown): number {
   return parsed
 }
 
+export class WorkInboxReadSessionError extends Error {}
+
 export const sqlWorkInboxReadSession: WorkInboxReadSession = {
   async run(em, work) {
     if (em.isInTransaction()) return work(em)
@@ -135,9 +137,31 @@ export const sqlWorkInboxReadSession: WorkInboxReadSession = {
   },
 
   async isolate(em, work) {
-    return em.transactional((nested) => work(nested), {
-      propagation: TransactionPropagation.NESTED,
-    })
+    let sourceFailure: { error: unknown } | undefined
+    try {
+      return await em.transactional(async (nested) => {
+        try {
+          return await work(nested)
+        } catch (error) {
+          sourceFailure = { error }
+          throw error
+        }
+      }, { propagation: TransactionPropagation.NESTED })
+    } catch (error) {
+      // A failure creating, releasing or rolling back the savepoint belongs to
+      // the shared snapshot. Only the original source failure can be isolated.
+      if (!sourceFailure || sourceFailure.error !== error) {
+        throw new WorkInboxReadSessionError('Work Inbox read transaction failed', { cause: error })
+      }
+      // MikroORM preserves the callback error even when rollback fails. Check
+      // the parent transaction itself before treating this as a local failure.
+      try {
+        await em.getConnection().execute('select 1', [], 'get', em.getTransactionContext())
+      } catch (cause) {
+        throw new WorkInboxReadSessionError('Work Inbox read transaction failed', { cause })
+      }
+      throw error
+    }
   },
 
   async countKeys(em, source) {

@@ -14,6 +14,7 @@ import {
 } from '../packages/cli/src/lib/testing/runtime-utils'
 import { createDevSplashCodingFlow } from './dev-splash-coding-flow.mjs'
 import { createEnvFileFromExample } from './dev-env-file.mjs'
+import { resolveEphemeralEncryptionKeyEnv } from './dev-ephemeral-encryption-key.mjs'
 import { createEphemeralDatabaseGuard } from '../packages/cli/src/lib/testing/ephemeral-database-guard'
 import { createEphemeralShutdownController } from './dev-ephemeral-shutdown.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
@@ -1197,6 +1198,7 @@ async function main(): Promise<void> {
       defaultHostname: '127.0.0.1',
     }).url
 
+    Object.assign(process.env, resolveEphemeralEncryptionKeyEnv({ envPath, env: process.env }))
     const initEnvironment = {
       ...process.env,
       DATABASE_URL: postgres.databaseUrl,

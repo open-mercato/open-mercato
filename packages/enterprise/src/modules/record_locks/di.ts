@@ -11,6 +11,7 @@ import { createCommandOptimisticLockGuardService } from '@open-mercato/shared/li
 import { createRecordLockService } from './lib/recordLockService'
 import type { RecordLockService } from './lib/recordLockService'
 import { createRecordLockCrudMutationGuardService } from './lib/crudMutationGuardService'
+import { createRecordLocksPrivacyHandler } from './lib/privacy'
 
 export function register(container: AppContainer) {
   container.register({
@@ -60,6 +61,9 @@ export function register(container: AppContainer) {
         resolveExpected: ({ expectedFromHeader, resourceKind }) =>
           cradle.recordLockService.resolveExpectedVersion({ expectedFromHeader, resourceKind }),
       }),
+    ).scoped().proxy(),
+    recordLocksPrivacyHandler: asFunction((cradle: { em: EntityManager }) =>
+      createRecordLocksPrivacyHandler(cradle.em),
     ).scoped().proxy(),
   })
 }

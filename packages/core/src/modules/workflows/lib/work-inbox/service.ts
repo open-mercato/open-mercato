@@ -33,7 +33,7 @@ import type {
   WorkInboxSourceIssue,
   WorkInboxSourceIssueCode,
 } from './provider'
-import { sqlWorkInboxReadSession } from './read-session'
+import { sqlWorkInboxReadSession, WorkInboxReadSessionError } from './read-session'
 import type { WorkInboxReadSession, WorkInboxSelectedKey } from './read-session'
 import type { TaskEntityHiddenMarker } from '../task-visibility-request'
 
@@ -114,6 +114,7 @@ class WorkInboxHydrationContractError extends Error {
 }
 
 function assertHydrationWithinPage(
+  entry: WorkInboxSourceEntry,
   ids: readonly string[],
   rows: WorkInboxRow[],
   entityHidden: TaskEntityHiddenMarker[],
@@ -122,14 +123,25 @@ function assertHydrationWithinPage(
   const seen = new Set<string>()
   for (const row of rows) {
     if (!requested.has(row.id) || seen.has(row.id)) {
-      throw new WorkInboxHydrationContractError('work inbox hydration returned a row outside the selected page')
+      throw new WorkInboxHydrationContractError(
+        'work inbox hydration returned a row outside the selected page',
+      )
+    }
+    if (row.moduleId !== entry.moduleId || row.kind !== entry.provider.kind) {
+      throw new WorkInboxHydrationContractError(
+        'work inbox hydration returned a row with a mismatched source identity',
+      )
     }
     seen.add(row.id)
   }
+  const seenHidden = new Set<string>()
   for (const marker of entityHidden) {
-    if (!requested.has(marker.id)) {
-      throw new WorkInboxHydrationContractError('work inbox hydration reported a hidden row outside the selected page')
+    if (!requested.has(marker.id) || seen.has(marker.id) || seenHidden.has(marker.id)) {
+      throw new WorkInboxHydrationContractError(
+        'work inbox hydration reported a hidden row outside the selected page',
+      )
     }
+    seenHidden.add(marker.id)
   }
 }
 
@@ -169,8 +181,11 @@ export async function listWorkInbox(
     entityHidden: TaskEntityHiddenMarker[]
     candidateCount: number
   }): WorkInboxListResult => {
+    const total = page.total + (legacy?.total ?? 0)
+    if (!Number.isSafeInteger(total)) {
+      throw new Error('[internal] work inbox candidate total is outside the safe integer range')
+    }
     if (!legacy) return { ...page, kinds, degradedKinds, sourceIssues }
-    const total = page.total + legacy.total
     return {
       rows: sortWorkInboxRows([...page.rows, ...legacy.rows]).slice(query.offset, query.offset + query.limit),
       total,
@@ -210,6 +225,7 @@ export async function listWorkInbox(
         kinds.push(entry.provider.kind)
         if (outcome) prepared.push({ entry, ...outcome })
       } catch (error) {
+        if (error instanceof WorkInboxReadSessionError) throw error
         reportSourceFailure(entry, 'prepare', error)
         markIssue(entry, 'source-failed')
       }
@@ -253,12 +269,13 @@ export async function listWorkInbox(
             source.preparation.hydrate(ids, sourceContext(context, source.entry, isolated)),
           )
           const hidden = result.entityHidden ?? []
-          assertHydrationWithinPage(ids, result.rows, hidden)
+          assertHydrationWithinPage(source.entry, ids, result.rows, hidden)
           for (const row of result.rows) {
             hydrated.set(sourceKey(source.entry.moduleId, source.entry.provider.kind) + `\u0000${row.id}`, row)
           }
           entityHidden.push(...hidden)
         } catch (error) {
+          if (error instanceof WorkInboxReadSessionError) throw error
           reportSourceFailure(source.entry, 'hydrate', error)
           failed = source
           break

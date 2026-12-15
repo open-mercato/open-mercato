@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { TagsInput } from '@open-mercato/ui/backend/inputs/TagsInput'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -38,6 +39,7 @@ export function ProductCategorizeSection({
   initialCategoryIds,
 }: ProductCategorizeSectionProps) {
   const t = useT()
+  const { channelsPath } = useCatalogCommercialLookups()
   const [categoryOptionsMap, setCategoryOptionsMap] = React.useState<Record<string, ProductCategorizePickerOption>>({})
   const [channelOptionsMap, setChannelOptionsMap] = React.useState<Record<string, ProductCategorizePickerOption>>({})
   const [tagOptionsMap, setTagOptionsMap] = React.useState<Record<string, ProductCategorizePickerOption>>({})
@@ -144,11 +146,12 @@ export function ProductCategorizeSection({
 
   const loadChannelSuggestions = React.useCallback(
     async (term?: string) => {
+      if (!channelsPath) return []
       try {
         const params = new URLSearchParams({ pageSize: '100', isActive: 'true' })
         if (term && term.trim().length) params.set('search', term.trim())
         const payload = await readApiResultOrThrow<{ items?: Array<{ id?: string; name?: string; code?: string }> }>(
-          `/api/sales/channels?${params.toString()}`,
+          `${channelsPath}?${params.toString()}`,
           undefined,
           { errorMessage: t('catalog.products.filters.channelsLoadError', 'Failed to load channels') },
         )
@@ -177,7 +180,7 @@ export function ProductCategorizeSection({
         return []
       }
     },
-    [registerPickerOptions, t],
+    [channelsPath, registerPickerOptions, t],
   )
 
   const loadTagSuggestions = React.useCallback(
@@ -245,6 +248,7 @@ export function ProductCategorizeSection({
           value={Array.isArray(values.channelIds) ? values.channelIds : []}
           onChange={(next) => setValue('channelIds', next)}
           suggestions={channelSuggestions}
+          disabled={!channelsPath}
           loadSuggestions={loadChannelSuggestions}
           allowCustomValues={false}
           resolveLabel={resolveChannelLabel}

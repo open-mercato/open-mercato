@@ -57,6 +57,8 @@ export const oidcCallbackSchema = z.object({
 
 // --- Admin API schemas ---
 
+export const ssoConfigIdSchema = uuid()
+
 export const ssoConfigAdminCreateSchema = z.object({
   name: z.string().min(1).max(255),
   organizationId: uuid().optional(),

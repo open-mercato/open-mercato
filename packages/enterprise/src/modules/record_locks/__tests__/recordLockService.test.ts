@@ -4,7 +4,7 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { RecordLockService } from '../lib/recordLockService'
 import { createRecordLockCrudMutationGuardService } from '../lib/crudMutationGuardService'
-import type { RecordLockSettings } from '../lib/config'
+import { DEFAULT_RECORD_LOCK_SETTINGS, type RecordLockSettings } from '../lib/config'
 import { emitRecordLocksEvent } from '../events'
 
 jest.mock('../events', () => ({
@@ -70,6 +70,62 @@ function createService(
     rbacService,
   }
 }
+
+describe('record-lock settings scope', () => {
+  const tenantId = '60000000-0000-4000-8000-000000000001'
+
+  test('uses the tenant scope and supplies the built-in fallback', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.getValue.mockResolvedValueOnce(null)
+    await expect(service.getSettings(tenantId)).resolves.toEqual(DEFAULT_RECORD_LOCK_SETTINGS)
+    expect(moduleConfigService.getValue).toHaveBeenCalledWith('record_locks', 'settings', {
+      defaultValue: DEFAULT_RECORD_LOCK_SETTINGS,
+      scope: { tenantId },
+    })
+  })
+
+  test('persists settings to the tenant scope', async () => {
+    const { service, moduleConfigService } = createService()
+    const settings = await service.saveSettings(DEFAULT_SETTINGS, tenantId)
+    expect(moduleConfigService.setValue).toHaveBeenCalledTimes(1)
+    expect(moduleConfigService.setValue).toHaveBeenCalledWith('record_locks', 'settings', settings, { tenantId })
+  })
+
+  test('returns the effective settings with their stored version', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.getRecord = jest.fn().mockResolvedValue({
+      value: { ...DEFAULT_SETTINGS, heartbeatSeconds: 60 },
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    })
+    const record = await service.getSettingsRecord(tenantId)
+    expect(record.updatedAt).toBe('2026-11-20T10:00:00.000Z')
+    expect(record.settings.heartbeatSeconds).toBe(60)
+    expect(moduleConfigService.getRecord).toHaveBeenCalledWith('record_locks', 'settings', { tenantId })
+  })
+
+  test('returns built-in defaults without a version when nothing is stored', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.getRecord = jest.fn().mockResolvedValue(null)
+    await expect(service.getSettingsRecord(tenantId)).resolves.toEqual({
+      settings: DEFAULT_RECORD_LOCK_SETTINGS,
+      updatedAt: null,
+    })
+  })
+
+  test('returns the saved version after persisting', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.setValue.mockResolvedValueOnce({ updatedAt: '2026-11-20T10:05:00.000Z' })
+    const record = await service.saveSettingsRecord(DEFAULT_SETTINGS, tenantId)
+    expect(record.updatedAt).toBe('2026-11-20T10:05:00.000Z')
+    expect(moduleConfigService.setValue).toHaveBeenCalledWith('record_locks', 'settings', record.settings, { tenantId })
+  })
+
+  test('requires a tenant for persistence', async () => {
+    const { service, moduleConfigService } = createService()
+    await expect(service.saveSettings(DEFAULT_SETTINGS, '')).rejects.toThrow('require a tenant')
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+})
 
 function buildLock(overrides: Partial<Record<string, unknown>> = {}) {
   const now = new Date('2026-02-17T10:00:00.000Z')
@@ -1617,5 +1673,20 @@ describe('legacy Record Locks construction with a bound Audit Logs owner', () =>
       : { ok: true, latestActionLogId: null })
     expect(findLatestResourceHistory).toHaveBeenCalledTimes(registered ? 1 : 0)
     await scope.dispose()
+  })
+})
+
+describe('post-mutation lock ownership for API keys (#8884)', () => {
+  it('does not query user-owned locks using an API-key subject', async () => {
+    const { service, em } = createService()
+    await service.releaseAfterMutation({
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      userId: 'api_key:33333333-3333-4333-8333-333333333333',
+      resourceKind: 'sales.quote',
+      resourceId: '44444444-4444-4444-8444-444444444444',
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

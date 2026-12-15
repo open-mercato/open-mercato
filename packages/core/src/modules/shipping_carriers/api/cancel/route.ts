@@ -2,6 +2,7 @@ import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -40,13 +41,18 @@ export async function POST(req: Request) {
   const parsed = cancelShipmentSchema.safeParse(payload)
   if (!parsed.success) return invalidPayloadResponse(parsed.error)
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const guardUserId = resolveGuardUserId(auth)
   const guardResult = await runRouteMutationGuards({
     container,
     req,
     auth: {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: guardUserId,
     },
     input: {
@@ -73,7 +79,7 @@ export async function POST(req: Request) {
   try {
     const result = await service.cancelShipment({
       ...parsed.data,
-      organizationId: auth.orgId as string,
+      organizationId,
       tenantId: auth.tenantId,
     })
 

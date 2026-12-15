@@ -749,6 +749,41 @@ describe('Action Executor', () => {
         expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
       })
 
+      it('keeps one temporary key alive while retrying a marked authentication rejection', async () => {
+        const { context, createdApiKeys } = createOpenMercatoContext()
+        mockFetch.mockImplementationOnce(async () => {
+          expect(createdApiKeys[0].deletedAt).toBeFalsy()
+          return new Response(null, { status: 429, headers: { 'retry-after': '1', 'x-om-api-key-verification-throttled': '1' } })
+        }).mockImplementationOnce(async () => {
+          expect(createdApiKeys[0].deletedAt).toBeFalsy()
+          return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+        })
+        const result = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: { endpoint: '/api/business_rules/rules', method: 'POST', apiKeyId: apiKeyProfileId, body: { value: 1 } },
+        }, context)
+        expect(result.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        expect(mockFetch.mock.calls[0]).toEqual(mockFetch.mock.calls[1])
+        expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe('manual')
+        expect(createdApiKeys).toHaveLength(1)
+        expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+      })
+
+      it.each([429, 302])('does not replay a domain response or redirect with status %s', async (status) => {
+        const { context, createdApiKeys } = createOpenMercatoContext()
+        mockFetch.mockResolvedValue(new Response(null, { status, headers: { 'retry-after': '1', location: 'https://external.example.test/api/action' } }))
+        const result = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: { endpoint: '/api/business_rules/rules', method: 'POST', apiKeyId: apiKeyProfileId },
+        }, context)
+        expect(result.success).toBe(false)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe('manual')
+        expect(createdApiKeys).toHaveLength(1)
+        expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+      })
+
       it.each([
         { kind: 'session', sessionUserId: 'user-123', expectedSuccess: false },
         { kind: 'independent', sessionUserId: null, expectedSuccess: true },
@@ -860,6 +895,28 @@ describe('Action Executor', () => {
         expect(options.headers['X-Business-Rule-Entity-Type']).toBe('WorkOrder')
         expect(options.headers['X-Business-Rule-Entity-Id']).toBe('wo-001')
         expect(JSON.parse(options.body)).toEqual({ entityId: 'wo-001', priority: 'HIGH' })
+      })
+
+      it('preserves quotes in a JSON string and serializes bare placeholders as typed values', async () => {
+        mockFetch.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }))
+        const displayName = 'Marta "MJ" Nowak'
+        const options = { weekdays: ['Monday'], retries: 2 }
+        const { context } = createOpenMercatoContext({
+          data: { displayName, options, enabled: true },
+        })
+        await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"displayName":"{{data.displayName}}","options":{{data.options}},"enabled":{{data.enabled}}}',
+          },
+        }, context)
+
+        const requestBody = mockFetch.mock.calls[0]?.[1]?.body
+        expect(typeof requestBody).toBe('string')
+        expect(JSON.parse(String(requestBody))).toEqual({ displayName, options, enabled: true })
       })
 
       it('should mark the action as failed on non-2xx responses', async () => {

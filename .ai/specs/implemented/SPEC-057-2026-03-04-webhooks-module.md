@@ -1385,6 +1385,23 @@ The `webhook_custom` provider enables admin-configurable webhooks without code. 
 
 ## 12. Backward Compatibility Considerations
 
+### Migration & Backward Compatibility — Strategy configuration (#7594)
+
+Webhook detail and update responses return `strategyConfig: null` for callers
+without `webhooks.secrets` in the webhook's organization. Strategies can place
+a delivery destination in this object. Authorized callers still receive the
+stored object, and the response schema continues to accept an object or null.
+API clients should omit `strategyConfig` on unrelated updates instead of
+copying this field from a redacted response. The webhook editor already omits it.
+Startup, operator configuration, and stored values require no migration.
+
+Detail and action lookups preserve the validated all-organizations selection and
+its feature-bound organization filter rather than falling back to the actor's
+home organization. PostgreSQL coverage includes non-home webhook/delivery
+lookups, denied organizations and cross-tenant record IDs. The integration
+delivery inspector translates its status, clipboard controls and provider
+description in all supported locales.
+
 ### Initial Rollout Compatibility (2026-03)
 
 The initial rollout introduced only new code:
@@ -1485,6 +1502,7 @@ No existing spec contracts are broken. The updates are additive cross-references
 | 2026-03-19 | Added pay-links alignment note: outbound webhooks must support checkout lifecycle automation through stable post-commit events |
 | 2026-07-10 | Bounded public webhook request bodies before signature verification with a configurable 1 MiB default and streamed-byte enforcement |
 | 2026-11-07 | Outbound delivery worker ignores jobs for finished deliveries and claims a delivery (`pending` once its retry is due, or `sending` past webhook timeout + 15 s) with one conditional update before sending; a job that loses the claim schedules one re-check, and a throw after the claim returns the delivery to `pending` |
+| 2026-12-08 | Restrict destination/diagnostic responses by record-scoped secrets permission, preserve all-organizations detail/action scope, and translate integration delivery inspection; add scope and consumer regressions. |
 
 ---
 

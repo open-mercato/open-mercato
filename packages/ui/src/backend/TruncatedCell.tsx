@@ -106,7 +106,7 @@ export function TruncatedCell({
     <div
       ref={contentRef}
       className={cn(
-        'overflow-hidden text-ellipsis whitespace-nowrap',
+        'overflow-hidden text-ellipsis whitespace-nowrap *:max-w-full',
         classMaxWidth,
         className
       )}

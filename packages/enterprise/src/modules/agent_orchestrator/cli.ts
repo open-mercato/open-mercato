@@ -4,6 +4,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { recomputeRunCosts } from './lib/pricing/recompute'
+import { createCostCurrencyResolver } from './lib/pricing/costMoney'
+import { buildCompactSnapshot } from './lib/pricing/snapshot'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AgentTokenUsage } from './lib/tokens/types'
@@ -71,6 +74,7 @@ import {
   runPrincipalSync,
 } from './lib/identity/principalSyncCommand'
 import { registerTraceContentRetentionSchedules } from './lib/trace/contentRetentionSchedule'
+import { buildDemoExternalRunId, cleanDemoSeedRows } from './lib/demo/demoSeedCleanup'
 
 function parseArgs(args: string[]): Record<string, string> {
   const result: Record<string, string> = {}
@@ -303,8 +307,9 @@ function randomBetween(min: number, max: number): number {
 
 /**
  * Seeds a realistic demo dataset for the cockpit (overview KPIs, caseload
- * queue, traces, processes, corrections). Rows are tagged with
- * `input.demoSeed = true` so `--clean true` can remove them again.
+ * queue, traces, processes, corrections). Rows are tagged via the plaintext
+ * `external_run_id` prefix (`demo:<runId>`) so `--clean true` removes them
+ * cleanly even when `agent_runs.input` is encrypted at rest.
  *
  *   yarn mercato agent_orchestrator seed-demo [--tenant <id> --org <id>] [--clean true]
  */
@@ -333,11 +338,7 @@ const seedDemo: ModuleCli = {
     console.log(`Seeding agent_orchestrator demo data into tenant=${tenantId} org=${organizationId}`)
 
     if (args.clean === 'true') {
-      await connection.execute(`delete from agent_corrections where tenant_id = ? and agent_run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_tool_calls where tenant_id = ? and agent_run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_spans where tenant_id = ? and agent_run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_proposals where tenant_id = ? and run_id in (select id from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true'))`, [tenantId, tenantId])
-      await connection.execute(`delete from agent_runs where tenant_id = ? and ((input->>'demoSeed') = 'true' or (input->'demo'->>'seed') = 'true')`, [tenantId])
+      await cleanDemoSeedRows(connection, { tenantId: tenantId!, organizationId: organizationId! })
       console.log('Previous demo rows removed.')
       if (!args.seed || args.seed === 'false') return
     }
@@ -384,14 +385,16 @@ const seedDemo: ModuleCli = {
           ? { stage: spec.stageByRationale[rationaleIndex], dealName: subject }
           : spec.buildActionPayload(subject)
 
+        const runId = randomUUID()
         const run = em.create(AgentRun, {
-          id: randomUUID(),
+          id: runId,
           tenantId: tenantId!,
           organizationId: organizationId!,
           agentId: spec.id,
           workflowInstanceId,
           stepId: workflowInstanceId ? 'assess' : null,
           runtime: spec.runtime,
+          externalRunId: buildDemoExternalRunId(runId),
           model: spec.model,
           agentVersion: 'v1',
           status: isRunning ? 'running' : isError ? 'error' : 'ok',
@@ -592,7 +595,7 @@ const EVAL_REPORT_FILE_NAMES: Record<EvalReportFormat, string> = {
   junit: 'junit.xml',
 }
 const EVAL_GATE_USAGE =
-  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
+  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
   '  --tenant/--org fall back to OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID.\n' +
   '  --user (or OM_EVAL_USER_ID) runs the cases as that operator; without it they run as the agent\'s principal.'
 
@@ -657,7 +660,7 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  *     [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] \
  *     [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] \
  *     [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] \
- *     [--offline true] [--on-fixture-miss error|live] [--fixtures-from-run <runId> --record <dir> [--case <key>]] \
+ *     [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] \
  *     [--user <userId>]
  *
  * A thin wrapper over the SAME library the workbench uses — one scorer registry,
@@ -829,6 +832,7 @@ const evalGate: ModuleCli = {
       record: args.record,
       replay: args.replay,
       onFixtureMiss: args['on-fixture-miss'],
+      fixtureMatch: args['fixture-match'],
       perTrial: args.record !== undefined || args.offline === 'true' || Boolean(casesFile?.cases.some((entry) => entry.fixtures?.model)),
       fixturesFromRun: args['fixtures-from-run'],
       casesFile: casesFile ?? null,
@@ -1252,6 +1256,7 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
     const ctx: CommandRuntimeContext = {
       container,
       auth: null,
+      tenantId,
       organizationScope: null,
       selectedOrganizationId: organizationId,
       organizationIds: [organizationId],
@@ -1286,6 +1291,9 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
   console.log(`Updated:     ${formatImportCounts(result.updated)}`)
   console.log(`Unchanged:   ${formatImportCounts(result.unchanged)}`)
   console.log(`Cases are:   ${approve ? 'approved' : 'drafts (approve them in the UI, or re-run with --approve true --user <userId>)'}`)
+  for (const warning of result.warnings ?? []) {
+    console.warn(`Warning: ${warning.message}`)
+  }
 }
 
 /**
@@ -1553,6 +1561,60 @@ const traceRetentionSchedule: ModuleCli = {
   },
 }
 
+const recomputeCosts: ModuleCli = {
+  command: 'recompute-costs',
+  async run(rest: string[]) {
+    const args = parseArgs(rest ?? [])
+    const since = args.since ? new Date(args.since) : null
+    if (since && Number.isNaN(since.getTime())) {
+      console.error('Invalid --since date (use YYYY-MM-DD).')
+      process.exitCode = 1
+      return
+    }
+    const { resolve } = await createRequestContainer()
+    const em = (resolve('em') as EntityManager).fork()
+    const summary = await recomputeRunCosts(em, {
+      resolveCostCurrency: createCostCurrencyResolver({ resolve }),
+      tenantId: args.tenant ?? null,
+      since,
+      model: args.model ?? null,
+      force: args.force === 'true' || args.force === '',
+    })
+    for (const scope of summary.workflowInstanceIds) {
+      await recomputeProcessInstance(em.fork(), { tenantId: scope.tenantId, organizationId: scope.organizationId }, scope.workflowInstanceId)
+    }
+    console.log(
+      `Done. ${summary.scanned} run(s) scanned: ${summary.priced} priced, ${summary.unpriced} without a price; ${summary.workflowInstanceIds.length} process(es) re-rolled.`,
+    )
+  },
+}
+
+const DEFAULT_LITELLM_PRICES_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
+
+const pricingSnapshot: ModuleCli = {
+  command: 'pricing-snapshot',
+  async run(rest: string[]) {
+    const args = parseArgs(rest ?? [])
+    const date = args.date ?? new Date().toISOString().slice(0, 10)
+    let payload: unknown
+    if (args.file) {
+      const { readFile } = await import('node:fs/promises')
+      payload = JSON.parse(await readFile(args.file, 'utf8'))
+    } else {
+      const response = await fetch(args.url ?? process.env.OM_AGENT_PRICING_LITELLM_URL ?? DEFAULT_LITELLM_PRICES_URL)
+      if (!response.ok) {
+        console.error(`Could not download the LiteLLM price list (HTTP ${response.status}).`)
+        process.exitCode = 1
+        return
+      }
+      payload = await response.json()
+    }
+    const snapshot = buildCompactSnapshot(payload, date)
+    console.log(JSON.stringify(snapshot))
+    console.error(`Snapshot ${date}: ${snapshot.rows.length} model(s). Paste into lib/pricing/builtinSnapshot.ts.`)
+  },
+}
+
 const agentOrchestratorCliCommands = [
   rebuildProcesses,
   seedDemo,
@@ -1562,6 +1624,8 @@ const agentOrchestratorCliCommands = [
   otelExport,
   principalsSync,
   traceRetentionSchedule,
+  recomputeCosts,
+  pricingSnapshot,
 ]
 
 export default agentOrchestratorCliCommands

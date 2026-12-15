@@ -210,6 +210,7 @@ export type ResolvedJoin = {
   fromAlias: string
   fromField: string
   toField: string
+  organizationScoped?: false
   type: 'left' | 'inner'
 }
 
@@ -246,6 +247,7 @@ export function resolveJoins(
       fromAlias,
       fromField,
       toField,
+      ...(entry.organizationScoped === false ? { organizationScoped: false } : {}),
       type,
     })
     seen.add(alias)

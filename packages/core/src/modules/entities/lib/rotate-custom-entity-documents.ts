@@ -187,7 +187,7 @@ export async function rotateCustomEntityDocuments(
       if (!tenantId || !options.encryptionService.isEnabled()) {
         throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption requires an available tenant key')
       }
-      const currentDek = await options.encryptionService.getDek(tenantId)
+      const currentDek = await options.encryptionService.getWriteDek(tenantId)
       if (options.oldKms && !oldDeks.has(tenantId)) {
         if (oldDeks.size >= MAX_SCOPE_CACHE) oldDeks.delete(oldDeks.keys().next().value!)
         oldDeks.set(tenantId, await options.oldKms.getTenantDek(tenantId))

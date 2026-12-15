@@ -8,18 +8,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { formatDistanceToNow } from 'date-fns'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
-type ExecutionRun = {
-  id: string
-  startedAt: string
-  finishedAt?: string
-  status: 'running' | 'completed' | 'failed' | 'skipped'
-  triggerType: 'scheduled' | 'manual'
-  queueJobId?: string
-  queueName?: string
-  errorMessage?: string
-  errorStack?: string
-  durationMs?: number
-}
+import type { SchedulerExecutionHistoryRecord as ExecutionRun } from '../lib/executionHistory'
 
 type ExecutionDetailsDialogProps = {
   open: boolean
@@ -38,8 +27,10 @@ export function ExecutionDetailsDialog({
 
   const getStatusBadgeVariant = (status: string): 'destructive' | 'secondary' | 'default' | 'outline' => {
     switch (status) {
+      case 'dispatched':
       case 'completed':
         return 'default'
+      case 'attention_required':
       case 'failed':
         return 'destructive'
       case 'running':
@@ -51,12 +42,13 @@ export function ExecutionDetailsDialog({
     }
   }
 
-  const formatDuration = (durationMs?: number) => {
-    if (!durationMs) return t('scheduler.execution.na', 'N/A')
+  const formatDuration = (durationMs: number | null) => {
+    if (durationMs == null) return t('scheduler.execution.na', 'N/A')
     return `${(durationMs / 1000).toFixed(2)}s`
   }
 
   if (!run) return null
+  const status = run.outcome ?? run.status
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
@@ -76,8 +68,8 @@ export function ExecutionDetailsDialog({
             <div>
               <Label className="text-sm font-medium text-muted-foreground">{t('scheduler.execution.status', 'Status')}</Label>
               <div className="mt-1">
-                <Badge variant={getStatusBadgeVariant(run.status)}>
-                  {t(`scheduler.execution_status.${run.status}`, run.status)}
+                <Badge variant={getStatusBadgeVariant(status)}>
+                  {t(`scheduler.execution_status.${status}`, status)}
                 </Badge>
               </div>
             </div>
@@ -144,16 +136,16 @@ export function ExecutionDetailsDialog({
           </div>
 
           {/* Error Message Section */}
-          {run.status === 'failed' && run.errorMessage && (
+          {run.errorMessage && (
             <div>
-              <Label className="text-sm font-medium text-muted-foreground">{t('scheduler.execution.error_message', 'Error Message')}</Label>
-              <Alert status="error" className="mt-2">
+              <Label className="text-sm font-medium text-muted-foreground">{t('scheduler.execution.reason', 'Reason')}</Label>
+              <Alert status={run.status === 'failed' ? 'error' : undefined} className="mt-2">
                 <AlertDescription>
                   <div className="flex items-start gap-2">
                     <span className="text-lg">⚠️</span>
                     <div className="flex-1">
                       <pre className="whitespace-pre-wrap text-sm font-mono">
-                        {run.errorMessage}
+                        {run.reasonCode ? t(`scheduler.execution_reason.${run.reasonCode}`, run.reasonCode.replaceAll('_', ' ')) : run.errorMessage}
                       </pre>
                     </div>
                   </div>
@@ -173,7 +165,7 @@ export function ExecutionDetailsDialog({
           )}
 
           {/* Info Message for Successful Runs */}
-          {run.status === 'completed' && (
+          {run.outcome === 'completed' && (
             <Alert>
               <AlertDescription>
                 <div className="flex items-center gap-2">
@@ -186,8 +178,16 @@ export function ExecutionDetailsDialog({
             </Alert>
           )}
 
+          {status === 'dispatched' && (
+            <Alert>
+              <AlertDescription>
+                {t('scheduler.execution.dispatched_message', 'The target job was queued. Its completion is tracked by the target queue.')}
+              </AlertDescription>
+            </Alert>
+          )}
+
           {/* Info Message for Running */}
-          {run.status === 'running' && (
+          {status === 'running' && (
             <Alert>
               <AlertDescription>
                 <div className="flex items-center gap-2">
@@ -201,7 +201,7 @@ export function ExecutionDetailsDialog({
           )}
 
           {/* Info Message for Skipped */}
-          {run.status === 'skipped' && (
+          {status === 'skipped' && (
             <Alert>
               <AlertDescription>
                 <div className="flex items-center gap-2">

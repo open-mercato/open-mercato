@@ -7,7 +7,7 @@
 
 The readiness gate also fails on traceability (R3) and phase exit gates (R5). Every blocker is a spec edit. None of them needs the design to change.
 
-Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · spec PR #10648 at `7f469e293e` · audited 2026-11-30.
+Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · spec PR #10648 at `7f469e293e` · audited 2026-11-30.
 - **Code baseline:** `main` @ `2fd5e8c94d`. That is the PR's base, and #10711 and #11251 are both merged into it.
 - **Rules applied:** `BACKWARD_COMPATIBILITY.md`; template `.ai/skills/om-spec-writing/references/spec-template.md`.
 

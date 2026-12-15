@@ -133,7 +133,7 @@ function AttachmentsSectionImpl({
 
   const acceptFiles = React.useCallback(
     async (files: FileList | null) => {
-      if (!files || !files.length || !recordId || uploadingRef.current) return
+      if (readOnly || !files || !files.length || !recordId || uploadingRef.current) return
       uploadingRef.current = true
       setError(null)
       setIsUploading(true)
@@ -173,7 +173,7 @@ function AttachmentsSectionImpl({
         }
       }
     },
-    [entityId, load, onChanged, recordId, t],
+    [entityId, load, onChanged, readOnly, recordId, t],
   )
 
   const handleDrop = React.useCallback(
@@ -209,7 +209,7 @@ function AttachmentsSectionImpl({
   }, [])
 
   const handleDelete = React.useCallback(async () => {
-    if (!deleteTarget) return
+    if (readOnly || !deleteTarget) return
     try {
       const call = await apiCall<{ error?: string }>(
         `/api/attachments?id=${encodeURIComponent(deleteTarget.id)}`,
@@ -226,10 +226,11 @@ function AttachmentsSectionImpl({
     } catch (err: any) {
       setError(err?.message || t('attachments.library.errors.delete', 'Failed to delete attachment.'))
     }
-  }, [deleteTarget, load, onChanged, t])
+  }, [deleteTarget, load, onChanged, readOnly, t])
 
   const handleMetadataSave = React.useCallback(
     async (id: string, payload: AttachmentMetadataSavePayload) => {
+      if (readOnly) return
       const body: Record<string, unknown> = {
         tags: payload.tags,
         assignments: payload.assignments,
@@ -250,7 +251,7 @@ function AttachmentsSectionImpl({
       await load(1, true)
       onChanged?.()
     },
-    [load, onChanged, t],
+    [load, onChanged, readOnly, t],
   )
 
   const sectionTitle = title ?? t('attachments.library.title', 'Attachments')
@@ -335,7 +336,7 @@ function AttachmentsSectionImpl({
               >
                 {readOnly ? (
                   <Button variant="ghost" asChild className="flex h-auto w-full flex-col items-stretch rounded-lg p-0 text-left hover:bg-transparent focus-visible:outline-none focus-visible:ring-0">
-                    <a href={buildAttachmentFileUrl(item.id, { download: true })} download>
+                    <a href={buildAttachmentFileUrl(item.id, { download: true })} download aria-label={item.fileName}>
                       {preview}
                     </a>
                   </Button>

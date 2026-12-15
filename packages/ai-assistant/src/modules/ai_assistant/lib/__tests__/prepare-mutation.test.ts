@@ -845,7 +845,7 @@ describe('prepareMutation', () => {
     const first = await prepareMutation(input, ctx)
     const repo = new AiPendingActionRepository(em)
     await repo.setStatus(first.pendingAction.id, 'confirmed', ownerCtx, {
-      executionResult: { recordId: 'p-1' },
+      executionResult: status === 'confirmed' ? { recordId: 'p-1' } : null,
     })
     if (status === 'executing') {
       await repo.setStatus(first.pendingAction.id, 'executing', ownerCtx)
@@ -858,7 +858,7 @@ describe('prepareMutation', () => {
     expect(second.reused).toBe(true)
     expect(second.pendingAction.id).toBe(first.pendingAction.id)
     expect(second.pendingAction.status).toBe(status)
-    expect(second.pendingAction.executionResult).toEqual({ recordId: 'p-1' })
+    expect(second.pendingAction.executionResult).toEqual(status === 'confirmed' ? { recordId: 'p-1' } : null)
     expect(em.__store).toHaveLength(1)
   })
 

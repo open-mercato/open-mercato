@@ -3,7 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { SsoConfigService } from '../../../../../services/ssoConfigService'
 import { ssoDomainChallengeSchema } from '../../../../../data/validators'
-import { resolveSsoAdminContext } from '../../../../admin-context'
+import { resolveSsoAdminConfigContext } from '../../context'
 import { handleSsoAdminApiError, ssoErrorResponse } from '../../../../error-handler'
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -18,8 +18,7 @@ export const metadata = {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
     const parsed = ssoDomainChallengeSchema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })

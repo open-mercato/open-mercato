@@ -23,7 +23,7 @@ import {
 import { clearWorkInboxSources, compareWorkInboxRows, registerWorkInboxSources } from '../work-inbox/provider'
 import type { WorkInboxQuery, WorkInboxRow, WorkInboxScope, WorkInboxSourceContext } from '../work-inbox/provider'
 import { sqlWorkInboxReadSession } from '../work-inbox/read-session'
-import type { WorkInboxKeySource } from '../work-inbox/read-session'
+import type { WorkInboxKeySource, WorkInboxReadSession } from '../work-inbox/read-session'
 import { listWorkInbox } from '../work-inbox/service'
 import { userTaskWorkInboxSource } from '../work-inbox/user-task-source'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
@@ -202,6 +202,173 @@ maybe('bounded Work Inbox pagination against PostgreSQL', () => {
 
     const past = await listWorkInbox(makeQuery({ limit: 5, offset: 100000 }), context)
     expect(past).toMatchObject({ rows: [], total: 60, candidateCount: 0 })
+  })
+
+  test('executes §6.4 visibility predicates, empty org scope, and page-scoped entity-hidden diagnostics in SQL', async () => {
+    clearWorkInboxSources()
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [userTaskWorkInboxSource] }])
+
+    const scopedTenantId = randomUUID()
+    const scopedOrgId = randomUUID()
+    const scopedUserId = randomUUID()
+    const wfId = randomUUID()
+    const stepId = randomUUID()
+    const visibleTaskId = randomUUID()
+    const hiddenTaskId = randomUUID()
+
+    const seedEm = orm.em.fork()
+    const visibleTask = new UserTask()
+    visibleTask.id = visibleTaskId
+    visibleTask.workflowInstanceId = wfId
+    visibleTask.stepInstanceId = stepId
+    visibleTask.taskName = 'Allowed entity task'
+    visibleTask.status = 'PENDING'
+    visibleTask.priority = 'low'
+    visibleTask.assignedTo = scopedUserId
+    visibleTask.assignedToRoles = ['reviewer']
+    visibleTask.entityBindings = [{ entityType: 'sales:order', entityId: 'ord-1' }]
+    visibleTask.entityTypes = ['sales:order']
+    visibleTask.tenantId = scopedTenantId
+    visibleTask.organizationId = scopedOrgId
+    visibleTask.createdAt = new Date('2026-07-02T00:00:00.000Z')
+    visibleTask.updatedAt = new Date('2026-07-02T00:00:00.000Z')
+
+    const hiddenTask = new UserTask()
+    hiddenTask.id = hiddenTaskId
+    hiddenTask.workflowInstanceId = wfId
+    hiddenTask.stepInstanceId = stepId
+    hiddenTask.taskName = 'Restricted entity task'
+    hiddenTask.status = 'PENDING'
+    hiddenTask.priority = 'extreme'
+    hiddenTask.assignedTo = scopedUserId
+    hiddenTask.assignedToRoles = ['reviewer']
+    hiddenTask.entityBindings = [{ entityType: 'customers:person', entityId: 'per-1' }]
+    hiddenTask.entityTypes = ['customers:person']
+    hiddenTask.tenantId = scopedTenantId
+    hiddenTask.organizationId = scopedOrgId
+    hiddenTask.createdAt = new Date('2026-07-01T00:00:00.000Z')
+    hiddenTask.updatedAt = new Date('2026-07-01T00:00:00.000Z')
+
+    seedEm.persist([visibleTask, hiddenTask])
+    await seedEm.flush()
+
+    try {
+      const entityAccess = {
+        'sales:order': { kind: 'requires' as const, features: ['sales.orders.view'] },
+        'customers:person': { kind: 'requires' as const, features: ['customers.people.view'] },
+      }
+
+      // 1. Non-admin caller: entity gate filters `customers:person` in SQL (`$contained`),
+      //    combining with `$contains` and `$overlap` predicates cleanly in PostgreSQL.
+      const employeeScope: WorkInboxScope = {
+        tenantId: scopedTenantId,
+        organizationIds: [scopedOrgId],
+        userId: scopedUserId,
+        roles: ['reviewer'],
+        visibility: makeTaskVisibilityContext({
+          userId: scopedUserId,
+          tenantId: scopedTenantId,
+          organizationIds: [scopedOrgId],
+          roleNames: ['reviewer'],
+          grantedFeatures: ['workflows.tasks.view', 'sales.orders.view'],
+          entityAccess,
+        }),
+      }
+      const em = orm.em.fork()
+      const employeeRes = await listWorkInbox(
+        makeQuery({ entityTypes: ['sales:order'], roles: ['reviewer'], limit: 10 }),
+        { scope: employeeScope, resolve: <T,>(name: string) => (name === 'em' ? (em as T) : (null as T)) },
+      )
+      expect(employeeRes.rows.map((r) => r.id)).toEqual([visibleTaskId])
+      expect(employeeRes.total).toBe(1)
+      expect(employeeRes.entityHidden).toEqual([])
+
+      // 2. Empty `organizationIds: []` returns zero rows/count and never leaks tenant rows.
+      const emptyOrgRes = await listWorkInbox(makeQuery({ limit: 10 }), {
+        scope: { ...employeeScope, organizationIds: [] },
+        resolve: <T,>(name: string) => (name === 'em' ? (em as T) : (null as T)),
+      })
+      expect(emptyOrgRes.rows).toEqual([])
+      expect(emptyOrgRes.total).toBe(0)
+      expect(emptyOrgRes.candidateCount).toBe(0)
+
+      // 3. Diagnosable `view_all` admin: page 1 (limit=1) returns only the hidden marker
+      //    while keeping candidate total=2 and candidateCount=1.
+      const adminScope: WorkInboxScope = {
+        ...employeeScope,
+        visibility: makeTaskVisibilityContext({
+          userId: scopedUserId,
+          tenantId: scopedTenantId,
+          organizationIds: [scopedOrgId],
+          roleNames: ['reviewer'],
+          grantedFeatures: ['workflows.tasks.view', 'workflows.tasks.view_all', 'sales.orders.view'],
+          entityAccess,
+        }),
+      }
+      const adminPage1 = await listWorkInbox(makeQuery({ limit: 1, offset: 0 }), {
+        scope: adminScope,
+        resolve: <T,>(name: string) => (name === 'em' ? (em as T) : (null as T)),
+      })
+      expect(adminPage1.rows).toEqual([])
+      expect(adminPage1.total).toBe(2)
+      expect(adminPage1.candidateCount).toBe(1)
+      expect(adminPage1.entityHidden).toEqual([
+        { id: hiddenTaskId, reason: 'denied:entity-access', entityType: 'customers:person' },
+      ])
+    } finally {
+      const cleanupEm = orm.em.fork()
+      await cleanupEm.nativeDelete(UserTask, { id: { $in: [visibleTaskId, hiddenTaskId] } })
+    }
+  })
+
+  test('repeatable-read snapshot isolates totals and keys from a concurrent writer', async () => {
+    clearWorkInboxSources()
+    const insertedId = randomUUID()
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [userTaskWorkInboxSource] }])
+    const session: WorkInboxReadSession = {
+      ...sqlWorkInboxReadSession,
+      async selectKeyPage(snapshot, sources, window) {
+        // The count already established the snapshot. Under READ COMMITTED the
+        // next SELECT would now see this new highest-priority row on page one.
+        const writerEm = orm.em.fork()
+        const extra = new UserTask()
+        extra.id = insertedId
+        extra.workflowInstanceId = seeded[0].workflowInstanceId
+        extra.stepInstanceId = seeded[0].stepInstanceId
+        extra.taskName = 'Concurrent extreme task'
+        extra.status = 'PENDING'
+        extra.priority = 'extreme'
+        extra.dueDate = new Date(Date.UTC(2025, 0, 1))
+        extra.createdAt = new Date(Date.UTC(2025, 0, 1))
+        extra.updatedAt = new Date(Date.UTC(2025, 0, 1))
+        extra.tenantId = tenantId
+        extra.organizationId = organizationId
+        extra.assignedTo = userId
+        writerEm.persist(extra)
+        await writerEm.flush()
+        return sqlWorkInboxReadSession.selectKeyPage(snapshot, sources, window)
+      },
+    }
+    const em = orm.em.fork()
+    const context: WorkInboxSourceContext = {
+      scope,
+      resolve: <T,>(name: string): T => {
+        if (name === 'workInboxReadSession') return session as T
+        if (name === 'em') return em as T
+        throw new Error(`[internal] unexpected resolve(${name})`)
+      },
+    }
+
+    try {
+      const result = await listWorkInbox(makeQuery({ limit: 5, offset: 0 }), context)
+      expect(result.rows).toHaveLength(5)
+      // Snapshot still sees the pre-writer count of 60 and does not include the mid-flight row.
+      expect(result.total).toBe(60)
+      expect(result.rows.map((r) => r.id)).not.toContain(insertedId)
+    } finally {
+      const cleanupEm = orm.em.fork()
+      await cleanupEm.nativeDelete(UserTask, { id: insertedId })
+    }
   })
 
   test('a source failing inside its savepoint leaves the snapshot usable for the others', async () => {

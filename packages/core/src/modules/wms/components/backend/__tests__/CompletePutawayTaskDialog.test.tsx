@@ -2,13 +2,15 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CompletePutawayTaskDialog } from '../CompletePutawayTaskDialog'
 
 const mockApiCall = jest.fn()
 const mockRunMutation = jest.fn()
 const mockInvalidateQueries = jest.fn()
+const mockReportError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallback?: string) => fallback ?? key,
@@ -37,27 +39,42 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }))
 
+const capturedLoadSuggestions: Record<string, (query?: string) => Promise<unknown>> = {}
+
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
   ComboboxInput: ({
     placeholder,
     value,
     onChange,
+    loadSuggestions,
+    disabled,
   }: {
     placeholder: string
     value: string
     onChange: (v: string) => void
-  }) => (
-    <input
-      placeholder={placeholder}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      data-testid={`combobox-${placeholder}`}
-    />
-  ),
+    loadSuggestions?: (query?: string) => Promise<unknown>
+    disabled?: boolean
+  }) => {
+    if (loadSuggestions) capturedLoadSuggestions[placeholder] = loadSuggestions
+    return (
+      <input
+        placeholder={placeholder}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        data-testid={`combobox-${placeholder}`}
+      />
+    )
+  },
 }))
 
+const mockLoadPutawayTargetLocationOptions = jest.fn(async (_warehouseId: string, _query?: string) => [
+  { value: 'loc-1', label: 'BIN-1' },
+  { value: 'loc-2', label: 'R2' },
+])
+
 jest.mock('../inventoryMutationLoaders', () => ({
-  loadBinLocationOptions: jest.fn(async () => [{ value: 'loc-1', label: 'BIN-1' }]),
+  loadPutawayTargetLocationOptions: (...args: unknown[]) => mockLoadPutawayTargetLocationOptions(...args),
   resolveLocationLabel: jest.fn(async () => 'BIN-1'),
 }))
 
@@ -79,12 +96,17 @@ const task = {
 }
 
 describe('CompletePutawayTaskDialog', () => {
+  let unregisterReporter: () => void
+
   beforeEach(() => {
     jest.clearAllMocks()
+    unregisterReporter = registerTelemetryErrorReporter(mockReportError)
     mockRunMutation.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) =>
       operation(),
     )
   })
+
+  afterEach(() => unregisterReporter())
 
   it('renders the complete putaway dialog', () => {
     render(
@@ -238,6 +260,45 @@ describe('CompletePutawayTaskDialog', () => {
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
   })
 
+  it('translates a server-side quantity rejection for a stale task view and marks the confirmed quantity field', async () => {
+    const { flash } = jest.requireMock('@open-mercato/ui/backend/FlashMessages') as { flash: jest.Mock }
+    const { raiseCrudError } = jest.requireMock('@open-mercato/ui/backend/utils/serverErrors') as {
+      raiseCrudError: jest.Mock
+    }
+    raiseCrudError.mockRejectedValueOnce(
+      Object.assign(new Error('putaway_quantity_exceeds_task'), {
+        status: 422,
+        error: 'putaway_quantity_exceeds_task',
+      }),
+    )
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      result: { error: 'putaway_quantity_exceeds_task' },
+      response: new Response(null, { status: 422 }),
+    })
+    const expectedMessage = 'The confirmed quantity exceeds the open quantity of this putaway task.'
+
+    render(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        task={task}
+      />,
+    )
+
+    const quantityInput = screen.getByTestId('complete-putaway-qty')
+    fireEvent.change(quantityInput, { target: { value: '4' } })
+    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expectedMessage, 'error'))
+    expect(flash).not.toHaveBeenCalledWith('putaway_quantity_exceeds_task', 'error')
+    expect(await screen.findByText(expectedMessage)).toBeTruthy()
+    expect(quantityInput).toHaveAttribute('aria-invalid', 'true')
+  })
+
   it('completes only when the scanned serial matches the selected task', async () => {
     mockApiCall.mockResolvedValue({
       ok: true,
@@ -272,5 +333,72 @@ describe('CompletePutawayTaskDialog', () => {
     fireEvent.click(screen.getByTestId('complete-putaway-submit'))
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
     expect(String(mockApiCall.mock.calls[0][0])).toContain(task.id)
+  })
+
+  it('suggests target locations via the putaway-target loader (all types the server accepts, not just bins)', async () => {
+    render(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        task={task}
+      />,
+    )
+
+    const loadSuggestions = capturedLoadSuggestions['Select destination location']
+    expect(loadSuggestions).toBeTruthy()
+
+    let options: unknown
+    await act(async () => { options = await loadSuggestions!('R2') })
+    expect(mockLoadPutawayTargetLocationOptions).toHaveBeenCalledWith(task.warehouseId, 'R2')
+    expect(options).toEqual([
+      { value: 'loc-1', label: 'BIN-1' },
+      { value: 'loc-2', label: 'R2' },
+    ])
+  })
+
+  it('shows a lookup failure and retries without resetting the form', async () => {
+    mockLoadPutawayTargetLocationOptions.mockRejectedValueOnce(new Error('private response'))
+    render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    fireEvent.change(screen.getByTestId('complete-putaway-qty'), { target: { value: '3' } })
+    const failedLoader = capturedLoadSuggestions['Select destination location']!
+    await act(async () => { await failedLoader('R2') })
+    expect(screen.getByRole('alert').textContent).toContain('wms.backend.putaway.complete.errors.locationsLoad')
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] Putaway location lookup failed' }),
+      { module: 'wms', code: 'wms.putaway_location_lookup_failed' },
+    )
+    expect(screen.queryByText('private response')).toBeNull()
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' }))
+    const retryLoader = capturedLoadSuggestions['Select destination location']!
+    expect(retryLoader).not.toBe(failedLoader)
+    await act(async () => { await retryLoader('R2') })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).disabled).toBe(false)
+    expect((screen.getByTestId('complete-putaway-qty') as HTMLInputElement).value).toBe('3')
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).value).toBe(task.targetLocationId)
+  })
+
+  it('ignores a failed lookup from the previous warehouse', async () => {
+    let rejectOldRequest: (error: Error) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectOldRequest = reject
+    }))
+    const { rerender } = render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    const pending = capturedLoadSuggestions['Select destination location']!('R2')
+    rerender(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={{ ...task, warehouseId: 'other-warehouse' }} />)
+    await act(async () => { rejectOldRequest(new Error('old warehouse failed')); await pending })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('keeps retry available when error reporting throws', async () => {
+    mockLoadPutawayTargetLocationOptions.mockRejectedValueOnce(new Error('lookup failed'))
+    mockReportError.mockImplementationOnce(() => { throw new Error('reporter failed') })
+    render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    await act(async () => { await capturedLoadSuggestions['Select destination location']!('R2') })
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' })).toBeTruthy()
   })
 })

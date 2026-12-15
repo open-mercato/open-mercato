@@ -40,6 +40,8 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/emails/WorkspaceReadyEmai
   default: (props: { loginUrl: string }) => workspaceReadyEmailMock(props),
 }))
 
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 import { sendWorkspaceReadyEmail } from '../modules/onboarding/lib/ready-email'
 
 function makeReadyRequest(overrides: Record<string, unknown> = {}) {
@@ -118,6 +120,42 @@ describe('sendWorkspaceReadyEmail', () => {
 
     expect(sendEmailMock).not.toHaveBeenCalled()
     expect(markReadyEmailSentMock).not.toHaveBeenCalled()
+  })
+
+  it('writes the email in the locale the request was made in', async () => {
+    findByIdMock.mockResolvedValue(makeReadyRequest({ locale: 'de' }))
+
+    await sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })
+
+    expect(loadDictionary).toHaveBeenCalledWith('de')
+  })
+
+  it('falls back to the default locale when the app no longer serves the request locale', async () => {
+    findByIdMock.mockResolvedValue(makeReadyRequest({ locale: 'de' }))
+    restrictLocales(['en', 'pl'])
+
+    try {
+      await sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })
+    } finally {
+      restrictLocales(null)
+    }
+
+    expect(loadDictionary).toHaveBeenCalledWith('en')
+    expect(loadDictionary).not.toHaveBeenCalledWith('de')
+  })
+
+  it('keeps the default locale for an app-registered locale when the app sets no allow-list', async () => {
+    findByIdMock.mockResolvedValue(makeReadyRequest({ locale: 'cs' }))
+    registerLocales(['cs'])
+
+    try {
+      await sendWorkspaceReadyEmail({ requestId: 'req-1', tenantId: 'tenant-uuid' })
+    } finally {
+      clearRegisteredLocales()
+    }
+
+    expect(loadDictionary).toHaveBeenCalledWith('en')
+    expect(loadDictionary).not.toHaveBeenCalledWith('cs')
   })
 
   it('skips when the request is missing or already notified', async () => {

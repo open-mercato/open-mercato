@@ -267,3 +267,51 @@ describe('audit_logs.view_tenant applies to the organization being read', () => 
     })
   })
 })
+
+describe('canViewTenant reports the actor-visibility decision for the organization read', () => {
+  async function canViewTenantFor(handler: (req: Request) => Promise<Response>, auth: Record<string, unknown>, url: string) {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(auth)
+    const req = new Request(url, { method: 'GET' })
+    const gate = await dispatcherCheck(auth, req)
+    expect(gate.ok).toBe(true)
+    const response = await handler(req)
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    return body.canViewTenant as boolean
+  }
+
+  beforeEach(() => {
+    world.userOrgId = null
+    world.tenantRoleOrganizations = [ORG_A]
+    world.tenantRoleIsSuperAdmin = false
+    rbac = new RbacService(em as never, undefined, hierarchy as never)
+  })
+
+  for (const [label, handler, path] of [
+    ['actions', actionsGET, 'actions'],
+    ['access', accessGET, 'access'],
+  ] as const) {
+    it(`${label}: true for the organization the grant covers`, async () => {
+      expect(await canViewTenantFor(handler, apiKeyAuth, `${base}/${path}?organizationId=${ORG_A}`)).toBe(true)
+    })
+
+    it(`${label}: false for an organization outside the grant`, async () => {
+      expect(await canViewTenantFor(handler, apiKeyAuth, `${base}/${path}?organizationId=${ORG_B}`)).toBe(false)
+    })
+
+    it(`${label}: false without an organization when the grant is organization-restricted`, async () => {
+      expect(await canViewTenantFor(handler, apiKeyAuth, `${base}/${path}`)).toBe(false)
+    })
+
+    it(`${label}: true without an organization when the grant is not organization-restricted`, async () => {
+      world.tenantRoleOrganizations = null
+      expect(await canViewTenantFor(handler, apiKeyAuth, `${base}/${path}`)).toBe(true)
+    })
+  }
+
+  it('access: false for an honored organization id that is not a UUID, without consulting RBAC for it', async () => {
+    world.tenantRoleOrganizations = null
+    world.userOrgId = ORG_A
+    expect(await canViewTenantFor(accessGET, userAuth(ORG_A), `${base}/access?organizationId=not-a-uuid`)).toBe(false)
+  })
+})

@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -33,6 +34,7 @@ import { buildOutboundConversationRef } from './outbound-conversation-ref'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 
 const logger = createLogger('communication_channels')
 
@@ -42,6 +44,16 @@ export type SendAsUserActor = {
   organizationId: string | null
   /** Forwarded as the messages compose command `ctx.auth`. */
   auth?: unknown
+}
+
+export type SendAsUserOptions = {
+  /** Trusted in-process policy for sending through another user's channel. */
+  authorizeNonOwner?: (
+    channel: Readonly<Pick<CommunicationChannel, 'id' | 'providerKey' | 'channelType'> & { userId: string }>,
+    actor: Readonly<SendAsUserActor>,
+  ) => boolean | Promise<boolean>
+  /** Deliver an already-saved draft through the mailbox inside the draft's transaction. */
+  draft?: { em: EntityManager; messageId: string; threadId: string }
 }
 
 export type SendAsUserInput = {
@@ -106,7 +118,7 @@ export type SendAsUserResult =
 /**
  * In-process send-as-user facade.
  *
- * Validates the actor owns `userChannelId`, composes the Message via the
+ * Validates ownership or explicit in-process authorization, composes the Message via the
  * messages module command, persists the outbound MessageChannelLink + thread
  * mapping, and enqueues delivery. Returns a discriminated result instead of an
  * HTTP Response so it can be invoked both by the `/send-as-user` route and by
@@ -117,18 +129,33 @@ export async function sendAsUser(
   container: AppContainer,
   actor: SendAsUserActor,
   input: SendAsUserInput,
+  options?: SendAsUserOptions,
 ): Promise<SendAsUserResult> {
   if (!input.body.plain && !input.body.html) {
-    return { ok: false, status: 422, error: 'Either body.plain or body.html is required' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 422,
+      error: t('communication_channels.errors.sendBodyRequired', 'Either body.plain or body.html is required'),
+    }
   }
   // Re-validate here (not only in the HTTP route's zod schema) because this
   // facade is also reachable via DI; `input.to[0]` below would otherwise become
   // `undefined` for an empty recipient list.
   if (!Array.isArray(input.to) || input.to.length === 0) {
-    return { ok: false, status: 422, error: 'At least one recipient is required' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 422,
+      error: t('communication_channels.errors.sendRecipientRequired', 'At least one recipient is required'),
+    }
   }
 
-  const em = (container.resolve('em') as EntityManager).fork()
+  const draft = options?.draft
+  const em = draft?.em ?? (container.resolve('em') as EntityManager).fork()
+  if (draft && !getTransactionLifetime(em)) {
+    throw new Error('[internal] Mailbox draft delivery requires the draft transaction')
+  }
   const { tenantId } = actor
   const organizationId = actor.organizationId
   const dscope = { tenantId, organizationId }
@@ -136,13 +163,30 @@ export async function sendAsUser(
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
-    { id: input.userChannelId, tenantId, organizationId, deletedAt: null },
+    { id: input.userChannelId, tenantId, organizationId, deletedAt: null, ...(draft ? { channelType: 'email' } : {}) },
     undefined,
     dscope,
   )
-  if (!channel) return { ok: false, status: 404, error: 'Channel not found' }
-  if (channel.userId !== actor.userId) {
-    return { ok: false, status: 403, error: 'You can only send through channels you own' }
+  if (!channel) {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 404,
+      error: t('communication_channels.detail.notFound', 'Channel not found'),
+    }
+  }
+  const { id, userId, providerKey, channelType } = channel
+  if (
+    !userId ||
+    (userId !== actor.userId &&
+      (await options?.authorizeNonOwner?.({ id, userId, providerKey, channelType }, actor)) !== true)
+  ) {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 403,
+      error: t('communication_channels.errors.sendOwnChannel', 'You can only send through channels you own'),
+    }
   }
 
   // Hub mutation guard: map known non-deliverable states (`requires_reauth`,
@@ -157,10 +201,30 @@ export async function sendAsUser(
     throw err
   }
   if (!channel.isActive || channel.status !== 'connected') {
+    const { t } = await resolveTranslations()
+    if (!channel.isActive) {
+      return {
+        ok: false,
+        status: 409,
+        error: t('communication_channels.errors.pollNowDisabled', 'Channel is disabled'),
+      }
+    }
+    const statusKeys: Record<string, string> = {
+      connected: 'communication_channels.status.connected',
+      disconnected: 'communication_channels.status.disconnected',
+      error: 'communication_channels.status.error',
+      requires_reauth: 'communication_channels.status.requiresReauth',
+    }
+    const statusKey = statusKeys[channel.status]
+    const statusLabel = statusKey ? t(statusKey, channel.status) : channel.status
     return {
       ok: false,
       status: 409,
-      error: `Channel is in status '${channel.status}' (not connected)`,
+      error: t(
+        'communication_channels.errors.sendNotConnected',
+        "Channel is in status '{status}' (not connected)",
+        { status: statusLabel },
+      ),
     }
   }
 
@@ -182,14 +246,26 @@ export async function sendAsUser(
 
   const attachmentRefs = requestedAttachments === undefined ? [] : parseOutboundAttachmentRefs(requestedAttachments)
   if (!attachmentRefs) {
-    return { ok: false, status: 422, error: '[internal] attachments must be attachment references' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 422,
+      error: t('communication_channels.errors.attachments.invalidReference', 'Select valid files to attach.'),
+    }
   }
 
   let storedAttachments: StoredOutboundAttachment[] = []
   if (attachmentRefs.length) {
     const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
     const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) return { ok: false, status: 409, error: '[internal] No channel adapter registered for this provider' }
+    if (!adapter) {
+      const { t } = await resolveTranslations()
+      return {
+        ok: false,
+        status: 409,
+        error: t('communication_channels.errors.sendAdapterUnavailable', 'The provider for this channel is unavailable.'),
+      }
+    }
     const validation = await validateOutboundAttachments({
       container,
       scope: { userId: actor.userId, tenantId, organizationId },
@@ -202,21 +278,26 @@ export async function sendAsUser(
     storedAttachments = validation.stored
   }
 
+  if (channel.channelType !== 'email') {
+    const { t } = await resolveTranslations()
+    const error = t(
+      'communication_channels.errors.emailChannelRequired',
+      'Select an email channel to send this message.',
+    )
+    return { ok: false, status: 422, error, fieldErrors: { userChannelId: error } }
+  }
+
   // Create the Message via the messages module compose command. The outbound
   // subscriber picks it up via `messages.message.sent` and routes through the
   // adapter chain.
-  const commandBus = container.resolve('commandBus') as CommandBus
   const messageBody = input.body.plain ?? htmlToText(input.body.html ?? '')
   const composeInput = {
     type: `channel.${channel.providerKey}`,
     visibility: 'public' as const,
-    sourceEntityType: 'communication_channels.send_as_user',
+    sourceEntityType: SEND_AS_USER_SOURCE_ENTITY_TYPE,
     sourceEntityId: channel.id,
     externalEmail: input.to[0],
-    ...(channel.channelType === 'email'
-      ? { externalEmailRecipients: [...input.to, ...(input.cc ?? []), ...(input.bcc ?? [])] }
-      : {}),
-    externalName: input.subject,
+    externalEmailRecipients: [...input.to, ...(input.cc ?? []), ...(input.bcc ?? [])],
     recipients: [],
     subject: input.subject,
     body: messageBody,
@@ -245,13 +326,20 @@ export async function sendAsUser(
   }
   type ComposedMessage = { messageId: string; threadId: string }
   const compose = async (): Promise<ComposedMessage> => {
+    const commandBus = container.resolve('commandBus') as CommandBus
     const context: CommandRuntimeContext & MailboxComposeTransaction = {
       container,
       auth: actor.auth as never,
       organizationScope: null,
       selectedOrganizationId: organizationId,
       organizationIds: organizationId ? [organizationId] : null,
-      ...(input.composerPayload ? { persistMailboxDelivery: persistOutboundLink } : {}),
+      ...(input.composerPayload
+        ? {
+            persistMailboxDelivery: async (transaction, message) => {
+              channelLinkId = await persistOutboundLink(transaction, message)
+            },
+          }
+        : {}),
     }
     const execution = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
       'messages.messages.compose',
@@ -418,7 +506,29 @@ export async function sendAsUser(
     })
     em.persist(channelLink)
     await em.flush()
-    channelLinkId = channelLink.id
+    return channelLink.id
+  }
+
+  if (draft) {
+    const draftLinkId = await persistOutboundLink(em, draft)
+    const deliveryJob: OutboundDeliveryPayload = { messageId: draft.messageId, scope: dscope, attempt: 1, draftLinkId }
+    try {
+      await getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.draftOutbound).enqueue(deliveryJob)
+    } catch (error) {
+      logger.error('Could not queue mailbox draft delivery', { err: error, messageId: draft.messageId })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.draft_delivery_enqueue_failed',
+      })
+      return { ok: false, status: 503, error: '[internal] Mailbox draft delivery queue unavailable' }
+    }
+    return {
+      ok: true,
+      messageId: draft.messageId,
+      threadId: draft.threadId,
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+    }
   }
 
   let composed: ComposedMessage

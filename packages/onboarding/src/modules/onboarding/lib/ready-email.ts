@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
+import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
@@ -10,7 +11,9 @@ import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/l
 import WorkspaceReadyEmail from '@open-mercato/onboarding/modules/onboarding/emails/WorkspaceReadyEmail'
 
 function resolveLocale(rawLocale: string | null | undefined): Locale {
-  if (rawLocale && locales.includes(rawLocale as Locale)) return rawLocale as Locale
+  if (rawLocale && locales.includes(rawLocale as Locale) && getSupportedLocales().includes(rawLocale as Locale)) {
+    return rawLocale as Locale
+  }
   return defaultLocale
 }
 

@@ -1,0 +1,84 @@
+---
+title: Per-Tenant Branding
+description: Configure tenant product name, light/dark logos, and WCAG-validated brand colors across Backend, Customer Portal, and Login shells with zero-flash SSR first paint.
+---
+
+# Per-Tenant Branding
+
+The Enterprise `branding_profiles` module lets each tenant customize its product name, light and dark raster logos, and primary/accent brand colors across the **Backend**, **Customer Portal**, and **Login** shells. Branding resolves server-side on first paint (no theme flash, no external CDN requests, fully offline).
+
+## Enabling
+
+`branding_profiles` is included in the base Enterprise module set whenever `OM_ENABLE_ENTERPRISE_MODULES=true` is set in `apps/mercato/src/modules.ts`:
+
+```bash
+OM_ENABLE_ENTERPRISE_MODULES=true
+```
+
+Run `yarn generate` and apply migrations (`yarn db:migrate`) to create the `branding_profiles` and `branding_logo_assets` tables.
+
+When `branding_profiles` is disabled, the OSS platform registers a no-op `tenantBrandingProvider` and renders default platform branding with zero overhead.
+
+## Access Control
+
+| Feature | Scope | Default Roles |
+| --- | --- | --- |
+| `branding_profiles.view` | Open **Settings → Branding** (`/backend/branding`) and `GET /api/branding_profiles/profile` | `admin`, `superadmin` |
+| `branding_profiles.manage` | Save (`PUT`) and reset (`DELETE`) the tenant branding profile | `admin`, `superadmin` |
+
+## Admin Settings UI (`/backend/branding`)
+
+Navigate to **Settings → System → Branding** to configure branding for the active tenant:
+
+- **Identity**: Optional product name (up to 60 characters; blank falls back to the platform name).
+- **Logos**: Light and optional Dark mode logos (PNG, JPEG, or WebP, up to 256 KB each). Logos are validated client-side and server-side (magic bytes + decoded dimensions), stored as write-once records in `branding_logo_assets`, and served from `/api/branding_profiles/logo/{tenantId}/{variant}?v={hash}` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `ETag`, and immutable caching.
+- **Colors & Contrast**: Primary and accent hex colors (`#RRGGBB`) with live OKLCH light/dark token derivation (`--primary`, `--primary-hover`, `--primary-foreground`, `--brand-violet`, `--brand-violet-foreground`). Foreground colors are picked automatically to guarantee ≥ 4.5:1 WCAG 2.1 contrast, or can be overridden explicitly. Saving is blocked if any pair fails 4.5:1.
+- **Apply branding to**: Backend is always enabled while a profile is active. Login (`/login?tenant=<tenantId>` and returning-visitor cookie `om_login_tenant`) and Customer Portal (`/{orgSlug}/portal/*`) can be toggled independently.
+- **Live Preview**: Two-column layout with an offline preview of **Backend**, **Login**, and **Portal** surfaces in **Light** and **Dark** modes. Preview CSS variables stay scoped to the preview frame without mutating the active page.
+- **Optimistic Locking & Undo**: Saves and resets enforce `updated_at` optimistic locking (`409` conflict bar on concurrent edits) and record undoable command history (`branding_profiles.profile.save` / `branding_profiles.profile.reset`). Undo snapshots reference immutable asset IDs rather than raw base64 blobs, and orphan cleanup retains any asset referenced by live/soft-deleted profiles or replayable undo/redo entries.
+
+## REST API
+
+| Method & Path | Auth / Feature | Notes |
+| --- | --- | --- |
+| `GET /api/branding_profiles/profile` | `branding_profiles.view` | Returns `{ profile, defaults }` for the caller's tenant. |
+| `PUT /api/branding_profiles/profile` | `branding_profiles.manage` | Upserts the tenant profile (1 MB body limit, `409` on stale `updatedAt`, `422` on schema/logo/contrast failure). |
+| `DELETE /api/branding_profiles/profile` | `branding_profiles.manage` | Soft-deletes the active profile (reset to platform defaults, undoable). |
+| `GET /api/branding_profiles/logo/{tenantId}/{variant}` | Public (`requireAuth: false`) | Serves `light` or `dark` logo bytes for an active tenant and profile (`404` when inactive or absent). |
+
+## Caching & Multi-Instance Freshness
+
+`resolveTenantBranding()` caches both positive and negative (`null`) resolutions in the DI cache under `runWithCacheTenant(tenantId, …)` with a 300 s TTL and tags `['tenant-branding:{tenantId}', 'tenant-branding']`. On every committed save, reset, undo, or redo, `branding_profiles` invalidates both `tenant-branding:{tenantId}` and `nav:sidebar:tenant:{tenantId}` inside `runWithCacheTenant(tenantId, …)` before emitting `branding_profiles.profile.saved` / `branding_profiles.profile.reset` (`clientBroadcast: true`).
+
+For immediate cross-instance refresh in multi-node deployments, configure a shared DI cache strategy (Redis or SQLite).
+
+## Extending with a Custom Provider (OSS Seam)
+
+Apps or third-party modules can supply their own branding provider without installing the Enterprise module by overriding the `tenantBrandingProvider` DI key (`@open-mercato/shared/lib/branding/tenantBranding`):
+
+```ts
+import { asFunction } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { TenantBrandingProvider } from '@open-mercato/shared/lib/branding/tenantBranding'
+
+export function register(container: AppContainer) {
+  container.register({
+    tenantBrandingProvider: asFunction((): TenantBrandingProvider => ({
+      id: 'custom_branding',
+      varyByOrganization: false,
+      varyByHost: false,
+      async resolve({ tenantId, surface }) {
+        if (!tenantId) return null
+        return {
+          productName: 'Acme Suite',
+          logos: {
+            light: { src: `/api/custom-logo/${tenantId}/light`, alt: 'Acme Suite logo' },
+          },
+        }
+      },
+    })).scoped().proxy(),
+  })
+}
+```
+
+The OSS resolver enforces a 2-second timeout, a 30-second per-tenant failure circuit breaker, strict token/URL sanitization (`style.logo` must be `null`, protocol-relative `//` logo paths are rejected), and field-level fallback so a malformed field or transient provider failure never breaks shell rendering.

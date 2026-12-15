@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/directory/extension-points'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -44,7 +45,7 @@ export default function DirectoryTenantsPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'name', desc: false }])
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [canManage, setCanManage] = React.useState(false)
   const scopeVersion = useOrganizationScopeVersion()
@@ -106,7 +107,7 @@ export default function DirectoryTenantsPage() {
     return params.toString()
   }, [page, sorting, search, filters])
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: ['directory-tenants', queryParams, scopeVersion],
     queryFn: async (): Promise<TenantsResponse> => {
       return readApiResultOrThrow<TenantsResponse>(
@@ -217,6 +218,7 @@ export default function DirectoryTenantsPage() {
             />
           )}
           pagination={{ page, pageSize: 20, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          error={isError ? t('directory.tenants.list.error.load', 'Failed to load tenants') : null}
           isLoading={isLoading}
         />
       </PageBody>

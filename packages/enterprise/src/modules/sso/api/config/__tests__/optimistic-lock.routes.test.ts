@@ -20,17 +20,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
-jest.mock('../../admin-context', () => ({
-  resolveSsoAdminContext: jest.fn(async () => ({
-    auth: { sub: 'user-1' },
-    scope: { actorUserId: 'user-1', isSuperAdmin: false, organizationId: 'org-1', tenantId: 'tenant-1' },
-  })),
-  isSsoAdminAuthError: () => false,
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(async () => ({ sub: 'user-1', orgId: 'org-1', tenantId: 'tenant-1' })),
 }))
 
 import { PUT as putConfig, DELETE as deleteConfig } from '../[id]/route'
 import { POST as postActivate } from '../[id]/activate/route'
 import { POST as postDomain, DELETE as deleteDomain } from '../[id]/domains/route'
+
+const configId = '12345678-4321-4abc-8def-0123456789ab'
 
 const CONFLICT_BODY = {
   error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
@@ -44,11 +42,11 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
     jest.clearAllMocks()
   })
 
-  const ctx = { params: Promise.resolve({ id: 'config-1' }) }
+  const ctx = { params: Promise.resolve({ id: configId }) }
 
   it('forwards { container, request } and returns 409 conflict body on PUT /api/sso/config/[id]', async () => {
     mockService.update.mockRejectedValueOnce(new CrudHttpError(409, CONFLICT_BODY))
-    const req = new Request('http://localhost/api/sso/config/config-1', {
+    const req = new Request(`http://localhost/api/sso/config/${configId}`, {
       method: 'PUT',
       headers: {
         'content-type': 'application/json',
@@ -62,7 +60,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
     expect(await res.json()).toEqual(CONFLICT_BODY)
     expect(mockService.update).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1' }),
-      'config-1',
+      configId,
       expect.objectContaining({ name: 'Updated' }),
       { container: mockContainer, request: req },
     )
@@ -70,7 +68,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
 
   it('forwards { container, request } and returns 409 conflict body on DELETE /api/sso/config/[id]', async () => {
     mockService.delete.mockRejectedValueOnce(new CrudHttpError(409, CONFLICT_BODY))
-    const req = new Request('http://localhost/api/sso/config/config-1', {
+    const req = new Request(`http://localhost/api/sso/config/${configId}`, {
       method: 'DELETE',
       headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: CONFLICT_BODY.expectedUpdatedAt },
     })
@@ -80,14 +78,14 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
     expect(await res.json()).toEqual(CONFLICT_BODY)
     expect(mockService.delete).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1' }),
-      'config-1',
+      configId,
       { container: mockContainer, request: req },
     )
   })
 
   it('forwards { container, request } and returns 409 conflict body on POST /api/sso/config/[id]/activate', async () => {
     mockService.activate.mockRejectedValueOnce(new CrudHttpError(409, CONFLICT_BODY))
-    const req = new Request('http://localhost/api/sso/config/config-1/activate', {
+    const req = new Request(`http://localhost/api/sso/config/${configId}/activate`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -101,7 +99,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
     expect(await res.json()).toEqual(CONFLICT_BODY)
     expect(mockService.activate).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1' }),
-      'config-1',
+      configId,
       true,
       { container: mockContainer, request: req },
     )
@@ -109,7 +107,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
 
   it('forwards { container, request } and returns 409 conflict body on POST /api/sso/config/[id]/domains', async () => {
     mockService.addDomain.mockRejectedValueOnce(new CrudHttpError(409, CONFLICT_BODY))
-    const req = new Request('http://localhost/api/sso/config/config-1/domains', {
+    const req = new Request(`http://localhost/api/sso/config/${configId}/domains`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -123,7 +121,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
     expect(await res.json()).toEqual(CONFLICT_BODY)
     expect(mockService.addDomain).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1' }),
-      'config-1',
+      configId,
       'other.example.com',
       { container: mockContainer, request: req },
     )
@@ -131,7 +129,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
 
   it('forwards { container, request } and returns 409 conflict body on DELETE /api/sso/config/[id]/domains', async () => {
     mockService.removeDomain.mockRejectedValueOnce(new CrudHttpError(409, CONFLICT_BODY))
-    const req = new Request('http://localhost/api/sso/config/config-1/domains?domain=example.com', {
+    const req = new Request(`http://localhost/api/sso/config/${configId}/domains?domain=example.com`, {
       method: 'DELETE',
       headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: CONFLICT_BODY.expectedUpdatedAt },
     })
@@ -141,7 +139,7 @@ describe('SSO config admin API routes optimistic-lock forwarding', () => {
     expect(await res.json()).toEqual(CONFLICT_BODY)
     expect(mockService.removeDomain).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1' }),
-      'config-1',
+      configId,
       'example.com',
       { container: mockContainer, request: req },
     )

@@ -11,6 +11,7 @@
  */
 
 import { createContainer, asValue, InjectionMode } from 'awilix'
+import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { ZodError } from 'zod'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
@@ -149,7 +150,12 @@ function setWorld() {
 }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async (_em: unknown, entityClass: unknown) => {
+  findOneWithDecryption: jest.fn(async (_em: unknown, entityClass: unknown, where?: { id?: string; tenantId?: string; organizationId?: string }) => {
+    if (entityClass === DictionaryEntry) {
+      return where?.id === NEW_STATUS_ENTRY_ID && where.tenantId === TENANT_ID && where.organizationId === ORG_ID
+        ? { value: 'ready' }
+        : null
+    }
     const world = currentWorld()
     if (entityClass === SalesQuote) return world.quote
     if (entityClass === SalesOrder) return world.order

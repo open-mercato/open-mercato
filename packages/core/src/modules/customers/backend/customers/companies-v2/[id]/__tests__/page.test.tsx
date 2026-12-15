@@ -10,12 +10,22 @@ import CompanyDetailV2Page from '../page'
 const readApiResultOrThrowMock = jest.fn()
 const mockBuildCompanyEditPayload = jest.fn()
 const apiCallOrThrowMock = jest.fn()
+const mockReportTelemetryError = jest.fn()
+const mockEndEmployment = jest.fn()
+const mockCreateCompanyEditFields = jest.fn((..._args: unknown[]) => [])
+let mockGrantedFeatures: string[] | null = null
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
   current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
 } = { current: null }
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
+let mockPeopleRefresh: (() => Promise<void> | void) | undefined
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -44,7 +54,7 @@ jest.mock('@open-mercato/ui/backend/detail', () => ({
       {entityId}:{recordId}:{title}:{description}
     </div>
   ),
-  ErrorMessage: ({ label }: { label: string }) => <div data-testid="error-message">{label}</div>,
+  ErrorMessage: ({ label, action }: { label: string; action?: React.ReactNode }) => <div role="alert" data-testid="error-message">{label}{action}</div>,
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
   RecordNotFoundState: ({ label }: { label: string }) => <div data-testid="record-not-found">{label}</div>,
 }))
@@ -109,6 +119,16 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   createCrudFormError: jest.fn(),
 }))
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({
+    payload: mockGrantedFeatures ? { grantedFeatures: mockGrantedFeatures } : null,
+    isLoading: false,
+    isReady: true,
+    refresh: async () => {},
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeDetail: () => ({ organizationId: 'org-1' }),
 }))
@@ -119,7 +139,7 @@ jest.mock('#generated/entities.ids.generated', () => ({
 
 jest.mock('../../../../../components/formConfig', () => ({
   createCompanyEditSchema: () => ({}),
-  createCompanyEditFields: () => [],
+  createCompanyEditFields: (...args: unknown[]) => mockCreateCompanyEditFields(...args),
   createCompanyDaneFiremyGroups: () => [],
   mapCompanyOverviewToFormValues: (overview: { parentCompanyId?: string }) => ({ parentCompanyId: overview.parentCompanyId ?? '' }),
   buildCompanyEditPayload: (...args: unknown[]) => mockBuildCompanyEditPayload(...args),
@@ -144,12 +164,14 @@ jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   CompanyDetailTabs: ({
     children,
     injectedTabs,
+    peopleCount,
   }: {
     children: React.ReactNode
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+    peopleCount?: number
   }) => {
     companyDetailTabsPropsCapture.current = { injectedTabs }
-    return <div>{children}</div>
+    return <div><span data-testid="company-people-count">{peopleCount}</span>{children}</div>
   },
 }))
 
@@ -209,6 +231,10 @@ jest.mock('../../../../../components/detail/DealsSection', () => ({
   DealsSection: () => <div>deals</div>,
 }))
 
+jest.mock('../../../../../components/detail/usePeopleAccess', () => ({
+  usePeopleAccess: () => ({ canViewPeople: true, isReady: true }),
+}))
+
 jest.mock('../../../../../components/detail/CompanyHierarchySection', () => ({
   CompanyHierarchySection: ({ companyId, refreshKey }: { companyId: string; refreshKey: number }) => (
     <div data-testid="hierarchy">{companyId}:{refreshKey}</div>
@@ -216,7 +242,20 @@ jest.mock('../../../../../components/detail/CompanyHierarchySection', () => ({
 }))
 
 jest.mock('../../../../../components/detail/CompanyPeopleSection', () => ({
-  CompanyPeopleSection: () => <div>people</div>,
+  CompanyPeopleSection: ({ onDataRefresh }: { onDataRefresh?: () => Promise<void> | void }) => {
+    mockPeopleRefresh = onDataRefresh
+    return (
+      <div>
+        <span>people</span>
+        <button type="button" onClick={async () => {
+          await mockEndEmployment()
+          await onDataRefresh?.()
+        }}>
+          End employment
+        </button>
+      </div>
+    )
+  },
 }))
 
 jest.mock('../../../../../components/detail/ComingSoonPlaceholder', () => ({
@@ -232,6 +271,11 @@ describe('CompanyDetailV2Page', () => {
     activeTabParam = 'activity-log'
     injectedTabWidgets = []
     companyDetailTabsPropsCapture.current = null
+    mockReportTelemetryError.mockReset()
+    mockPeopleRefresh = undefined
+    mockEndEmployment.mockReset().mockResolvedValue({ ok: true })
+    mockCreateCompanyEditFields.mockClear()
+    mockGrantedFeatures = ['customers.companies.manage']
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       company: {
@@ -354,6 +398,31 @@ describe('CompanyDetailV2Page', () => {
     })
   })
 
+  it.each([
+    [['customers.companies.view'], true],
+    [['customers.*'], false],
+  ])('makes company types read-only unless the granted features %j allow managing companies', async (features, readOnly) => {
+    mockGrantedFeatures = features
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp', relationshipType: ['investor'] },
+      interactionMode: 'legacy',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
+
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => {
+      expect(mockCreateCompanyEditFields).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ includeRelationshipTypes: true, readOnlyRelationshipTypes: readOnly }),
+      )
+    })
+  })
+
   it('passes company.updatedAt to CrudForm as optimisticLockUpdatedAt (PR #1981)', async () => {
     activeTabParam = 'activity-log'
     crudFormPropsCapture.current = null
@@ -381,6 +450,44 @@ describe('CompanyDetailV2Page', () => {
     expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe(
       '2026-05-25T11:00:00.000Z',
     )
+  })
+
+  it.each([
+    { features: ['customers.companies.view', 'customers.people.manage'], canEdit: true },
+    { features: ['*'], canEdit: false },
+    { features: null, canEdit: true },
+  ])('prevents company writes with features $features and record canEdit=$canEdit', async ({ features, canEdit }) => {
+    mockGrantedFeatures = features
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp', _access: { canEdit }, relationshipType: ['investor'] },
+      interactionMode: 'legacy',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
+    crudFormPropsCapture.current = null
+    const { updateCrud, deleteCrud } = jest.requireMock('@open-mercato/ui/backend/utils/crud')
+    updateCrud.mockClear()
+    deleteCrud.mockClear()
+
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.readOnly).toBe(true))
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('fields')
+    expect(crudFormPropsCapture.current?.customFieldsManageMode).toBe('hidden')
+    expect(mockCreateCompanyEditFields).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ includeRelationshipTypes: true, readOnlyRelationshipTypes: true }),
+    )
+    const submit = crudFormPropsCapture.current?.onSubmit as (values: { displayName: string }) => Promise<void>
+    const remove = crudFormPropsCapture.current?.onDelete as () => Promise<void>
+    await submit({ displayName: 'Edited company' })
+    await remove()
+
+    expect(updateCrud).not.toHaveBeenCalled()
+    expect(deleteCrud).not.toHaveBeenCalled()
   })
 
   it('sends the optimistic-lock header on company delete (PR #2055 QA)', async () => {
@@ -460,5 +567,75 @@ describe('CompanyDetailV2Page', () => {
     })
     expect(screen.queryByText(/Invalid company id/i)).not.toBeInTheDocument()
     expect(screen.queryByTestId('error-message')).not.toBeInTheDocument()
+  })
+
+  describe('People tab overview refresh', () => {
+    function overview(id: string, people: number) {
+      return { company: { id, displayName: id }, counts: { people }, tags: [], people: [] }
+    }
+
+    beforeEach(() => {
+      activeTabParam = 'people'
+    })
+
+    it('keeps the newer count when refresh requests resolve out of order', async () => {
+      let resolveOlder!: (response: ReturnType<typeof overview>) => void
+      const olderResponse = new Promise<ReturnType<typeof overview>>((resolve) => { resolveOlder = resolve })
+      readApiResultOrThrowMock
+        .mockResolvedValueOnce(overview('company-123', 3))
+        .mockReturnValueOnce(olderResponse)
+        .mockResolvedValueOnce(overview('company-123', 1))
+      renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      expect(await screen.findByTestId('company-people-count')).toHaveTextContent('3')
+      const refresh = mockPeopleRefresh!
+      await act(async () => {
+        void refresh()
+        await refresh()
+      })
+      expect(screen.getByTestId('company-people-count')).toHaveTextContent('1')
+      await act(async () => { resolveOlder(overview('company-123', 2)) })
+      expect(screen.getByTestId('company-people-count')).toHaveTextContent('1')
+    })
+
+    it('ignores a refresh callback retained across navigation to a different company', async () => {
+      readApiResultOrThrowMock
+        .mockResolvedValueOnce(overview('company-123', 3))
+        .mockResolvedValueOnce(overview('company-456', 9))
+      const { rerender } = renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      expect(await screen.findByTestId('company-people-count')).toHaveTextContent('3')
+      const retainedRefresh = mockPeopleRefresh!
+
+      rerender(<CompanyDetailV2Page params={{ id: 'company-456' }} />)
+      await waitFor(() => expect(screen.getByTestId('company-people-count')).toHaveTextContent('9'))
+      await act(async () => { await retainedRefresh() })
+      expect(screen.getByTestId('company-people-count')).toHaveTextContent('9')
+      expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('retries a failed overview refresh after a successful departure without repeating the write', async () => {
+      const failure = Object.assign(new Error('[internal] refresh failed'), { status: 500 })
+      readApiResultOrThrowMock
+        .mockResolvedValueOnce(overview('company-123', 3))
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce(overview('company-123', 2))
+      renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      expect(await screen.findByTestId('company-people-count')).toHaveTextContent('3')
+
+      fireEvent.click(screen.getByRole('button', { name: 'End employment' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not refresh company details.')
+      expect(mockEndEmployment).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('company-people-count')).toHaveTextContent('3')
+      expect(screen.getByText('people')).toBeInTheDocument()
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(failure, expect.objectContaining({
+        module: 'customers',
+        code: 'customers.company_overview_refresh_failed',
+      }))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(screen.getByTestId('company-people-count')).toHaveTextContent('2'))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.getByText('people')).toBeInTheDocument()
+      expect(mockEndEmployment).toHaveBeenCalledTimes(1)
+    })
   })
 })
