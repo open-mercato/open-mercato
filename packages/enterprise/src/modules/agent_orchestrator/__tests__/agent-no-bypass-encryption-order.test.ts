@@ -41,6 +41,14 @@ function encryptionService(): TenantDataEncryptionService {
       if (entityId !== AGENT_RUN_ENTITY_ID) return target
       return { ...target, input: cipher(target.input) }
     },
+    async resolveWriteDecision(entityId: string, _target: Record<string, unknown>, scope: { tenantId?: string | null }) {
+      if (entityId !== AGENT_RUN_ENTITY_ID) return { fields: [], keyId: null, writeDek: null }
+      return { fields: ['input'], keyId: scope.tenantId ?? null, writeDek: { tenantId: scope.tenantId, key: 'fixture-key', fetchedAt: 0 } }
+    },
+    async sealWithWriteDecision(entityId: string, target: Record<string, unknown>) {
+      if (entityId !== AGENT_RUN_ENTITY_ID) return target
+      return { ...target, input: cipher(target.input) }
+    },
     async decryptEntityPayload() {
       return {}
     },

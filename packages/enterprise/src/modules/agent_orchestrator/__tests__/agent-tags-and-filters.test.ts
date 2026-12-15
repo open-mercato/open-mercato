@@ -16,7 +16,7 @@ function row(overrides: Partial<AgentFilterableRow> & Pick<AgentFilterableRow, '
     label: overrides.id,
     description: '',
     resultKind: 'research',
-    runtime: 'in-process',
+    runtime: 'native',
     autonomy: 'auto',
     status: 'new',
     tags: [],
@@ -68,7 +68,7 @@ describe('agent settings write schema', () => {
 
 describe('agents registry filtering', () => {
   const rows: AgentFilterableRow[] = [
-    row({ id: 'deals.health', label: 'Deal health', runtime: 'in-process', resultKind: 'proposal', status: 'good', autonomy: 'review', tags: ['sales', 'billing'] }),
+    row({ id: 'deals.health', label: 'Deal health', runtime: 'external', resultKind: 'proposal', status: 'good', autonomy: 'review', tags: ['sales', 'billing'] }),
     row({ id: 'support.triage', label: 'Ticket triage', runtime: 'opencode', resultKind: 'research', status: 'watch', autonomy: 'auto', tags: ['support'] }),
     row({ id: 'ops.audit', label: 'Ops audit', description: 'Reviews billing exports', runtime: 'native', resultKind: 'research', status: 'poor', autonomy: 'auto' }),
   ]

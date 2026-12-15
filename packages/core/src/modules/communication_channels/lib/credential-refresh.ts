@@ -4,32 +4,16 @@ import type {
   RefreshedCredentials,
   TenantScope,
 } from './adapter'
+import type { ChannelCredentialsService } from './channel-credentials'
 import { resolveOAuthClientCredentials } from './oauth-client-config'
 
-/**
- * Optional credentials-service shape — matches the integrations module's
- * `CredentialsService`. We keep this loose so the helper compiles even when
- * the integrations module is disabled in a downstream app (the helper just
- * skips persistence in that case).
- */
-/**
- * Matches the real `CredentialsService.save(integrationId, credentials, scope)`
- * signature from `packages/core/src/modules/integrations/lib/credentials-service.ts`.
- * The legacy call sites had this argument order inverted; that bug was the root
- * cause of C1 in the 2026-05-26 review.
- *
- * `scope.userId` (added 2026-05-26 for per-user channels) lets the credentials
- * service write to a user-scoped row instead of overwriting the tenant-wide row.
- */
 type CredentialsScope = TenantScope & { userId?: string | null }
-type CredentialsServiceLike = {
-  resolve: (integrationId: string, scope: CredentialsScope) => Promise<Record<string, unknown> | null>
-  save?: (integrationId: string, credentials: Record<string, unknown>, scope: CredentialsScope) => Promise<void>
-}
 
 export type RefreshCredentialsIfNeededInput = {
   adapter: ChannelAdapter
   channelId: string
+  /** The channel's `credentialsRef`; a user-owned channel's refreshed tokens are written to that row. */
+  credentialsRef?: string | null
   /** Current decrypted credential blob. May contain `expiresAt` (Date or ISO string). */
   credentials: Record<string, unknown>
   scope: CredentialsScope
@@ -87,7 +71,7 @@ const inFlightRefreshes = new Map<string, InFlightRefresh>()
  */
 export async function refreshCredentialsIfNeeded(
   input: RefreshCredentialsIfNeededInput,
-  deps?: { credentialsService?: CredentialsServiceLike | null; logger?: (...args: unknown[]) => void },
+  deps?: { credentialsService?: ChannelCredentialsService | null; logger?: (...args: unknown[]) => void },
 ): Promise<RefreshCredentialsIfNeededResult> {
   const log = deps?.logger ?? (() => {})
   if (typeof input.adapter.refreshCredentials !== 'function') {
@@ -123,7 +107,7 @@ export async function refreshCredentialsIfNeeded(
 async function runRefresh(
   input: RefreshCredentialsIfNeededInput,
   refreshCredentials: NonNullable<ChannelAdapter['refreshCredentials']>,
-  deps: { credentialsService?: CredentialsServiceLike | null; logger?: (...args: unknown[]) => void } | undefined,
+  deps: { credentialsService?: ChannelCredentialsService | null; logger?: (...args: unknown[]) => void } | undefined,
   log: (...args: unknown[]) => void,
 ): Promise<RefreshCredentialsIfNeededResult> {
   // Resolve the tenant's OAuth client config (clientId/clientSecret) the admin
@@ -163,12 +147,12 @@ async function runRefresh(
   }
 
   const next = result?.credentials ?? input.credentials
-  if (deps?.credentialsService?.save) {
+  if (deps?.credentialsService) {
     try {
-      await deps.credentialsService.save(
-        `channel_${input.adapter.providerKey}`,
+      await saveRefreshedCredentials(
+        deps.credentialsService,
+        input,
         result.expiresAt ? { ...next, expiresAt: result.expiresAt.toISOString() } : next,
-        input.scope,
       )
     } catch (saveErr) {
       log('[communication_channels] persisting refreshed credentials failed:', saveErr instanceof Error ? saveErr.message : saveErr)
@@ -176,6 +160,20 @@ async function runRefresh(
   }
 
   return { refreshed: true, credentials: next }
+}
+
+async function saveRefreshedCredentials(
+  service: ChannelCredentialsService,
+  input: RefreshCredentialsIfNeededInput,
+  credentials: Record<string, unknown>,
+): Promise<void> {
+  const integrationId = `channel_${input.adapter.providerKey}`
+  if (!input.scope.userId) {
+    await service.save?.(integrationId, credentials, input.scope)
+    return
+  }
+  if (!input.credentialsRef) return
+  await service.saveById?.(input.credentialsRef, integrationId, credentials, input.scope)
 }
 
 function shouldRefresh(credentials: Record<string, unknown>, windowMs: number): boolean {

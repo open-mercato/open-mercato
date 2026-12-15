@@ -8,9 +8,9 @@ test('Dependabot 220: protobufjs resolutions exclude GHSA-j3f2-48v5-ccww', async
   const lockfile = await readFile(new URL('../../yarn.lock', import.meta.url), 'utf8')
   const versions = [...lockfile.matchAll(/^  resolution: "protobufjs@npm:([^"\n]+)"$/gm)].map((match) => match[1])
 
-  assert.equal(manifest.resolutions.protobufjs, '7.6.5')
+  assert.equal(manifest.resolutions.protobufjs, '7.6.6')
   assert.ok(versions.length > 0, 'protobufjs must remain covered by the lockfile assertion')
-  assert.deepEqual([...new Set(versions)], ['7.6.5'])
+  assert.deepEqual([...new Set(versions)], ['7.6.6'])
 })
 
 

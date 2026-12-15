@@ -12,6 +12,8 @@ import { IntegrationsButton } from '@open-mercato/ui/backend/IntegrationsButton'
 import { ProfileDropdown } from '@open-mercato/ui/backend/ProfileDropdown'
 import { SettingsButton } from '@open-mercato/ui/backend/SettingsButton'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
+import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { AiAssistantShellIntegration } from '@/components/AiAssistantShellIntegration'
 
@@ -23,10 +25,18 @@ const LazyTopbarSearchInline = dynamic(
   () => import('@open-mercato/search/modules/search/frontend').then((module) => module.TopbarSearchInline),
   { ssr: false, loading: () => null },
 )
-const LazyOrganizationSwitcher = dynamic(() => import('@/components/OrganizationSwitcher'), {
+export const ORGANIZATION_SWITCHER_HANDLE = ComponentReplacementHandles.section('backend', 'organization-switcher')
+
+export type OrganizationSwitcherSectionProps = {
+  initialOrganizationId?: string
+  initialTenantId?: string | null
+}
+
+const LazyOrganizationSwitcher = dynamic<OrganizationSwitcherSectionProps>(() => import('@/components/OrganizationSwitcher'), {
   ssr: false,
   loading: () => null,
 })
+
 const LazyNotificationBellWrapper = dynamic(
   () => import('@/components/NotificationBellWrapper').then((module) => module.NotificationBellWrapper),
   { ssr: false, loading: () => null },
@@ -112,6 +122,10 @@ export function BackendHeaderChrome({
 }: BackendHeaderChromeProps) {
   const t = useT()
   const { payload, isReady } = useBackendChrome()
+  const OrganizationSwitcherSection = useRegisteredComponent<OrganizationSwitcherSectionProps>(
+    ORGANIZATION_SWITCHER_HANDLE,
+    LazyOrganizationSwitcher,
+  )
   const grantedFeatures = payload?.grantedFeatures ?? []
   const showIntegrationsButton = React.useMemo(
     () => hasVisibleRoute(payload?.groups, '/backend/integrations'),
@@ -175,7 +189,7 @@ export function BackendHeaderChrome({
           missingConfigMessage={missingConfigMessage}
         />
       ) : null}
-      {isReady ? <LazyOrganizationSwitcher
+      {isReady ? <OrganizationSwitcherSection
         initialOrganizationId={payload?.currentOrganization?.id}
         initialTenantId={tenantId}
       /> : null}

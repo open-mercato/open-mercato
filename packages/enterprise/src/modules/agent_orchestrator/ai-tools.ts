@@ -1,13 +1,13 @@
 import { z } from 'zod'
 import { defineAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-tool-definition'
-import type { AiToolDefinition, McpToolContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import { DELEGATE_TOOL_ID, getAgentEntry, ensureAgentsLoaded } from './lib/sdk/defineAgent'
 import type { AgentRuntimeService } from './lib/runtime/agentRuntime'
 import type { AgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
 import { getAgentSkill, getAgentSkillScript } from './lib/runtime/fileAgentSkills'
 import { runSandboxedScript } from './lib/runtime/sandboxedScript'
-import { getCurrentRunId, getCurrentRunInvoker, getCurrentRunSource } from './lib/runtime/runContext'
-import { resolveActiveAgentId } from './lib/runtime/activeAgent'
+import { getCurrentRunInvoker } from './lib/runtime/runContext'
+import { resolveActiveAgentId, resolveActiveAgentRunContext } from './lib/runtime/activeAgent'
 import {
   AGENT_INVOKE_DENIED_CODE,
   AGENT_PRINCIPAL_MISSING_CODE,
@@ -55,26 +55,6 @@ function resolveDelegateRunTimeoutMs(): number {
 }
 
 /**
- * Resolve the parent run id from the caller's run session when the in-process
- * run context is absent. On the OpenCode path this tool runs in the separate
- * `mcp:serve-http` process where `getCurrentRunId()` is always undefined, so the
- * nested-run `parent_run_id` trace link would be lost. Mirrors how
- * `submit_outcome` (this file) and `lib/webSearch/guardrails.ts` resolve the run
- * from the session token via `agentRunSessionStore`. Never throws — a missing
- * session or an unresolvable store yields `undefined` (a top-level nested run).
- */
-async function resolveParentRunIdFromSession(ctx: McpToolContext): Promise<string | undefined> {
-  const sessionToken = ctx.sessionId
-  if (!sessionToken) return undefined
-  try {
-    const store = ctx.container.resolve('agentRunSessionStore') as AgentRunSessionStore
-    return (await store.resolveActiveRunId(sessionToken)) ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
  * Sub-agent-as-tool: lets a parent agent run another agent as a read-only
  * sub-agent and fan several out in parallel (the model emits multiple calls in
  * one step; the SDK runs them concurrently). Propose-only is preserved:
@@ -107,10 +87,14 @@ const delegateAgentTool: AiToolDefinition = {
       return { ok: false as const, agentId, error: 'missing tenant/org/user scope' }
     }
 
-    const parentAgentId = await resolveActiveAgentId(ctx.container, ctx.sessionId)
-    if (!parentAgentId) {
+    const activeRun = await resolveActiveAgentRunContext(ctx.container, ctx.sessionId, {
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId,
+    })
+    if (!activeRun) {
       return { ok: false as const, agentId, error: DELEGATE_NO_ACTIVE_RUN_CODE }
     }
+    const parentAgentId = activeRun.agentId
     await ensureAgentsLoaded()
     const parentEntry = getAgentEntry(parentAgentId)
     if (!parentEntry || !parentEntry.subAgents.includes(agentId)) {
@@ -129,15 +113,13 @@ const delegateAgentTool: AiToolDefinition = {
 
     try {
       const agentRuntime = ctx.container.resolve('agentRuntime') as AgentRuntimeService
-      // The parent run is the in-process run currently executing (bound via the
-      // run-context AsyncLocalStorage); pass its id so the nested sub-agent run
-      // records `parent_run_id` for traceability (Phase 4). On the OpenCode path
-      // this tool runs in the separate mcp:serve-http process where that async
-      // context is never set — fall back to the cross-process correlation store,
-      // resolving the parent run from THIS run's session token. Undefined when
-      // neither resolves (the nested run is then a top-level run).
-      const parentRunId = getCurrentRunId() ?? (await resolveParentRunIdFromSession(ctx))
-      const delegatedSource = getCurrentRunSource()
+      // Forward the parent run's id and origin (`runtime` | `eval`) resolved via
+      // `resolveActiveAgentRunContext` (in-process async context on the native
+      // path; session store + parent AgentRun on the cross-process OpenCode/MCP
+      // path) so nested sub-agent runs link `parent_run_id` and keep eval runs
+      // out of production metric rollups.
+      const parentRunId = activeRun.runId
+      const delegatedSource = activeRun.source
       const parentInvoker = getCurrentRunInvoker()
       const result = await agentRuntime.run(agentId, input, {
         tenantId: ctx.tenantId,

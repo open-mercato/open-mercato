@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerPipelineStage, type CustomerDeal } from '../data/entities'
+import { findDefaultPipelineStage } from './dictionaryDefaults'
 
 function normalizeStageLabel(value: string | null | undefined): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
@@ -41,7 +42,11 @@ export async function resolveEffectivePipelineStage(
     decryptionScope,
   )
 
-  const matchingStages = scopedStages.filter((stage) => normalizeStageLabel(stage.label) === normalizedStageLabel)
+  const exactMatches = scopedStages.filter((stage) => normalizeStageLabel(stage.label) === normalizedStageLabel)
+  const defaultStage = findDefaultPipelineStage(normalizedStageLabel)
+  const matchingStages = exactMatches.length || !defaultStage
+    ? exactMatches
+    : scopedStages.filter((stage) => findDefaultPipelineStage(stage.label)?.value === defaultStage.value)
   if (matchingStages.length === 1) return matchingStages[0] ?? null
   if (matchingStages.length > 1) {
     const distinctPipelineIds = new Set(matchingStages.map((stage) => stage.pipelineId))

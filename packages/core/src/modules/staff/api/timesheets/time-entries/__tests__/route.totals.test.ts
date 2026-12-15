@@ -23,7 +23,7 @@ jest.mock('../../../../lib/time-tracking/access', () => ({
   resolveProjectAccess: jest.fn(),
 }))
 
-import { attachTimeEntryTotals } from '../route'
+import { attachTimeEntryTotals, buildScopedTimeEntryListFilters } from '../route'
 import { resolveProjectAccess } from '../../../../lib/time-tracking/access'
 
 const mockResolveProjectAccess = resolveProjectAccess as jest.Mock
@@ -103,6 +103,24 @@ describe('time-entries list totals', () => {
     expect(queries).toHaveLength(0)
     expect(reportErrorMock).not.toHaveBeenCalled()
   })
+
+  it.each(['rate_override_amount', 'rateOverrideAmount', 'cf_rate_override_amount', 'cf:rateCurrencyCode'])(
+    'refuses a protected advanced filter on %s for a user without rates access',
+    async (field) => {
+      const query = {
+        includeTotals: 'true',
+        'filter[conditions][0][field]': field,
+        'filter[conditions][0][op]': 'equals',
+        'filter[conditions][0][value]': '1',
+      }
+      const { ctx, queries } = buildCtx(query, { canSeeRates: false })
+      await expect(buildScopedTimeEntryListFilters(query, ctx)).rejects.toMatchObject({ status: 403 })
+      const payload = listPayload()
+      await attachTimeEntryTotals(payload, ctx)
+      expect(payload).not.toHaveProperty('totals')
+      expect(queries).toHaveLength(0)
+    },
+  )
 
   it('adds whole-set totals that respect the list filters and project access', async () => {
     const { ctx, queries } = buildCtx(

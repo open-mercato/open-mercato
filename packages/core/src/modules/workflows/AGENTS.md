@@ -225,6 +225,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
 
+- **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
+  the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
+  loading ONLY those ids. List-only sources are reported `bounded-pagination-unsupported` and read
+  through the deprecated `list` prefix only as a one-minor BC bridge; never route a bounded source
+  through it. SQL lives behind `workInboxReadSession`.
+
 ## Task Completion Guards (issue #7178)
 
 - **`lib/task-completion-guards.ts` is the ONE veto seam for finishing a task.** Host modules call
@@ -370,6 +376,9 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   `FORM_VALIDATION_FAILED` + `invalidFields`, any `formData` key the task's `formSchema` does not
   declare and every reserved name (`isReservedTaskFieldName`); no schema ⇒ only `{}`. This covers
   `formKey` renderers too. Reserved-name fields raise the `taskFieldReservedName` warning.
+- **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
+  which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
+  waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
 
 ## Task Entity Registration (app-owned bindings)
 
@@ -610,7 +619,10 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   advance produces, and refreshes on `om:bridge:reconnected`. The broadcast payload is instance
   identity and state only — the bridge forwards it to every backoffice connection in the tenant +
   organization WITHOUT evaluating ACL features, which is why the task events stay off it.
-  `workflows.instance.paused`/`resumed` are declared but have never had an emit site.
+  Call `emitInstanceParkTransition` with the writing entity manager and previous status so park
+  events publish after commit. Use `resumeObservedInstanceWait` for scoped instance resumes and
+  perform related writes in its transaction. Condition waits and signals publish from their own
+  winning claims. A lost resume surfaces as a no-op or a translated `WORKFLOW_NOT_PAUSED` conflict.
 - **The failure queue is a UNION**, not a filter: attention-parked plus FAILED. The list route ANDs
   its `attention` and `status` filters and cannot express it, hence
   `GET api/instances/failure-queue`. Error grouping (`lib/failure-grouping.ts`, PURE) normalizes
@@ -1016,6 +1028,7 @@ Treat a regression here as a broken feature, not a nit.
 | `conditionHandler` | Evaluate and wake WAIT_FOR_CONDITION waiters (`evaluateWaitCondition` from the queue backstop, `wakeConditionWaiters` from a context write) |
 | `eventLogger` | Log workflow events for audit trail |
 | `taskCompletionGuards` | Register / evaluate host vetoes on user-task completion (`lib/task-completion-guards.ts`) |
+| `workflowDeferredAgentCompletion` | `{ complete }` — apply a deferred (`pending`) INVOKE_AGENT outcome from an external runtime; claim is atomic, outcome runs the worker's shared tail (`lib/invoke-agent-deferred-completion.ts`). The `output_data.deferredInvokeAgent` envelope is server-only — never return it from an API |
 
 ## Adding a New Activity Type
 

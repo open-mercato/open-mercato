@@ -5,12 +5,17 @@ import { registerCommand, type CommandHandler, type CommandRuntimeContext } from
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { buildOptimisticLockConflictBody, enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  buildOptimisticLockConflictBody,
+  enforceCommandOptimisticLock,
+  enforceCommandOptimisticLockWithGuards,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isMessageComposerUploadRecordId,
   MAILBOX_ATTACHMENT_COUNT_LIMIT,
+  type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
 import { Message, MessageObject, MessageRecipient, type MessageActionData } from '../data/entities'
@@ -37,6 +42,8 @@ import {
   resolveMessageChannelThreadAccess,
 } from '../lib/channelThreadAccess'
 import { MESSAGE_ENTITY_ID, MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND, SYSTEM_SENDER_USER_ID } from '../lib/constants'
+import { delegateComposeToSender } from '../lib/composeSenderDelegation'
+import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../lib/messageSourceEntityTypes'
 import { canPostToChannelThread, canUseChannelThreadFallback, canUseMessageEmailFeature } from '../lib/routeHelpers'
 import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
@@ -44,6 +51,7 @@ import { assertExternalEmailBudget } from '../lib/externalEmailBudget'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
 import {
   assertOrganizationAccess,
+  getAttachmentIdsForMessage,
   loadMessageAggregateSnapshot,
   restoreMessageAggregateSnapshot,
   type MessageAggregateSnapshot,
@@ -302,7 +310,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
   id: 'messages.messages.compose',
   async execute(rawInput, ctx) {
     const input = composeCommandSchema.parse(rawInput)
-    const { persistMailboxDelivery } = ctx as CommandRuntimeContext & MailboxComposeTransaction
+    const { persistMailboxDelivery, composeTransactionGuard } = ctx as CommandRuntimeContext & MailboxComposeTransaction & ComposeTransactionGuard
     if ((input.mailboxComposeUpload || input.mailboxComposeMessageType) && !persistMailboxDelivery) {
       throw new Error('[internal] Mailbox composer payload requires a delivery link writer')
     }
@@ -342,6 +350,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     let responseExternalEmail: string | null = null
 
     const composeTx = em.transactional(async (trx) => {
+      await composeTransactionGuard?.(trx)
       const threadId = input.parentMessageId
         ? (
           await findOneWithDecryption(
@@ -602,15 +611,19 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const checkedVersion = message.updatedAt
     const checkedVersionTime = checkedVersion.getTime()
     const isSending = input.isDraft === false
+    const senderChannelId = isSending ? input.senderChannelId : undefined
     const delivery = isSending ? draftDelivery(input, message) : undefined
-    if (
-      delivery?.visibility === 'public' &&
-      (
-        !(await canUseMessageEmailFeature(ctx, scope)) ||
-        !(await canPostToChannelThread(ctx, scope, delivery.threadId))
-      )
-    ) {
-      throw new Error('Access denied')
+    if (delivery) {
+      const requiresEmailFeature =
+        delivery.visibility === 'public' || Boolean(senderChannelId) || delivery.sendViaEmail
+      const requiresChannelThreadAccess =
+        delivery.visibility === 'public' || Boolean(senderChannelId)
+      if (
+        (requiresEmailFeature && !(await canUseMessageEmailFeature(ctx, scope))) ||
+        (requiresChannelThreadAccess && !(await canPostToChannelThread(ctx, scope, delivery.threadId)))
+      ) {
+        throw new Error('Access denied')
+      }
     }
 
     const nextMessageType = input.type ?? message.type
@@ -645,7 +658,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
       if (!(input.subject ?? message.subject)?.trim()) throw new Error('subject is required')
       if (!(input.body ?? message.body)?.trim()) throw new Error('body is required')
-      if ((delivery.visibility === 'public' || delivery.sendViaEmail) && delivery.externalEmail) {
+      if (!senderChannelId && (delivery.visibility === 'public' || delivery.sendViaEmail) && delivery.externalEmail) {
         await assertExternalEmailBudget(ctx.container, { tenantId: scope.tenantId, userId: scope.userId }, delivery.externalEmail)
       }
     }
@@ -670,13 +683,16 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       message = lockedMessage
       assertDraftOwner(message, input.userId)
 
-      if (ctx.request) {
-        enforceCommandOptimisticLock({
-          resourceKind: MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND,
-          resourceId: message.id,
-          current: message.updatedAt,
-          request: ctx.request,
-        })
+      const optimisticLock = {
+        resourceKind: MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND,
+        resourceId: message.id,
+        current: message.updatedAt,
+        request: ctx.request,
+      }
+      if (senderChannelId) {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, optimisticLock)
+      } else if (ctx.request) {
+        enforceCommandOptimisticLock(optimisticLock)
       }
 
       const lockedDelivery = delivery ? draftDelivery(input, message) : undefined
@@ -702,6 +718,37 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
         throw new Error('at least one recipient is required')
       }
 
+      if (lockedDelivery && senderChannelId) {
+        const objects = input.objects ?? await findWithDecryption(
+          em, MessageObject, { messageId: message.id }, undefined, recipientScope,
+        )
+        const result = await delegateComposeToSender(ctx.container, { ...scope, auth: ctx.auth }, {
+          senderChannelId,
+          visibility: input.visibility === null ? null : lockedDelivery.visibility,
+          externalEmail: lockedDelivery.externalEmail ?? undefined,
+          subject: input.subject ?? message.subject,
+          body: input.body ?? message.body,
+          bodyFormat: input.bodyFormat ?? message.bodyFormat,
+          parentMessageId: message.parentMessageId ?? undefined,
+          attachmentIds: input.attachmentIds ?? await getAttachmentIdsForMessage(em, message.id, recipientScope),
+          objects: objects.map(({ entityModule, entityType, entityId }) => ({ entityModule, entityType, entityId })),
+        }, {
+          em,
+          messageId: message.id,
+          threadId: lockedDelivery.threadId,
+        })
+        if (!result.ok) {
+          throw new CrudHttpError(result.status, { error: result.error, fieldErrors: result.fieldErrors })
+        }
+        if (lockedDelivery.externalEmail) {
+          await assertExternalEmailBudget(
+            ctx.container,
+            { tenantId: scope.tenantId, userId: scope.userId },
+            lockedDelivery.externalEmail,
+          )
+        }
+      }
+
       if (input.type !== undefined) message.type = input.type
       if (input.visibility !== undefined) message.visibility = input.visibility
       if (input.sourceEntityType !== undefined) message.sourceEntityType = input.sourceEntityType
@@ -714,6 +761,11 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       if (input.priority !== undefined) message.priority = input.priority
       if (input.actionData !== undefined) message.actionData = input.actionData
       if (input.sendViaEmail !== undefined) message.sendViaEmail = input.sendViaEmail
+      if (senderChannelId) {
+        message.sourceEntityType = SEND_AS_USER_SOURCE_ENTITY_TYPE
+        message.sourceEntityId = senderChannelId
+        message.sendViaEmail = false
+      }
 
       if (delivery) {
         const recipientUserIds = input.recipients
@@ -723,7 +775,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
           messageId: message.id,
           senderUserId: input.userId,
           recipientUserIds,
-          sendViaEmail: delivery.visibility === 'public' || delivery.sendViaEmail,
+          sendViaEmail: !senderChannelId && (delivery.visibility === 'public' || delivery.sendViaEmail),
           externalEmail: message.externalEmail ?? null,
           tenantId: input.tenantId,
           organizationId: input.organizationId,
@@ -805,6 +857,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const parsed = updateDraftCommandSchema.parse(input)
     return {
       actionLabel: parsed.isDraft === false ? 'Send draft message' : 'Update draft message',
+      ...(parsed.isDraft === false && parsed.senderChannelId ? { replayable: false } : {}),
       resourceKind: 'messages.message',
       resourceId: parsed.messageId,
       tenantId: parsed.tenantId,

@@ -26,11 +26,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findCurrentTimesheetStaffMember } from '../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -38,7 +39,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import {
-  StaffTeamMember,
   StaffTimeEntry,
   StaffTimeProject,
   StaffTimeProjectMember,
@@ -57,6 +57,7 @@ import {
   toDateOnlyString,
 } from '../../../lib/timesheets-projects/dateBuckets'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
+import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { buildMyWorkKpis, pickRecentTaskIds, toMinutes, type MyWorkCapacity } from './myWorkAggregate'
 import { resolveCapacityForRange } from '../../../lib/time-tracking/capacityService'
 import {
@@ -78,14 +79,6 @@ const MAX_PROJECTS = 50
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [VIEW_FEATURE] },
-}
-
-type RbacServiceLike = {
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
 }
 
 const entrySchema = z.object({
@@ -204,13 +197,7 @@ export async function GET(req: Request) {
       dailyHours = null
     }
 
-    const staffMember = await findOneWithDecryption(
-      em.fork(),
-      StaffTeamMember,
-      { userId: auth.sub, tenantId, organizationId, deletedAt: null },
-      {},
-      { tenantId, organizationId },
-    )
+    const staffMember = await findCurrentTimesheetStaffMember(em.fork(), auth, { tenantId, organizationId })
 
     const emptyKpis = buildMyWorkKpis(
       { todayMinutes: 0, weekMinutes: 0, monthMinutes: 0, monthNonBillableMinutes: 0 },
@@ -234,9 +221,8 @@ export async function GET(req: Request) {
       })
     }
 
-    const rbac = container.resolve('rbacService') as RbacServiceLike
-    const canSeeMoney =
-      (await rbac?.userHasAllFeatures?.(auth.sub, [RATES_FEATURE], { tenantId, organizationId })) ?? false
+    const ratesAccess = await resolveFeatureAccess(container, auth.sub, [RATES_FEATURE], { tenantId, organizationId })
+    const canSeeMoney = ratesAccess.allowed
 
     const totalsRows = (await em.getConnection().execute(
       `

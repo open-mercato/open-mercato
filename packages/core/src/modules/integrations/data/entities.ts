@@ -48,10 +48,15 @@ export class SyncExternalIdMapping {
 @Index({
   name: 'integration_credentials_user_lookup_idx',
   expression:
-    `create unique index "integration_credentials_user_lookup_idx" on "integration_credentials" ("integration_id", "organization_id", "tenant_id", "user_id") where "user_id" is not null and "deleted_at" is null`,
+    `create unique index "integration_credentials_user_lookup_idx" on "integration_credentials" ("integration_id", "organization_id", "tenant_id", "user_id") where "user_id" is not null and "deleted_at" is null and "credential_key" is null`,
+})
+@Index({
+  name: 'integration_credentials_key_uq',
+  expression:
+    `create unique index "integration_credentials_key_uq" on "integration_credentials" ("credential_key") where "credential_key" is not null and "deleted_at" is null`,
 })
 export class IntegrationCredentials {
-  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt' | 'userId'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt' | 'userId' | 'credentialKey'
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
@@ -81,6 +86,14 @@ export class IntegrationCredentials {
    */
   @Property({ name: 'user_id', type: 'uuid', nullable: true })
   userId?: string | null
+
+  /**
+   * NULL = the one row per (integration, organization, tenant, user) that the
+   * scope-based service methods read and write. Set = one of several instances
+   * of the same integration (e.g. one mailbox channel), addressed by row id.
+   */
+  @Property({ name: 'credential_key', type: 'uuid', nullable: true })
+  credentialKey?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

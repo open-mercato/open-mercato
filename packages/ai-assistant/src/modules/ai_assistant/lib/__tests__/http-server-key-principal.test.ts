@@ -3,10 +3,11 @@ import { Readable } from 'node:stream'
 import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import type { McpToolContext } from '../types'
 import { DEFAULT_MCP_EXPOSURE_CONFIG } from '../mcp-exposure'
 
-const findSessionApiKeyWithSecret = jest.fn()
+const lookupSessionApiKeyWithSecret = jest.fn()
 const resolveVerifiedSessionKeyUserId = jest.fn()
 const loadAcl = jest.fn()
 const mockHandleRequest = jest.fn((_req: IncomingMessage, res: ServerResponse) => {
@@ -16,7 +17,7 @@ const mockHandleRequest = jest.fn((_req: IncomingMessage, res: ServerResponse) =
 
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: jest.fn(),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => findSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => lookupSessionApiKeyWithSecret(...args),
 }))
 jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => ({
   resolveVerifiedSessionKeyUserId: (...args: unknown[]) => resolveVerifiedSessionKeyUserId(...args),
@@ -65,7 +66,7 @@ describe('HTTP MCP server key principal', () => {
   })
 
   it('carries the session key id and its verified user into the tool context', async () => {
-    findSessionApiKeyWithSecret.mockResolvedValue({ key: sessionKey, secret: 'omk_session.secret' })
+    lookupSessionApiKeyWithSecret.mockResolvedValue({ status: 'ok', key: sessionKey, secret: 'omk_session.secret' })
     resolveVerifiedSessionKeyUserId.mockResolvedValue('user-1')
 
     const resolved = await resolveSessionContext('sess_token', baseContext, sessionKey, false)
@@ -82,7 +83,7 @@ describe('HTTP MCP server key principal', () => {
   })
 
   it('leaves the session user out when verification fails, so the key is evaluated alone', async () => {
-    findSessionApiKeyWithSecret.mockResolvedValue({ key: sessionKey, secret: 'omk_session.secret' })
+    lookupSessionApiKeyWithSecret.mockResolvedValue({ status: 'ok', key: sessionKey, secret: 'omk_session.secret' })
     resolveVerifiedSessionKeyUserId.mockResolvedValue(null)
 
     const resolved = await resolveSessionContext('sess_token', baseContext, sessionKey, false)
@@ -161,6 +162,22 @@ describe('HTTP MCP server transport authentication', () => {
     const response = await sendRequest(scenario === 'missing' ? undefined : baseContext.apiKeySecret)
     expect(response.writeHead).toHaveBeenCalledWith(401, { 'Content-Type': 'application/json' })
     expect(mockHandleRequest).not.toHaveBeenCalled()
+  })
+
+  it('returns retryable 429 with verification-throttle marker when API-key verification is rate limited', async () => {
+    jest.mocked(findApiKeyBySecret).mockRejectedValueOnce(new ApiKeyVerificationRateLimitError(1200))
+
+    const throttled = await sendRequest(baseContext.apiKeySecret)
+    expect(throttled.writeHead).toHaveBeenCalledWith(429, {
+      'Content-Type': 'application/json',
+      'Retry-After': '2',
+      'x-om-api-key-verification-throttled': '1',
+    })
+    expect(mockHandleRequest).not.toHaveBeenCalled()
+
+    const recovered = await sendRequest(baseContext.apiKeySecret)
+    expect(recovered.writeHead).toHaveBeenCalledWith(200)
+    expect(mockHandleRequest).toHaveBeenCalledTimes(1)
   })
 
   it('rejects an oversized request with 413 after authenticating the key', async () => {

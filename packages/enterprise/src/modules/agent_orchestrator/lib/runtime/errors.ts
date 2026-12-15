@@ -3,8 +3,7 @@ import type { GuardrailKindInput, GuardrailPhaseInput } from '../../data/validat
 /**
  * Typed agent-run error classes, extracted from `agentRuntime.ts` so both the
  * dispatch service and the `NativeAgentRunner` can import them without a
- * circular module edge. `agentRuntime.ts` re-exports every class, so existing
- * `from './agentRuntime'` / package-index imports are unchanged (BC).
+ * circular module edge.
  */
 
 export class AgentNotFoundError extends Error {
@@ -92,6 +91,22 @@ export function isAgentPrincipalMissingError(
   if (err instanceof AgentPrincipalMissingError) return true
   if (!err || typeof err !== 'object') return false
   return (err as { code?: unknown }).code === AGENT_PRINCIPAL_MISSING_CODE
+}
+
+export const RUNTIME_OVERRIDE_DISABLED_CODE = 'runtime_override_disabled' as const
+
+/**
+ * The ai-assistant runtime refused per-call `callSettings` because the agent
+ * declares `allowRuntimeOverride: false`. Matched by `name` and `code`, never by
+ * `instanceof`: the run executes behind the admission queue and the error loses
+ * its prototype on the way back, the same as the model-factory error.
+ */
+export function isRuntimeOverrideDisabledError(
+  err: unknown,
+): err is { name: 'AgentPolicyError'; code: typeof RUNTIME_OVERRIDE_DISABLED_CODE } {
+  if (!err || typeof err !== 'object') return false
+  const candidate = err as { name?: unknown; code?: unknown }
+  return candidate.name === 'AgentPolicyError' && candidate.code === RUNTIME_OVERRIDE_DISABLED_CODE
 }
 
 /** True when at least one per-call model setting is set. */

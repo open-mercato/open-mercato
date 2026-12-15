@@ -5,6 +5,8 @@ import { hash } from 'bcryptjs'
 import {
   CustomerInvitationEmailConflictError,
   CustomerInvitationService,
+  CustomerInvitationOwnershipConflictError,
+  isCustomerInvitationOwnershipConflictError,
   isCustomerInvitationEmailConflictError,
 } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import {
@@ -14,6 +16,11 @@ import {
   CustomerUserRole,
   CustomerUserSession,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership', () => ({
+  isOwnedCompanyEntity: jest.fn(),
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
   isCustomerTenantActive: jest.fn(async () => true),
@@ -146,6 +153,29 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     expect(transactionEm.flush).toHaveBeenCalledTimes(1)
     expect(result?.invitation).toBe(invitation)
     expect(invitation.acceptedAt).toBeInstanceOf(Date)
+  })
+
+  it('creates a linked user after checking the company in the invitation scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    const customerEntityId = '44444444-4444-4444-8444-444444444444'
+    invitation.customerEntityId = customerEntityId
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(true)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toMatchObject({
+      user: { customerEntityId },
+    })
+    expect(isOwnedCompanyEntity).toHaveBeenCalledWith(transactionEm, customerEntityId, scope)
+  })
+
+  it('leaves the invitation pending if its company is no longer available in scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    invitation.customerEntityId = '44444444-4444-4444-8444-444444444444'
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(false)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toBeNull()
+    expect(invitation.acceptedAt).toBeNull()
+    expect(transactionEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(transactionEm.persist).not.toHaveBeenCalled()
   })
 
   it('propagates transaction failure without marking the original invitation accepted', async () => {
@@ -663,11 +693,11 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
       organizationId,
       emailHash: 'email-hash',
       token: 'old-hashed-token',
-      customerEntityId: null,
+      customerEntityId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       personEntityId,
       roleIdsJson: ['old-role'],
       invitedByUserId: null,
-      invitedByCustomerUserId: null,
+      invitedByCustomerUserId: 'portal-user-original',
       displayName: 'Old Name',
       expiresAt: new Date(Date.now() + 60_000),
       acceptedAt: null,
@@ -691,6 +721,56 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     expect(existing.customerEntityId).toBe('cccccccc-cccc-4ccc-8ccc-cccccccccccc')
     expect(result.rollbackState?.personEntityId).toBe(personEntityId)
     expect(result.rollbackState?.displayName).toBe('Old Name')
+  })
+
+  it.each([
+    { customerEntityId: 'foreign-company', invitedByUserId: null, invitedByCustomerUserId: 'other-portal-user' },
+    { customerEntityId: 'foreign-company', invitedByUserId: 'staff-user', invitedByCustomerUserId: null },
+    { customerEntityId: 'own-company', invitedByUserId: 'staff-user', invitedByCustomerUserId: null },
+    { customerEntityId: null, invitedByUserId: null, invitedByCustomerUserId: null },
+    { customerEntityId: 'own-company', invitedByUserId: null, invitedByCustomerUserId: null },
+    { customerEntityId: 'own-company', invitedByUserId: 'staff-user', invitedByCustomerUserId: 'other-portal-user' },
+  ])('rejects portal replacement outside its ownership: %j', async (ownership) => {
+    const existing = {
+      id: 'pending-invitation',
+      email: 'recipient@example.test',
+      ...ownership,
+      personEntityId: 'original-person',
+      token: 'original-token',
+      roleIdsJson: ['original-role'],
+      displayName: 'Original name',
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      cancelledAt: null,
+      tenantId,
+      organizationId,
+    } as CustomerUserInvitation
+    const before = { ...existing, roleIdsJson: [...existing.roleIdsJson!] }
+    mockEm.findOne.mockResolvedValue(existing)
+
+    await expect(service.createInvitation(existing.email, { tenantId, organizationId }, {
+      customerEntityId: 'own-company',
+      invitedByCustomerUserId: 'portal-inviter',
+      roleIds,
+      displayName: 'Replacement name',
+    })).rejects.toBeInstanceOf(CustomerInvitationOwnershipConflictError)
+
+    expect(existing).toEqual(before)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockEm.create).not.toHaveBeenCalled()
+    expect(mockEm.persist).not.toHaveBeenCalled()
+    expect(mockEm.findOne).toHaveBeenCalledWith(CustomerUserInvitation, expect.objectContaining({
+      tenantId, organizationId, acceptedAt: null, cancelledAt: null,
+    }), expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }))
+  })
+
+  it('recognizes ownership conflicts from a separately bundled service without matching unrelated errors', () => {
+    const marker = Symbol.for('@open-mercato/CustomerInvitationOwnershipConflictError')
+    expect(isCustomerInvitationOwnershipConflictError(new CustomerInvitationOwnershipConflictError())).toBe(true)
+    expect(isCustomerInvitationOwnershipConflictError({ [marker]: true })).toBe(true)
+    for (const error of [null, undefined, 'conflict', new Error('unknown'), { name: 'CustomerInvitationOwnershipConflictError' }]) {
+      expect(isCustomerInvitationOwnershipConflictError(error)).toBe(false)
+    }
   })
 
   it('inserts a new invitation row when no pending invitation exists', async () => {

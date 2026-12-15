@@ -1,4 +1,6 @@
 import { MetadataStorage } from '@mikro-orm/core'
+import { TenantDataEncryptionService, parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { defaultEncryptionMaps } from '../encryption'
 import * as agentOrchestratorEntities from '../data/entities'
 
@@ -100,5 +102,149 @@ describe('agent_orchestrator encryption maps', () => {
     ]) {
       expect(byEntityId.has(retired)).toBe(false)
     }
+  })
+
+  it('encrypts PII fields on agent_correction, agent_run_session, agent_run, and agent_tool_call', () => {
+    const byEntityId = new Map(defaultEncryptionMaps.map((map) => [map.entityId, map]))
+    const fieldsOf = (entityId: string) =>
+      (byEntityId.get(entityId)?.fields ?? []).map((field) =>
+        typeof field === 'string' ? field : field.field,
+      )
+
+    expect(fieldsOf('agent_orchestrator:agent_correction')).toEqual(
+      expect.arrayContaining(['proposed_value', 'corrected_value', 'reason']),
+    )
+    expect(fieldsOf('agent_orchestrator:agent_run_session')).toEqual(
+      expect.arrayContaining(['outcome']),
+    )
+    expect(fieldsOf('agent_orchestrator:agent_run')).toEqual(
+      expect.arrayContaining(['input', 'output', 'error_message']),
+    )
+    expect(fieldsOf('agent_orchestrator:agent_tool_call')).toEqual(
+      expect.arrayContaining(['request_summary', 'response_summary', 'error_message']),
+    )
+    expect(fieldsOf('agent_orchestrator:agent_proposal')).toEqual(
+      expect.arrayContaining(['payload', 'disposition_reason']),
+    )
+  })
+
+  describe('real TenantDataEncryptionService round-trip for newly covered PII fields', () => {
+    const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+    const ORG_ID = '22222222-2222-4222-8222-222222222222'
+    const DEK: TenantDek = { tenantId: TENANT_ID, key: Buffer.alloc(32, 9).toString('base64'), fetchedAt: Date.now() }
+    const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+
+    function buildService() {
+      const execute = async (sql: string, params: unknown[]) => {
+        const entityId = /entity_id = \?/.test(sql) ? params[0] : null
+        return defaultEncryptionMaps
+          .filter((map) => entityId === null || map.entityId === entityId)
+          .map((map) => ({
+            entity_id: map.entityId,
+            tenant_id: null,
+            organization_id: null,
+            fields_json: map.fields,
+          }))
+      }
+      const kms: KmsService = {
+        isHealthy: () => true,
+        getTenantDek: async () => DEK,
+        createTenantDek: async () => DEK,
+      }
+      return new TenantDataEncryptionService({ execute } as never, { kms, isolatedKeyCache: true })
+    }
+
+    beforeEach(() => {
+      process.env.TENANT_DATA_ENCRYPTION = 'true'
+    })
+
+    afterEach(() => {
+      if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+    })
+
+    it('encrypts and decrypts agent_correction, agent_run_session, agent_run.error_message, and agent_tool_call.error_message', async () => {
+      const service = buildService()
+
+      const correction = {
+        proposed_value: { customerEmail: 'alice@example.com', stage: 'proposal' },
+        corrected_value: { customerEmail: 'alice@example.com', stage: 'negotiation' },
+        reason: 'Customer Alice confirmed pricing over phone',
+      }
+      const encCorrection = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_correction',
+        correction,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(typeof encCorrection.proposed_value).toBe('string')
+      expect(String(encCorrection.proposed_value)).not.toContain('alice@example.com')
+      expect(String(encCorrection.corrected_value)).not.toContain('alice@example.com')
+      expect(String(encCorrection.reason)).not.toContain('Alice')
+      const decCorrection = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_correction',
+        encCorrection,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(parseDecryptedFieldValue(decCorrection.proposed_value)).toEqual(correction.proposed_value)
+      expect(parseDecryptedFieldValue(decCorrection.corrected_value)).toEqual(correction.corrected_value)
+      expect(decCorrection.reason).toBe(correction.reason)
+
+      const session = { outcome: { kind: 'proposal', customer: 'Bob Smith', amount: 4200 } }
+      const encSession = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_run_session',
+        session,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(typeof encSession.outcome).toBe('string')
+      expect(String(encSession.outcome)).not.toContain('Bob Smith')
+      const decSession = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_run_session',
+        encSession,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(parseDecryptedFieldValue(decSession.outcome)).toEqual(session.outcome)
+
+      const run = { error_message: 'Validation failed on IBAN PL61109010140000071219812874' }
+      const encRun = await service.encryptEntityPayload('agent_orchestrator:agent_run', run, TENANT_ID, ORG_ID)
+      expect(String(encRun.error_message)).not.toContain('PL611090')
+      const decRun = await service.decryptEntityPayload('agent_orchestrator:agent_run', encRun, TENANT_ID, ORG_ID)
+      expect(decRun.error_message).toBe(run.error_message)
+
+      const toolCall = { error_message: 'Downstream rejected SSN 123-45-6789' }
+      const encToolCall = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_tool_call',
+        toolCall,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(String(encToolCall.error_message)).not.toContain('123-45-6789')
+      const decToolCall = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_tool_call',
+        encToolCall,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(decToolCall.error_message).toBe(toolCall.error_message)
+
+      const proposal = { disposition_reason: 'Customer Alice asked to hold the renewal' }
+      const encProposal = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_proposal',
+        proposal,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(String(encProposal.disposition_reason)).not.toContain('Alice')
+      const decProposal = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_proposal',
+        encProposal,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(decProposal.disposition_reason).toBe(proposal.disposition_reason)
+    })
   })
 })

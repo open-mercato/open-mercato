@@ -25,7 +25,7 @@ import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
 import type { ActivitySummary, InteractionSummary } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
@@ -52,7 +52,8 @@ export type ActivitiesSectionProps = {
   onEditActivity?: (activity: InteractionSummary) => void
   /** Hides the row write actions for a user who cannot manage interactions. */
   readOnly?: boolean
-  /** Interaction type hidden from the timeline by default ('task' unless overridden); pass null to show every type. */
+  canViewLegacyActivities?: boolean
+  /** Interaction type hidden from the timeline by default ('task'). Pass null or an empty string to disable the exclusion. */
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
   serverHistoryControls?: boolean
@@ -177,6 +178,7 @@ export function ActivitiesSection({
   readOnly = false,
   runGuardedMutation,
   excludeInteractionType = 'task',
+  canViewLegacyActivities = true,
   serverHistoryControls = false,
 }: ActivitiesSectionProps) {
   const t = useT()
@@ -248,7 +250,6 @@ export function ActivitiesSection({
     setLoading(true)
     try {
       // Always fetch canonical interactions (new activities are always created here)
-      const excludedFilterActive = excludeInteractionType ? filterTypes.includes(excludeInteractionType) : true
       const canonicalParams = new URLSearchParams({
         entityId,
         limit: '50',
@@ -259,7 +260,9 @@ export function ActivitiesSection({
       // from the activity timeline, but lift the exclusion when the user
       // explicitly toggled that type's chip on (mirrors
       // `ActivityHistorySection.tsx` after the #1805 fix).
-      if (excludeInteractionType && !excludedFilterActive) canonicalParams.set('excludeInteractionType', excludeInteractionType)
+      if (excludeInteractionType && !filterTypes.includes(excludeInteractionType)) {
+        canonicalParams.set('excludeInteractionType', excludeInteractionType)
+      }
       if (dealId) canonicalParams.set('dealId', dealId)
       if (filterTypes.length > 0) canonicalParams.set('type', filterTypes.join(','))
       if (filterDateFrom) canonicalParams.set('from', filterDateFrom)
@@ -305,7 +308,7 @@ export function ActivitiesSection({
         : browsedPages.items
       const canonicalHasMore = browsedPages.hasMore || Boolean(searchedPages?.hasMore)
 
-      if (useCanonicalInteractions) {
+      if (useCanonicalInteractions || !canViewLegacyActivities) {
         setActivities(sortHistoryActivities(canonicalItems, sortMode))
         setHasMore(canonicalHasMore)
         return
@@ -363,14 +366,14 @@ export function ActivitiesSection({
     } catch (error) {
       if (isStale()) return
       logger.error('customers.activities.history failed', { err: error })
-      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
+      reportTelemetryError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
       setLoadFailed(true)
       setActivities([])
       setHasMore(false)
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
 
   React.useEffect(() => {
     setLoadedPages(1)
@@ -469,6 +472,9 @@ export function ActivitiesSection({
 
   const totalCount = activities.length
   const visibleCount = visibleActivities.length
+  const totalCountParams = { count: totalCount }
+  const allActivitiesLabel = (totalCount === 1 ? t('customers.activities.seeAll.single', '', totalCountParams) : '')
+    || t('customers.activities.seeAll', 'See all {count} activities', totalCountParams)
 
   return (
     <div className="flex flex-col gap-3.5 rounded-[10px] border border-border bg-card pt-4 pb-[18px] px-[18px]">
@@ -566,7 +572,7 @@ export function ActivitiesSection({
                       visible: visibleCount,
                       total: totalCount,
                     })
-                  : t('customers.activities.seeAll', 'See all {count} activities', { count: totalCount })}
+                  : allActivitiesLabel}
               </span>
               {hasMore ? (
                 <Button type="button" variant="link" size="sm" onClick={() => setLoadedPages((value) => value + 1)}>

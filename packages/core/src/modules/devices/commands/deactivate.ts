@@ -13,6 +13,7 @@ import { UserDevice } from '../data/entities'
 import { deactivateDeviceCommandSchema, type DeactivateDeviceCommandInput } from '../data/validators'
 import { emitDevicesEvent } from '../events'
 import {
+  authorizeDeviceReplay,
   applySnapshot,
   deviceEvents,
   deviceIndexer,
@@ -26,6 +27,7 @@ const deactivateDeviceCommand: CommandHandler<
   { id: string; deactivated?: boolean }
 > = {
   id: 'devices.user_devices.deactivate',
+  authorizeReplay: (params) => authorizeDeviceReplay('deactivate', params),
   async prepare(rawInput, ctx) {
     const parsed = deactivateDeviceCommandSchema.parse(rawInput)
     // Enforce tenant scope and constrain the snapshot lookup to the caller's tenant.

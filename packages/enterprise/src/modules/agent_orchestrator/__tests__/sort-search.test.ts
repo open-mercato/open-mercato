@@ -57,8 +57,8 @@ describe('agent_orchestrator sort + search (consistency pass Phase 3)', () => {
     it('the runs route translates idPrefix into the uuid range filter', () => {
       const source = read('api/runs/route.ts')
       expect(source).toContain('runIdPrefixRange(query.idPrefix)')
-      expect(source).toContain('$gte: range.from')
-      expect(source).toContain('$lte: range.to')
+      expect(source).toContain('$gte: idRange.from')
+      expect(source).toContain('$lte: idRange.to')
     })
   })
 

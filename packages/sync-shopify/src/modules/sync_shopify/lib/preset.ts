@@ -1,4 +1,7 @@
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  inspectStoredCredentials,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { resolveApiVersion } from './client'
@@ -54,9 +57,20 @@ export async function applyShopifyEnvPreset(params: {
     return { status: 'skipped', reason: 'No Shopify preset env variables were provided.' }
   }
   const force = params.force ?? preset.force
-  const existing = await params.credentialsService.getRaw(SHOPIFY_INTEGRATION_ID, params.scope)
-  if (!force && existing) {
+  const existing = await inspectStoredCredentials(
+    params.credentialsService,
+    SHOPIFY_INTEGRATION_ID,
+    params.scope,
+    { via: 'getRaw' },
+  )
+  if (!force && existing.state !== 'absent') {
     return { status: 'skipped', reason: 'Shopify credentials already exist. Use force to overwrite them.' }
+  }
+  if (existing.state === 'undecryptable') {
+    throw new Error(
+      `[internal] The stored ${SHOPIFY_INTEGRATION_ID} credentials cannot be opened with any available encryption key; `
+        + 'the preset does not overwrite them. Re-enter them in the integration settings.',
+    )
   }
   await params.credentialsService.save(SHOPIFY_INTEGRATION_ID, {
     shopDomain: preset.shopDomain,

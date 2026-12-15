@@ -1,5 +1,6 @@
 'use client'
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
@@ -10,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primi
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
-import { FlaskConical, Footprints } from 'lucide-react'
+import { FlaskConical, Footprints, Hourglass } from 'lucide-react'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
@@ -49,6 +50,7 @@ import {
 } from '../../../lib/step-presentation'
 import { useAgentLabels } from '../../../components/run/useAgentLabels'
 import { formatElapsedSince, formatRunDuration } from '../../../lib/run-duration'
+import { resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
 import { isRunMilestoneEvent } from '../../../lib/run-event-tone'
 import type { Node } from '@xyflow/react'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -258,6 +260,14 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   const handleNodeClick = React.useCallback((_event: React.MouseEvent, node: Node) => {
     setSelectedStepId(node.id)
   }, [])
+
+  const waitingExternalAgent = React.useMemo(() => {
+    if (instance?.status !== 'PAUSED' || !instance.currentStepId) return null
+    const waiting = stepInstances.find(
+      (step) => step.stepId === instance.currentStepId && step.deferredAgent,
+    )
+    return waiting?.deferredAgent ?? null
+  }, [stepInstances, instance?.status, instance?.currentStepId])
 
   const execution = React.useMemo(
     () =>
@@ -591,6 +601,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     )
   }
 
+  const failureMessage = resolveWorkflowFailureMessage(instance.errorMessage, instance.errorDetails, t)
   const compensationEvents = events.filter(
     (event) => event.eventType.includes('COMPENSATION') || event.eventType.includes('Compensation')
   )
@@ -694,12 +705,12 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
 
           {/* The headline failure stays above the tabs — it is the reason an
               operator opened the run, not one altitude of it. */}
-          {instance.errorMessage && (
+          {failureMessage && (
             <div className="rounded-lg border border-destructive bg-destructive/5 p-6">
               <h2 className="mb-4 text-lg font-semibold text-destructive">
                 {t('workflows.instances.fields.lastError')}
               </h2>
-              <pre className="whitespace-pre-wrap font-mono text-sm text-destructive">{instance.errorMessage}</pre>
+              <pre className="whitespace-pre-wrap font-mono text-sm text-destructive">{failureMessage}</pre>
               {instance.errorDetails && (
                 <div className="mt-4">
                   <JsonDisplay data={instance.errorDetails} className="border-destructive/20 bg-destructive/5" maxInitialDepth={1} />
@@ -714,6 +725,18 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
             <Alert status="information" icon={<FlaskConical aria-hidden="true" />}>
               <AlertTitle>{t('workflows.dryRun.badge')}</AlertTitle>
               <AlertDescription>{t('workflows.dryRun.bannerDescription')}</AlertDescription>
+            </Alert>
+          )}
+
+          {waitingExternalAgent && (
+            <Alert status="information" icon={<Hourglass aria-hidden="true" />}>
+              <AlertTitle>{t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}</AlertTitle>
+              {waitingExternalAgent.runId ? (
+                <AlertDescription>
+                  {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
+                  <span className="font-mono">{waitingExternalAgent.runId}</span>
+                </AlertDescription>
+              ) : null}
             </Alert>
           )}
 
@@ -876,7 +899,13 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   ) : (
                     <div className="space-y-2">
                       {[...milestoneEvents].reverse().map((event, index) => (
-                        <div key={event.id} className="flex items-start gap-3 rounded-lg border bg-muted p-3">
+                        <div
+                          key={event.id}
+                          className="flex items-start gap-3 rounded-lg border bg-muted p-3"
+                          {...(event.eventData?.toStepId
+                            ? tourAnchorProps('workflows.instance.step', { stepKey: event.eventData.toStepId })
+                            : {})}
+                        >
                           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full border-2 border-border bg-background text-xs font-medium">
                             {index + 1}
                           </div>

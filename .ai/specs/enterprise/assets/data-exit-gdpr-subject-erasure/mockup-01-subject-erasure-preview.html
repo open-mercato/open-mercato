@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GDPR Subject Requests — Erasure Dry-Run Preview (Proposal)</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --indigo: #4f46e5;
+      --indigo-soft: #eef2ff;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --warn-text: #92400e;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --ok-text: #166534;
+      --ok-bg: #f0fdf4;
+      --ok-border: #bbf7d0;
+      --info-text: #1e40af;
+      --info-bg: #eff6ff;
+      --info-border: #bfdbfe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 32px 40px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .shell { max-width: 1120px; margin: 0 auto; }
+    .proposal-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: var(--info-bg);
+      color: var(--info-text);
+      border: 1px solid var(--info-border);
+      margin-bottom: 10px;
+    }
+    .breadcrumb { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+    .tabs {
+      display: inline-flex;
+      background: #f1f5f9;
+      padding: 4px;
+      border-radius: 10px;
+      gap: 4px;
+      margin-bottom: 20px;
+      border: 1px solid var(--border);
+    }
+    .tab {
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-weight: 500;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .tab.active-danger {
+      background: var(--card);
+      color: var(--danger);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      border: 1px solid var(--danger-border);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .card-title { font-size: 15px; font-weight: 600; margin: 0; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .subject-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--indigo);
+      background: var(--indigo-soft);
+      font-size: 13px;
+      margin-right: 8px;
+    }
+    .policy-row {
+      display: flex;
+      gap: 12px;
+      margin-top: 12px;
+      flex-wrap: wrap;
+    }
+    .policy-option {
+      flex: 1;
+      min-width: 280px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: #fff;
+    }
+    .policy-option.selected {
+      border-color: var(--indigo);
+      background: var(--indigo-soft);
+    }
+    .policy-title { font-weight: 600; font-size: 13px; margin-bottom: 3px; }
+    .policy-desc { font-size: 12px; color: var(--muted); }
+    .alert {
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .alert-error {
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #991b1b;
+    }
+    .alert-actions { display: flex; gap: 8px; flex-shrink: 0; margin-top: 2px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+    }
+    .btn-danger-disabled {
+      background: #fca5a5;
+      border-color: #f87171;
+      color: #fff;
+      opacity: 0.75;
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+    .kpi-value { font-size: 22px; font-weight: 700; margin-top: 2px; }
+    .kpi-danger .kpi-value { color: var(--danger); }
+    .kpi-warn .kpi-value { color: var(--warn-text); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 12px;
+    }
+    td { padding: 10px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .b-delete { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger-border); }
+    .b-blocked { background: #fef2f2; color: #991b1b; border: 1px solid #fca5a5; }
+    .b-anon { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
+    .b-ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid var(--ok-border); }
+    .side-effects {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .se-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #f8fafc;
+    }
+    .se-title { font-weight: 600; font-size: 12px; margin-bottom: 2px; }
+    .se-sub { font-size: 12px; color: var(--muted); }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="proposal-tag">Illustrative UI Proposal — Not Accepted Yet</div>
+    <div class="breadcrumb">Settings / Data &amp; compliance / Data exit / GDPR subject requests</div>
+    <h1>GDPR Subject Requests</h1>
+    <p class="subtitle">Resolve a person across enabled modules, preview impact, then export (Art. 15/20), anonymize, or permanently delete (Art. 17).</p>
+
+    <div class="tabs">
+      <div class="tab">Export (Art. 15 / 20)</div>
+      <div class="tab">Anonymize (Art. 17)</div>
+      <div class="tab active-danger">Permanent Delete (Art. 17)</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">1. Confirmed Subject &amp; Hard-Delete Policy</h2>
+        <span class="mono" style="color: var(--muted)">Plan hash: sha256:9f3c…a14b · expires in 14m</span>
+      </div>
+      <div>
+        <span class="subject-chip"><strong>customers:person</strong> · J*** K******* (j***@e******.com) · matched by email, national_id</span>
+        <span class="subject-chip"><strong>customer_accounts:user</strong> · j***@e******.com · matched by email</span>
+      </div>
+      <div class="policy-row">
+        <div class="policy-option selected">
+          <div class="policy-title">● Strict — Fail-closed (default)</div>
+          <div class="policy-desc">Refuse permanent deletion if any legally retained or shared business record blocks physical removal.</div>
+        </div>
+        <div class="policy-option">
+          <div class="policy-title">○ Fallback to anonymize for retained records</div>
+          <div class="policy-desc">Physically delete every unblocked class/record; scrub legally retained or referenced rows in place.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="alert alert-error">
+      <div>
+        <strong>Permanent deletion blocked under Strict policy (2 blockers)</strong>
+        <div style="font-size: 13px; margin-top: 2px;">
+          <code>sales_orders</code> (2 paid/invoiced orders under statutory retention until 2031-06-01) and <code>customer_deals</code> (1 deal shared with Acme Corp) prevent full physical deletion. Switch to <strong>Anonymize</strong> or enable <strong>Fallback to anonymize</strong>.
+        </div>
+      </div>
+      <div class="alert-actions">
+        <span class="btn">Switch to Anonymize</span>
+        <span class="btn">Use Fallback Policy</span>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-label">Rows to Hard Delete</div><div class="kpi-value">41</div></div>
+      <div class="kpi"><div class="kpi-label">Rows to Anonymize</div><div class="kpi-value">0</div></div>
+      <div class="kpi kpi-warn"><div class="kpi-label">Legally Retained</div><div class="kpi-value">3</div></div>
+      <div class="kpi"><div class="kpi-label">Files to Purge</div><div class="kpi-value">5</div></div>
+      <div class="kpi kpi-danger"><div class="kpi-label">Blockers</div><div class="kpi-value">2</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">2. Per-Module Impact Preview (Dry Run)</h2>
+        <span style="font-size: 12px; color: var(--muted)">Driver phases: Dependants → Roots → Post-Erase Drivers</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Class / Module</th>
+            <th>Tables Affected</th>
+            <th>Action</th>
+            <th>Records</th>
+            <th>Files</th>
+            <th>Reason / Retention</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>sales.orders</strong><div style="font-size:12px;color:var(--muted)">sales</div></td>
+            <td class="mono">sales_orders, sales_invoices</td>
+            <td><span class="badge b-blocked">Blocked</span></td>
+            <td>2 orders, 1 invoice</td>
+            <td>0 (invoice PDF kept)</td>
+            <td><code>legal_retention</code> until 2031-06-01 · fallback available</td>
+          </tr>
+          <tr>
+            <td><strong>customers.people</strong> (root)<div style="font-size:12px;color:var(--muted)">customers</div></td>
+            <td class="mono">customer_addresses, comments, deals</td>
+            <td><span class="badge b-blocked">Blocked</span></td>
+            <td>18 delete · 1 blocked</td>
+            <td>4</td>
+            <td><code>other_party</code> shared deal · fallback available</td>
+          </tr>
+          <tr>
+            <td><strong>entities.custom_field_values</strong> (post_erase)<div style="font-size:12px;color:var(--muted)">entities</div></td>
+            <td class="mono">custom_field_values</td>
+            <td><span class="badge b-delete">Hard Delete</span></td>
+            <td>14 (incl. 2 soft-deleted)</td>
+            <td>0</td>
+            <td>Owned by <code>entities</code> driver (<code>postErase</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>customer_accounts.users</strong> (root)<div style="font-size:12px;color:var(--muted)">customer_accounts</div></td>
+            <td class="mono">customer_users, sessions, roles</td>
+            <td><span class="badge b-delete">Hard Delete</span></td>
+            <td>6</td>
+            <td>0</td>
+            <td>Sessions revoked first; physical delete if unreferenced</td>
+          </tr>
+          <tr>
+            <td><strong>data_exit.requests</strong><div style="font-size:12px;color:var(--muted)">data_exit</div></td>
+            <td class="mono">data_exit_runs, data_exit_parts</td>
+            <td><span class="badge b-delete">Purge ZIPs</span></td>
+            <td>1 prior subject export</td>
+            <td>1 ZIP</td>
+            <td>Scrubs stored identifiers &amp; deletes old export archive</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div style="margin-top: 16px;">
+        <div class="card-title" style="font-size: 13px; margin-bottom: 6px;">Per-Module Post-Erase Drivers (Registered via <code>privacy.ts</code>)</div>
+        <div class="side-effects">
+          <div class="se-box"><div class="se-title"><code>audit_logs</code> Driver</div><div class="se-sub">~44 touched refs · <code>stripped_at</code> set, actor/time kept</div></div>
+          <div class="se-box"><div class="se-title"><code>attachments</code> Driver</div><div class="se-sub">5 files purged · invoice PDFs preserved</div></div>
+          <div class="se-box"><div class="se-title"><code>query_index</code> &amp; <code>search</code> Drivers</div><div class="se-sub">Meilisearch + pgvector + <code>search_tokens</code> direct delete</div></div>
+          <div class="se-box"><div class="se-title">Erasure Certificate</div><div class="se-sub">Restricted JSON report · SHA-256 checksum</div></div>
+        </div>
+      </div>
+
+      <div class="footer">
+        <span style="font-size: 12px; color: var(--muted)">Not covered (no <code>privacy.ts</code>): 0 enabled modules · Coverage complete</span>
+        <span class="btn btn-danger-disabled">Permanently Delete 2 Subjects (Blocked)</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

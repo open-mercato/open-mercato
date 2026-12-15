@@ -5,7 +5,7 @@ import { createCatalogPriceKindList } from '@open-mercato/core/modules/catalog/s
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/catalog_price_kind'
 import { createPagedListResponseSchema, createSalesCrudOpenApi } from '../openapi'
-import { buildAggregateSearchFilter } from '../utils'
+import { buildFieldSearchFilter } from '../utils'
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['sales.channels.manage'] },
@@ -39,7 +39,7 @@ export const GET = createCatalogPriceKindList({
     buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
       const term = sanitizeSearchTerm(query.search)
-      const searchFilter = buildAggregateSearchFilter(term)
+      const searchFilter = buildFieldSearchFilter(term, [F.code, F.title, F.currency_code])
       if (searchFilter) Object.assign(filters, searchFilter)
       const isActive = parseBooleanFlag(query.isActive)
       if (isActive !== undefined) {

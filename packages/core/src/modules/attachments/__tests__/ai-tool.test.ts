@@ -400,6 +400,27 @@ describe('attachments.get_document_sections', () => {
       expectNoWrites(service)
     })
 
+    it('registers section candidates with the section id as a matching alias when a collector is present', async () => {
+      const service = makeService()
+      service.getStructure.mockResolvedValue(completedStructure())
+      service.listSections.mockResolvedValue({ extractionId: 'extraction-1', items: [makeSection()], nextCursor: null })
+      const register = jest.fn()
+      const { parts, collector } = makeUiParts()
+      await run(
+        service,
+        { attachmentId: ATTACHMENT_ID },
+        makeCtx(service, { uiParts: collector, citationCandidates: { register, declare: jest.fn() } }),
+      )
+      expect(parts).toHaveLength(0)
+      expect(register).toHaveBeenCalledWith([
+        expect.objectContaining({
+          kind: 'attachment',
+          ref: `${ATTACHMENT_ID}#sec:8.12`,
+          aliases: ['66666666-6666-4666-8666-666666666666'],
+        }),
+      ])
+    })
+
     it('caps emitted citations per call', async () => {
       const service = makeService()
       service.getStructure.mockResolvedValue(completedStructure())

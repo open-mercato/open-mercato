@@ -77,7 +77,7 @@ function evaluateFile(file: string, cache = new Map<string, Record<string, unkno
     '@open-mercato/ui/backend/FlashMessages': { flash: jest.fn() },
     '@open-mercato/ui/backend/confirm-dialog': { useConfirmDialog: () => confirmDialog },
     '@open-mercato/shared/lib/i18n/context': { useT: () => translate },
-    '@open-mercato/shared/lib/telemetry/runtime': { getTelemetryRuntime: () => ({ reportError }) },
+    '@open-mercato/shared/lib/telemetry/runtime': { reportTelemetryError: reportError },
   }
   const compiled = ts.transpileModule(source, {
     fileName: file,

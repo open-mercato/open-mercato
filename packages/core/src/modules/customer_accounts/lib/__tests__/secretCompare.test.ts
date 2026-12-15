@@ -1,7 +1,12 @@
 import { secretEqual } from '../secretCompare'
+import { secretEqual as sharedSecretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 
 describe('secretEqual', () => {
   const expected = 'super-secret-token-abc123'
+
+  it('preserves the customer account import as the shared comparison implementation', () => {
+    expect(secretEqual).toBe(sharedSecretEqual)
+  })
 
   it('returns true for an exact match', () => {
     expect(secretEqual(expected, expected)).toBe(true)
