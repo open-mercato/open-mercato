@@ -119,6 +119,8 @@ export type RunView = {
   costBreakdown?: RunCostBreakdownView | null
   inputTokens: number | null
   outputTokens: number | null
+  /** Run-level reasoning ("thinking") tokens from `usage_detail.reasoning`; null when absent. */
+  reasoningTokens?: number | null
   currency: string | null
   agentVersion: string | null
   humanConfirmedAt: string | null
@@ -562,6 +564,12 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
+function mapUsageReasoningTokens(raw: unknown): number | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = asNumber((raw as Record<string, unknown>).reasoning)
+  return value !== null && value >= 0 ? value : null
+}
+
 export function mapRun(item: Record<string, unknown>): RunView | null {
   const id = asString(item.id)
   const agentId = asString(item.agent_id) ?? asString(item.agentId)
@@ -592,6 +600,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     costBreakdown: mapCostBreakdown(item.cost_breakdown ?? item.costBreakdown),
     inputTokens: asNumber(item.input_tokens) ?? asNumber(item.inputTokens),
     outputTokens: asNumber(item.output_tokens) ?? asNumber(item.outputTokens),
+    reasoningTokens: mapUsageReasoningTokens(item.usage_detail) ?? mapUsageReasoningTokens(item.usageDetail),
     currency: asString(item.currency),
     agentVersion: asString(item.agent_version) ?? asString(item.agentVersion),
     humanConfirmedAt: asString(item.human_confirmed_at) ?? asString(item.humanConfirmedAt),
