@@ -24,7 +24,7 @@ Use the auth module's existing email lookup hashes while retaining plaintext com
 
 ## Risks
 
-Deactivation must continue to work on plaintext and legacy lookup-hash rows. Setup must avoid changing the credentials of accounts outside the intended demo identities.
+Deactivation must continue to work on plaintext and legacy lookup-hash rows. Setup must avoid changing the credentials of accounts outside the tenant and organization being initialized, even when email addresses match.
 
 ## Progress
 
@@ -34,8 +34,8 @@ PR: #12712
 
 ### Phase 1: Auth fix
 
-- [x] 1.1 Resolve seeded demo users using both supported email storage formats. — 35f702debd01c36428a65ce731761db9cb9ddbd8
-- [x] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite. — 35f702debd01c36428a65ce731761db9cb9ddbd8
+- [x] 1.1 Resolve seeded demo users using both supported email storage formats. — 8e41d62b7ba3225c8f26487a7c5f198693ad35c3
+- [x] 1.2 Cover the lookup in unit tests and the setup path in the existing PostgreSQL integration suite. — 8e41d62b7ba3225c8f26487a7c5f198693ad35c3
 
 ### Phase 2: Verification
 
