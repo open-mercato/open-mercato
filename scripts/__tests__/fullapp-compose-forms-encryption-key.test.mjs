@@ -64,19 +64,15 @@ for (const relPath of COMPOSE_FILES) {
   })
 
   test(`${relPath} hands the shared encryption environment to encryption-preflight and the app`, () => {
-    const content = readCompose(relPath)
-
-    assert.match(
-      readService(content, 'encryption-preflight'),
-      new RegExp(`^ {4}environment: \\*${ANCHOR}$`, 'm'),
-      `${relPath} must pass the shared environment to encryption-preflight`,
-    )
-    const compose = parse(content, { merge: true })
-    assert.equal(
-      compose.services.app.environment[VARIABLE],
-      compose[`x-${ANCHOR}`][VARIABLE],
-      `${relPath} must inherit ${VARIABLE} from the shared environment in the app service`,
-    )
+    const compose = parse(readCompose(relPath), { merge: true })
+    const shared = compose[`x-${ANCHOR}`]
+    assert.ok(Object.hasOwn(shared, VARIABLE))
+    for (const service of ['encryption-preflight', 'app']) {
+      const environment = compose.services[service].environment
+      for (const [name, value] of Object.entries(shared)) {
+        assert.equal(environment[name], value, `${relPath} ${service} must inherit ${name}`)
+      }
+    }
   })
 
   test(`${relPath} does not shadow ${VARIABLE} inside consuming services`, () => {
