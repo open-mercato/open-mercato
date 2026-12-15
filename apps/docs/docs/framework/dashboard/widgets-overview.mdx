@@ -64,6 +64,7 @@ The generator (`mercato generate registry` via `packages/cli/src/lib/generators/
 
 * `packages/core/src/modules/dashboards/lib/widgets.ts` lazy-loads the registry, requests each widget via `loader()`, validates its metadata, and caches the result.
 * `loadAllWidgets()` returns a deduplicated list (one entry per widget `metadata.id`), while `loadWidgetById()` fetches a single widget lazily.
+* The `key` is derived from the widget's module and path (`<moduleId>:<slug>:widget`). A widget that moves to another module can keep its original key by exporting a string constant `dashboardWidgetKey` from `widget.ts`, for example `export const dashboardWidgetKey = 'dashboards:revenue-kpi:widget'`. Saved layouts and loader references then keep resolving. The built-in analytics widgets (revenue, orders, top products and customers, pipeline summary) are owned by `sales` and `customers` this way, and the widget APIs keep reporting them under the `dashboards` module.
 * The dashboard layout API (`dashboards/api/layout/route.ts`) and widget visibility APIs use the discovery helpers to present the available widgets to the UI and to enforce feature flags/upgrades.
 
 The UI dashboard (`packages/ui/src/backend/dashboard/DashboardScreen.tsx`) consumes the available widgets, renders the configured layout, and obtains per-widget components by calling the loaders exposed from the module registry.

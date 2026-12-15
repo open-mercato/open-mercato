@@ -8,6 +8,7 @@ import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-merc
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
@@ -124,6 +125,7 @@ function BacklinksSection({ documentId }: { documentId: string }) {
 
 export function RelatedRecordsPanel({ documentId, canEdit, editor }: RelatedRecordsPanelProps) {
   const t = useT()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [state, setState] = React.useState<LoadState>({ status: 'loading' })
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [recordFieldsLinkId, setRecordFieldsLinkId] = React.useState<string | null>(null)
@@ -222,6 +224,13 @@ export function RelatedRecordsPanel({ documentId, canEdit, editor }: RelatedReco
   }, [documentId, mutationContextId, reload, retryLastMutation, runMutation, t])
 
   const handleUnlink = React.useCallback(async (item: RelatedRecord) => {
+    const confirmed = await confirm({
+      title: t('documents.relatedRecords.confirmUnlink', { record: item.label }),
+      confirmText: t('documents.relatedRecords.actions.unlink'),
+      variant: 'destructive',
+    })
+    if (!confirmed || currentDocumentIdRef.current !== documentId) return
+
     try {
       await runMutation({
         operation: () => withScopedApiRequestHeaders(
@@ -250,7 +259,7 @@ export function RelatedRecordsPanel({ documentId, canEdit, editor }: RelatedReco
       if (surfaceRecordConflict(error, t, { onRefresh: () => { void reload() } })) return
       flash(error instanceof Error ? error.message : t('documents.relatedRecords.error.unlink'), 'error')
     }
-  }, [documentId, mutationContextId, recordFieldsLinkId, reload, retryLastMutation, runMutation, t])
+  }, [confirm, documentId, mutationContextId, recordFieldsLinkId, reload, retryLastMutation, runMutation, t])
 
   const items = state.status === 'ready' ? state.items : []
   return (
@@ -313,6 +322,7 @@ export function RelatedRecordsPanel({ documentId, canEdit, editor }: RelatedReco
         canInsert={canInsert}
         onOpenChange={(open) => { if (!open) setRecordFieldsLinkId(null) }}
       />
+      {ConfirmDialogElement}
     </section>
   )
 }

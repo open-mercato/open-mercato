@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext, type APIResponse } from '@playwri
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-PRECISION-002: shipping method base rates and invoice amounts sent as
  * 25-significant-digit decimal strings keep every digit through create, update and

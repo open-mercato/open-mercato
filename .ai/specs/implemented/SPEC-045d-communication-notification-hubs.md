@@ -1010,6 +1010,8 @@ Channel payloads can contain HTML (Slack rich-text, email MIME, future channel t
 
 **Canonical sanitizer**: `packages/core/src/modules/communication_channels/lib/sanitize-channel-html.ts`. The hub owns this `sanitize-html` allowlist. The server-side message-channel enricher applies it to email bodies and exposes `sanitizedHtml`; the client widget never imports the sanitizer or renders raw `channelPayload.html`.
 
+**Email body containment (#10614).** The sanitizer drops out-of-range inline font sizes, spacing, border widths, and corner radii. The widget confines painting to the email body and lets readers scroll wide email tables horizontally within it.
+
 **Image privacy (#7819)**: The sanitizer removes active network image sources before the HTML reaches a browser. Validated HTTP(S) URLs are stored in an inert `data-channel-remote-src` attribute, regenerated from `src` so a sender cannot forge it. Protocol-relative sources are normalized to HTTPS and deferred. Uncontrolled relative, CID, and unsupported schemes remain blocked. Safe base64 PNG, JPEG, GIF, and WebP images retain their source and render without a request; resolving attached CID images is outside this existing path.
 
 The email widget displays a translated privacy notice and **Load remote images** action only when deferred images exist. Explicit consent activates the validated URLs with `referrerPolicy="no-referrer"`. Consent is local to that message rendering and resets when the message ID or sanitized content changes. Opening another message or reopening the widget requires consent again. The raw payload, API fields, exported sanitizer signature, and database schema remain unchanged.
@@ -1022,6 +1024,7 @@ The email widget displays a translated privacy notice and **Load remote images**
 - Allowed tags (`<table>`, `<img src="data:image/png;…">`, `<a href="mailto:...">`) preserved verbatim
 - Integration test: post an HTML payload containing a malicious snippet through the inbound webhook → assert the rendered DOM in `/backend/messages/[id]` contains neither `<script>` nor any `on*` attribute
 - Image privacy regression: sanitizer and enricher tests assert no active remote `src` escapes to the browser, safe embedded raster images survive, and forged deferred attributes are removed. `TC-CHANNEL-EMAIL-032-remote-images.spec.ts` mounts the production widget and i18n provider in Chromium with server-sanitized HTML, intercepts image requests, and proves no request before consent, loading after consent, inline-image rendering, omitted referrers, and consent reset across messages/content changes. This component-browser test does not require seeded data or an application server.
+- Body containment regression: sanitizer tests check style limits and preservation of ordinary formatting. The browser fixture verifies that wide email tables scroll inside the message body without widening the page. `TC-CHANNEL-EMAIL-020.spec.ts` verifies the sanitized detail response and the inbox widget through the application routes.
 
 The email integration spec ([2026-05-21-email-integration-foundation.md](../2026-05-21-email-integration-foundation.md)) gates its Phase 1 acceptance on this helper being present in the hub.
 
@@ -1113,7 +1116,7 @@ External channel shows reaction
 ```
 POST   /api/communication_channels/messages/:messageId/reactions
   Body: { emoji: string }
-  Response: { id, emoji, reactedByUserId, createdAt }
+  Response (201 created, 200 already present): { id, messageId, emoji, replaced, enqueued }
 
 DELETE /api/communication_channels/messages/:messageId/reactions/:reactionId
   Response: 204
@@ -1273,6 +1276,16 @@ conversion, permutes mapping order before/after queueing, checks inbound and
 send-as-user parent provenance with/without a reply link, explicit selection,
 invalid scope/channel/provider records, ambiguity, single-mapping native sends,
 missing explicit mappings, and terminal delivery states.
+
+**Native replies to send-as-user email (#9071):** When the reply link lacks a
+recipient, delivery uses the reply's saved recipient and subject, and derives
+the RFC reply headers from the outbound parent link in the resolved conversation.
+The same lookup applies to retries of failed links. The worker retries when
+the parent is still in flight or its provider-native thread is still being adopted.
+Providers such as SMTP that retain an `outbound:` reference do not wait for
+adoption after the parent has been delivered. Regression coverage runs delivery
+through the Gmail and SMTP converters and checks that the adapter is skipped
+while the reply is waiting to retry.
 
 **Failure handling**: If `sendMessage` fails:
 - `MessageChannelLink.deliveryStatus = 'failed'`
@@ -2107,7 +2120,7 @@ Detailed step-by-step status:
 
   Transient outbound failures re-enqueue with `computeBackoffMs(attempt)` and incremented attempt, up to `REACTION_PROCESSOR_MAX_ATTEMPTS = 3`. Permanent failures (`status: 400`, missing adapter, channel inactive) stop without retry — reactions are inherently low-stakes (a missed reaction is not data loss).
 - [x] **Reactions API routes:**
-  - `POST /api/communication_channels/messages/[messageId]/reactions` (`requireAuth: true`, `requireFeatures: ['communication_channels.react']`). Validates uuid + body `{ emoji }` via Zod. Dispatches `toggle_outbound_reaction` command with `action: 'add'`. Returns 201 + reaction record on success; 409 on `no_channel_link` / duplicate; 422 on invalid body.
+  - `POST /api/communication_channels/messages/[messageId]/reactions` (`requireAuth: true`, `requireFeatures: ['communication_channels.react']`). Validates uuid + body `{ emoji }` via Zod. Dispatches `toggle_outbound_reaction` command with `action: 'add'`. Returns 201 for a new reaction and 200 with the existing ID for an identical add. A message without a channel link still returns 409. An invalid body returns 422.
   - `DELETE /api/communication_channels/messages/[messageId]/reactions/[reactionId]` (same auth gate). Validates ids, looks up the reaction (404 if not found), then dispatches `toggle_outbound_reaction` with `action: 'remove'` (ownership-checked inside the command). Returns 204 on success.
 - [x] **Webhook route updated** (`api/post/webhook/[provider]/route.ts`) — after signature verification, the route now dispatches by `event.eventType`:
   - `'reaction'` → if the adapter implements `normalizeInboundReaction?`, normalizes and enqueues an inbound reaction job to the reactions queue; otherwise returns 202 with `reason: 'adapter does not implement normalizeInboundReaction'`.
@@ -2122,12 +2135,13 @@ Detailed step-by-step status:
 - [x] **Module-local Playwright integration tests** (2 new files):
   - `TC-045D-004a` — both reaction commands + the worker export stable ids + queue name + max-attempts constant.
   - `TC-045D-004b` — reactions API contract: malformed params return < 500; valid auth gating.
+  - `TC-CHANNEL-REACTION-IDEMPOTENCY-001` — parallel identical POSTs return 201 and 200 with the same ID and leave one reaction row.
 - [x] **Acceptance gates:**
   - `yarn generate` — clean (361 API routes — 2 new reactions routes added).
   - `yarn build:packages` — 19/19 packages built successfully (2,646 entry points in `@open-mercato/core`).
   - `yarn test` — 20/20 package test suites pass; **125 communication_channels tests passing** (37 slice 2a + 19 slice 2b + 41 slice 2c + 28 slice 2d), 0 regressions in UI 1,074 / CLI 876 / other modules.
   - No raw SQL anywhere; all entity reads via EntityManager.
-  - Idempotency on reaction insert via UNIQUE `(message_id, emoji, reacted_by_user_id, reacted_by_external_id)` constraint + unique-violation → noop in command.
+  - Outbound add idempotency uses the unique index for internal actors on `(tenant_id, message_id, emoji, reacted_by_user_id)`. If an insert races, the command resolves the committed row in the same tenant and organization. In a single-reaction channel, an identical emoji is also detected before replacing prior reactions. The existing reaction returns `replaced: 0` and `enqueued: false`.
   - Single-vs-multi reaction semantics correctly driven by `ChannelCapabilities.multiReactionPerUser` (Slack `true` → insert; WhatsApp `false` → replace per-user reactions).
   - Adapter contract change is **additive** — `normalizeInboundReaction?` is optional; existing adapters that don't implement it work unchanged.
 
@@ -2217,6 +2231,8 @@ Slices 2a through 2f deliver Phases 1–5 of SPEC-045d's original phase plan in 
 ---
 
 ## 18. Migration & Backward Compatibility
+
+For #10389, a duplicate reaction POST returns HTTP 200 with the existing success response fields. Client code that special-cased a duplicate 409 can handle both success statuses as 2xx. The command's `added` result can carry the optional `alreadyPresent` flag. No database migration is required.
 
 This spec is the **first implementation** of the `communication_channels` hub. There is no v1 to be backward-compatible with. The BC impact is therefore characterised per the 13 contract-surface categories in `BACKWARD_COMPATIBILITY.md`:
 
@@ -2339,7 +2355,12 @@ None.
 
 ## Changelog
 
+- 2026-11-27: Require access to every mapped channel for Messages thread-wide access (#10612). The caller must own each personal mailbox mapped to the thread. Direct sender and recipient access follows the Messages participant rules. The reply command checks the delivery budget against the source conversation when available. `TC-CHANNEL-REPLY-003` covers the Messages detail route.
+- 2026-11-25 — Identical outbound reaction requests reuse the same reaction ID and enqueue delivery once (#10389).
+
+- 2026-11-24: Keep SMTP-style replies deliverable when the parent retains its `outbound:` reference; wait only for adoption of provider-native references (#9071).
 - 2026-11-17: Resolve native outbound replies by scoped conversation provenance; refuse ambiguous/conflicting routes and retain explicit mailbox selection (#9739).
+- 2026-11-22: Supply recipient and RFC reply headers for native replies to send-as-user email (#9071).
 
 - 2026-10-29: Block channel-email remote image loads until per-message consent (#7819); preserve safe embedded raster images and add sanitizer, enricher, widget, and browser network-request regression coverage.
 

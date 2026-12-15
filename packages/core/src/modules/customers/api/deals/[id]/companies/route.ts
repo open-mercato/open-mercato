@@ -11,7 +11,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { CustomerCompanyProfile, CustomerDeal, CustomerDealCompanyLink, CustomerEntity } from '../../../../data/entities'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -109,11 +113,22 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       throw notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+      throw notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+    }
+
     const entityScope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
+    const rbac = container.resolve<RbacService>('rbacService')
+    const canView = auth.sub && entityScope.organizationId && entityScope.tenantId &&
+      await rbac.userHasAllFeatures(auth.sub, ['customers.companies.view'], entityScope)
+    if (!canView) {
+      return NextResponse.json({ items: [], total: 0, page: 1, pageSize: query.pageSize, totalPages: 1 })
+    }
     const links = await findWithDecryption(
       em,
       CustomerDealCompanyLink,
-      { deal: deal.id },
+      { deal: deal.id, company: { ...entityScope, kind: 'company', deletedAt: null } },
       { populate: ['company'] },
       entityScope,
     )
@@ -153,7 +168,8 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       })
       .filter((item): item is DealCompanyItem => item !== null)
 
-    const filtered = query.search?.trim().length ? items.filter((item) => matchesSearch(item, query.search ?? '')) : items
+    const readableItems = await recordAccess.filterRows(E.customers.customer_entity, items, (item) => item.id)
+    const filtered = query.search?.trim().length ? readableItems.filter((item) => matchesSearch(item, query.search ?? '')) : readableItems
     const sorted = sortItems(filtered, normalizeSort(query.sort))
     const total = sorted.length
     const totalPages = Math.max(1, Math.ceil(total / query.pageSize))
@@ -174,6 +190,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed'), details: error.issues }, { status: 400 })
     }
+    reportTelemetryError(error, { module: 'customers', code: 'customers.deals.companies.load_failed' })
     logger.error('customers.deals.companies.GET', { err: error })
     return NextResponse.json({ error: translate('customers.errors.deal_companies_load_failed', 'Failed to load linked companies') }, { status: 500 })
   }

@@ -3,7 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { ssoDomainAddSchema } from '../../../../data/validators'
-import { resolveSsoAdminContext } from '../../../admin-context'
+import { resolveSsoAdminConfigContext } from '../context'
 import { handleSsoAdminApiError, ssoErrorResponse } from '../../../error-handler'
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -16,18 +16,13 @@ export const metadata = {
 
 export async function GET(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    const config = await service.getById(scope, id)
+    const state = await service.getDomainVerification(scope, id)
 
-    if (!config) {
-      return ssoErrorResponse('sso.admin.error.notFound', 'SSO configuration not found', 404)
-    }
-
-    return NextResponse.json({ domains: config.allowedDomains })
+    return NextResponse.json(state)
   } catch (err) {
     return handleSsoAdminApiError(err, 'SSO Config API')
   }
@@ -35,8 +30,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const body = await req.json()
     const parsed = ssoDomainAddSchema.safeParse(body)
@@ -46,7 +40,7 @@ export async function POST(req: Request, ctx: RouteContext) {
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    const config = await service.addDomain(scope, id, parsed.data.domain)
+    const config = await service.addDomain(scope, id, parsed.data.domain, { container, request: req })
 
     return NextResponse.json({ domains: config.allowedDomains })
   } catch (err) {
@@ -56,8 +50,7 @@ export async function POST(req: Request, ctx: RouteContext) {
 
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const url = new URL(req.url)
     const domain = url.searchParams.get('domain')
@@ -67,7 +60,7 @@ export async function DELETE(req: Request, ctx: RouteContext) {
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    const config = await service.removeDomain(scope, id, domain)
+    const config = await service.removeDomain(scope, id, domain, { container, request: req })
 
     return NextResponse.json({ domains: config.allowedDomains })
   } catch (err) {
@@ -82,8 +75,9 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List allowed domains',
+      description: 'Returns the configured domains plus per-domain ownership proof state (`verification`) and whether ownership enforcement is active (`ownershipEnforced`).',
       tags: ['SSO'],
-      responses: [{ status: 200, description: 'List of allowed domains' }],
+      responses: [{ status: 200, description: 'List of allowed domains with verification state' }],
       errors: [{ status: 404, description: 'Config not found' }],
     },
     POST: {
@@ -94,6 +88,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid domain or limit reached' },
         { status: 404, description: 'Config not found' },
+        { status: 409, description: 'Configuration changed since it was loaded, or the domain is already claimed' },
       ],
     },
     DELETE: {
@@ -101,7 +96,10 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Pass domain as query parameter: ?domain=example.com',
       tags: ['SSO'],
       responses: [{ status: 200, description: 'Domain removed' }],
-      errors: [{ status: 404, description: 'Config not found' }],
+      errors: [
+        { status: 404, description: 'Config not found' },
+        { status: 409, description: 'Configuration changed since it was loaded' },
+      ],
     },
   },
 }

@@ -3,6 +3,8 @@ import { createSalesOrderFixture } from '@open-mercato/core/modules/core/__integ
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-2055-ADDRESS-UNDO: undoing a sales-order address edit restores the
  * prior address.

@@ -5,6 +5,7 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { EntityTagsDialog } from '../EntityTagsDialog'
+import { PersonDetailHeader } from '../PersonDetailHeader'
 
 const apiCallMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
@@ -17,6 +18,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/messages', () => ({
+  SendObjectMessageDialog: () => null,
 }))
 
 jest.mock('../ManageTagsDialog', () => ({
@@ -194,6 +199,38 @@ describe('EntityTagsDialog', () => {
 
     expect(screen.getByRole('button', { name: /^Industry\b/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Job title\b/ })).not.toBeInTheDocument()
+  })
+
+  it.each(['tags', 'labels'])('keeps the %s search when unrelated person header props change', async (category) => {
+    const headerProps = {
+      data: {
+        person: { id: 'person-1', displayName: 'Jane Doe', organizationId: 'org-1' },
+        profile: null,
+        customFields: {},
+        tags: [],
+        comments: [],
+        activities: [],
+        interactions: [],
+        deals: [],
+        todos: [],
+      },
+      onTagsChange: jest.fn(),
+      tagsSectionControllerRef: { current: null },
+      onSave: jest.fn(),
+      onDelete: jest.fn(),
+      isSaving: false,
+      isDirty: false,
+    }
+    const { rerender } = renderWithProviders(<PersonDetailHeader {...headerProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit tags' }))
+    if (category === 'labels') {
+      fireEvent.click(await screen.findByRole('button', { name: /^Labels\b/ }))
+    }
+    const placeholder = `Search ${category}...`
+    const search = await screen.findByPlaceholderText(placeholder)
+    fireEvent.change(search, { target: { value: 'priority' } })
+    rerender(<PersonDetailHeader {...headerProps} isDirty />)
+    expect(await screen.findByPlaceholderText(placeholder)).toHaveValue('priority')
   })
 
   it('loads paged tag options remotely and applies tag search server-side', async () => {

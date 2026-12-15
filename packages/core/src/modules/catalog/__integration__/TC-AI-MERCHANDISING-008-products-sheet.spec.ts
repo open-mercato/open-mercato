@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-MERCHANDISING-008: Step 4.9 / Spec §10 (D18).
  *

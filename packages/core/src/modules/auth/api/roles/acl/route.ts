@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -64,7 +65,10 @@ export async function GET(req: Request) {
     roleId: url.searchParams.get('roleId'),
     tenantId: url.searchParams.get('tenantId') || undefined,
   })
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
   const em = container.resolve('em') as EntityManager
@@ -134,7 +138,10 @@ export async function PUT(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({}))
   const parsed = putSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })

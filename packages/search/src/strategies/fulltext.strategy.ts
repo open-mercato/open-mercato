@@ -37,6 +37,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
 
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     if (options.indexDocFilter) return []
+    if (options.accessRestrictions?.length) return []
     if (Array.isArray(options.organizationIds)) {
       const organizationIds = options.organizationIds
         .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -63,6 +64,13 @@ export class FullTextSearchStrategy implements SearchStrategy {
 
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
     return this.driver.delete(recordId, tenantId)
+  }
+
+  async deleteAndWait(_entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (!this.driver.deleteAndWait) {
+      throw new Error('[internal] Full-text driver cannot acknowledge deletion')
+    }
+    await this.driver.deleteAndWait(recordId, tenantId)
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
@@ -130,6 +138,17 @@ export class FullTextSearchStrategy implements SearchStrategy {
       return
     }
     return this.driver.clearIndex(tenantId)
+  }
+
+  canClearOrganization(): boolean {
+    return typeof this.driver.clearOrganization === 'function'
+  }
+
+  async clearOrganization(tenantId: string, organizationId: string, entityId?: EntityId): Promise<void> {
+    if (!this.driver.clearOrganization) {
+      throw new Error('[internal] Fulltext driver does not support organization-scoped clearing')
+    }
+    await this.driver.clearOrganization(tenantId, organizationId, entityId)
   }
 
   async recreateIndex(tenantId: string): Promise<void> {

@@ -158,7 +158,7 @@ const statusColorMap: Record<
 }
 
 const slotVariants = cva(
-  'flex h-9 w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors text-left',
+  'flex h-9 w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors text-left',
   {
     variants: {
       state: {
@@ -256,16 +256,16 @@ export const TimePickerSlot = React.forwardRef<HTMLButtonElement, TimePickerSlot
 TimePickerSlot.displayName = 'TimePickerSlot'
 
 const durationChipVariants = cva(
-  'inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors whitespace-nowrap',
+  'inline-flex h-7 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-colors whitespace-nowrap',
   {
     variants: {
       state: {
         default:
-          'bg-background border border-border shadow-xs text-muted-foreground hover:bg-muted/40 cursor-pointer',
+          'bg-control border border-border shadow-xs text-muted-foreground hover:bg-muted/40 cursor-pointer',
         hover: 'bg-muted/40 border border-border text-muted-foreground cursor-pointer',
         active: 'bg-status-info-bg text-status-info-text cursor-pointer',
         disabled:
-          'bg-background border border-border text-muted-foreground/40 cursor-not-allowed shadow-xs',
+          'bg-control border border-border text-muted-foreground/40 cursor-not-allowed shadow-xs',
       },
     },
     defaultVariants: { state: 'default' },
@@ -316,7 +316,7 @@ export const TimePickerDurationChip = React.forwardRef<HTMLButtonElement, TimePi
 TimePickerDurationChip.displayName = 'TimePickerDurationChip'
 
 const statusChipBaseVariants = cva(
-  'inline-flex h-7 items-center justify-center gap-1 rounded-md pl-1.5 pr-2.5 text-sm font-medium transition-colors whitespace-nowrap border',
+  'inline-flex h-7 items-center justify-center gap-1 rounded-md pl-2 pr-3 text-sm font-medium transition-colors whitespace-nowrap border',
   {
     variants: {
       state: {
@@ -404,6 +404,7 @@ export function HorizontalScrollRow({
   arrowSize = 'default',
   scrollLeftAriaLabel = 'Scroll left',
   scrollRightAriaLabel = 'Scroll right',
+  edgeFade = true,
 }: {
   className?: string
   /** Override classes for the inner scroll container (e.g. tighter padding when inlined into a form row). */
@@ -416,6 +417,8 @@ export function HorizontalScrollRow({
   scrollLeftAriaLabel?: string
   /** Override the right arrow's aria-label. Default is English 'Scroll right'. */
   scrollRightAriaLabel?: string
+  /** Edge gradients painted in `--background`. Pass `false` when the row sits on any other surface. */
+  edgeFade?: boolean
 }) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = React.useState(false)
@@ -436,11 +439,12 @@ export function HorizontalScrollRow({
     el.addEventListener('scroll', refreshScrollState, { passive: true })
     const ro = new ResizeObserver(refreshScrollState)
     ro.observe(el)
+    for (const child of Array.from(el.children)) ro.observe(child)
     return () => {
       el.removeEventListener('scroll', refreshScrollState)
       ro.disconnect()
     }
-  }, [refreshScrollState])
+  }, [refreshScrollState, children])
 
   const scrollBy = React.useCallback((direction: 'left' | 'right') => {
     const el = scrollRef.current
@@ -453,7 +457,7 @@ export function HorizontalScrollRow({
     arrowSize === 'sm' ? 'size-6 [&_svg]:size-3.5' : 'size-7 [&_svg]:size-4'
 
   return (
-    <div className={cn('relative', className)} data-slot="time-picker-scroll-row">
+    <div className={cn('relative isolate', className)} data-slot="time-picker-scroll-row">
       {/* Outer gutter — reserves room for the absolute-positioned chevron buttons.
           The scroll viewport lives INSIDE this gutter so chips can never slide
           underneath the arrows — moving scroll offsets only shift content inside
@@ -468,7 +472,7 @@ export function HorizontalScrollRow({
         <div
           ref={scrollRef}
           className={cn(
-            'scrollbar-hide flex items-center gap-2 overflow-x-auto py-3.5',
+            'scrollbar-hide flex items-center gap-2 overflow-x-auto py-4',
             contentClassName,
           )}
           role="group"
@@ -480,13 +484,13 @@ export function HorizontalScrollRow({
       {/* Edge fades — soft gradient at the boundary between the gutter and the
           scroll viewport, so chips sliding into the viewport dissolve cleanly
           before reaching the arrow's edge. */}
-      {canScrollLeft ? (
+      {edgeFade && canScrollLeft ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-9 w-6 bg-gradient-to-r from-background to-transparent"
         />
       ) : null}
-      {canScrollRight ? (
+      {edgeFade && canScrollRight ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 right-9 w-6 bg-gradient-to-l from-background to-transparent"
@@ -742,7 +746,7 @@ function TimePickerCard({
     >
       {showHeader ? (
         <div
-          className="flex items-center gap-2 border-b border-border px-4 py-3.5"
+          className="flex items-center gap-2 border-b border-border px-4 py-4"
           data-slot="time-picker-header"
         >
           <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
@@ -750,7 +754,7 @@ function TimePickerCard({
           </span>
           <p className="flex-1 min-w-0 truncate text-base font-medium text-muted-foreground">
             <span>{headerDisplay.main}</span>
-            {headerDisplay.suffix ? <span className="ml-1 text-muted-foreground/60">{headerDisplay.suffix}</span> : null}
+            {headerDisplay.suffix ? <span className="ml-1 text-muted-foreground">{headerDisplay.suffix}</span> : null}
           </p>
           {onClose ? (
             <button
@@ -792,7 +796,7 @@ function TimePickerCard({
 
       {statusOptions && statusOptions.length > 0 ? (
         <div
-          className="flex flex-col gap-2 border-b border-border px-4 py-3.5"
+          className="flex flex-col gap-2 border-b border-border px-4 py-4"
           data-slot="time-picker-status-row"
         >
           <p className="text-sm font-medium text-muted-foreground">{statusLabel}</p>
@@ -816,7 +820,7 @@ function TimePickerCard({
 
       {pinnedTopActions && pinnedTopActions.length > 0 ? (
         <div
-          className="flex flex-col gap-0.5 border-b border-border p-2"
+          className="flex flex-col gap-1 border-b border-border p-2"
           data-slot="time-picker-pinned-top"
         >
           {pinnedTopActions.map((action) => (
@@ -825,7 +829,7 @@ function TimePickerCard({
               type="button"
               onClick={action.onClick}
               disabled={disabled}
-              className="flex h-9 w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer disabled:pointer-events-none disabled:opacity-60"
+              className="flex h-9 w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer disabled:pointer-events-none disabled:opacity-60"
               data-slot="time-picker-pinned-action"
             >
               {action.icon ? (
@@ -843,7 +847,7 @@ function TimePickerCard({
       ) : null}
 
       <div
-        className="relative flex flex-col gap-0.5 overflow-y-auto p-2"
+        className="relative flex flex-col gap-1 overflow-y-auto overscroll-contain p-2"
         style={{ maxHeight }}
         ref={slotListRef}
         onKeyDown={handleSlotKeyDown}
@@ -1077,6 +1081,8 @@ export function TimePicker({
       <PopoverContent
         align={popoverAlign}
         side={popoverSide}
+        onWheel={(event) => event.stopPropagation()}
+        onTouchMove={(event) => event.stopPropagation()}
         className="w-auto border-none bg-transparent p-0 shadow-none"
       >
         {card}

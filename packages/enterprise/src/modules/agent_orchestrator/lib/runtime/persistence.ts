@@ -272,6 +272,11 @@ export type RunUsageStamp = {
   outputTokens?: number | null
   costMinor?: number | null
   currency?: string | null
+  /** Sub-cent precise cost (micros), per-meter breakdown, usage split and pricing version (cost accounting spec). */
+  costMicros?: number | null
+  pricingVersionId?: string | null
+  usageDetail?: Record<string, unknown> | null
+  costBreakdown?: Record<string, unknown> | null
 }
 
 export async function completeRun(
@@ -331,6 +336,10 @@ function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {
   if (input.outputTokens !== undefined) stamp.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) stamp.costMinor = input.costMinor
   if (input.currency !== undefined) stamp.currency = input.currency
+  if (input.costMicros !== undefined) stamp.costMicros = input.costMicros
+  if (input.pricingVersionId !== undefined) stamp.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) stamp.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) stamp.costBreakdown = input.costBreakdown
   return stamp
 }
 

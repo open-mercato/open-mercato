@@ -6,10 +6,12 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { transformSync } from 'esbuild'
 import * as policy from '../../../shared/src/lib/security/contentSecurityPolicy'
+import * as requestGate from '../../../shared/src/lib/runtime/request-gate'
 import { openMercatoServerExternalPackages } from '../../../shared/src/lib/nextjs/server-external-packages'
 import { stripeContentSecurityPolicy } from '../../../gateway-stripe/src/contentSecurityPolicy'
 import { resolveDocumentsCollaborationCspOrigins } from '../../../documents/src/contentSecurityPolicy'
 import { parseBooleanWithDefault } from '../../../shared/src/lib/boolean'
+import * as guidedTourFrameAncestors from '../../../shared/src/lib/guided-tours/frame-ancestors'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -37,9 +39,11 @@ const sharedDependencies = {
   'next/constants': nextConstants,
   '@open-mercato/shared/lib/boolean': { parseBooleanWithDefault },
   '@open-mercato/shared/lib/security/contentSecurityPolicy': policy,
+  '@open-mercato/shared/lib/runtime/request-gate': requestGate,
   '@open-mercato/shared/lib/nextjs/server-external-packages': { openMercatoServerExternalPackages },
   '@open-mercato/gateway-stripe/contentSecurityPolicy': { stripeContentSecurityPolicy },
   '@open-mercato/documents/contentSecurityPolicy': { resolveDocumentsCollaborationCspOrigins },
+  '@open-mercato/shared/lib/guided-tours/frame-ancestors': guidedTourFrameAncestors,
 }
 
 test('both configs add production transport protection with a build-time opt-out and deny unused sensors', async () => {

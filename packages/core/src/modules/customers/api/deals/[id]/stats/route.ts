@@ -8,11 +8,14 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerDeal, CustomerPipeline } from '../../../../data/entities'
 import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { decimalToString, decimalToNumber, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
@@ -100,10 +103,19 @@ export async function GET(request: Request, context: { params?: Record<string, u
     return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
   }
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
   if (!deal.closureOutcome) {
     return badRequest(translate('customers.errors.deal_not_closed', 'Deal is not closed'), 'DEAL_NOT_CLOSED')
   }
 
+  const pipelineScope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
+  const canViewPipeline = deal.pipelineId && auth.sub && pipelineScope.tenantId && pipelineScope.organizationId
+    ? await container.resolve<RbacService>('rbacService').userHasAllFeatures(auth.sub, ['customers.pipelines.view'], pipelineScope)
+    : false
   const now = new Date()
   const weekStart = startOfIsoWeek(now)
   const quarterStart = startOfQuarter(now)
@@ -113,6 +125,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       tenantId: deal.tenantId,
       organizationId: deal.organizationId,
       dealId: deal.id,
+      canViewPipeline,
       weekStart,
       quarterStart,
       scope: {
@@ -158,13 +171,13 @@ export async function GET(request: Request, context: { params?: Record<string, u
     dealRankInQuarter = higherValueDeals + 1
   }
 
-  const pipeline = deal.pipelineId
+  const pipeline = canViewPipeline && deal.pipelineId
     ? await findOneWithDecryption(
       em,
       CustomerPipeline,
-      { id: deal.pipelineId, tenantId: deal.tenantId, organizationId: deal.organizationId },
+      { id: deal.pipelineId, ...pipelineScope },
       {},
-      { tenantId: deal.tenantId, organizationId: deal.organizationId },
+      pipelineScope,
     )
     : null
 

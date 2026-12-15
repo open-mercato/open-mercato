@@ -3,7 +3,7 @@
 import { extractResponseEnricherNamespaces } from '@open-mercato/shared/lib/crud/response-enricher-namespaces'
 import * as React from 'react'
 import { z } from 'zod'
-import { isNegativeDecimal, isWithinDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, isNegativeDecimal, isWithinDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import Link from 'next/link'
 import { Check, Pencil, Plus, Settings } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -34,7 +34,7 @@ import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { PhoneNumberField, type PhoneCountry } from '@open-mercato/ui/backend/inputs/PhoneNumberField'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
-import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
+import { formatLocaleDecimalInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import type {
   CrudCustomFieldRenderProps,
   CrudField,
@@ -46,11 +46,16 @@ import {
   DictionaryOptionsUnavailableError,
   type DictionarySelectLabels,
 } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
+import { ParentCompanySelectField } from './detail/ParentCompanySelectField'
+import { CompanyRelationshipTypeField } from './detail/CompanyRelationshipTypeField'
+import { compareCompanyRelationshipTokens, normalizeCompanyRelationshipToken } from '../lib/companyRelationshipTypeConstants'
+import type { companyRefSchema } from '../api/companies/payload'
 import { RolesSection } from './detail/RolesSection'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEmailDuplicateCheck } from '../backend/hooks/useEmailDuplicateCheck'
 import { lookupPhoneDuplicate } from '../utils/phoneDuplicates'
-import { CustomerAddressTiles, type CustomerAddressInput, type CustomerAddressValue } from './AddressTiles'
+import type { CustomerAddressValue } from './AddressTiles'
+import { createCustomerAddressDraftsField, type CustomerAddressDraftOptions } from './customerAddressDraftsField'
 import {
   ensureCustomerDictionary,
   invalidateCustomerDictionary,
@@ -63,6 +68,7 @@ import {
 } from '../lib/dictionaries'
 import { normalizeCustomFieldSubmitValue } from './detail/customFieldUtils'
 import {
+  companyRelationshipTypeListSchema,
   COMPANY_TAX_ID_MAX_LENGTH,
   COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY,
   CUSTOMER_EMAIL_INVALID_MESSAGE_KEY,
@@ -95,6 +101,21 @@ export type CustomerFormFieldOptions = {
   phoneCountries?: PhoneCountry[]
   /** Marks the VAT ID as required; off by default, since a company MAY have no tax ID (not VAT-registered, foreign, early-stage lead). */
   requireTaxId?: boolean
+  addressDrafts?: CustomerAddressDraftOptions
+  /** Adds the parent company picker. Callers that opt in on an edit form must pass `initialParentCompanyId` to `buildCompanyEditPayload`. */
+  includeParentCompany?: boolean
+  includeRelationshipTypes?: boolean
+  /** Shows the assigned company types without the picker or remove controls, for users who cannot manage companies. */
+  readOnlyRelationshipTypes?: boolean
+}
+
+type PersonFormFieldOptions = CustomerFormFieldOptions & {
+  canManageCompanies?: boolean
+  canManageDictionaries?: boolean
+}
+
+type PersonEditFieldOptions = PersonFormFieldOptions & {
+  canViewCompanies?: boolean
 }
 
 export type PersonFormValues = {
@@ -113,6 +134,8 @@ export type PersonFormValues = {
 } & Record<string, unknown>
 
 export type CompanyFormValues = {
+  parentCompanyId?: string | null
+  relationshipType?: string[]
   displayName: string
   primaryEmail?: string
   primaryPhone?: string
@@ -133,6 +156,7 @@ export type CompanyFormValues = {
 
 type DictionarySelectFieldProps = {
   id?: string
+  ariaLabelledBy?: string
   kind: CustomerDictionaryKind
   value?: string
   onChange: (value: string | undefined) => void
@@ -145,6 +169,7 @@ type DictionarySelectFieldProps = {
   showLabelInput?: boolean
   showActiveAppearance?: boolean
   organizationId?: string | null
+  disabled?: boolean
 }
 
 export { CUSTOMER_DICTIONARIES_MANAGE_HREF, getCustomerDictionaryManageHref }
@@ -173,6 +198,7 @@ const createSectionHeadingField = (id: string, title: string): CrudField => ({
 
 export function DictionarySelectField({
   id,
+  ariaLabelledBy,
   kind,
   value,
   onChange,
@@ -185,6 +211,7 @@ export function DictionarySelectField({
   showLabelInput = true,
   showActiveAppearance = true,
   organizationId = null,
+  disabled = false,
 }: DictionarySelectFieldProps) {
   const t = useT()
   const queryClient = useQueryClient()
@@ -287,11 +314,13 @@ export function DictionarySelectField({
   return (
     <DictionaryEntrySelect
       id={id}
+      ariaLabelledBy={ariaLabelledBy}
       value={value}
       onChange={onChange}
       fetchOptions={fetchOptions}
       createOption={createOption}
       labels={labels}
+      disabled={disabled}
       manageHref={manageHref ?? getCustomerDictionaryManageHref(kind)}
       selectClassName={selectClassName}
       allowInlineCreate={allowInlineCreate}
@@ -308,7 +337,7 @@ const createPrimaryEmailField = (t: Translator): CrudField => ({
   id: 'primaryEmail',
   label: t('customers.people.form.primaryEmail'),
   type: 'custom',
-  component: function PrimaryEmailField({ value, setValue, error, autoFocus, disabled, recordId }: CrudCustomFieldRenderProps) {
+  component: function PrimaryEmailField({ value, setValue, error, autoFocus, disabled, recordId, labelId }: CrudCustomFieldRenderProps) {
     const [inputValue, setInputValue] = React.useState(() => (typeof value === 'string' ? value : ''))
     const trimmedInput = inputValue.trim()
     const isValidEmail = React.useMemo(
@@ -329,6 +358,7 @@ const createPrimaryEmailField = (t: Translator): CrudField => ({
     return (
       <div className="space-y-2">
         <EmailInput
+          aria-labelledby={labelId}
           value={inputValue}
           onChange={(event) => {
             const nextValue = event.target.value
@@ -462,7 +492,7 @@ const createPrimaryPhoneField = (
   label: t('customers.people.form.primaryPhone'),
   type: 'custom',
   rendersOwnError: true,
-  component: function PrimaryPhoneField({ value, setValue, error, autoFocus, disabled, recordId }: CrudCustomFieldRenderProps) {
+  component: function PrimaryPhoneField({ value, setValue, error, autoFocus, disabled, recordId, labelId }: CrudCustomFieldRenderProps) {
     const currentRecordId = React.useMemo(() => (typeof recordId === 'string' ? recordId : null), [recordId])
 
     const duplicateLookup = React.useCallback(
@@ -475,6 +505,7 @@ const createPrimaryPhoneField = (
 
     return (
       <PhoneNumberField
+        ariaLabelledBy={labelId}
         value={typeof value === 'string' ? value : null}
         onValueChange={(next) => setValue(typeof next === 'string' ? next : '')}
         externalError={error}
@@ -519,6 +550,9 @@ type CompanySelectFieldProps = {
   value?: string
   onChange: (value: string | undefined) => void
   labels: CompanySelectLabels
+  canManageCompanies?: boolean
+  disabled?: boolean
+  ariaLabelledBy?: string
 }
 
 type CompanyOption = { value: string; label: string }
@@ -544,7 +578,14 @@ function normalizeCompanyOption(raw: unknown): CompanyOption | null {
   return { value: id, label: displayName }
 }
 
-export function CompanySelectField({ value, onChange, labels }: CompanySelectFieldProps) {
+export function CompanySelectField({
+  value,
+  onChange,
+  labels,
+  ariaLabelledBy,
+  canManageCompanies = true,
+  disabled = false,
+}: CompanySelectFieldProps) {
   const [options, setOptions] = React.useState<CompanyOption[]>([])
   const [loading, setLoading] = React.useState(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
@@ -619,7 +660,7 @@ export function CompanySelectField({ value, onChange, labels }: CompanySelectFie
   }, [])
 
   const handleDialogSubmit = React.useCallback(async () => {
-    if (saving) return
+    if (disabled || !canManageCompanies || saving) return
     const trimmed = newCompany.trim()
     if (!trimmed) {
       setFormError(labels.emptyError)
@@ -656,7 +697,7 @@ export function CompanySelectField({ value, onChange, labels }: CompanySelectFie
     } finally {
       setSaving(false)
     }
-  }, [labels.emptyError, labels.errorSave, loadOptions, newCompany, onChange, saving])
+  }, [canManageCompanies, disabled, labels.emptyError, labels.errorSave, loadOptions, newCompany, onChange, saving])
 
   const handleInputKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -668,7 +709,7 @@ export function CompanySelectField({ value, onChange, labels }: CompanySelectFie
     [handleDialogSubmit]
   )
 
-  const disabled = loading || saving
+  const canCreateCompany = canManageCompanies && !disabled
   const selectedOption = value ? options.find((option) => option.value === value) : null
 
   return (
@@ -677,9 +718,9 @@ export function CompanySelectField({ value, onChange, labels }: CompanySelectFie
         <Select
           value={value || undefined}
           onValueChange={(next) => onChange(next || undefined)}
-          disabled={loading}
+          disabled={disabled || loading}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-labelledby={ariaLabelledBy}>
             <SelectValue placeholder={labels.placeholder}>{selectedOption?.label}</SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -690,19 +731,21 @@ export function CompanySelectField({ value, onChange, labels }: CompanySelectFie
             ))}
           </SelectContent>
         </Select>
-        <Dialog open={dialogOpen} onOpenChange={handleDialogChange}>
-          <DialogTrigger asChild>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              disabled={disabled}
-              aria-label={labels.addLabel}
-              title={labels.addLabel}
-            >
-              <Plus className="h-4 w-4" aria-hidden />
-            </Button>
-          </DialogTrigger>
+        <Dialog open={canCreateCompany && dialogOpen} onOpenChange={handleDialogChange}>
+          {canCreateCompany ? (
+            <DialogTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                disabled={loading || saving}
+                aria-label={labels.addLabel}
+                title={labels.addLabel}
+              >
+                <Plus className="h-4 w-4" aria-hidden />
+              </Button>
+            </DialogTrigger>
+          ) : null}
           <DialogContent className="sm:max-w-sm">
             <DialogHeader>
               <DialogTitle>{labels.dialogTitle}</DialogTitle>
@@ -972,9 +1015,10 @@ const createPersonDisplayNameField = (t: Translator): CrudField => ({
   component: (props: CrudCustomFieldRenderProps) => <PersonDisplayNameInput {...props} t={t} />,
 })
 
-export const createPersonFormFields = (t: Translator, options?: CustomerFormFieldOptions): CrudField[] => {
+export const createPersonFormFields = (t: Translator, options?: PersonFormFieldOptions): CrudField[] => {
   const defaultCountryIso2 = options?.defaultCountryIso2
   const phoneCountries = options?.phoneCountries
+  const canManageDictionaries = options?.canManageDictionaries !== false
   const contactSection = createSectionHeadingField('__contactInformationSection', t('customers.people.form.sections.contactInformation'))
   const companySection = createSectionHeadingField('__companyInformationSection', t('customers.people.form.sections.companyInformation'))
   const dictionaryFields: CrudField[] = dictionaryFieldDefinitions.map((definition) => ({
@@ -982,15 +1026,17 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
     label: t(definition.labelKey),
     type: 'custom',
     layout: definition.layout ?? 'third',
-    component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+    component: ({ value, setValue, values, disabled, labelId }: CrudCustomFieldRenderProps) => (
       <DictionarySelectField
+        ariaLabelledBy={labelId}
         organizationId={readRecordOrganizationId(values)}
         kind={definition.kind}
         value={typeof value === 'string' ? value : undefined}
         onChange={(next) => setValue(next)}
         labels={buildDictionaryLabels(t, definition)}
-        allowInlineCreate
-        showManage
+        disabled={disabled}
+        allowInlineCreate={canManageDictionaries && !disabled}
+        showManage={canManageDictionaries && !disabled}
       />
     ),
   }))
@@ -1004,8 +1050,9 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
       label: t('customers.people.form.jobTitle', 'Job title'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+      component: ({ value, setValue, values, disabled, labelId }: CrudCustomFieldRenderProps) => (
         <DictionarySelectField
+          ariaLabelledBy={labelId}
           organizationId={readRecordOrganizationId(values)}
           kind="job-titles"
           value={typeof value === 'string' ? value : undefined}
@@ -1028,8 +1075,9 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
             loadingLabel: t('customers.people.form.dictionary.loading'),
             manageTitle: t('customers.people.form.dictionary.manage'),
           }}
-          allowInlineCreate
-          showManage
+          disabled={disabled}
+          allowInlineCreate={canManageDictionaries && !disabled}
+          showManage={canManageDictionaries && !disabled}
         />
       ),
     },
@@ -1042,10 +1090,13 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
       label: t('customers.people.form.company'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => (
+      component: ({ value, setValue, disabled, labelId }) => (
         <CompanySelectField
+          ariaLabelledBy={labelId}
           value={typeof value === 'string' ? value : undefined}
           onChange={(next) => setValue(next)}
+          canManageCompanies={options?.canManageCompanies}
+          disabled={disabled}
           labels={{
             placeholder: t('customers.people.form.company.placeholder'),
             addLabel: t('customers.people.form.company.add'),
@@ -1065,83 +1116,7 @@ export const createPersonFormFields = (t: Translator, options?: CustomerFormFiel
     },
     ...dictionaryFields,
     { id: 'description', label: t('customers.people.form.description'), type: 'textarea' },
-    {
-      id: 'addresses',
-      label: '',
-      type: 'custom',
-      layout: 'full',
-      component: ({ value, setValue }: CrudCustomFieldRenderProps) => {
-        const addresses = Array.isArray(value) ? (value as CustomerAddressValue[]) : []
-        return (
-          <CustomerAddressTiles
-            addresses={addresses}
-            t={t}
-            emptyLabel={t('customers.people.detail.empty.addresses')}
-            gridClassName="grid gap-4 min-[480px]:grid-cols-1 xl:grid-cols-2"
-            showCoordinateFields
-            onCreate={async (payload: CustomerAddressInput) => {
-              const nextId =
-                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                  ? crypto.randomUUID()
-                  : `tmp-${Math.random().toString(36).slice(2)}`
-              const next: CustomerAddressValue = {
-                id: nextId,
-                name: payload.name ?? undefined,
-                purpose: payload.purpose ?? undefined,
-                companyName: payload.companyName ?? undefined,
-                addressLine1: payload.addressLine1,
-                addressLine2: payload.addressLine2 ?? undefined,
-                buildingNumber: payload.buildingNumber ?? undefined,
-                flatNumber: payload.flatNumber ?? undefined,
-                city: payload.city ?? undefined,
-                region: payload.region ?? undefined,
-                postalCode: payload.postalCode ?? undefined,
-                country: payload.country ?? undefined,
-                latitude: payload.latitude ?? undefined,
-                longitude: payload.longitude ?? undefined,
-                isPrimary: payload.isPrimary ?? false,
-              }
-              const current = Array.isArray(addresses) ? addresses : []
-              const nextAddresses =
-                next.isPrimary === true
-                  ? [next, ...current.map((item) => ({ ...item, isPrimary: false }))]
-                  : [next, ...current]
-              setValue(nextAddresses)
-            }}
-            onUpdate={async (id, payload) => {
-              const current = Array.isArray(addresses) ? addresses : []
-              const updated = current.map((item) => {
-                if (item.id !== id) {
-                  return payload.isPrimary ? { ...item, isPrimary: false } : item
-                }
-                return {
-                  ...item,
-                  name: payload.name ?? null,
-                  purpose: payload.purpose ?? null,
-                  companyName: payload.companyName ?? null,
-                  addressLine1: payload.addressLine1,
-                  addressLine2: payload.addressLine2 ?? null,
-                  buildingNumber: payload.buildingNumber ?? null,
-                  flatNumber: payload.flatNumber ?? null,
-                  city: payload.city ?? null,
-                  region: payload.region ?? null,
-                  postalCode: payload.postalCode ?? null,
-                  country: payload.country ?? null,
-                  latitude: payload.latitude ?? null,
-                  longitude: payload.longitude ?? null,
-                  isPrimary: payload.isPrimary ?? false,
-                }
-              })
-              setValue(updated)
-            }}
-            onDelete={async (id) => {
-              const current = Array.isArray(addresses) ? addresses : []
-              setValue(current.filter((item) => item.id !== id))
-            }}
-          />
-        )
-      },
-    },
+    createCustomerAddressDraftsField(t, t('customers.people.detail.empty.addresses'), options?.addressDrafts),
   ]
 }
 
@@ -1236,10 +1211,11 @@ export function buildPersonPayload(
   return payload
 }
 
-export const createCompanyFormSchema = () =>
-  z
+export const createCompanyFormSchema = (options?: Pick<CustomerFormFieldOptions, 'includeRelationshipTypes'>) => {
+  const schema = z
     .object({
       displayName: z.string().trim().min(1),
+      parentCompanyId: z.string().uuid().or(z.literal('')).nullish(),
       primaryEmail: z
         .string()
         .trim()
@@ -1337,6 +1313,8 @@ export const createCompanyFormSchema = () =>
         .optional(),
     })
     .passthrough()
+  return options?.includeRelationshipTypes ? schema.extend({ relationshipType: companyRelationshipTypeListSchema.optional() }) : schema
+}
 
 export const createCompanyFormFields = (t: Translator, options?: CustomerFormFieldOptions): CrudField[] => {
   const defaultCountryIso2 = options?.defaultCountryIso2
@@ -1346,8 +1324,9 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
     label: t(definition.labelKey),
     type: 'custom',
     layout: definition.layout ?? 'third',
-    component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+    component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
       <DictionarySelectField
+        ariaLabelledBy={labelId}
         organizationId={readRecordOrganizationId(values)}
         kind={definition.kind}
         value={typeof value === 'string' ? value : undefined}
@@ -1377,8 +1356,9 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
       type: 'custom',
       rendersOwnError: true,
       layout: 'half',
-      component: ({ value, setValue, error, disabled, autoFocus }: CrudCustomFieldRenderProps) => (
+      component: ({ value, setValue, error, disabled, autoFocus, labelId }: CrudCustomFieldRenderProps) => (
         <PhoneNumberField
+          ariaLabelledBy={labelId}
           value={typeof value === 'string' ? value : null}
           onValueChange={(next) => setValue(typeof next === 'string' ? next : '')}
           externalError={error}
@@ -1393,6 +1373,51 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
       ),
     } as CrudField,
     ...dictionaryFields,
+    ...(options?.includeParentCompany
+      ? [
+          {
+            id: 'parentCompanyId',
+            label: t('customers.companies.form.parentCompany.label', 'Parent company'),
+            type: 'custom',
+            component: ({ value, values, setValue, setFormValue, disabled, error }: CrudCustomFieldRenderProps) => (
+              <ParentCompanySelectField
+                companyId={typeof values?.id === 'string' ? values.id : undefined}
+                organizationId={readRecordOrganizationId(values)}
+                value={typeof value === 'string' ? value : null}
+                displayName={typeof values?.parentCompanyName === 'string' ? values.parentCompanyName : ''}
+                onChange={(id, displayName) => {
+                  setValue(id)
+                  setFormValue?.('parentCompanyName', displayName)
+                }}
+                disabled={disabled}
+                invalid={Boolean(error)}
+              />
+            ),
+          } as CrudField,
+        ]
+      : []),
+    ...(options?.includeRelationshipTypes
+      ? [{
+          id: 'relationshipType',
+          label: t('customers.companies.relationshipTypes.label'),
+          description: t('customers.companies.relationshipTypes.help'),
+          type: 'custom',
+          component: ({ id, labelId, value, values, setValue, disabled, error, autoFocus }: CrudCustomFieldRenderProps) => (
+            <CompanyRelationshipTypeField
+              id={id}
+              ariaLabelledBy={labelId}
+              companyId={typeof values?.id === 'string' ? values.id : undefined}
+              organizationId={readRecordOrganizationId(values)}
+              value={Array.isArray(value) ? value.filter((token): token is string => typeof token === 'string') : []}
+              onChange={setValue}
+              disabled={disabled}
+              readOnly={options?.readOnlyRelationshipTypes}
+              error={error}
+              autoFocus={autoFocus}
+            />
+          ),
+        } satisfies CrudField]
+      : []),
     {
       id: 'legalName',
       label: t('customers.companies.detail.fields.legalName', 'Legal name'),
@@ -1453,87 +1478,13 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
       label: t('customers.companies.detail.fields.description', 'Description'),
       type: 'textarea',
     },
-    {
-      id: 'addresses',
-      label: '',
-      type: 'custom',
-      layout: 'full',
-      component: ({ value, setValue }: CrudCustomFieldRenderProps) => {
-        const addresses = Array.isArray(value) ? (value as CustomerAddressValue[]) : []
-        return (
-          <CustomerAddressTiles
-            addresses={addresses}
-            t={t}
-            emptyLabel={t('customers.companies.detail.empty.addresses')}
-            gridClassName="grid gap-4 min-[480px]:grid-cols-1 xl:grid-cols-2"
-            showCoordinateFields
-            onCreate={async (payload: CustomerAddressInput) => {
-              const nextId =
-                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                  ? crypto.randomUUID()
-                  : `tmp-${Math.random().toString(36).slice(2)}`
-              const next: CustomerAddressValue = {
-                id: nextId,
-                name: payload.name ?? undefined,
-                purpose: payload.purpose ?? undefined,
-                companyName: payload.companyName ?? undefined,
-                addressLine1: payload.addressLine1,
-                addressLine2: payload.addressLine2 ?? undefined,
-                buildingNumber: payload.buildingNumber ?? undefined,
-                flatNumber: payload.flatNumber ?? undefined,
-                city: payload.city ?? undefined,
-                region: payload.region ?? undefined,
-                postalCode: payload.postalCode ?? undefined,
-                country: payload.country ?? undefined,
-                latitude: payload.latitude ?? undefined,
-                longitude: payload.longitude ?? undefined,
-                isPrimary: payload.isPrimary ?? false,
-              }
-              const current = Array.isArray(addresses) ? addresses : []
-              const nextAddresses =
-                next.isPrimary === true
-                  ? [next, ...current.map((item) => ({ ...item, isPrimary: false }))]
-                  : [next, ...current]
-              setValue(nextAddresses)
-            }}
-            onUpdate={async (id, payload) => {
-              const current = Array.isArray(addresses) ? addresses : []
-              const updated = current.map((item) => {
-                if (item.id !== id) {
-                  return payload.isPrimary ? { ...item, isPrimary: false } : item
-                }
-                return {
-                  ...item,
-                  name: payload.name ?? null,
-                  purpose: payload.purpose ?? null,
-                  companyName: payload.companyName ?? null,
-                  addressLine1: payload.addressLine1,
-                  addressLine2: payload.addressLine2 ?? null,
-                  buildingNumber: payload.buildingNumber ?? null,
-                  flatNumber: payload.flatNumber ?? null,
-                  city: payload.city ?? null,
-                  region: payload.region ?? null,
-                  postalCode: payload.postalCode ?? null,
-                  country: payload.country ?? null,
-                  latitude: payload.latitude ?? null,
-                  longitude: payload.longitude ?? null,
-                  isPrimary: payload.isPrimary ?? false,
-                }
-              })
-              setValue(updated)
-            }}
-            onDelete={async (id) => {
-              const current = Array.isArray(addresses) ? addresses : []
-              setValue(current.filter((item) => item.id !== id))
-            }}
-          />
-        )
-      },
-    },
+    createCustomerAddressDraftsField(t, t('customers.companies.detail.empty.addresses'), options?.addressDrafts),
   ]
 }
 
-export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
+type CompanyProfileOptions = Pick<CustomerFormFieldOptions, 'includeParentCompany' | 'includeRelationshipTypes'>
+
+export const createCompanyFormGroups = (t: Translator, options?: CompanyProfileOptions): CrudFormGroup[] => [
   {
     id: 'details',
     title: t('customers.companies.form.groups.details'),
@@ -1544,7 +1495,11 @@ export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
     id: 'profile',
     title: t('customers.companies.form.groups.profile'),
     column: 1,
-    fields: ['legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
+    fields: [
+      'legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue',
+      ...(options?.includeParentCompany ? ['parentCompanyId'] : []),
+      ...(options?.includeRelationshipTypes ? ['relationshipType'] : []),
+    ],
   },
   {
     id: 'addresses',
@@ -1566,10 +1521,20 @@ export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
   },
 ]
 
+function normalizeRelationshipTypes(tokens: readonly string[]): string[] {
+  return [...new Set(tokens.map(normalizeCompanyRelationshipToken))].sort(compareCompanyRelationshipTokens)
+}
+
+type CompanyRelationshipPayloadOptions = Pick<CustomerFormFieldOptions, 'includeRelationshipTypes'> & {
+  /** The stored set the form was loaded with. Edit callers that set `includeRelationshipTypes` must pass it, because an unchanged selection is omitted from the payload. */
+  initialRelationshipType?: readonly string[]
+}
+
 export function buildCompanyPayload(
   values: CompanyFormValues | CompanyEditFormValues,
   organizationId?: string | null,
   locale?: string,
+  options?: CompanyRelationshipPayloadOptions,
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {}
 
@@ -1580,12 +1545,20 @@ export function buildCompanyPayload(
     throw new Error('DISPLAY_NAME_REQUIRED')
   }
   payload.displayName = displayNameValue
+  if (options?.includeRelationshipTypes && Array.isArray(values.relationshipType)) {
+    const selected = normalizeRelationshipTypes(values.relationshipType)
+    const initial = normalizeRelationshipTypes(options.initialRelationshipType ?? [])
+    if (initial.length !== selected.length || selected.some((token, index) => token !== initial[index])) {
+      payload.relationshipType = selected
+    }
+  }
 
   const assign = (key: string, val?: string) => {
     const normalized = blankToUndefined(val)
     if (normalized !== undefined) payload[key] = normalized
   }
 
+  assign('parentCompanyId', typeof values.parentCompanyId === 'string' ? values.parentCompanyId.toLowerCase() : undefined)
   assign('primaryEmail', typeof values.primaryEmail === 'string' ? values.primaryEmail : undefined)
   assign('primaryPhone', typeof values.primaryPhone === 'string' ? values.primaryPhone : undefined)
   assign('status', typeof values.status === 'string' ? values.status : undefined)
@@ -1642,6 +1615,8 @@ export type CompanyEditFormValues = Omit<
   | 'description'
 > & {
   id: string
+  parentCompanyId?: string | null
+  relationshipType?: string[]
   organizationId?: string | null
   primaryEmail?: string | null
   primaryPhone?: string | null
@@ -1735,8 +1710,8 @@ const clearablePhoneField = () =>
     .transform((val) => (val === '' ? null : val))
     .optional()
 
-export const createCompanyEditSchema = () =>
-  createCompanyFormSchema().extend({
+export const createCompanyEditSchema = (options?: Pick<CustomerFormFieldOptions, 'includeRelationshipTypes'>) =>
+  createCompanyFormSchema(options).extend({
     id: z.string().uuid(),
     primaryEmail: clearableEmailField(),
     primaryPhone: clearablePhoneField(),
@@ -1794,8 +1769,9 @@ export const createCompanyEditFields = (t: Translator, options?: CustomerFormFie
         label: t('customers.companies.detail.fields.industry', 'Industry'),
         type: 'custom',
         layout: 'half',
-        component: ({ value, setValue, values }: CrudCustomFieldRenderProps) => (
+        component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
           <DictionarySelectField
+            ariaLabelledBy={labelId}
             organizationId={readRecordOrganizationId(values)}
             kind={'industries' as CustomerDictionaryKind}
             value={typeof value === 'string' ? value : undefined}
@@ -1809,10 +1785,10 @@ export const createCompanyEditFields = (t: Translator, options?: CustomerFormFie
   })
 }
 
-export const createPersonEditFields = (t: Translator, options?: CustomerFormFieldOptions): CrudField[] => {
-  const baseFields = createPersonFormFields(t, options).map((field) =>
-    field.id === 'displayName' ? createPersonDisplayNameField(t) : field,
-  )
+export const createPersonEditFields = (t: Translator, options?: PersonEditFieldOptions): CrudField[] => {
+  const baseFields = createPersonFormFields(t, options)
+    .filter((field) => options?.canViewCompanies !== false || field.id !== 'companyEntityId')
+    .map((field) => field.id === 'displayName' ? createPersonDisplayNameField(t) : field)
   return [
     ...baseFields,
     {
@@ -1888,7 +1864,7 @@ export const createCompanyEditGroups = (t: Translator): CrudFormGroup[] => [
  * All zone-1 groups stay in a single vertical stack so drag-and-drop ordering
  * applies consistently across every section and persists per page type.
  */
-export const createCompanyDaneFiremyGroups = (t: Translator): CrudFormGroup[] => [
+export const createCompanyDaneFiremyGroups = (t: Translator, options?: CompanyProfileOptions): CrudFormGroup[] => [
   {
     id: 'identity',
     title: t('customers.companies.form.groups.identity', 'Tożsamość').toUpperCase(),
@@ -1911,7 +1887,11 @@ export const createCompanyDaneFiremyGroups = (t: Translator): CrudFormGroup[] =>
     id: 'businessProfile',
     title: t('customers.companies.form.groups.businessProfile', 'Profil biznesowy').toUpperCase(),
     column: 1,
-    fields: ['industry', 'sizeBucket', 'annualRevenue'],
+    fields: [
+      'industry', 'sizeBucket', 'annualRevenue',
+      ...(options?.includeParentCompany ? ['parentCompanyId'] : []),
+      ...(options?.includeRelationshipTypes ? ['relationshipType'] : []),
+    ],
   },
   {
     id: 'notes',
@@ -1987,7 +1967,7 @@ export const createPersonEditGroups = (t: Translator): CrudFormGroup[] => [
  */
 export const createPersonPersonalDataGroups = (
   t: Translator,
-  options?: { entityName?: string | null },
+  options?: { entityName?: string | null; canViewCompanies?: boolean },
 ): CrudFormGroup[] => {
   const entityName = options?.entityName?.trim() || null
   const rolesTitle = entityName
@@ -2011,7 +1991,12 @@ export const createPersonPersonalDataGroups = (
       id: 'companyRole',
       title: t('customers.people.form.groups.companyRole', 'Company & role'),
       column: 1,
-      fields: ['companyEntityId', 'status', 'lifecycleStage', 'source'],
+      fields: [
+        ...(options?.canViewCompanies !== false ? ['companyEntityId'] : []),
+        'status',
+        'lifecycleStage',
+        'source',
+      ],
     },
     {
       id: 'customFields',
@@ -2058,9 +2043,18 @@ export function buildCompanyEditPayload(
   values: CompanyEditFormValues,
   organizationId?: string | null,
   locale?: string,
+  options?: CompanyRelationshipPayloadOptions & { initialParentCompanyId?: string | null },
 ): Record<string, unknown> {
-  const payload = buildCompanyPayload(values, organizationId, locale)
+  const payload = buildCompanyPayload(values, organizationId, locale, options)
   payload.id = values.id
+  const parentCompanyId = payload.parentCompanyId ?? null
+  const initialParentCompanyId = options?.initialParentCompanyId?.trim().toLowerCase() || null
+  const includeParentCompany = options && ('initialParentCompanyId' in options || Object.keys(options).length === 0)
+  if (includeParentCompany && values.parentCompanyId !== undefined && parentCompanyId !== initialParentCompanyId) {
+    payload.parentCompanyId = parentCompanyId
+  } else {
+    delete payload.parentCompanyId
+  }
 
   assignClearable(payload, 'primaryEmail', values.primaryEmail)
   assignClearable(payload, 'primaryPhone', values.primaryPhone)
@@ -2133,9 +2127,12 @@ export type CompanyPersonSummary = {
 }
 
 export type CompanyOverview = {
+  parentCompanyId?: string | null
+  parentCompany?: z.infer<typeof companyRefSchema> | null
   company: {
     id: string
     displayName: string
+    relationshipType?: string[]
     description?: string | null
     ownerUserId?: string | null
     primaryEmail?: string | null
@@ -2192,6 +2189,7 @@ export type CompanyOverview = {
       direction: 'up' | 'down' | 'unchanged'
     } | null
     ltvValue: number | null
+    ltvCurrency?: string | null
     completedDealsCount: number
     clientTenureYears: number | null
   }
@@ -2204,6 +2202,7 @@ export type CompanyOverview = {
 }
 
 export type PersonOverview = {
+  canViewCompanies?: boolean
   person: {
     id: string
     displayName: string
@@ -2279,13 +2278,17 @@ export type PersonOverview = {
 // API response → form values mapping
 // ---------------------------------------------------------------------------
 
-export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Partial<CompanyEditFormValues> {
+export function mapCompanyOverviewToFormValues(overview: CompanyOverview, locale = 'en'): Partial<CompanyEditFormValues> {
   const rawPhone = overview.company.primaryPhone
   const phoneValue = rawPhone == null ? '' : String(rawPhone)
+  const annualRevenue = overview.profile?.annualRevenue ?? ''
   return {
     ...extractResponseEnricherNamespaces(overview.company),
     id: overview.company.id,
     organizationId: overview.company.organizationId ?? null,
+    parentCompanyId: overview.parentCompanyId ?? '',
+    parentCompanyName: overview.parentCompany?.displayName ?? '',
+    ...(Array.isArray(overview.company.relationshipType) && { relationshipType: overview.company.relationshipType }),
     displayName: coerceDisplayName(overview.company.displayName),
     primaryEmail: overview.company.primaryEmail ?? '',
     primaryPhone: phoneValue,
@@ -2300,7 +2303,7 @@ export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Parti
     industry: overview.profile?.industry ?? '',
     sizeBucket: overview.profile?.sizeBucket ?? '',
     taxId: overview.profile?.taxId ?? '',
-    annualRevenue: overview.profile?.annualRevenue ?? '',
+    annualRevenue: isDecimalInput(annualRevenue) ? formatLocaleDecimalInput(annualRevenue, locale) : annualRevenue,
     ...extractCustomFieldEntries({ customFields: overview.customFields }),
   }
 }

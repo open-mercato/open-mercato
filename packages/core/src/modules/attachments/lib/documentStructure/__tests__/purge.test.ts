@@ -173,6 +173,22 @@ describe('purgeDocumentStructure', () => {
     expect(searchRecords.size).toBe(0)
   })
 
+  it('rejects unavailable queue admission for durable cleanup callers', async () => {
+    const failure = new Error('queue unavailable')
+    const queue = { enqueue: jest.fn().mockRejectedValue(failure) }
+    const container = { hasRegistration: () => true, resolve: <T,>() => queue as unknown as T }
+    const sectionIds = ['77777777-7777-4777-8777-777777777777']
+
+    await expect(enqueuePurgedSectionSearchDelete(scope, sectionIds, container, {
+      throwOnFailure: true,
+    })).rejects.toBe(failure)
+    expect(queue.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+      sectionIds,
+      propagateDeleteFailure: true,
+    }))
+    await expect(enqueuePurgedSectionSearchDelete(scope, sectionIds, container)).resolves.toBeUndefined()
+  })
+
   it('deletes every extraction and section of the attachment within its scope in one transaction', async () => {
     const em = createEm({
       extractions: [row('ext-live'), row('ext-superseded'), row('ext-other-tenant', { tenantId: TENANT_B, organizationId: ORG_B })],
