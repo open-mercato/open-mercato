@@ -145,7 +145,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Code applied; the cart envelope reflects its effects (if any)' }],
       errors: [
         { status: 400, description: 'Invalid request body' },
-        { status: 404, description: 'No `X-Cart-Token` header, or the token does not resolve a cart' },
+        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4)' },
         { status: 409, description: 'Optimistic-lock conflict, `code_reservation_unavailable` (§15a), or `cart_not_active` when the cart stopped being active (for example a checkout lock that took the cart lock first); no promotion or price change was written and a reservation this request took is released' },
         { status: 423, description: '`cart_locked`: the cart is locked for checkout' },
         { status: 429, description: 'Rate limited' },
