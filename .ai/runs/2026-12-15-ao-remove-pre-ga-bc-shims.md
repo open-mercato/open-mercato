@@ -85,5 +85,5 @@ the deprecation protocol until GA. No database migrations, no `data/entities.ts`
 
 ### Phase 6: Validation
 
-- [ ] 6.1 Targeted tests, typecheck and i18n checks
-- [ ] 6.2 Full validation gate
+- [x] 6.1 Targeted tests, typecheck and i18n checks — module jest 4516 pass, enterprise tsc clean, i18n sync/values/usage and check-deprecations clean
+- [x] 6.2 Full validation gate — local mode; all green except 3 pre-existing locale-dependent core tests (staff TimeEntryDialog, warranty_claims formatQuantity) untouched by this PR
