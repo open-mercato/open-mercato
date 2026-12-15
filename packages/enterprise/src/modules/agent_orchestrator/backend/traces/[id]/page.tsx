@@ -4,8 +4,10 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
-import { Check, X, MinusCircle, ChevronRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
+import { Check, CheckCheck, X, MinusCircle, ChevronRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@open-mercato/ui/primitives/popover'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
@@ -41,6 +43,11 @@ import { EmptyArt } from '../../../components/EmptyArt'
 import { RunManifestCard } from '../../../components/RunManifestCard'
 import { InspectorCard } from '../../../components/trace/InspectorCard'
 import { GuardrailsCard } from '../../../components/trace/GuardrailsCard'
+import {
+  REVIEW_DISPOSITION_VARIANT,
+  ReviewAcknowledgementDialog,
+  RunReviewSummaryBlock,
+} from '../../../components/trace/ReviewAcknowledgementDialog'
 import { LlmStepMetadataCard, useCanViewContent } from '../../../components/trace/LlmStepMetadataCard'
 import { RunCopyMenu } from '../../../components/trace/RunCopyMenu'
 import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
@@ -49,6 +56,7 @@ import { RunFilesCard } from '../../../components/trace/RunFilesCard'
 import { TraceExplorer } from '../../../components/trace/TraceExplorer'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
+import { isRunReviewEligible } from '../../../data/validators'
 import { reasoningOutputRelation, resolveRunReasoningTokensFromSpans } from '../../../lib/trace/runReasoningTokens'
 
 const RunCompareDialog = dynamic(() => import('../../../components/trace/RunCompareDialog'), { ssr: false })
@@ -386,7 +394,13 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
   const [flagging, setFlagging] = React.useState(false)
   const [rerunning, setRerunning] = React.useState(false)
   const [compareOpen, setCompareOpen] = React.useState(false)
+  const [reviewDialogOpen, setReviewDialogOpen] = React.useState(false)
   const canViewContent = useCanViewContent()
+  const { payload: chromePayload } = useBackendChrome()
+  const canManageGuardrails = React.useMemo(() => {
+    const granted = chromePayload?.grantedFeatures
+    return Array.isArray(granted) && hasFeature(granted, 'agent_orchestrator.guardrail.manage')
+  }, [chromePayload?.grantedFeatures])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.traces',
@@ -525,6 +539,13 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     },
     [runId],
   )
+  useAppEvent(
+    'agent_orchestrator.run.review_acknowledged',
+    (event) => {
+      if (event.payload?.agentRunId === runId) coalescedDetailReload()
+    },
+    [runId],
+  )
 
   const agentLabels = useAgentLabelMap()
 
@@ -603,6 +624,12 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
             const tokensDetailValue = `${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}${reasoningNote ? ` (${reasoningNote})` : ''}`
             const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
             const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
+            const reviewEligible = isRunReviewEligible({
+              status: run.status,
+              evalPassed: run.evalPassed,
+              confidence: run.confidence,
+              integrityOutcome: detail.integrityOutcome,
+            })
             const runLabel = run.externalRunId ?? `RUN-${run.id.slice(0, 8)}`
             const subtitle = [
               run.agentId,
@@ -644,6 +671,17 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       ) : null}
                       {gated ? (
                         <StatusBadge variant="info">{t('agent_orchestrator.traces.detail.gated')}</StatusBadge>
+                      ) : null}
+                      {detail.review ? (
+                        <span data-testid="trace-detail-reviewed-badge">
+                          <StatusBadge variant={REVIEW_DISPOSITION_VARIANT[detail.review.disposition]} dot>
+                            {t('agent_orchestrator.traces.detail.review.headerBadge', undefined, {
+                              disposition: t(
+                                `agent_orchestrator.traces.detail.review.disposition.${detail.review.disposition}`,
+                              ),
+                            })}
+                          </StatusBadge>
+                        </span>
                       ) : null}
                     </div>
                   </div>
@@ -767,6 +805,23 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                           {t('agent_orchestrator.traces.detail.actionRerun')}
                         </Button>
                       </SimpleTooltip>
+                      {reviewEligible && !detail.review && canManageGuardrails ? (
+                        <SimpleTooltip
+                          side="bottom"
+                          content={t('agent_orchestrator.traces.detail.review.actionMarkReviewedTooltip')}
+                        >
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setReviewDialogOpen(true)}
+                            data-testid="trace-detail-mark-reviewed"
+                          >
+                            <CheckCheck className="size-4" />
+                            {t('agent_orchestrator.traces.detail.review.actionMarkReviewed')}
+                          </Button>
+                        </SimpleTooltip>
+                      ) : null}
                       <SimpleTooltip side="bottom" content={run.flaggedAt ? t('agent_orchestrator.traces.detail.actionUnflagTooltip', 'Remove the review flag from this run') : t('agent_orchestrator.traces.detail.actionFlagTooltip', 'Flag this run for review')}>
                         <Button
                           variant="outline"
@@ -785,6 +840,18 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
 
                   {compareOpen ? (
                     <RunCompareDialog open={compareOpen} onOpenChange={setCompareOpen} run={run} spans={detail.spans} />
+                  ) : null}
+                  {reviewDialogOpen ? (
+                    <ReviewAcknowledgementDialog
+                      open={reviewDialogOpen}
+                      onOpenChange={setReviewDialogOpen}
+                      runId={run.id}
+                      runUpdatedAt={run.updatedAt}
+                      onAcknowledged={(recorded) => {
+                        setDetail((current) => (current ? { ...current, review: recorded } : current))
+                      }}
+                      onConflictReload={() => coalescedDetailReload()}
+                    />
                   ) : null}
                   {run.errorMessage ? (
                     <div className="mt-4 rounded-md border border-status-error-border bg-status-error-bg px-3 py-2 text-sm text-status-error-text">
@@ -937,7 +1004,15 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       integrityOutcome={detail.integrityOutcome}
                       rawOutputKey={detail.rawOutputKey}
                       returnedOutput={run.output}
+                      review={detail.review}
+                      isReviewEligible={reviewEligible}
+                      canAcknowledgeReview={canManageGuardrails}
+                      onMarkReviewed={() => setReviewDialogOpen(true)}
                     />
+                  ) : detail.review ? (
+                    <InspectorCard title={t('agent_orchestrator.traces.detail.review.cardTitle')}>
+                      <RunReviewSummaryBlock review={detail.review} testId="trace-detail-review-summary" />
+                    </InspectorCard>
                   ) : null}
                   <RunFilesCard runId={run.id} />
                   <RunActionsCard runId={run.id} />

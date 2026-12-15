@@ -136,6 +136,26 @@ export type RunView = {
   workflowInstanceId: string | null
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
   rerunOfRunId?: string | null
+  /** Non-PII human review acknowledgement summary (when reviewed). */
+  review?: RunReviewSummaryView | null
+}
+
+export type RunReviewDispositionView = 'acknowledged' | 'escalated' | 'false_positive'
+
+export type RunReviewSummaryView = {
+  disposition: RunReviewDispositionView
+  reviewedByUserId: string
+  reviewedAt: string
+}
+
+export type RunReviewDetailView = {
+  id: string
+  agentRunId: string
+  disposition: RunReviewDispositionView
+  note: string | null
+  reviewedByUserId: string
+  reviewedByName: string | null
+  reviewedAt: string
 }
 
 export type SpanView = {
@@ -253,6 +273,8 @@ export type RunDetailView = {
   goldenCase: GoldenCaseView | null
   /** The exported OTel trace and its tracing-backend link; null when export or the link is not configured. */
   otel: RunOtelLinkView | null
+  /** Persisted human review acknowledgement for this run, or null when unreviewed. */
+  review: RunReviewDetailView | null
 }
 
 export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
@@ -625,6 +647,49 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     contextRouting: item.context_routing ?? item.contextRouting ?? null,
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
+    review: mapRunReviewSummary(item.review),
+  }
+}
+
+const RUN_REVIEW_DISPOSITIONS: readonly RunReviewDispositionView[] = [
+  'acknowledged',
+  'escalated',
+  'false_positive',
+]
+
+function asRunReviewDisposition(value: unknown): RunReviewDispositionView | null {
+  return typeof value === 'string'
+    ? (RUN_REVIEW_DISPOSITIONS.find((candidate) => candidate === value) ?? null)
+    : null
+}
+
+export function mapRunReviewSummary(value: unknown): RunReviewSummaryView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const disposition = asRunReviewDisposition(record.disposition)
+  const reviewedByUserId = asString(record.reviewedByUserId) ?? asString(record.reviewed_by)
+  const reviewedAt = asString(record.reviewedAt) ?? asString(record.reviewed_at)
+  if (!disposition || !reviewedByUserId || !reviewedAt) return null
+  return { disposition, reviewedByUserId, reviewedAt }
+}
+
+export function mapRunReviewDetail(value: unknown): RunReviewDetailView | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const id = asString(record.id)
+  const agentRunId = asString(record.agentRunId) ?? asString(record.agent_run_id)
+  const disposition = asRunReviewDisposition(record.disposition)
+  const reviewedByUserId = asString(record.reviewedByUserId) ?? asString(record.reviewed_by)
+  const reviewedAt = asString(record.reviewedAt) ?? asString(record.reviewed_at)
+  if (!id || !agentRunId || !disposition || !reviewedByUserId || !reviewedAt) return null
+  return {
+    id,
+    agentRunId,
+    disposition,
+    note: asString(record.note),
+    reviewedByUserId,
+    reviewedByName: asString(record.reviewedByName) ?? asString(record.reviewed_by_name),
+    reviewedAt,
   }
 }
 
@@ -790,6 +855,7 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
     manifestUserNames: mapUserNames(payload.manifestUserNames),
     goldenCase,
     otel: mapRunOtelLink(payload.otel),
+    review: mapRunReviewDetail(payload.review),
   }
 }
 
