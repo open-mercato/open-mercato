@@ -3,6 +3,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../lib/identity/userDisplayNames'
 
+const mockReportTelemetryError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportTelemetryError(...args) }),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async () => []),
 }))
@@ -131,6 +138,10 @@ describe('loadUserDisplayNames', () => {
 describe('resolveUserDisplayNameAccess', () => {
   const auth = { sub: NAMED, tenantId: TENANT, orgId: ORG } as unknown as Parameters<typeof resolveUserDisplayNameAccess>[1]
 
+  beforeEach(() => {
+    mockReportTelemetryError.mockReset()
+  })
+
   it('grants per-entity access based on auth.users.list and api_keys.view features', async () => {
     const loadAcl = jest.fn(async () => ({ isSuperAdmin: false, features: ['auth.users.list'] }))
     const container = { resolve: (token: string) => (token === 'rbacService' ? { loadAcl } : null) } as unknown as AwilixContainer
@@ -154,5 +165,48 @@ describe('resolveUserDisplayNameAccess', () => {
       includeUsers: false,
       includeApiKeys: false,
     })
+
+    mockReportTelemetryError.mockReset()
+    const resolveErr = new Error('rbacService not registered')
+    const resolveThrowingContainer = {
+      resolve: () => { throw resolveErr },
+    } as unknown as AwilixContainer
+    expect(await resolveUserDisplayNameAccess(resolveThrowingContainer, auth, { tenantId: TENANT, organizationId: ORG })).toEqual({
+      includeUsers: false,
+      includeApiKeys: false,
+    })
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      resolveErr,
+      expect.objectContaining({
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.user_display_names_rbac_unavailable',
+      }),
+    )
+
+    mockReportTelemetryError.mockReset()
+    const featureErr = new Error('rbac feature check failed')
+    const featureThrowingContainer = {
+      resolve: () => ({ userHasAllFeatures: async () => { throw featureErr } }),
+    } as unknown as AwilixContainer
+    expect(await resolveUserDisplayNameAccess(featureThrowingContainer, auth, { tenantId: TENANT, organizationId: ORG })).toEqual({
+      includeUsers: false,
+      includeApiKeys: false,
+    })
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      featureErr,
+      expect.objectContaining({
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.user_display_names_feature_check_failed',
+        attributes: { feature: 'auth.users.list' },
+      }),
+    )
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      featureErr,
+      expect.objectContaining({
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.user_display_names_feature_check_failed',
+        attributes: { feature: 'api_keys.view' },
+      }),
+    )
   })
 })

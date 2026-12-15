@@ -10,6 +10,12 @@ import {
   openApi,
 } from '../prices/route'
 
+const mockReportTelemetryError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -83,6 +89,7 @@ describe('catalog prices route helpers', () => {
     beforeEach(() => {
       mockBuildCfFilters.mockReset()
       mockBuildCfFilters.mockResolvedValue({})
+      mockReportTelemetryError.mockReset()
     })
 
     it('accepts search in the OpenAPI list query schema', () => {
@@ -155,6 +162,26 @@ describe('catalog prices route helpers', () => {
 
       const missingRbacFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx(false))
       expect(missingRbacFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'catalog',
+          code: 'catalog.prices_search_rbac_failed',
+        }),
+      )
+
+      mockReportTelemetryError.mockReset()
+      const rbacFailure = new Error('rbac unavailable')
+      userHasAllFeatures.mockRejectedValueOnce(rbacFailure)
+      const failedRbacFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx(true))
+      expect(failedRbacFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        rbacFailure,
+        expect.objectContaining({
+          module: 'catalog',
+          code: 'catalog.prices_search_rbac_failed',
+        }),
+      )
     })
 
     it('honors an explicit soft-delete option for related records without coercing "false" to true or stripping string tokens for makeCrudRoute', async () => {

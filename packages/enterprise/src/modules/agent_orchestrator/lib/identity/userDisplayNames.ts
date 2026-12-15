@@ -7,9 +7,13 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { loadInvokerAcl } from '../access/agentInvokeAccess'
 import { invokerFromAuth } from '../access/invokeDenial'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'identity/userDisplayNames' })
 
 const userIdSchema = z.string().uuid()
 
@@ -60,7 +64,12 @@ export async function resolveUserDisplayNameAccess(
   let rbac: RbacServiceLike | null = null
   try {
     rbac = container.resolve('rbacService') as RbacServiceLike | null
-  } catch {
+  } catch (err) {
+    logger.warn('Failed to resolve rbacService for user display names; failing closed', { err })
+    reportTelemetryError(err, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.user_display_names_rbac_unavailable',
+    })
     return { includeUsers: false, includeApiKeys: false }
   }
   if (!rbac || typeof rbac !== 'object') {
@@ -99,11 +108,33 @@ export async function resolveUserDisplayNameAccess(
       rbac
         .userHasAllFeatures(principalId, [USER_DISPLAY_NAME_FEATURES.users], rbacScope)
         .then((allowed) => allowed === true)
-        .catch(() => false),
+        .catch((err) => {
+          logger.warn('Failed to evaluate user display-name feature access; failing closed', {
+            feature: USER_DISPLAY_NAME_FEATURES.users,
+            err,
+          })
+          reportTelemetryError(err, {
+            module: 'agent_orchestrator',
+            code: 'agent_orchestrator.user_display_names_feature_check_failed',
+            attributes: { feature: USER_DISPLAY_NAME_FEATURES.users },
+          })
+          return false
+        }),
       rbac
         .userHasAllFeatures(principalId, [USER_DISPLAY_NAME_FEATURES.apiKeys], rbacScope)
         .then((allowed) => allowed === true)
-        .catch(() => false),
+        .catch((err) => {
+          logger.warn('Failed to evaluate API-key display-name feature access; failing closed', {
+            feature: USER_DISPLAY_NAME_FEATURES.apiKeys,
+            err,
+          })
+          reportTelemetryError(err, {
+            module: 'agent_orchestrator',
+            code: 'agent_orchestrator.user_display_names_feature_check_failed',
+            attributes: { feature: USER_DISPLAY_NAME_FEATURES.apiKeys },
+          })
+          return false
+        }),
     ])
     return { includeUsers, includeApiKeys }
   }

@@ -33,6 +33,7 @@ import {
   findOneWithDecryption,
 } from "@open-mercato/shared/lib/encryption/find";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -286,7 +287,12 @@ export async function buildPriceListFilters(
           { tenantId, organizationId },
         );
       }
-    } catch {
+    } catch (err) {
+      logger.warn("catalog.prices search RBAC check failed; omitting price_kind predicates", { err });
+      reportTelemetryError(err, {
+        module: "catalog",
+        code: "catalog.prices_search_rbac_failed",
+      });
       canManageSettings = false;
     }
   }
