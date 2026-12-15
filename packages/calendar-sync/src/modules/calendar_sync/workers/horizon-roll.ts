@@ -1,0 +1,80 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { CalendarConnection, CalendarEventLink } from '../data/entities'
+import { readCalendarSyncConfig } from '../lib/config'
+import { runHubReadCommittedTx } from '../lib/lifecycle'
+import {
+  CALENDAR_SYNC_QUEUES,
+  enqueueInboundSync,
+  enqueueInboundWork,
+} from '../lib/queues'
+import type { ResolverLike } from '../lib/runtime-deps'
+
+const logger = createLogger('calendar_sync').child({ component: 'worker:horizon-roll' })
+
+export const metadata: WorkerMeta = {
+  queue: CALENDAR_SYNC_QUEUES.horizonRoll,
+  id: 'calendar_sync:horizon-roll',
+  concurrency: 1,
+}
+
+type HandlerContext = JobContext & ResolverLike
+
+export default async function handle(
+  _job: QueuedJob<Record<string, unknown>>,
+  ctx: HandlerContext,
+): Promise<void> {
+  const config = readCalendarSyncConfig()
+  const em = (ctx.resolve('em') as EntityManager).fork()
+  const now = new Date()
+  const targetHorizonEnd = new Date(now.getTime() + config.horizonDays * 24 * 60 * 60 * 1000)
+  const lagThreshold = new Date(targetHorizonEnd.getTime() - 24 * 60 * 60 * 1000)
+
+  const activeConnections = await em.find(CalendarConnection, {
+    status: 'active',
+    deletedAt: null,
+  })
+
+  let rolled = 0
+  for (const conn of activeConnections) {
+    if (!conn.organizationId) continue
+    const masters = await em.find(CalendarEventLink, {
+      connection: conn.id,
+      placement: 'skipped',
+      skipReason: 'series_master',
+      deletedAt: null,
+      retiredAt: null,
+      expansionFailedAt: null,
+    })
+
+    for (const master of masters) {
+      if (!master.expandedUntil) continue
+      if (master.expandedUntil.getTime() >= lagThreshold.getTime()) continue
+      if (master.recurrenceEndsAt && master.recurrenceEndsAt.getTime() <= master.expandedUntil.getTime()) {
+        continue
+      }
+
+      await runHubReadCommittedTx(em.fork(), async (trx) => {
+        const persisted = await trx.findOne(CalendarEventLink, { id: master.id, deletedAt: null })
+        if (!persisted) return
+        persisted.expansionRequestedAt = now
+        persisted.expansionRequestedFrom = persisted.expandedUntil ?? now
+        persisted.expansionRequestedTo = targetHorizonEnd
+        persisted.expansionNextAt = now
+        await trx.flush()
+      })
+      await enqueueInboundWork({
+        kind: 'expand',
+        connectionId: conn.id,
+        tenantId: conn.tenantId,
+        linkId: master.id,
+      })
+      rolled += 1
+    }
+
+    await enqueueInboundSync({ connectionId: conn.id, tenantId: conn.tenantId })
+  }
+
+  logger.debug({ activeConnections: activeConnections.length, rolled }, 'Completed calendar_sync horizon-roll')
+}

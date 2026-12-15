@@ -59,6 +59,22 @@ export async function readChannelRow(
   return row ? toSnapshot(row) : null
 }
 
+export async function readChannelForShare(
+  em: EntityManager,
+  channelId: string,
+  tenantId: string,
+): Promise<ChannelRowSnapshot | null> {
+  return readChannelRow(em, channelId, tenantId, LockMode.PESSIMISTIC_READ)
+}
+
+export async function readChannelForUpdate(
+  em: EntityManager,
+  channelId: string,
+  tenantId: string,
+): Promise<ChannelRowSnapshot | null> {
+  return readChannelRow(em, channelId, tenantId, LockMode.PESSIMISTIC_WRITE)
+}
+
 export async function readChannelRowsByIds(
   em: EntityManager,
   channelIds: string[],
@@ -79,6 +95,8 @@ export async function readChannelRowsByIds(
   }
   return map
 }
+
+export const readChannelsByIds = readChannelRowsByIds
 
 export async function resolveUserHomeOrganizationId(
   em: EntityManager,

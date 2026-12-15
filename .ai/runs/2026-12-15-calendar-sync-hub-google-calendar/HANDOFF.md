@@ -1,8 +1,6 @@
 # Handoff — Calendar Sync Hub + Google Calendar Provider
 
-- **Run ID:** `bb0f1e31-438b-49bf-88e9-6f53cef6db09`
 - **PR:** #12649 (`Refs #10009`)
 - **Branch:** `feat/calendar-sync-hub-google-calendar`
-- **Completed:** Phase 1 (Steps 1.1–1.3) and Phase 2 (Steps 2.1–2.3) — 6/20 steps done.
-- **Next:** Phase 3 Step 3.1 — Scaffold standalone MIT OSS `@open-mercato/calendar-sync` (`packages/calendar-sync`) with `calendar-provider.v1` contract, registry, typed errors, `buildInstanceKey`, and `runCalendarProviderConformanceSuite`.
-- **Active lock:** `refs/om-locks/pr-12649` (`SHA=464cab7f9ba17df3848a104c1f525cef4e4ebac2`, comment `7730737849`).
+- **Completed:** 12 / 20 steps (Phases 1–4 complete)
+- **Next:** Phase 5 (Step 5.1: auto-create People, manual promotion command/API/worker, person subscriber, ExternalEventDetails actions), Phase 6 (Steps 6.1–6.2: outbound link API/enricher/editor widget/worker, webhook, notifications), Phase 7 (Steps 7.1–7.3: MIT `@open-mercato/google-auth`, Enterprise `@open-mercato/enterprise-channel-google-calendar`, monorepo wiring & RLS inventory), Phase 8 (Steps 8.1–8.2: Playwright integration tests, docs, spec updates, Phase 9 second-provider readiness tests), final gate, `om-auto-review-pr`, and `om-auto-qa-pr`.
