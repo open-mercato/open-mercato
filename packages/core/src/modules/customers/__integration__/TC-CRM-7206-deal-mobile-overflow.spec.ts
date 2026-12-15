@@ -11,14 +11,14 @@
  * - At desktop width (1440px) the composer header, activity-type row, and Mark done row keep single-row alignment
  */
 import { test, expect, type Page } from '@playwright/test'
-import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createDealFixture,
   createPersonFixture,
   deleteEntityIfExists,
   readJsonSafe,
-} from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
+} from '@open-mercato/core/helpers/integration/crmFixtures'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'documents'] }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const VARIABLE = 'FORMS_ENCRYPTION_MASTER_KEY'
@@ -70,10 +71,11 @@ for (const relPath of COMPOSE_FILES) {
       new RegExp(`^ {4}environment: \\*${ANCHOR}$`, 'm'),
       `${relPath} must pass the shared environment to encryption-preflight`,
     )
-    assert.match(
-      readService(content, 'app'),
-      new RegExp(`^ {6}<<: \\*${ANCHOR}$`, 'm'),
-      `${relPath} must merge the shared environment into the app service`,
+    const compose = parse(content, { merge: true })
+    assert.equal(
+      compose.services.app.environment[VARIABLE],
+      compose[`x-${ANCHOR}`][VARIABLE],
+      `${relPath} must inherit ${VARIABLE} from the shared environment in the app service`,
     )
   })
 
