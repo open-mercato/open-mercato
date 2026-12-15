@@ -73,7 +73,7 @@ function matchesFilter(row: Record<string, unknown>, filter: Record<string, unkn
  */
 function makeEm(rows: OnboardingRequest[]) {
   const created: OnboardingRequest[] = []
-  return {
+  const em = {
     findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) =>
       rows.find((row) => matchesFilter(row as unknown as Record<string, unknown>, where)) ?? null),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => {
@@ -83,9 +83,11 @@ function makeEm(rows: OnboardingRequest[]) {
     }),
     persist: jest.fn(() => ({ flush: jest.fn(async () => {}) })),
     flush: jest.fn(async () => {}),
+    transactional: (callback: (manager: EntityManager) => Promise<unknown>) => callback(em),
     execute: jest.fn(async () => []),
     created,
   } as unknown as EntityManager & { created: OnboardingRequest[]; findOne: jest.Mock; create: jest.Mock }
+  return em
 }
 
 function makeEncryptionService(em: EntityManager) {

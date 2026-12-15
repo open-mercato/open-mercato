@@ -27,6 +27,7 @@ import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { LoginBrandPanel } from '@open-mercato/core/modules/auth/components/LoginBrandPanel'
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
+import { withTenantHintPath } from '../lib/tenantHint'
 
 /**
  * The tenant hint that survives an in-app bounce back to a bare `/login`.
@@ -161,6 +162,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
   const translatedRoles = requiredRoles.map((role) => translate(`auth.roles.${role}`, role))
   const translatedFeatures = requiredFeatures.map((feature) => translate(`features.${feature}`, feature))
   const [error, setError] = useState<string | null>(null)
+  const [loginServiceUnavailable, setLoginServiceUnavailable] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [authOverride, setAuthOverride] = useState<AuthOverride | null>(null)
   const [authOverridePending, setAuthOverridePending] = useState(false)
@@ -383,6 +385,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
       return
     }
     setError(null)
+    setLoginServiceUnavailable(false)
     if (authOverride) {
       authOverride.onSubmit()
       return
@@ -407,6 +410,10 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
         return
       }
       if (!res.ok) {
+        if (res.status >= 500 && res.status < 600) {
+          setLoginServiceUnavailable(true)
+          return
+        }
         const fallback = (() => {
           if (res.status === 403) {
             return translate(
@@ -529,7 +536,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
               {submittedTenantId ? (
                 <input type="hidden" name="tenantId" value={submittedTenantId} />
               ) : null}
-              {sessionCheckUnavailable && (
+              {(sessionCheckUnavailable || loginServiceUnavailable) && (
                 <Alert status="warning" className="text-center" data-testid="login-service-unavailable">
                   <AlertDescription>
                     {translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')}
@@ -631,7 +638,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
               </Button>
               {!authOverride?.hideForgotPassword && (
                 <div className="mt-1 text-sm">
-                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href="/reset">
+                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href={withTenantHintPath('/reset', tenantId)}>
                     {translate('auth.login.forgotPassword', 'Forgot password?')}
                   </Link>
                 </div>
