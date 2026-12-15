@@ -25,7 +25,7 @@
 | 4 | 4.1 | Implement inbound placement, shared-meeting identity, and status/demotion engine | inline | done | step 4.1 |
 | 4 | 4.2 | Add inbound, work, demote workers, schedules, CLI, redacted events API, and calendar widgets | inline | done | step 4.2 |
 | 5 | 5.1 | Add auto-create, manual promotion command/API/worker, person subscriber, and details actions | inline | done | step 5.1 |
-| 6 | 6.1 | Add link API, enricher, editor sync widget, and outbound worker/subscribers | inline | todo | — |
+| 6 | 6.1 | Add link API, enricher, editor sync widget, and outbound worker/subscribers | inline | done | step 6.1 |
 | 6 | 6.2 | Add webhook route, notifications, Full resync progress job, and integration wiring | inline | todo | — |
 | 7 | 7.1 | Extract OSS @open-mercato/google-auth package and re-export from channel-gmail | inline | todo | — |
 | 7 | 7.2 | Create Enterprise @open-mercato/enterprise-channel-google-calendar package with conformance tests | inline | todo | — |

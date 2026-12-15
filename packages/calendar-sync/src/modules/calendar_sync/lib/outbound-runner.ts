@@ -1,0 +1,634 @@
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  CalendarConnection,
+  CalendarEventLink,
+  CalendarInteractionStatus,
+} from '../data/entities'
+import {
+  applyNormalizedEvent,
+  type ApplyEventDeps,
+} from './apply-normalized-event'
+import {
+  markBackingChannelRequiresReauth,
+  readChannelForShare,
+  readChannelForUpdate,
+  type CredentialsServiceLike,
+} from './channel-reader'
+import { readCalendarSyncConfig } from './config'
+import { computeIdempotencyKey } from './content-hash'
+import { mergeUidCollision, type DemotionDeps } from './demotion'
+import { buildProviderContext } from './inbound-runner'
+import {
+  upsertInteractionStatus,
+  type InteractionSnapshotRow,
+} from './interaction-status'
+import { runHubReadCommittedTx } from './lifecycle'
+import {
+  acquireInteractionLock,
+  acquireMeetingLocksOrdered,
+} from './meeting-locks'
+import {
+  CalendarAuthError,
+  CalendarNotFoundError,
+  CalendarRateLimitError,
+  CalendarVersionConflictError,
+} from './provider/errors'
+import { getCalendarProviderAdapter } from './provider/registry'
+import type { CalendarProviderAdapter, OutboundCalendarEvent } from './provider/types'
+import { enqueueInboundWork, enqueueOutbound } from './queues'
+import type { IntegrationStateServiceLike } from './runtime-deps'
+
+const logger = createLogger('calendar_sync').child({ component: 'outbound-runner' })
+
+export type OutboundRunDeps = {
+  em: EntityManager
+  applyDeps: ApplyEventDeps
+  demotionDeps: DemotionDeps
+  credentialsService?: CredentialsServiceLike | null
+  integrationStateService?: IntegrationStateServiceLike | null
+  describeInteraction?: (input: {
+    interactionId: string
+    userId: string
+    tenantId: string
+    organizationId: string
+  }) => Promise<{ visible: boolean; baseKind: string | null }>
+  getAdapter?: (providerKey: string) => CalendarProviderAdapter | null
+  enqueueWork?: typeof enqueueInboundWork
+  enqueueOutboundFn?: typeof enqueueOutbound
+  now?: () => Date
+}
+
+export type OutboundRunOutcome = {
+  action:
+    | 'noop'
+    | 'deleted_provider'
+    | 'detached_missing'
+    | 'cancelled_provider'
+    | 'inserted_provider'
+    | 'patched_provider'
+    | 'conflict_reapplied'
+    | 'rate_limited'
+    | 'requires_reauth'
+    | 'skipped_non_syncable_kind'
+}
+
+function buildOutboundPayload(
+  row: InteractionSnapshotRow,
+  link: CalendarEventLink,
+): OutboundCalendarEvent {
+  const start = row.scheduledAt
+    ? new Date(String(row.scheduledAt))
+    : new Date()
+  const durationMinutes = Math.max(1, Number(row.durationMinutes ?? 30))
+  const end = new Date(start.getTime() + durationMinutes * 60_000)
+
+  const attendees = (Array.isArray(row.participants) ? row.participants : [])
+    .filter((p) => typeof p.email === 'string' && p.email.trim().length > 0)
+    .map((p) => ({
+      email: String(p.email).trim().toLowerCase(),
+      name: typeof p.name === 'string' ? p.name : null,
+      status:
+        p.rsvpStatus === 'accepted' ||
+        p.rsvpStatus === 'declined' ||
+        p.rsvpStatus === 'tentative'
+          ? (p.rsvpStatus as 'accepted' | 'declined' | 'tentative')
+          : ('needs_action' as const),
+      self: false,
+      resource: false,
+      organizer: p.role === 'organizer',
+    }))
+
+  return {
+    icalUid: link.icalUid ?? null,
+    status: row.status === 'canceled' ? 'cancelled' : 'confirmed',
+    title: row.title ?? null,
+    description: row.body ? { format: 'text', value: row.body } : null,
+    location: row.location ?? null,
+    start: start.toISOString(),
+    end: end.toISOString(),
+    allDay: Boolean(row.allDay),
+    timezone: row.timezone ?? null,
+    recurrence: row.recurrenceRule ? [row.recurrenceRule] : null,
+    organizer: null,
+    attendees,
+    conference: row.meetingUrl
+      ? {
+          url: row.meetingUrl,
+          provider: row.meetingProvider ?? null,
+          details: (row.meetingDetails as OutboundCalendarEvent['conference'] extends infer C
+            ? C extends { details: infer D }
+              ? D
+              : null
+            : null) ?? null,
+          pending: false,
+        }
+      : null,
+    crmInteractionId: computeIdempotencyKey(link.id, link.insertGeneration),
+  }
+}
+
+export async function runOutboundSync(
+  deps: OutboundRunDeps,
+  input: { linkId: string; tenantId: string },
+): Promise<OutboundRunOutcome> {
+  const nowFn = deps.now ?? (() => new Date())
+  const now = nowFn()
+  const config = readCalendarSyncConfig()
+  const getAdapterFn = deps.getAdapter ?? getCalendarProviderAdapter
+  const enqueueWorkFn = deps.enqueueWork ?? enqueueInboundWork
+  const enqueueOutboundFn = deps.enqueueOutboundFn ?? enqueueOutbound
+
+  const em = deps.em.fork()
+  const link = await em.findOne(
+    CalendarEventLink,
+    { id: input.linkId, tenantId: input.tenantId, deletedAt: null },
+    { populate: ['connection'] },
+  )
+  if (!link || !link.interactionId) {
+    return { action: 'noop' }
+  }
+
+  const conn = link.connection
+  if (!conn || conn.deletedAt != null || conn.status !== 'active' || !conn.organizationId) {
+    return { action: 'noop' }
+  }
+  const organizationId = conn.organizationId
+  const interactionId = link.interactionId
+
+  // (1) Link not linked/deleting or push disabled -> no-op
+  if ((link.state !== 'linked' && link.state !== 'deleting') || !link.pushEnabled) {
+    return { action: 'noop' }
+  }
+
+  if (deps.integrationStateService) {
+    const enabled = await deps.integrationStateService.isEnabled(`channel_${conn.providerKey}`, {
+      tenantId: conn.tenantId,
+      organizationId,
+    })
+    if (!enabled) return { action: 'noop' }
+  }
+
+  const adapter = getAdapterFn(conn.providerKey)
+  if (!adapter) return { action: 'noop' }
+
+  const epochAtStart = String(conn.leaseEpoch)
+  const generationAtStart = String(conn.channelGeneration)
+
+  const row = await deps.applyDeps.interactions.findById({
+    interactionId,
+    tenantId: conn.tenantId,
+    organizationId,
+    includeDeleted: true,
+  })
+
+  // (1b) Link deleting while interaction is live (undo in progress) -> no-op
+  if (link.state === 'deleting' && row && !row.deletedAt) {
+    return { action: 'noop' }
+  }
+
+  // (3) Interaction soft-deleted while link still linked -> no-op (delete handler owns it)
+  if (link.state === 'linked' && row?.deletedAt) {
+    return { action: 'noop' }
+  }
+
+  // (4) Interaction hard-missing -> detach
+  if (!row && link.state === 'linked') {
+    await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+      await acquireInteractionLock(trx, interactionId)
+      const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+      if (persisted) {
+        persisted.state = 'unlinked'
+        persisted.unlinkReason = 'sweep'
+        persisted.isPrimary = false
+        persisted.pushEnabled = false
+        persisted.stateChangedAt = now
+        await trx.flush()
+      }
+    })
+    return { action: 'detached_missing' }
+  }
+
+  // Defense-in-depth baseKind check for non-delete writes
+  if (row && !row.deletedAt && deps.describeInteraction) {
+    const described = await deps.describeInteraction({
+      interactionId,
+      userId: conn.userId,
+      tenantId: conn.tenantId,
+      organizationId,
+    })
+    if (described.baseKind && described.baseKind !== 'meeting' && described.baseKind !== 'event') {
+      return { action: 'skipped_non_syncable_kind' }
+    }
+  }
+
+  // Resolve credentials
+  const channel = await readChannelForShare(em, conn.channelId, conn.tenantId)
+  const rawCreds =
+    deps.credentialsService
+      ? (await deps.credentialsService.resolve(`channel_${conn.providerKey}`, {
+          tenantId: conn.tenantId,
+          organizationId,
+          userId: conn.userId,
+        })) ?? {}
+      : {}
+  const accessToken =
+    typeof rawCreds.accessToken === 'string'
+      ? rawCreds.accessToken
+      : typeof rawCreds.access_token === 'string'
+        ? rawCreds.access_token
+        : null
+
+  const { ctx: providerCtx, cleanup } = buildProviderContext({
+    accessToken,
+    credentials: rawCreds,
+    accountIdentifier: channel?.externalIdentifier ?? conn.externalCalendarId ?? null,
+    externalCalendarId: conn.externalCalendarId,
+    timeoutMs: config.adapterCallTimeoutMs,
+  })
+
+  try {
+    // (2) Delete flow: link deleting & interaction soft-deleted
+    if (link.state === 'deleting') {
+      const targetExtId = link.externalEventId ?? link.pendingExternalEventId
+      const stateChangedAtRead = link.stateChangedAt
+
+      if (targetExtId) {
+        if (link.isOrganizer || link.origin === 'crm') {
+          try {
+            await adapter.deleteEvent(providerCtx, {
+              externalId: targetExtId,
+              notifyAttendees: link.notifyAttendees,
+            })
+          } catch (err) {
+            if (!(err instanceof CalendarNotFoundError)) throw err
+          }
+        }
+      }
+
+      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+        await acquireInteractionLock(trx, interactionId)
+        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+        if (!persisted) return
+        if (
+          persisted.state === 'deleting' &&
+          persisted.stateChangedAt.getTime() === stateChangedAtRead.getTime()
+        ) {
+          persisted.state = 'unlinked'
+          persisted.unlinkReason = 'crm_delete'
+          persisted.isPrimary = false
+          persisted.pendingExternalEventId = null
+          persisted.stateChangedAt = nowFn()
+        } else {
+          // Undo raced with provider delete -> CRM-only outcome
+          persisted.state = 'unlinked'
+          persisted.unlinkReason = 'crm_delete'
+          persisted.isPrimary = false
+          persisted.pushEnabled = false
+          persisted.pendingExternalEventId = null
+          persisted.stateChangedAt = nowFn()
+        }
+        await trx.flush()
+      })
+      return { action: 'deleted_provider' }
+    }
+
+    if (!row) return { action: 'noop' }
+
+    // (5) Canceled interaction -> cancelEvent on provider
+    if (row.status === 'canceled') {
+      const statusRow = await em.findOne(CalendarInteractionStatus, {
+        tenantId: conn.tenantId,
+        organizationId,
+        interactionId,
+      })
+
+      if (link.externalStatus === 'cancelled' && statusRow?.statusBasis === 'cancelled') {
+        // Already cancelled on provider; compare-and-clear status flag
+        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+          await acquireInteractionLock(trx, interactionId)
+          const st = await trx.findOne(CalendarInteractionStatus, {
+            tenantId: conn.tenantId,
+            organizationId,
+            interactionId,
+          })
+          if (st) {
+            st.statusPushPendingAt = null
+            st.updatedAt = nowFn()
+            await trx.flush()
+          }
+        })
+        return { action: 'noop' }
+      }
+
+      if (!link.isOrganizer && link.origin !== 'crm') {
+        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+          await acquireInteractionLock(trx, interactionId)
+          const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+          if (persisted) {
+            persisted.state = 'unlinked'
+            persisted.unlinkReason = 'not_organizer'
+            persisted.isPrimary = false
+            persisted.stateChangedAt = nowFn()
+            await trx.flush()
+          }
+        })
+        return { action: 'noop' }
+      }
+
+      const targetExtId = link.externalEventId ?? link.pendingExternalEventId
+      if (!targetExtId) {
+        // No provider event exists yet -> record cancelled basis directly
+        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+          await acquireInteractionLock(trx, interactionId)
+          const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+          if (persisted) {
+            persisted.externalStatus = 'cancelled'
+          }
+          await upsertInteractionStatus(trx, {
+            tenantId: conn.tenantId,
+            organizationId,
+            interactionId,
+            statusBasis: 'cancelled',
+            basisUserOwned: true,
+            observedCanceled: true,
+            statusPushPendingAt: null,
+          })
+        })
+        return { action: 'cancelled_provider' }
+      }
+
+      const cancelledEvent = await adapter.cancelEvent(providerCtx, {
+        externalId: targetExtId,
+        notifyAttendees: link.notifyAttendees,
+      })
+
+      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+        await acquireInteractionLock(trx, interactionId)
+        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+        if (persisted && cancelledEvent) {
+          persisted.externalVersion = cancelledEvent.version
+          persisted.externalUpdatedAt = new Date(cancelledEvent.updatedAt)
+          persisted.externalStatus = 'cancelled'
+          persisted.lastSyncedAt = nowFn()
+        }
+        await upsertInteractionStatus(trx, {
+          tenantId: conn.tenantId,
+          organizationId,
+          interactionId,
+          statusBasis: 'cancelled',
+          basisUserOwned: true,
+          observedCanceled: true,
+          statusPushPendingAt: null,
+          ...(cancelledEvent
+            ? {
+                lastStatusPushUpdatedAt: new Date(cancelledEvent.updatedAt),
+                lastStatusPushProviderKey: conn.providerKey,
+              }
+            : {}),
+        })
+      })
+      return { action: 'cancelled_provider' }
+    }
+
+    // (6) Insert when no externalEventId yet
+    const outboundPayload = buildOutboundPayload(row, link)
+    if (!link.externalEventId) {
+      const idempotencyKey = computeIdempotencyKey(link.id, link.insertGeneration)
+      const predictedExternalId = adapter.predictExternalId?.(idempotencyKey) ?? null
+
+      // Store pendingExternalEventId BEFORE provider call so inbound can ADOPT
+      if (predictedExternalId) {
+        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+          const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+          if (persisted && !persisted.externalEventId) {
+            persisted.pendingExternalEventId = predictedExternalId
+            await trx.flush()
+          }
+        })
+      }
+
+      const created = await adapter.insertEvent(providerCtx, {
+        event: outboundPayload,
+        idempotencyKey,
+        requestConference: link.conferenceRequested && Boolean(adapter.capabilities.conference),
+        notifyAttendees: link.notifyAttendees,
+      })
+
+      let mergeDuplicateId: string | null = null
+      const providerUid = created.icalUid?.trim() || link.icalUid || null
+
+      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+        await acquireMeetingLocksOrdered(
+          trx,
+          organizationId,
+          [link.icalUid ?? '', providerUid ?? ''].filter(Boolean),
+        )
+        await acquireInteractionLock(trx, interactionId)
+
+        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+        if (!persisted) return
+        if (!persisted.externalEventId) {
+          persisted.externalEventId = created.externalId
+          persisted.externalIdentityAt = nowFn()
+        }
+        persisted.pendingExternalEventId = null
+        persisted.externalVersion = created.version
+        persisted.externalUpdatedAt = new Date(created.updatedAt)
+        persisted.externalStatus = created.status
+        persisted.htmlLink = created.htmlLink ?? persisted.htmlLink ?? null
+        persisted.conferencePending = Boolean(created.conference?.pending)
+        persisted.lastSyncedAt = nowFn()
+        persisted.lastError = null
+
+        if (providerUid && providerUid !== persisted.icalUid) {
+          const colliding = await trx.findOne(CalendarEventLink, {
+            tenantId: conn.tenantId,
+            organizationId,
+            icalUid: providerUid,
+            instanceKey: persisted.instanceKey,
+            placement: 'interaction',
+            isPrimary: true,
+            deletedAt: null,
+            id: { $ne: persisted.id },
+          })
+          if (colliding?.interactionId && colliding.interactionId !== interactionId) {
+            mergeDuplicateId = colliding.interactionId
+          } else {
+            persisted.icalUid = providerUid
+          }
+        }
+        await trx.flush()
+      })
+
+      if (mergeDuplicateId && providerUid) {
+        await mergeUidCollision(deps.demotionDeps, {
+          tenantId: conn.tenantId,
+          organizationId,
+          survivingInteractionId: interactionId,
+          duplicateInteractionId: mergeDuplicateId,
+          survivingPrimaryLinkId: link.id,
+          providerIcalUid: providerUid,
+        })
+      }
+
+      // Write back conference link/details to CRM interaction if created
+      if (created.conference?.url && created.conference.url !== row.meetingUrl) {
+        await deps.applyDeps.commands.execute(
+          'customers.interactions.update',
+          {
+            id: interactionId,
+            meetingUrl: created.conference.url,
+            meetingProvider: created.conference.provider,
+            meetingDetails: created.conference.details,
+            syncOrigin: 'calendar_sync',
+          },
+          {
+            tenantId: conn.tenantId,
+            organizationId,
+            userId: conn.userId,
+            syncOrigin: 'calendar_sync',
+          },
+        )
+      }
+
+      return { action: 'inserted_provider' }
+    }
+
+    // (7) Patch existing provider event with optimistic concurrency (expectedVersion)
+    try {
+      const patched = await adapter.patchEvent(providerCtx, {
+        externalId: link.externalEventId,
+        expectedVersion: link.externalVersion ?? '',
+        event: outboundPayload,
+        requestConference:
+          link.conferenceRequested &&
+          !row.meetingUrl &&
+          Boolean(adapter.capabilities.conference),
+        notifyAttendees: link.notifyAttendees,
+      })
+
+      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+        await acquireInteractionLock(trx, interactionId)
+        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+        if (persisted) {
+          persisted.externalVersion = patched.version
+          persisted.externalUpdatedAt = new Date(patched.updatedAt)
+          persisted.externalStatus = patched.status
+          persisted.htmlLink = patched.htmlLink ?? persisted.htmlLink ?? null
+          persisted.conferencePending = Boolean(patched.conference?.pending)
+          persisted.lastSyncedAt = nowFn()
+          persisted.lastError = null
+          await trx.flush()
+        }
+        await upsertInteractionStatus(trx, {
+          tenantId: conn.tenantId,
+          organizationId,
+          interactionId,
+          statusBasis: 'live',
+          statusPushPendingAt: null,
+          lastStatusPushUpdatedAt: new Date(patched.updatedAt),
+          lastStatusPushProviderKey: conn.providerKey,
+        })
+      })
+
+      if (patched.conference?.url && patched.conference.url !== row.meetingUrl) {
+        await deps.applyDeps.commands.execute(
+          'customers.interactions.update',
+          {
+            id: interactionId,
+            meetingUrl: patched.conference.url,
+            meetingProvider: patched.conference.provider,
+            meetingDetails: patched.conference.details,
+            syncOrigin: 'calendar_sync',
+          },
+          {
+            tenantId: conn.tenantId,
+            organizationId,
+            userId: conn.userId,
+            syncOrigin: 'calendar_sync',
+          },
+        )
+      }
+
+      return { action: 'patched_provider' }
+    } catch (err) {
+      if (err instanceof CalendarVersionConflictError) {
+        // Re-fetch from provider and re-apply inbound conflict rule
+        const latest = await adapter.getEvent(providerCtx, { externalId: link.externalEventId })
+        if (latest) {
+          await applyNormalizedEvent(deps.applyDeps, {
+            connection: conn,
+            rawEvent: latest,
+            runMode: 'incremental',
+          })
+        }
+        return { action: 'conflict_reapplied' }
+      }
+      if (err instanceof CalendarNotFoundError) {
+        await enqueueWorkFn({
+          kind: 'confirm',
+          connectionId: conn.id,
+          tenantId: conn.tenantId,
+          linkId: link.id,
+          attempt: 1,
+        })
+        return { action: 'noop' }
+      }
+      throw err
+    }
+  } catch (err) {
+    if (err instanceof CalendarRateLimitError) {
+      const delayMs = Math.max(5_000, err.retryAfter !== undefined ? err.retryAfter * 1000 : 60_000)
+      await enqueueOutboundFn(
+        {
+          linkId: link.id,
+          connectionId: conn.id,
+          tenantId: conn.tenantId,
+          organizationId,
+          interactionId,
+          reason: 'rate_limit_retry',
+        },
+        { delayMs },
+      )
+      return { action: 'rate_limited' }
+    }
+
+    if (err instanceof CalendarAuthError) {
+      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+        const persistedConn = await trx.findOne(
+          CalendarConnection,
+          {
+            id: conn.id,
+            tenantId: conn.tenantId,
+            status: 'active',
+            leaseEpoch: epochAtStart,
+            deletedAt: null,
+          },
+          { lockMode: LockMode.PESSIMISTIC_WRITE },
+        )
+        if (!persistedConn) return
+        const ch = await readChannelForUpdate(trx, persistedConn.channelId, conn.tenantId)
+        if (ch && String(ch.lifecycleGeneration) !== generationAtStart) return
+        persistedConn.status = 'requires_reauth'
+        persistedConn.lastError = 'requires_reauth'
+        persistedConn.statusChangedAt = nowFn()
+        persistedConn.leaseEpoch = String(BigInt(persistedConn.leaseEpoch || '0') + 1n)
+        await trx.flush()
+        await markBackingChannelRequiresReauth(trx, {
+          channelId: persistedConn.channelId,
+          tenantId: persistedConn.tenantId,
+          organizationId: persistedConn.organizationId ?? null,
+          reason: err.message || 'Calendar access revoked',
+        }).catch(() => {})
+      }).catch(() => {})
+      return { action: 'requires_reauth' }
+    }
+
+    logger.error('Outbound calendar sync failed', { linkId: link.id, err })
+    throw err
+  } finally {
+    cleanup()
+  }
+}
