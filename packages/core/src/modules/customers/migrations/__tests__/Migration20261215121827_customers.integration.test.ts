@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { MigrationRunner } from '@mikro-orm/migrations'
-import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { MikroORM } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
@@ -22,7 +22,7 @@ type Scope = { tenantId: string; organizationId: string }
 
 describeWithPostgres('company identifier migration and encrypted VAT upgrade', () => {
   let postgres: StartedTestContainer
-  let orm: MikroORM<PostgreSqlDriver>
+  let orm: MikroORM
   let encryptionService: TenantDataEncryptionService
   const previousIds = getEntityIds(false)
   const dek = generateDek()
@@ -112,8 +112,11 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     const otherOrg = { ...scope, organizationId: randomUUID() }
     const otherTenant = { ...scope, tenantId: randomUUID() }
     const em = orm.em.fork()
-    em.create(EncryptionMap, { ...scope, entityId: profileEntity, fieldsJson: [{ field: 'tax_id' }], isActive: encrypted })
-    em.create(EncryptionMap, { ...otherOrg, entityId: profileEntity, fieldsJson: [{ field: 'tax_id' }], isActive: false })
+    const profileMap = {
+      entityId: profileEntity, fieldsJson: [{ field: 'tax_id' }], createdAt: new Date(), updatedAt: new Date(),
+    }
+    em.create(EncryptionMap, { ...scope, ...profileMap, isActive: encrypted })
+    em.create(EncryptionMap, { ...otherOrg, ...profileMap, isActive: false })
     await em.flush()
     const taxId = 'Pl ab-00 89'
     const companyEntityId = await createCompany(scope, taxId)
@@ -167,6 +170,30 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     expect(await em.execute(
       'select id from customer_company_identifiers where company_entity_id = ?', [otherTenantCompanyId],
     )).toEqual([])
+  })
+
+  it('rolls back earlier batches when a later VAT ID conflicts with an existing primary', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    await migrate('up')
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    const ids = Array.from({ length: 101 }, () => randomUUID()).sort()
+    for (const id of ids) {
+      const entity = em.create(customers.CustomerEntity, { ...scope, id, kind: 'company', displayName: 'Company' })
+      em.create(customers.CustomerCompanyProfile, { ...scope, entity, taxId: 'DE0012' })
+    }
+    await em.flush()
+    const companyEntityId = ids[ids.length - 1]
+    const existing = em.create(customers.CustomerCompanyIdentifier, {
+      ...scope, companyEntityId, category: 'tax', type: 'eu_vat', country: 'DE',
+      value: 'DE0013', rawValue: 'DE 0013', normalizationVersion: 1, isPrimary: true,
+    })
+    await em.flush()
+    await expect(backfill(scope)).rejects.toThrow('conflicts with the VAT ID')
+    const rows = await findWithDecryption(orm.em.fork(), customers.CustomerCompanyIdentifier, scope, {}, {
+      ...scope, encryptionService,
+    })
+    expect(rows).toMatchObject([{ id: existing.id, companyEntityId, value: 'DE0013', rawValue: 'DE 0013' }])
   })
 
   it('constrains active identifiers per company, including legacy rows without a country', async () => {
