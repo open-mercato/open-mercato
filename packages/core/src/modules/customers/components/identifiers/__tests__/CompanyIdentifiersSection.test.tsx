@@ -101,7 +101,7 @@ describe('Company identifier projections', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Add identifier' }))
     await act(async () => {
-      await previous.onSubmit?.(previous.initialValues!)
+      await expect(previous.onSubmit?.(previous.initialValues!)).rejects.toMatchObject({ message: en['customers.identifiers.errors.canceled'] })
       await previous.onSubmitSuccess?.(previous.initialValues!, undefined)
     })
     expect(updateCrud).not.toHaveBeenCalled()

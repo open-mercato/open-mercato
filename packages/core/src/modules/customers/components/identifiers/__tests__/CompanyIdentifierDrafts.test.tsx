@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import type { CrudFormProps } from '@open-mercato/ui/backend/CrudForm'
@@ -38,7 +39,7 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: jest.fn() 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeDetail: () => ({ organizationId: 'company-org', tenantId: 'company-tenant' }),
-  useOrganizationScopeVersion: () => 0,
+  useOrganizationScopeVersion: jest.requireActual('@open-mercato/shared/lib/frontend/useOrganizationScope').useOrganizationScopeVersion,
 }))
 jest.mock('../../detail/hooks/useCustomerAddressCustomFields', () => ({
   useCustomerAddressCustomFields: () => ({
@@ -92,6 +93,24 @@ describe('Company create duplicate checks', () => {
     expect(createCrud).not.toHaveBeenCalled()
     await act(async () => { await form.onSubmit?.({ ...company, identifiers: [changed] }) })
     expect(createCrud).toHaveBeenCalledWith('customers/companies', expect.objectContaining({ identifiers: [changed] }))
+  })
+
+  it('rejects a pending submission when the organization changes after a successful preview', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['customers.companies.*'] })
+    jest.mocked(apiCall).mockResolvedValue({ ...created, status: 200, result: { matches: [], truncated: false } })
+    await renderDraftForm()
+    await act(() => jest.advanceTimersByTimeAsync(350))
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    const startSubmit = form.onSubmit
+    act(() => emitOrganizationScopeChanged({ organizationId: 'other-org', tenantId: 'company-tenant' }))
+    await expect(startSubmit?.(company)).rejects.toMatchObject({
+      message: en['customers.identifiers.errors.scopeChanged'],
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+    await act(() => jest.advanceTimersByTimeAsync(350))
+    expect(apiCall).toHaveBeenCalledTimes(2)
+    await act(async () => { await form.onSubmit?.(company) })
+    expect(createCrud).toHaveBeenCalledTimes(1)
   })
 
   it('freezes drafts until the company request fails or the page redirects', async () => {

@@ -16,6 +16,7 @@ import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/ba
 import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -69,7 +70,10 @@ function IdentifierDialog({ companyId, row, close, saved, restoreFocus }: {
   } : { identifier: emptyIdentifier() }, [row])
 
   async function submit(values: Record<string, unknown>) {
-    if (!active.current) return
+    if (!active.current) {
+      const canceled = t('customers.identifiers.errors.canceled')
+      throw createCrudFormError(canceled, { identifier: canceled })
+    }
     assertCurrent(t)
     const draft = readIdentifier(values.identifier, t, options)
     setSaving(true)
@@ -82,9 +86,8 @@ function IdentifierDialog({ companyId, row, close, saved, restoreFocus }: {
       const { result } = await createCrud<{ id: string }>(resource, { companyEntityId: companyId, ...draft }, init)
       return { resourceId: result?.id }
     } catch (error) {
-      rethrowIdentifierError(error, 'identifier')
-    } finally {
       setSaving(false)
+      rethrowIdentifierError(error, 'identifier')
     }
   }
 

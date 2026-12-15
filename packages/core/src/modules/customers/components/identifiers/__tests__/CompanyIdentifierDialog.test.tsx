@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { InjectionFieldWidget } from '@open-mercato/shared/modules/widgets/injection'
@@ -34,23 +34,11 @@ afterEach(() => {
   jest.mocked(apiFetch).mockReset()
 })
 
-it('keeps the fixed identifier schema and runs the identifier guard with the child version on retry', async () => {
-  let finishGuard: () => void = () => {}
-  const delayedGuard = new Promise((resolve) => { finishGuard = () => resolve({ ok: true }) })
-  const beforeSave = jest.fn()
-    .mockReturnValueOnce({ ok: false, message: 'Review the change' })
-    .mockReturnValueOnce(delayedGuard)
-    .mockReturnValueOnce({ ok: true, requestHeaders: { 'x-om-ext-test-resolution': 'accepted' } })
+async function openEditor(eventHandlers: InjectionFieldWidget['eventHandlers']) {
   const widget: InjectionFieldWidget = {
     metadata: { id: 'test.identifier-guard' },
     fields: [{ id: '_test.review', type: 'text', label: 'Review reference', group: 'details' }],
-    eventHandlers: {
-      onBeforeSave: beforeSave,
-      transformFormData: async (data) => {
-        const input = data.identifier as { value: string }
-        return { ...data, identifier: { ...input, value: input.value.trim() } }
-      },
-    },
+    eventHandlers,
   }
   const entries = [{ moduleId: 'test', key: widget.metadata.id, widgetId: widget.metadata.id, source: 'package' as const, loader: async () => widget }]
   registerCoreInjectionWidgets(entries)
@@ -76,6 +64,43 @@ it('keeps the fixed identifier schema and runs the identifier guard with the chi
   await screen.findByRole('textbox', { name: 'Review reference' })
   expect(screen.queryByLabelText('Tenant note')).not.toBeInTheDocument()
   const value = screen.getByRole('textbox', { name: 'Value' })
+  return { value, definitions, writes, onChange }
+}
+
+it('does not report a successful save if the dialog was dismissed while a guard was running', async () => {
+  let finishGuard: () => void = () => {}
+  const guard = new Promise<{ ok: boolean }>((resolve) => { finishGuard = () => resolve({ ok: true }) })
+  const beforeSave = jest.fn(() => guard)
+  const afterSave = jest.fn()
+  const { value, writes, onChange } = await openEditor({ onBeforeSave: beforeSave, onAfterSave: afterSave })
+  fireEvent.submit(value.closest('form')!)
+  await waitFor(() => expect(beforeSave).toHaveBeenCalledTimes(1))
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  await act(async () => { finishGuard() })
+  expect(writes).toHaveLength(0)
+  expect(afterSave).not.toHaveBeenCalled()
+  expect(onChange).not.toHaveBeenCalled()
+})
+
+it('keeps the fixed identifier schema and runs the identifier guard with the child version on retry', async () => {
+  let finishGuard: () => void = () => {}
+  const delayedGuard = new Promise((resolve) => { finishGuard = () => resolve({ ok: true }) })
+  let finishAfterSave: () => void = () => {}
+  const delayedAfterSave = new Promise<void>((resolve) => { finishAfterSave = resolve })
+  const afterSave = jest.fn(() => delayedAfterSave)
+  const beforeSave = jest.fn()
+    .mockReturnValueOnce({ ok: false, message: 'Review the change' })
+    .mockReturnValueOnce(delayedGuard)
+    .mockReturnValueOnce({ ok: true, requestHeaders: { 'x-om-ext-test-resolution': 'accepted' } })
+  const { value, definitions, writes, onChange } = await openEditor({
+    onBeforeSave: beforeSave,
+    onAfterSave: afterSave,
+    transformFormData: async (data) => {
+      const input = data.identifier as { value: string }
+      return { ...data, identifier: { ...input, value: input.value.trim() } }
+    },
+  })
   fireEvent.change(value, { target: { value: 'VAT 456' } })
   fireEvent.submit(value.closest('form')!)
   await screen.findByText('Review the change')
@@ -88,7 +113,14 @@ it('keeps the fixed identifier schema and runs the identifier guard with the chi
   expect(writes).toHaveLength(0)
   expect(value).toHaveValue('  VAT 789  ')
   fireEvent.submit(value.closest('form')!)
+  await waitFor(() => expect(afterSave).toHaveBeenCalledTimes(1))
+  expect(value).toBeDisabled()
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(onChange).not.toHaveBeenCalled()
+  finishAfterSave()
   await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(definitions).not.toHaveBeenCalled()
   expect(beforeSave).toHaveBeenCalledTimes(3)
   expect(beforeSave.mock.calls[2][1]).toMatchObject({ resourceKind: 'customers.company.identifier', resourceId: row.id })
