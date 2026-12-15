@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 
 type DatabaseState = {
   users: number
@@ -13,6 +14,7 @@ type VaultPreflight = { ok: true } | { ok: false; code: string; check: string; s
 const ENV_KEYS = [
   'DATABASE_URL',
   'NODE_ENV',
+  'LC_ALL',
   'REDIS_URL',
   'TENANT_DATA_ENCRYPTION',
   'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
@@ -46,23 +48,34 @@ describe('mercato init tenant encryption gate', () => {
   const statements: string[] = []
   const generatorBoundary = jest.fn()
   const errors: string[] = []
+  const events: string[] = []
+  let databaseMissing: boolean
+  const redisFlush = jest.fn()
+  const redisConstructor = jest.fn()
 
   function mockPg() {
     jest.doMock('pg', () => ({
-      Client: jest.fn().mockImplementation(() => ({
+      Client: jest.fn().mockImplementation(({ connectionString }: { connectionString: string }) => ({
         on: jest.fn(),
-        connect: jest.fn().mockResolvedValue(undefined),
+        connect: jest.fn(async () => {
+          if (databaseMissing && !connectionString.endsWith('/postgres')) {
+            throw Object.assign(new Error('Database does not exist'), { code: '3D000' })
+          }
+        }),
         end: jest.fn().mockResolvedValue(undefined),
         query: jest.fn(async (sql: string) => {
           statements.push(sql)
-          if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
+          events.push(sql)
+          if (sql.includes('pg_database')) return { rows: databaseMissing ? [] : [{ exists: 1 }] }
+          if (sql.startsWith('CREATE DATABASE')) databaseMissing = false
+          if (sql.includes('current_database()')) return { rows: [{ database: 'open_mercato', schema: 'app_fixture' }] }
           if (sql.includes("to_regclass('users')")) return { rows: [{ regclass: database.users > 0 ? 'users' : null }] }
           if (sql.includes('COUNT(*)::text AS count FROM users')) return { rows: [{ count: String(database.users) }] }
           if (sql.includes("to_regclass('app_initializations')")) return { rows: [{ regclass: database.incomplete ? 'app_initializations' : null }] }
           if (sql.includes('completed_at IS NULL AS pending')) return { rows: [{ pending: database.incomplete }] }
           if (sql.includes("to_regclass('tenants')")) return { rows: [{ regclass: database.tenants > 0 ? 'tenants' : null }] }
           if (sql.includes('FROM tenants')) return { rows: database.tenants > 0 ? [{ '?column?': 1 }] : [] }
-          if (sql.includes('FROM pg_tables')) return { rows: [{ tablename: 'users' }] }
+          if (sql.includes('FROM pg_tables')) return { rows: database.users ? [{ tablename: 'users' }] : [] }
           return { rows: [] }
         }),
       })),
@@ -80,9 +93,16 @@ describe('mercato init tenant encryption gate', () => {
     process.env.REDIS_URL = ''
     process.env.NODE_ENV = 'development'
     process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Gate-Test-Password-2026!'
+    process.env.LC_ALL = 'en'
+    databaseMissing = false
     database = { users: 0, tenants: 0, incomplete: false }
     statements.length = 0
     errors.length = 0
+    events.length = 0
+    jest.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from([]) as typeof process.stdin)
+    redisFlush.mockReset().mockResolvedValue(undefined)
+    redisConstructor.mockReset().mockImplementation(() => ({ on: jest.fn(), connect: jest.fn(), flushdb: redisFlush, disconnect: jest.fn() }))
+    jest.doMock('ioredis', () => ({ __esModule: true, default: redisConstructor }))
     vaultPreflight = jest.fn(async () => ({ ok: false, code: 'unavailable', check: 'health' }) as VaultPreflight)
     mockPg()
     jest.doMock('../lib/resolver', () => ({ createResolver: () => ({ getAppDir: () => directory }) }))
@@ -96,13 +116,13 @@ describe('mercato init tenant encryption gate', () => {
         preflight: vaultPreflight,
       })),
     }))
-    jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { events.push(args.map(String).join(' ')) })
     jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')) })
   })
 
   afterEach(() => {
-    for (const name of ['pg', '../lib/resolver', '../lib/resolver.js', '../lib/generators', '../lib/db', '@open-mercato/shared/lib/encryption/kms']) jest.dontMock(name)
+    for (const name of ['pg', 'ioredis', '../lib/resolver', '../lib/resolver.js', '../lib/generators', '../lib/db', '@open-mercato/shared/lib/encryption/kms']) jest.dontMock(name)
     jest.restoreAllMocks()
     rmSync(directory, { recursive: true, force: true })
     for (const key of ENV_KEYS) {
@@ -205,17 +225,86 @@ describe('mercato init tenant encryption gate', () => {
     expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=file-key')
   })
 
+
+  it('previews the connected database without credentials and stops unattended without --yes', async () => {
+    database.users = 2
+    process.env.REDIS_URL = 'redis://127.0.0.1:6533/3'
+
+    await expect(runInit('--reinstall')).resolves.toBe(1)
+
+    expect(events).toContain('Database reset target: "127.0.0.1:5432/open_mercato", schema: "app_fixture", tables: 1.')
+    expect(events.filter((event) => event.startsWith('Database reset target')).join(' ')).not.toContain('secret')
+    expect(errors).toContain('Reinstall requires --yes when standard input is not a terminal.')
+    expect(statements.every((statement) => statement.startsWith('SELECT'))).toBe(true)
+    expect(redisConstructor).not.toHaveBeenCalled()
+    expect(generatorBoundary).not.toHaveBeenCalled()
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it.each([
+    ['open_mercato\n', true],
+    ['other_database\n', false],
+    ['open_mercato \n', false],
+    ['', false],
+  ])('requires an exact database name from interactive input %j', async (input, approved) => {
+    database.users = 2
+    const stdin = Object.assign(Readable.from(input ? [input] : []), { isTTY: true })
+    jest.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin)
+    const prompt = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+
+    await expect(runInit('--reinstall')).resolves.toBe(1)
+
+    expect(prompt).toHaveBeenCalledWith(expect.stringContaining('Type the database name "open_mercato"'))
+    expect(droppedAnything()).toBe(approved)
+    expect(generatorBoundary).toHaveBeenCalledTimes(approved ? 1 : 0)
+  })
+
+  it('prints the target before DROP and flushes the Redis database selected by the URL with --yes', async () => {
+    database.users = 2
+    process.env.REDIS_URL = 'redis://127.0.0.1:6533/3'
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(1)
+
+    const preview = events.findIndex((event) => event.startsWith('Database reset target'))
+    const drop = events.indexOf('DROP TABLE IF EXISTS "app_fixture"."users" CASCADE')
+    expect(preview).toBeGreaterThanOrEqual(0)
+    expect(drop).toBeGreaterThan(preview)
+    expect(redisConstructor).toHaveBeenCalledWith(expect.objectContaining({ db: 3 }))
+    expect(redisFlush).toHaveBeenCalledTimes(1)
+    expect(events).toContain('   Redis logical database 3 flushed.')
+  })
+
+  it('does not create a missing database without consent', async () => {
+    databaseMissing = true
+    await expect(runInit('--reinstall')).resolves.toBe(1)
+
+    expect(events).toContain('Database reset target: "127.0.0.1:5432/open_mercato", schema: —, tables: 0.')
+    expect(statements).toEqual([])
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('previews a missing database before creating it with --yes', async () => {
+    databaseMissing = true
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(1)
+
+    const preview = events.indexOf('Database reset target: "127.0.0.1:5432/open_mercato", schema: —, tables: 0.')
+    const creation = events.indexOf('CREATE DATABASE "open_mercato"')
+    expect(preview).toBeGreaterThanOrEqual(0)
+    expect(creation).toBeGreaterThan(preview)
+    expect(droppedAnything()).toBe(false)
+    expect(generatorBoundary).toHaveBeenCalledTimes(1)
+  })
+
   it('exits 78 before any table is dropped when Vault is down on reinstall', async () => {
     process.env.VAULT_ADDR = 'http://vault.invalid'
     process.env.VAULT_TOKEN = 'token'
     database = { users: 2, tenants: 1, incomplete: false }
-    await expect(runInit('--reinstall')).resolves.toBe(78)
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(78)
     expect(droppedAnything()).toBe(false)
   })
 
   it('fills an empty key on reinstall outside production and then drops (D40)', async () => {
     database = { users: 2, tenants: 1, incomplete: false }
-    await expect(runInit('--reinstall')).resolves.toBe(1)
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(1)
     expect(readKeyLine()).toMatch(/^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=[0-9a-f]{64}$/)
     expect(droppedAnything()).toBe(true)
   })
@@ -223,7 +312,7 @@ describe('mercato init tenant encryption gate', () => {
   it('exits 78 before the drop on a keyless reinstall in production, with the remedy', async () => {
     process.env.NODE_ENV = 'production'
     database = { users: 2, tenants: 1, incomplete: false }
-    await expect(runInit('--reinstall')).resolves.toBe(78)
+    await expect(runInit('--reinstall', '--yes')).resolves.toBe(78)
     expect(droppedAnything()).toBe(false)
     expect(errors.join('\n')).toContain('init never generates a key in production')
     expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
