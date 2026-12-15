@@ -161,3 +161,16 @@ test('npm snapshot previews load the Playwright action from the workflow commit'
   assert.match(checkout.with['sparse-checkout'], /\/\.github\/actions\/setup-playwright\//)
   assert.match(checkout.with['sparse-checkout'], /\/scripts\/ci\/playwright-install-with-retry\.sh/)
 })
+
+test('cold Chromium installation also goes through the shared-library gate', () => {
+  const action = parse(fs.readFileSync('.github/actions/setup-playwright/action.yml', 'utf8'))
+  const steps = action.runs.steps
+  const install = steps.find((step) => step.name === 'Install Playwright Chromium')
+  const libraries = steps.find((step) => step.name === 'Check Chromium shared libraries')
+  assert.ok(install && libraries && steps.indexOf(install) < steps.indexOf(libraries))
+  assert.match(install.run, /yarn playwright install chromium/)
+  assert.equal(libraries.if, "inputs.install-deps == 'true'")
+  assert.doesNotMatch(install.run + libraries.run, /--with-deps/)
+  assert.match(libraries.run, /ldd "\$chromium"/)
+  assert.match(libraries.run, /yarn playwright install-deps chromium/)
+})

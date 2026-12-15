@@ -25,26 +25,23 @@ runs:
     - name: Install Playwright Chromium
       if: steps.browser.outputs.cache-hit != 'true'
       shell: bash
-      env:
-        INSTALL_DEPS: ${{ inputs.install-deps }}
-      run: |
-        args=()
-        if [[ "$INSTALL_DEPS" == 'true' ]]; then
-          args+=(--with-deps)
-        fi
-        bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install "${args[@]}" chromium
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install chromium
 
-    - name: Check shared libraries for cached Chromium
-      if: steps.browser.outputs.cache-hit == 'true' && inputs.install-deps == 'true'
+    - name: Check Chromium shared libraries
+      if: inputs.install-deps == 'true'
       shell: bash
       run: |
         chromium=$(node -p 'require("playwright").chromium.executablePath()')
         shopt -s nullglob
         shells=("$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell)
         if [[ ! -x "$chromium" || ${#shells[@]} -eq 0 ]]; then
-          echo "Chromium cache is incomplete; reinstalling the browser and dependencies."
-          bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
-          exit
+          echo "Chromium installation is incomplete; reinstalling the browser."
+          bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install chromium
+          shells=("$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell)
+          if [[ ! -x "$chromium" || ${#shells[@]} -eq 0 ]]; then
+            echo "::error::Chromium or its headless shell is missing after installation."
+            exit 1
+          fi
         fi
 
         libraries=$(ldd "$chromium")

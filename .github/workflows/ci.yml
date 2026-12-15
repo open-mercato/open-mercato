@@ -1502,7 +1502,7 @@ jobs:
 
       - name: Seed Playwright cache on GitHub-hosted runners
         # Preset boot runs on GitHub-hosted runners, which cannot read Blacksmith's cache.
-        if: github.event_name == 'push' && env.IN_SCOPE == 'true'
+        if: github.event_name == 'push' && env.IN_SCOPE == 'true' && matrix.shard == '1/4'
         continue-on-error: true
         uses: ./.github/actions/setup-playwright
         with:
