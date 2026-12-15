@@ -1833,7 +1833,7 @@ describe('cart.lines.update / cart.lines.remove advisory lock', () => {
     '%s answers the no-oracle 404 when a merge rotated the cart token the route resolved the cart with',
     async (commandId) => {
       seededCarts.find((row) => row.id === CART_ID)!.tokenHash = 'route-token-hash'
-      const { captured } = await runAfterLockRace(
+      const { captured, em } = await runAfterLockRace(
         commandId,
         (row) => {
           if (row.id === CART_ID) row.tokenHash = 'rotated-by-merge'
@@ -1844,6 +1844,7 @@ describe('cart.lines.update / cart.lines.remove advisory lock', () => {
       expect(isCrudHttpError(captured)).toBe(true)
       expect((captured as { status: number }).status).toBe(404)
       expect((captured as { body?: Record<string, unknown> }).body).toEqual({ error: '[internal] cart not found' })
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
       expect(seededCartLines[0].deletedAt).toBeNull()
       expect(seededCartLines[0].quantity).toBe('5')
     },
@@ -1889,6 +1890,22 @@ describe('cart.lines.update / cart.lines.remove advisory lock', () => {
       expect((captured as { status: number }).status).toBe(409)
       expect((captured as { body?: Record<string, unknown> }).body).toMatchObject({ code: 'cart_not_active', status: 'merged' })
       expect(seededCartLines[0].deletedAt).toBeNull()
+    },
+  )
+
+  it.each(['cart.lines.update', 'cart.lines.remove'] as const)(
+    '%s answers 409 cart_currency_changed when the cart currency changed after looking up its precision',
+    async (commandId) => {
+      const { captured, em } = await runAfterLockRace(commandId, (row) => {
+        if (row.id === CART_ID) row.currencyCode = 'JPY'
+      })
+
+      expect(isCrudHttpError(captured)).toBe(true)
+      expect((captured as { status: number }).status).toBe(409)
+      expect((captured as { body?: Record<string, unknown> }).body).toMatchObject({ code: 'cart_currency_changed' })
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(seededCartLines[0].deletedAt).toBeNull()
+      expect(seededCartLines[0].quantity).toBe('5')
     },
   )
 

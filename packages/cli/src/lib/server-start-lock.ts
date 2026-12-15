@@ -20,7 +20,7 @@ const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
 const STAT_FIRST_FIELD_AFTER_COMMAND = 3
 const STAT_START_TIME_FIELD = 22
 const TAKEOVER_BUSY_WAIT_MS = 25
-const MAX_TAKEOVER_ATTEMPTS = 400
+const MAX_LOCK_RETRIES = 400
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
@@ -144,6 +144,26 @@ function publishExclusive(target: string, content: string): boolean {
   }
 }
 
+const TEMP_FILE_OWNER_PATTERN = /\.(\d+)\.[0-9a-f-]{36}\.tmp$/
+
+/**
+ * Removes temporary files that `publishExclusive` left behind for the lock and its
+ * takeover guards when the writing process was killed between writing and removing
+ * them. Files of a live process are kept: they may belong to a running contender.
+ */
+function removeOrphanedTempFiles(lockPath: string): void {
+  const lockDir = path.dirname(lockPath)
+  const prefix = `${path.basename(lockPath)}.`
+  for (const entry of fs.readdirSync(lockDir)) {
+    if (!entry.startsWith(prefix)) continue
+    const match = TEMP_FILE_OWNER_PATTERN.exec(entry)
+    if (!match) continue
+    const ownerPid = Number(match[1])
+    if (ownerPid !== process.pid && isProcessAlive(ownerPid)) continue
+    fs.rmSync(path.join(lockDir, entry), { force: true })
+  }
+}
+
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
@@ -203,27 +223,29 @@ export function acquireServerStartLock(
   const ownRaw = JSON.stringify(lockRecord)
 
   fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  removeOrphanedTempFiles(lockPath)
 
   for (let attempt = 0; !publishExclusive(lockPath, ownRaw); attempt += 1) {
     const existingRaw = readRawFile(lockPath)
-    if (existingRaw === null) continue
-
-    const existingLock = parseServerStartLock(existingRaw)
-    if (isHeldByAnotherLiveProcess(existingLock)) {
-      const portSuffix = existingLock.port ? ` on port ${existingLock.port}` : ''
-      throw new Error(
-        `[server] Another Open Mercato production server is already running for ${appDir} (pid ${existingLock.pid}${portSuffix}). Stop it before starting another instance.`,
-      )
-    }
-
-    if (!removeStaleGeneration(lockPath, existingRaw, ownRaw)) {
-      if (attempt >= MAX_TAKEOVER_ATTEMPTS) {
+    if (existingRaw !== null) {
+      const existingLock = parseServerStartLock(existingRaw)
+      if (isHeldByAnotherLiveProcess(existingLock)) {
+        const portSuffix = existingLock.port ? ` on port ${existingLock.port}` : ''
         throw new Error(
-          `[server] Another process is still replacing the stale server start lock for ${appDir}. Try again.`,
+          `[server] Another Open Mercato production server is already running for ${appDir} (pid ${existingLock.pid}${portSuffix}). Stop it before starting another instance.`,
         )
       }
-      sleepSync(TAKEOVER_BUSY_WAIT_MS)
+
+      if (removeStaleGeneration(lockPath, existingRaw, ownRaw)) continue
     }
+
+    if (attempt >= MAX_LOCK_RETRIES) {
+      const reason = existingRaw === null
+        ? `Cannot read the server start lock at ${lockPath} after repeated attempts. Check the lock path before trying again.`
+        : `Another process is still replacing the stale server start lock for ${appDir}. Try again.`
+      throw new Error(`[server] ${reason}`)
+    }
+    sleepSync(TAKEOVER_BUSY_WAIT_MS)
   }
 
   let released = false

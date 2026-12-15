@@ -68,6 +68,8 @@ describe('communication_channels privacy', () => {
       displayName: 'Staff Gmail',
       externalIdentifier: 'staff@acme.com',
       credentialsRef: '66666666-6666-4666-8666-666666666666',
+      inboundSources: ['Clients/Jane Doe'],
+      inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'),
       status: 'connected',
       isActive: true,
       isPrimary: true,
@@ -108,6 +110,8 @@ describe('communication_channels privacy', () => {
     expect(channel.isActive).toBe(false)
     expect(channel.credentialsRef).toBeNull()
     expect(channel.externalIdentifier).toBeNull()
+    expect(channel.inboundSources).toBeNull()
+    expect(channel.inboundSourcesUpdatedAt?.getTime()).toBeGreaterThan(new Date('2026-11-01T00:00:00.000Z').getTime())
     expect(deleteForUser).toHaveBeenCalledWith({ tenantId: TENANT_ID, userId: USER_ID })
     expect(em.nativeDelete).toHaveBeenCalledWith(MessageReaction, { id: { $in: [REACT_ID] } })
   })

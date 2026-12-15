@@ -19,6 +19,7 @@ import { type Kysely, sql, type RawBuilder, type ExpressionBuilder } from 'kysel
 import type { EventBus } from '@open-mercato/events'
 import { beginCoverageRead, readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
 import { markCoverageReadHint } from './coverage-refresh-hint'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
@@ -3651,6 +3652,7 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   private async indexAnyRows(entity: string): Promise<boolean> {
+    if (isQueryIndexEntityExcluded(entity)) return false
     const db = this.getDb() as any
     const coverage = await db
       .selectFrom('entity_index_coverage')
@@ -3731,6 +3733,7 @@ export class HybridQueryEngine implements QueryEngine {
     organizationIdOverride?: string | null
   ) {
     if (!this.isAutoReindexEnabled()) return
+    if (isQueryIndexEntityExcluded(entity)) return
     const bus = this.resolveEventBus()
     if (!bus) return
     const payload = {

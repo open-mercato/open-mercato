@@ -9,6 +9,7 @@
   "cart.errors.quantity_invalid": "Quantity must be greater than zero, at most 999999999999.9999, and have no more than four decimal places.",
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
+  "cart.optionalRequires.customer_accounts": "Customer sign-in for identified buyer carts",
   "cart.warnings.code_no_longer_valid": "A previously applied code is no longer valid",
   "cart.warnings.line_unavailable": "This line is no longer available for the buyer’s assortment scope",
   "cart.warnings.out_of_stock": "This line is out of stock",

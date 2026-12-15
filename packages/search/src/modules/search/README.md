@@ -460,7 +460,7 @@ yarn mercato search worker fulltext-indexing --concurrency=5
 | `OM_SEARCH_ENABLE_PARTIAL` | Prefix/partial expansion for `search_tokens` (indexing "john" stores hashes for `joh`,`john`). Token/Postgres only — Meilisearch unaffected. Increases `search_tokens` size ~5–6× | `true` |
 | `OM_SEARCH_HASH_ALGO` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy hash algorithm (`sha256`/`sha1`/`md5`); token strategy only | `sha256` |
 | `OM_SEARCH_STORE_RAW_TOKENS` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy raw-token debug flag (`compact_v2` never stores raw tokens); token strategy only | `false` |
-| `OM_SEARCH_FIELD_BLOCKLIST` | Comma-separated field-name substrings excluded from tokenization (merged with built-in `password,token,secret,hash,private_key,credential`); prefix an entry with `entityType@` to scope it to one entity and reindex affected entities after changes; token strategy only | - |
+| `OM_SEARCH_FIELD_BLOCKLIST` | Comma-separated, case-insensitive field-name substrings excluded from tokenization, merged with built-in `password,token,secret,hash,private_key,credential`. Prefix with `entityType@` to scope a pattern to one entity. Run `yarn mercato query_index reindex --entity <entityType>` for each affected entity after changes. | - |
 | `OM_SEARCH_MAX_FIELD_CHARS` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit; token strategy only | `20000` |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | Maximum distinct token rows across all values of one field; `0` disables the limit; token strategy only | `5000` |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | Maximum token rows across all fields in one indexed record; `0` disables the limit; token strategy only | `20000` |
@@ -547,11 +547,11 @@ export const searchConfig: SearchModuleConfig = {
         }
       },
 
-      // FOR MEILISEARCH: fieldPolicy controls full-text indexing
+      // Plaintext field selection for fulltext and vector fallback text
       fieldPolicy: {
         searchable: ['name', 'description', 'notes'],  // Indexed for full-text
-        hashOnly: ['email', 'phone'],                   // Hashed, not searchable
-        excluded: ['password', 'secret'],               // Never indexed
+        hashOnly: ['email', 'phone'],                   // Omitted from plaintext fields
+        excluded: ['password', 'secret'],               // Omitted from fulltext and vector field selection
       },
 
       // Optional: Custom presenter formatting
@@ -582,6 +582,8 @@ export default searchConfig
 ```
 
 ### Search Strategies Comparison
+
+The query index uses its own token policy. Use `OM_SEARCH_FIELD_BLOCKLIST` to exclude a field from `search_tokens` when you also exclude it from plaintext field selection.
 
 | Aspect | Full-Text (fulltext) | Vector Search (vector) | Token Search (tokens) |
 |--------|----------------------|------------------------|----------------------|

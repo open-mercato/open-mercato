@@ -111,9 +111,9 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
       const existing = await findOneWithDecryption(
         trx,
         WorkflowDefinition,
-        { workflowId: input.workflowId, tenantId: scope.tenantId },
+        { workflowId: input.workflowId, tenantId: scope.tenantId, organizationId: scope.organizationId },
         { fields: ['id'], orderBy: { version: 'DESC' } },
-        { tenantId: scope.tenantId },
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
       if (existing) {
         throw new CrudHttpError(409, { error: `Workflow definition with ID "${input.workflowId}" already exists` })

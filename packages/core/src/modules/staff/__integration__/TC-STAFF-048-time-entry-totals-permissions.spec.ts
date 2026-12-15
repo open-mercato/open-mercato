@@ -181,6 +181,26 @@ for (const access of ['no-rates', 'project-member', 'entry-manager-no-projects',
             const forbidden = await readEntries(viewerRequest, viewerToken, forbiddenQuery)
             expectEmpty(forbidden)
             expect(forbidden.totals.money).toEqual([])
+            // Legacy URL mixing OR and AND: `id = A or project = B and id = B's entry`.
+            // AND binds tighter, so it names both entries; the list and the totals
+            // must agree on that reading and the membership guard still applies.
+            const mixedQuery = advancedFilter('id', entryIds[0])
+            mixedQuery.set('filter[conditions][1][field]', 'time_project_id')
+            mixedQuery.set('filter[conditions][1][op]', 'equals')
+            mixedQuery.set('filter[conditions][1][value]', projectIds[1])
+            mixedQuery.set('filter[conditions][1][join]', 'or')
+            mixedQuery.set('filter[conditions][2][field]', 'id')
+            mixedQuery.set('filter[conditions][2][op]', 'equals')
+            mixedQuery.set('filter[conditions][2][value]', entryIds[1])
+            mixedQuery.set('filter[conditions][2][join]', 'and')
+            const mixedAll = await readEntries(request, adminToken, mixedQuery)
+            expect(mixedAll.items.map((entry) => entry.id).sort()).toEqual([...entryIds].sort())
+            expect(mixedAll.total).toBe(2)
+            expect(mixedAll.totals).toEqual(baseline.totals)
+            const mixedMember = await readEntries(viewerRequest, viewerToken, mixedQuery)
+            expect(mixedMember.items.map((entry) => entry.id)).toEqual([entryIds[0]])
+            expect(mixedMember.total).toBe(1)
+            expect(mixedMember.totals).toEqual(allowed.totals)
           } else if (access === 'view-only') {
             const query = advancedFilter('id', entryIds[1])
             const response = await apiRequest(viewerRequest, 'GET', `${ENTRIES_PATH}?${query}`, { token: viewerToken })

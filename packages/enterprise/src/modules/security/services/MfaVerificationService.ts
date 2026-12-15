@@ -21,8 +21,10 @@ import {
   type MfaVerifyContext,
 } from '../lib/mfa-provider-interface'
 import type { SecurityModuleConfig } from '../lib/security-config'
+import { readSignInActivityConfig } from '../lib/sign-in-activity-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
-import { MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
+import { persistSignInMfaReceipt, reportSignInMfaFailure, type SignInMfaIdentity } from '../lib/sign-in-mfa-receipt'
+import { MFA_ENROLLMENT_REQUIRED_CODE, MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
 import {
   audienceForPrincipal,
   isCustomerPrincipal,
@@ -59,6 +61,8 @@ export type RecoveryChallengeResult =
 
 export type MfaVerificationAuthScope = {
   userId: string
+  tenantId?: string | null
+  sessionId?: string | null
   principalType?: MfaPrincipalType
 }
 
@@ -68,6 +72,7 @@ export type MfaChallengeCreationOptions = {
   tenantId?: string
   organizationId?: string | null
   audience?: EnforcementAudience
+  signIn?: SignInMfaIdentity
 }
 
 type PolicyContext = {
@@ -88,6 +93,8 @@ export class MfaVerificationServiceError extends Error {
   }
 }
 
+class SignInReceiptWriteError extends Error {}
+
 export class MfaVerificationService {
   constructor(
     private readonly em: EntityManager,
@@ -97,24 +104,32 @@ export class MfaVerificationService {
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
   ) {}
 
-  async createChallenge(userId: string): Promise<ChallengeCreationResult>
+  async createChallenge(userId: string, signIn?: SignInMfaIdentity): Promise<ChallengeCreationResult>
   async createChallenge(
     principal: MfaPrincipal,
     options?: MfaChallengeCreationOptions,
   ): Promise<ChallengeCreationResult>
   async createChallenge(
     principalInput: string | MfaPrincipal,
-    options: MfaChallengeCreationOptions = {},
+    secondArg?: SignInMfaIdentity | MfaChallengeCreationOptions,
   ): Promise<ChallengeCreationResult> {
+    const options: MfaChallengeCreationOptions = isSignInMfaIdentity(secondArg)
+      ? { signIn: secondArg }
+      : (secondArg ?? {})
+    const signIn = options.signIn
     const principal = toMfaPrincipal(principalInput)
     const step = options.step ?? MfaChallengeStep.CHALLENGE
     if (step === MfaChallengeStep.ENROLL) {
       return this.createEnrollmentChallenge(principal, options)
     }
 
-    const { eligibleMethods, hasActiveMethods } = await this.getChallengeMethods(principal, options)
+    const { eligibleMethods, hasActiveMethods, isEnforced } = await this.getChallengeMethods(principal, options)
     if (!hasActiveMethods) {
-      throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
+      throw new MfaVerificationServiceError(
+        'No MFA methods configured',
+        400,
+        isEnforced && signIn ? MFA_ENROLLMENT_REQUIRED_CODE : MFA_NO_METHODS_CONFIGURED_CODE,
+      )
     }
 
     if (eligibleMethods.length === 0) {
@@ -126,14 +141,45 @@ export class MfaVerificationService {
       throw new MfaVerificationServiceError('No registered MFA providers are available for the configured methods', 400)
     }
 
-    const challengeId = await this.persistChallenge(principal, {
+    const persistOptions = {
       ...options,
       step,
       tenantId: eligibleMethods[0].tenantId,
       organizationId: options.organizationId !== undefined
         ? options.organizationId
         : eligibleMethods[0].organizationId ?? null,
-    })
+    }
+    if (signIn && !isCustomerPrincipal(principal) && signIn.tenantId === persistOptions.tenantId && signIn.userId === principal.id) {
+      try {
+        const challengeId = await this.em.transactional(async (em) => {
+          const challenge = em.create(MfaChallenge, {
+            ...principalFilter(principal),
+            tenantId: persistOptions.tenantId,
+            ...(persistOptions.organizationId !== undefined ? { organizationId: persistOptions.organizationId } : {}),
+            ...(persistOptions.flow ? { flow: persistOptions.flow } : {}),
+            step: persistOptions.step,
+            signInAttemptId: signIn.attemptId,
+            expiresAt: new Date(Date.now() + this.securityConfig.mfa.challengeTtlMs),
+            attempts: 0,
+            createdAt: new Date(),
+          })
+          em.persist(challenge)
+          await em.flush()
+          await withSignInReceiptWrite(() => persistSignInMfaReceipt(em, signIn, {
+            status: 'pending', challengeId: challenge.id,
+          }))
+          return challenge.id
+        })
+        return { challengeId, availableMethods }
+      } catch (error) {
+        if (!(error instanceof SignInReceiptWriteError)) throw error
+        reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
+      }
+    } else if (signIn) {
+      reportSignInMfaFailure('security.sign_in_mfa_claims_invalid')
+    }
+
+    const challengeId = await this.persistChallenge(principal, persistOptions)
 
     return {
       challengeId,
@@ -339,7 +385,7 @@ export class MfaVerificationService {
       state.attempts = 0
       state.lockedUntil = null
       state.resetAt = new Date(now.getTime() + this.securityConfig.mfa.challengeTtlMs)
-      return { verified: true }
+      return { verified: true, challenge }
     })
 
     if ('lockedUntil' in result && result.lockedUntil) {
@@ -350,22 +396,98 @@ export class MfaVerificationService {
         lockedUntil: result.lockedUntil.toISOString(),
       })
     }
-    if (result.verified) {
-      await emitSecurityEvent('security.mfa.verified', {
-        userId: scope.userId,
-        principalType,
-        challengeId,
-        methodType,
-      })
+    if ('challenge' in result && result.challenge) {
+      await this.recordVerifiedChallenge(result.challenge, methodType)
     }
     if ('validationError' in result) throw result.validationError
     return result.verified
   }
 
-  async verifyRecoveryCode(userId: string, code: string): Promise<boolean>
-  async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
-  async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
-    return this.mfaService.verifyRecoveryCode(toMfaPrincipal(principalInput), code)
+  async verifyRecoveryCode(
+    userId: string,
+    code: string,
+    scope?: Pick<MfaVerificationAuthScope, 'tenantId' | 'sessionId'>,
+  ): Promise<boolean>
+  async verifyRecoveryCode(
+    principal: MfaPrincipal,
+    code: string,
+    scope?: Pick<MfaVerificationAuthScope, 'tenantId' | 'sessionId'>,
+  ): Promise<boolean>
+  async verifyRecoveryCode(
+    principalInput: string | MfaPrincipal,
+    code: string,
+    scope?: Pick<MfaVerificationAuthScope, 'tenantId' | 'sessionId'>,
+  ): Promise<boolean> {
+    const principal = toMfaPrincipal(principalInput)
+    const verified = await this.mfaService.verifyRecoveryCode(principal, code)
+    if (isCustomerPrincipal(principal)) return verified
+    const { tenantId, sessionId } = scope ?? {}
+    if (!verified || !tenantId || !sessionId || !readSignInActivityConfig().enabled) return verified
+
+    const verifiedAt = new Date()
+    let challenge: MfaChallenge | null = null
+    try {
+      challenge = await this.em.transactional(async (em) => {
+        const exactChallenge = await findOneWithDecryption(em, MfaChallenge, {
+          tenantId,
+          ...principalFilter(principal),
+          signInAttemptId: sessionId,
+        }, { refresh: true }, { tenantId })
+        if (exactChallenge) exactChallenge.verifiedAt ??= verifiedAt
+        return exactChallenge
+      })
+    } catch {
+      reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
+      try {
+        await emitSecurityEvent(
+          'security.mfa.verified',
+          {
+            userId: principal.id,
+            principalType: principal.type,
+            signInAttemptId: sessionId,
+            methodType: 'recovery',
+            verifiedAt: verifiedAt.toISOString(),
+          },
+          { tenantId, persistent: true },
+        )
+      } catch {
+        reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
+      }
+      return verified
+    }
+    if (challenge) await this.recordVerifiedChallenge(challenge, 'recovery')
+    return verified
+  }
+
+  private async recordVerifiedChallenge(challenge: MfaChallenge, methodType: string): Promise<void> {
+    const { userId, tenantId, id: challengeId, signInAttemptId, verifiedAt } = challenge
+    const principalType = normalizePrincipalType(challenge.principalType)
+    const event = { userId, principalType, challengeId, methodType }
+    if (!signInAttemptId || !verifiedAt) {
+      await emitSecurityEvent('security.mfa.verified', event)
+      return
+    }
+
+    let receiptFailed = false
+    try {
+      await this.em.transactional((em) => persistSignInMfaReceipt(
+        em,
+        { tenantId, userId, attemptId: signInAttemptId },
+        { status: 'verified', challengeId, verifiedAt },
+      ))
+    } catch {
+      receiptFailed = true
+      reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
+    }
+
+    try {
+      await emitSecurityEvent('security.mfa.verified', event, {
+        tenantId,
+        ...(receiptFailed ? { persistent: true } : {}),
+      })
+    } catch {
+      reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
+    }
   }
 
   async verifyRecoveryCodeForChallenge(
@@ -441,7 +563,13 @@ export class MfaVerificationService {
       userId: scope.userId,
       principalType: normalizePrincipalType(scope.principalType),
     }, { refresh: true, lockMode })
-    if (!challenge) {
+    if (
+      !challenge
+      || (challenge.signInAttemptId && (
+        (scope.tenantId !== undefined && scope.tenantId !== challenge.tenantId)
+        || (scope.sessionId !== undefined && scope.sessionId !== challenge.signInAttemptId)
+      ))
+    ) {
       throw new MfaVerificationServiceError('MFA challenge not found', 404)
     }
     if (challenge.verifiedAt) {
@@ -506,7 +634,7 @@ export class MfaVerificationService {
   private async getChallengeMethods(
     principal: MfaPrincipal,
     options: MfaChallengeCreationOptions = {},
-  ): Promise<{ eligibleMethods: UserMfaMethod[]; hasActiveMethods: boolean }> {
+  ): Promise<{ eligibleMethods: UserMfaMethod[]; hasActiveMethods: boolean; isEnforced: boolean }> {
     const methods = await this.em.find(
       UserMfaMethod,
       {
@@ -519,7 +647,7 @@ export class MfaVerificationService {
         orderBy: { createdAt: 'asc' },
       },
     )
-    if (isCustomerPrincipal(principal)) return { eligibleMethods: methods, hasActiveMethods: methods.length > 0 }
+    if (isCustomerPrincipal(principal)) return { eligibleMethods: methods, hasActiveMethods: methods.length > 0, isEnforced: false }
 
     const policy = await this.resolvePolicy({
       principal,
@@ -531,7 +659,7 @@ export class MfaVerificationService {
     const eligibleMethods = allowedMethods?.length
       ? methods.filter((method) => allowedMethods.includes(method.type))
       : methods
-    return { eligibleMethods, hasActiveMethods: methods.length > 0 }
+    return { eligibleMethods, hasActiveMethods: methods.length > 0, isEnforced: policy?.isEnforced ?? false }
   }
 
   private async createEnrollmentChallenge(
@@ -619,6 +747,18 @@ export class MfaVerificationService {
     return method
   }
 
+}
+
+function isSignInMfaIdentity(value: unknown): value is SignInMfaIdentity {
+  return Boolean(value && typeof value === 'object' && 'attemptId' in value && 'userId' in value && 'tenantId' in value)
+}
+
+async function withSignInReceiptWrite<Result>(write: () => Promise<Result>): Promise<Result> {
+  try {
+    return await write()
+  } catch {
+    throw new SignInReceiptWriteError('[internal] Sign-in MFA receipt write failed')
+  }
 }
 
 export default MfaVerificationService

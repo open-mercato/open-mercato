@@ -1,4 +1,5 @@
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -26,6 +27,7 @@ import {
 import {
   createPostgresActiveClockCallbacks,
   readPostgresDeploymentHealthFromEm,
+  reserveManualOccurrenceInEm,
 } from './lib/postgresTriggerStore.js'
 
 const invocationContainers = new AsyncLocalStorage<AppContainer[]>()
@@ -162,6 +164,13 @@ const statusCommand: ModuleCli = {
     if (triggerStatus.attentionRequiredCount !== undefined) {
       writeLine(`  Attention Required: ${triggerStatus.attentionRequiredCount}`)
     }
+    const backlog = triggerStatus.status.executionBacklog
+    if (backlog) {
+      writeLine(`  Accepted, awaiting execution claim: ${backlog.count}`)
+      if (backlog.oldestAgeMs !== null) {
+        writeLine(`  Oldest unclaimed: ${Math.ceil(backlog.oldestAgeMs / 1000)}s${backlog.stalled ? ' (stalled)' : ''}`)
+      }
+    }
     writeLine('')
   },
 }
@@ -194,6 +203,29 @@ const runCommand: ModuleCli = {
     writeLine(`  Schedule: ${job.scheduleValue}`)
     writeLine(`  Target: ${job.targetType === 'queue' ? job.targetQueue : job.targetCommand}`)
     writeLine('')
+
+    const externalExecution = isExternalQueueSelected('scheduler-execution')
+    if (externalExecution) {
+      const provider = await resolveSchedulerTriggerProviderForOperations()
+      if (!provider || provider.capabilities.executionTransport !== 'routed-queue') {
+        throw new Error(
+          'Manual trigger with an externally routed scheduler-execution queue requires an occurrence-fenced trigger provider (such as OM_SCHEDULER_TRIGGER_PROVIDER=open-mercato/postgres)',
+        )
+      }
+      try {
+        const reservation = databaseContext
+          ? await runWithFreshDatabaseExecutionContext(databaseContext, () =>
+            reserveManualOccurrenceInEm(em, { schedule: job, triggeredByUserId: null }),
+          )
+          : await reserveManualOccurrenceInEm(em, { schedule: job, triggeredByUserId: null })
+        writeLine(`✓ Manual occurrence reserved for routed scheduler-execution publication (job ${reservation.queueJobId})`)
+        writeLine(`  The trigger controller will publish it and the worker will dispatch: ${job.targetType === 'queue' ? job.targetQueue : job.targetCommand}`)
+        writeLine('✓ Manual trigger completed\n')
+        return
+      } catch (error: unknown) {
+        throw new Error(`Failed to trigger job: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
 
     // Mirrors scheduler.jobs.trigger: under the local strategy nothing consumes scheduler-execution.
     if ((resolveQueueStrategySetting()) !== 'async') {

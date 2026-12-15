@@ -81,7 +81,7 @@
   "audit_logs.error.history_stripped": "El historial de deshacer ha sido eliminado para esta acción.",
   "audit_logs.error.load": "No se pudieron cargar los registros",
   "audit_logs.error.redo": "No se pudo rehacer la acción",
-  "audit_logs.error.redo_failed": "No se pudo rehacer la acción",
+  "audit_logs.error.redo_failed": "Error al rehacer",
   "audit_logs.error.undo": "No se pudo deshacer la acción",
   "audit_logs.error.undo_failed": "No se pudo deshacer la acción",
   "audit_logs.filters.undoable_only": "Solo deshacibles",
