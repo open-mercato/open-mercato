@@ -72,8 +72,10 @@ export function listCompanyIdentifierTypes(): readonly CompanyIdentifierType[] {
 type NormalizedIdentifier = CompanyIdentifierDraft & { rawValue: string; normalizationVersion: number }
 
 export function normalizeCompanyIdentifier(
-  input: CompanyIdentifierDraft,
+  draft: CompanyIdentifierDraft,
 ): NormalizedIdentifier | { error: 'category' | 'country' | 'value' } {
+  const { category, type, country, value: rawValue } = draft
+  const input = { category, type, country, value: rawValue }
   const descriptor = descriptors.get(input.type)
   if (input.type === 'generic_tax' && input.category !== 'tax') return { error: 'category' }
   if (descriptor && descriptor.category !== input.category) return { error: 'category' }

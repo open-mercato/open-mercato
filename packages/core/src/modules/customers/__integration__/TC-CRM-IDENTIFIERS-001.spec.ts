@@ -5,7 +5,7 @@ import { createUserFixture, deleteUserIfExists, setUserAclVisibility } from '@op
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoByLogId, redoOk, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'audit_logs'] }
@@ -271,6 +271,26 @@ test('TC-CRM-IDENTIFIERS-001 restores encrypted identifiers and verification acr
   await redoOk(request, actor, companyLog, 'delete restored company')
   expect(await storedState()).toEqual([])
 })
+
+for (const change of ['adds', 'edits'] as const) {
+  test(`TC-CRM-IDENTIFIERS-001 refuses company delete redo after another user ${change} a registration`, async ({ request, actor, crm }) => {
+    const id = await crm.create({ identifiers: change === 'adds' ? [] : [registration] })
+    const deletion = await status(crm.send('DELETE', `${companies}?id=${id}`, undefined, undefined, actor))
+    const logId = await undoOk(request, actor, expectOperation(deletion, 'delete company').undoToken, 'restore company')
+    const restored = await crm.detail(id)
+    if (change === 'adds') {
+      await status(crm.send('POST', identifiers, { companyEntityId: id, ...registration }), 201)
+    } else {
+      const [row] = (await crm.list(id)).items
+      await status(crm.send('PUT', identifiers, { id: row.id, value: 'HRB 192' }, row.updatedAt))
+    }
+    const saved = await crm.list(id)
+    expect(saved.items).toMatchObject([{ value: change === 'adds' ? 'HRB191' : 'HRB192' }])
+    await status(redoByLogId(request, actor, logId), 409)
+    expect((await crm.detail(id)).company.updatedAt).toBe(restored.company.updatedAt)
+    expect(await crm.list(id)).toEqual(saved)
+  })
+}
 
 test('TC-CRM-IDENTIFIERS-001 reuses the original primary ID when redoing the first company VAT edit', async ({ request, actor, crm }) => {
   const id = await crm.create()

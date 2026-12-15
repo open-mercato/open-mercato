@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto'
+import { createContainer } from 'awilix'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CommandBus, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { EnforceCommandOptimisticLockInput } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { CustomerCompanyProfile, CustomerCompanyRelationshipType, CustomerDictionaryEntry, CustomerEntity } from '../../data/entities'
+import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerCompanyRelationshipType, CustomerDictionaryEntry, CustomerEntity } from '../../data/entities'
+import { legacyTaxIdentifier } from '../../lib/companyIdentifierValues'
 import type { CompanyRelationshipTypeRow } from '../../lib/companyRelationshipTypes'
 import '../companies'
 
@@ -70,6 +73,7 @@ class CompanyStore {
   entity: Row | null = null
   profile: Row | null = null
   rows: CompanyRelationshipTypeRow[] = []
+  identifiers: CustomerCompanyIdentifier[] = []
   options = ['Partner', 'Supplier', 'Reseller']
   trace: string[] = []
   flushCount = 0
@@ -78,7 +82,7 @@ class CompanyStore {
   private inTransaction = false
   private inserts: CompanyRelationshipTypeRow[] = []
   private deletes: string[] = []
-  private checkpoint?: { entity: Row | null; profile: Row | null; rows: CompanyRelationshipTypeRow[] }
+  private checkpoint?: { entity: Row | null; profile: Row | null; rows: CompanyRelationshipTypeRow[]; identifiers: CustomerCompanyIdentifier[] }
 
   seed(...rows: CompanyRelationshipTypeRow[]) {
     const saved = snapshot()
@@ -91,7 +95,10 @@ class CompanyStore {
   fork = () => this
   isInTransaction = () => this.inTransaction
   begin = async () => {
-    this.checkpoint = { entity: this.entity && { ...this.entity }, profile: this.profile && { ...this.profile }, rows: [...this.rows] }
+    this.checkpoint = {
+      entity: this.entity && { ...this.entity }, profile: this.profile && { ...this.profile },
+      rows: [...this.rows], identifiers: [...this.identifiers],
+    }
     this.inTransaction = true
   }
   commit = async () => { this.inTransaction = false }
@@ -116,6 +123,11 @@ class CompanyStore {
 
   findOne = async (model: unknown, where: object, options?: { lockMode?: unknown }) => {
     if (model === Organization) return { id: scope.organizationId }
+    if (model === CustomerCompanyIdentifier) {
+      expect(this.inTransaction).toBe(true)
+      expect(where).toMatchObject({ ...scope, companyEntityId: companyId, isPrimary: true, deletedAt: null })
+      return this.identifiers.find((row) => row.isPrimary && !row.deletedAt) ?? null
+    }
     if (model === CustomerEntity) {
       if (options?.lockMode) {
         expect(this.inTransaction).toBe(true)
@@ -130,6 +142,12 @@ class CompanyStore {
     return model === CustomerCompanyProfile ? this.profile : null
   }
   find = async (model: unknown, where: object) => {
+    if (model === CustomerCompanyIdentifier) {
+      expect(this.inTransaction).toBe(true)
+      expect(where).toMatchObject({ ...scope, companyEntityId: companyId })
+      this.trace.push('read identifiers')
+      return this.identifiers
+    }
     if (model === CustomerDictionaryEntry) {
       this.trace.push('dictionary')
       this.dictionaryWheres.push(where)
@@ -155,10 +173,11 @@ class CompanyStore {
     if (sql.includes('descendants as')) return [{ height: 0 }]
     throw new Error('[internal] Unexpected test query ' + query)
   })
-  create = (model: unknown, fields: Partial<Row>) => ({
-    model, id: model === CustomerCompanyProfile ? profileId : companyId, ...fields,
-  })
+  create = (model: unknown, fields: Partial<Row>) => model === CustomerCompanyIdentifier
+    ? Object.assign(new CustomerCompanyIdentifier(), { id: randomUUID(), ...fields })
+    : { model, id: model === CustomerCompanyProfile ? profileId : companyId, ...fields }
   persist = (row: Row) => {
+    if (row instanceof CustomerCompanyIdentifier) this.identifiers.push(row)
     if (row.model === CustomerEntity) this.entity = row
     if (row.model === CustomerCompanyProfile) this.profile = row
     if (row.model === CustomerCompanyRelationshipType) {
@@ -179,6 +198,12 @@ class CompanyStore {
   nativeUpdate = jest.fn()
   count = async () => 0
   nativeDelete = async (model: unknown, where: object) => {
+    if (model === CustomerCompanyIdentifier) {
+      expect(this.inTransaction).toBe(true)
+      expect(where).toMatchObject({ ...scope, companyEntityId: companyId })
+      this.trace.push('delete identifiers')
+      this.identifiers = []
+    }
     if (model === CustomerCompanyProfile) this.profile = null
     if (model === CustomerCompanyRelationshipType) {
       expect(this.inTransaction).toBe(true)
@@ -214,6 +239,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
   const logs = new Map<string, CommandUndoLogEntry>()
   const services: Record<string, unknown> = {
     em: store,
+    rbacService: { userHasAllFeaturesWithEntityManager: async () => true },
     organizationHierarchyService: { resolveAncestorIds: async () => [] },
     commandOptimisticLockGuardService: { enforce: guard },
     dataEngine: { markOrmEntityChange, flushOrmEntityChanges: jest.fn(), setCustomFields: jest.fn() },
@@ -230,7 +256,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     },
   }
   const ctx = {
-    container: { resolve: (key: string) => services[key] },
+    container: { resolve: (key: string) => services[key], createScope: () => createContainer() },
     auth: { sub: '66666666-6666-4666-8666-666666666666', tenantId: scope.tenantId, orgId: scope.organizationId },
     selectedOrganizationId: scope.organizationId, organizationIds: null, organizationScope: null,
     request: expected && new Request('http://localhost', { headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() } }),
@@ -239,6 +265,25 @@ function fixture(store = new CompanyStore(), expected?: Date) {
 }
 
 describe('company relationship type commands', () => {
+  it('writes VAT in an explicitly targeted permitted organization without changing the current selection', async () => {
+    const { ctx, store } = fixture()
+    const selected = '77777777-7777-4777-8777-777777777777'
+    ctx.auth = { sub: '66666666-6666-4666-8666-666666666666', tenantId: scope.tenantId, orgId: selected }
+    ctx.selectedOrganizationId = selected
+    ctx.organizationIds = [selected]
+    ctx.organizationScope = {
+      tenantId: scope.tenantId, selectedId: selected, allowedIds: [selected, scope.organizationId], filterIds: [selected],
+    }
+    const input = { ...createInput, taxId: 'DE123456789' }
+    await create.execute(input, ctx)
+    expect(store.identifiers).toMatchObject([{ ...scope, isPrimary: true, value: input.taxId }])
+    expect(ctx.organizationScope.selectedId).toBe(selected)
+    expect(ctx.organizationIds).toEqual([selected])
+    Object.assign(store.entity!, { updatedAt: originalVersion })
+    await update.execute({ id: companyId, taxId: 'DE987654321' }, ctx)
+    expect(store.identifiers).toMatchObject([{ ...scope, isPrimary: true, value: 'DE987654321' }])
+  })
+
   it('creates normalized assignments, logs the inserted rows, undoes the create and redoes it after dictionary retirement', async () => {
     const { ctx, store, bus } = fixture()
     const input = { ...createInput, relationshipType: [' Supplier ', 'PARTNER', 'partner'] }
@@ -510,7 +555,7 @@ describe('company relationship type commands', () => {
     expect(store.profile?.legalName).toBe('Original Ltd')
   })
 
-  it('deletes under the company lock, restores serialized rows on undo and records them again on default redo', async () => {
+  it('deletes under the company lock, restores serialized rows on undo and records them again on redo', async () => {
     const { ctx, store, bus } = fixture(new CompanyStore().seed(partner, supplier))
     const first = await bus.execute<unknown, WriteResult>(remove.id, { ctx, input: deleteInput })
     const change = { before: [partner, supplier], after: [], changed: true }
@@ -534,6 +579,57 @@ describe('company relationship type commands', () => {
     expect(replay.result).toMatchObject({ relationshipTypes: change })
     expect(store.rows).toEqual([])
     expect(store.trace).not.toContain('dictionary')
+  })
+
+  it('checks the restored identifier versions under the company lock on every delete redo', async () => {
+    const { ctx, store, bus, markOrmEntityChange } = fixture(new CompanyStore().seed())
+    const taxId = 'DE 004'
+    store.profile!.taxId = taxId
+    const primary = Object.assign(new CustomerCompanyIdentifier(), {
+      ...scope, companyEntityId: companyId, id: randomUUID(), ...legacyTaxIdentifier(taxId, scope.organizationId),
+    })
+    store.identifiers = [primary]
+    const first = await bus.execute(remove.id, { ctx, input: deleteInput })
+    await bus.undo(first.logEntry.undoToken, ctx)
+    const replay = await bus.execute(remove.id, { ctx, input: deleteInput, redoLogEntry: first.logEntry })
+    expect(store.identifiers).toHaveLength(0)
+    await bus.undo(replay.logEntry.undoToken, ctx)
+    expect(store.identifiers).toEqual([primary])
+
+    const [edited] = store.identifiers
+    edited.updatedAt = new Date(edited.updatedAt.getTime() + 1)
+    store.trace = []
+    markOrmEntityChange.mockClear()
+    await expect(bus.execute(remove.id, { ctx, input: deleteInput, redoLogEntry: replay.logEntry }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.trace.indexOf('company lock')).toBeGreaterThanOrEqual(0)
+    expect(store.trace.indexOf('read identifiers')).toBeGreaterThan(store.trace.indexOf('company lock'))
+    expect(store.trace).not.toContain('delete identifiers')
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.identifiers).toEqual([edited])
+    expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it('recognizes the primary synthesized by a legacy company delete undo but rejects later edits', async () => {
+    const { ctx, store, bus } = fixture()
+    const before = snapshot()
+    const taxId = 'DE 004'
+    const legacy = { ...before, profile: { ...before.profile, taxId } }
+    const logEntry: CommandUndoLogEntry = { ...history(legacy), id: randomUUID(), commandId: remove.id }
+    await remove.undo!({ ctx, input: deleteInput, logEntry })
+    logEntry.updatedAt = new Date()
+    expect(store.identifiers).toMatchObject([{ isPrimary: true, type: 'generic_tax', value: taxId }])
+    const [primary] = store.identifiers
+    const restoredAt = primary.updatedAt
+    primary.updatedAt = new Date(logEntry.updatedAt.getTime() + 1)
+    const redo = () => bus.execute(remove.id, { ctx, input: deleteInput, redoLogEntry: logEntry })
+    await expect(redo()).rejects.toMatchObject({ status: 409 })
+    expect(store.entity?.id).toBe(companyId)
+    expect(store.identifiers).toEqual([primary])
+    primary.updatedAt = restoredAt
+    await redo()
+    expect(store.entity).toBeNull()
+    expect(store.identifiers).toHaveLength(0)
   })
 
   it('restores rows and dates from a snapshot-only delete log', async () => {

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -32,7 +33,16 @@ export async function requireIdentifierWriteAccess(
 ) {
   if (!ctx.auth && ctx.systemActor === true) return
   const { tenantId, organizationId, companyEntityId } = scope
-  await requireCompanyIdentifierScopeAccess(ctx, { tenantId, organizationId }, 'manage', {
+  const allowed = ctx.organizationScope
+  const companyContext = allowed && !allowed.selectionRejected && !isExplicitlyEmptyOrganizationScope(allowed)
+    ? {
+      ...ctx,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      organizationScope: { ...allowed, selectedId: organizationId, filterIds: [organizationId] },
+    }
+    : ctx
+  await requireCompanyIdentifierScopeAccess(companyContext, { tenantId, organizationId }, 'manage', {
     em, companyEntityId, id, lockParent: true,
   })
 }

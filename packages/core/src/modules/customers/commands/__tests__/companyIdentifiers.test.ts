@@ -234,8 +234,8 @@ describe('company identifier commands', () => {
       ...scope, id: randomUUID(), companyEntityId, ...legacyTaxIdentifier('PL 00', scope.organizationId),
     })
     rows.push(row)
-    await execute('update', { id: row.id, value: 'PL 001' })
-    expect(row).toMatchObject({ value: 'PL 001', country: null, rawValue: 'PL 001' })
+    await execute('update', { id: row.id, value: '  PL 001  ' })
+    expect(row).toMatchObject({ value: 'PL 001', country: null, rawValue: '  PL 001  ' })
     expect(profile.taxId).toBe('PL 001')
     await expect(execute('update', { id: row.id, type: 'eu_vat' })).rejects.toMatchObject({ status: 422 })
     await expect(execute('update', { id: row.id, value: 'A'.repeat(65) })).rejects.toMatchObject({ status: 422 })

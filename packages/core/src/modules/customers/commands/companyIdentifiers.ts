@@ -71,9 +71,10 @@ function editedValues(before: IdentifierSnapshot, input: CompanyIdentifierUpdate
   if (sameIdentifier({ ...before, value: before.rawValue }, { category, type, country, value })) return null
   if (country === null) {
     if (type !== 'generic_tax' || category !== 'tax') throw invalidIdentifier('country', translate('customers.identifiers.errors.country'))
-    if (value.length > COMPANY_TAX_ID_MAX_LENGTH) throw invalidIdentifier('value', translate('customers.identifiers.errors.primaryLength'))
-    if (isIdentifierCiphertext(value)) throw invalidIdentifier('value', translate('customers.identifiers.errors.value'))
-    return legacyTaxIdentifier(value, before.organizationId)
+    const taxId = value.trim()
+    if (taxId.length > COMPANY_TAX_ID_MAX_LENGTH) throw invalidIdentifier('value', translate('customers.identifiers.errors.primaryLength'))
+    if (isIdentifierCiphertext(taxId)) throw invalidIdentifier('value', translate('customers.identifiers.errors.value'))
+    return { ...legacyTaxIdentifier(taxId, before.organizationId), rawValue: value }
   }
   return identifierValues({ category, type, country, value }, before.organizationId, translate, { hasPrimary, editingPrimary: before.isPrimary })
 }

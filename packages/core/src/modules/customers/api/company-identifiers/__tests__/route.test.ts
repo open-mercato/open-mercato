@@ -25,7 +25,7 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard-store', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: () => mockContainer() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: () => mockAuth() }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: () => mockOrganization(),
+  resolveOrganizationScopeForRequest: (options: unknown) => mockOrganization(options),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
@@ -89,7 +89,7 @@ function setup() {
   })
   mockContainer.mockResolvedValue(container)
   mockFindOne.mockImplementation(async (_em, entity, where) => {
-    if (where.tenantId !== tenantId || (where.organizationId !== organizationId && !where.organizationId?.$in?.includes(organizationId))) return null
+    if (where.tenantId !== tenantId || (where.organizationId !== undefined && where.organizationId !== organizationId && !where.organizationId?.$in?.includes(organizationId))) return null
     if (entity === CustomerEntity && where.kind === 'company' && where.id === companyEntityId && where.deletedAt === null) return company
     if (entity === CustomerCompanyProfile && where.entity === companyEntityId) return { ...scope, id: profileId }
     if (entity === CustomerCompanyIdentifier && where.id === id &&
@@ -237,6 +237,28 @@ describe('company identifier routes', () => {
     expect(mockFindOne.mock.calls[1][2]).toEqual({ tenantId, organizationId: otherId, id })
     expect(query).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('uses the owner instead of a default home, respecting an explicit selection (%s)', async (explicit) => {
+    const { execute } = setup()
+    const home = { tenantId, selectedId: otherId, filterIds: [otherId], allowedIds: null }
+    const all = { tenantId, selectedId: null, filterIds: null, allowedIds: null }
+    mockAuth.mockResolvedValue({ sub: 'user', tenantId, orgId: otherId, isSuperAdmin: true })
+    mockOrganization.mockImplementation(async ({ selectedId }) => selectedId === otherId || explicit ? home : all)
+
+    const result = await POST(request('POST', '', { companyEntityId, ...draft }))
+
+    if (explicit) {
+      expect(result.status).toBe(404)
+      expect(execute).not.toHaveBeenCalled()
+    } else {
+      expect(mockOrganization).toHaveBeenCalledWith(expect.objectContaining({ selectedId: otherId }))
+      expect(result.status).toBe(201)
+      expect(execute.mock.calls[0][1].ctx).toMatchObject({
+        selectedOrganizationId: organizationId, organizationIds: [organizationId],
+        organizationScope: { selectedId: organizationId, filterIds: [organizationId] },
+      })
+    }
   })
 
   it.each([parentOrganizationId, null])('runs guards and callbacks as the verified owner with selected organization %s', async (selectedId) => {

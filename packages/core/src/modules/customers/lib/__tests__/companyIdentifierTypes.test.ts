@@ -32,7 +32,7 @@ describe('company identifier contract', () => {
   })
 
   it.each([
-    { country: 'ZZ' }, { country: 'EU' }, { country: 'XK' }, { country: null }, { country: 'XX' },
+    { country: 'ZZ' }, { country: 'ß' }, { country: 'uſ' }, { country: 'EU' }, { country: 'XK' }, { country: null }, { country: 'XX' },
     { value: ' \n ' }, { value: '123\u0000' }, { value: 'a'.repeat(129) },
     { type: ' bad type' }, { type: '/bad' }, { type: 'a'.repeat(65) }, { isPrimary: true },
   ])('rejects invalid or server-owned fields %j', (invalid) => {
@@ -69,6 +69,22 @@ describe('company identifier contract', () => {
     }
     const remove = registerCompanyIdentifierType({ ...descriptor, version: 2_147_483_647 })
     remove()
+  })
+
+  it('passes only the four draft fields to descriptors even on a company-specific create', () => {
+    const input = { ...draft, type: 'test.strict' }
+    const normalize = jest.fn(({ value }: CompanyIdentifierDraft) => value.trim())
+    const remove = registerCompanyIdentifierType({
+      type: input.type, labelKey: 'example.tax', version: 1, category: 'tax', normalize,
+      validate: (normalized) => companyIdentifierDraftSchema.safeParse(normalized).success,
+    })
+    try {
+      const companyInput = companyIdentifierCreateSchema.parse({ companyEntityId, ...input })
+      expect(normalizeCompanyIdentifier(companyInput)).toEqual(normalizeCompanyIdentifier(input))
+      expect(normalize).toHaveBeenNthCalledWith(1, input)
+    } finally {
+      remove()
+    }
   })
 
   it('applies optional versioned rules only while the descriptor is registered', () => {

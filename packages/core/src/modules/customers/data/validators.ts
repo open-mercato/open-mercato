@@ -145,7 +145,7 @@ const personLastNameSchema = z.string().trim().min(1).max(120)
 export const companyIdentifierDraftSchema = z.strictObject({
   category: z.enum(['tax', 'registration']),
   type: z.string().trim().max(64).regex(COMPANY_IDENTIFIER_TYPE_PATTERN),
-  country: z.string().trim().toUpperCase().refine(isCompanyIdentifierCountry),
+  country: z.string().trim().regex(/^[A-Za-z]{2}$/).toUpperCase().refine(isCompanyIdentifierCountry),
   value: z.string().min(1).max(128).refine((value) => value.trim().length > 0 && !value.includes('\u0000')),
 })
 

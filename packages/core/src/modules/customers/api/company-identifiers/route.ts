@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { bindRouteFeatureContext, getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -30,8 +31,19 @@ const deleteRequest = z.object({
   query: companyIdentifierDeleteSchema,
 })
 
+async function resolveParentLookupContext(ctx: CrudCtx): Promise<CrudCtx> {
+  const { auth, container, request, organizationScope } = ctx
+  if (!auth || !request || !organizationScope?.selectedId || organizationScope.allowedIds !== null ||
+      organizationScope.selectionRejected || !organizationScope.filterIds?.length) return ctx
+  const original = await resolveOrganizationScopeForRequest({ container, auth, request })
+  if (original.tenantId !== auth.tenantId || original.selectionRejected || original.selectedId !== null ||
+      original.filterIds !== null || original.allowedIds !== null) return ctx
+  return { ...ctx, organizationScope: original, selectedOrganizationId: null, organizationIds: null }
+}
+
 async function authorizeMutation<T extends { id?: string; companyEntityId?: string }>(ctx: CrudCtx, input: T) {
-  const { scope } = await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), ctx, {
+  const lookup = input.companyEntityId ? await resolveParentLookupContext(ctx) : ctx
+  const { scope } = await requireCompanyIdentifierAccess(ctx.container.resolve<EntityManager>('em'), lookup, {
     id: input.id, companyEntityId: input.companyEntityId, mode: 'manage',
   })
   ctx.selectedOrganizationId = scope.organizationId

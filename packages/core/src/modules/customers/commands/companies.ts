@@ -2,7 +2,7 @@ import { redactRestoredNextInteractionName } from '../lib/interactionProjection'
 import { readAddressCustomValues } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
 import { sealCustomerAddressCustomValues } from '../lib/addressCustomValues'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
@@ -20,6 +20,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import {
   CustomerAddress,
   CustomerComment,
+  CustomerCompanyIdentifier,
   CustomerCompanyProfile,
   CustomerCompanyRelationshipType,
   CustomerDeal,
@@ -74,6 +75,7 @@ import {
   type QueryIndexEventEntry,
 } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
@@ -1442,15 +1444,46 @@ const updateCompanyCommand = {
 
 const companiesDeleteSnapshots = new WeakMap<EntityManager, CompanySnapshot>()
 
-const deleteCompanyCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
-  {
-    entityId: string
-    labelAssignments?: LabelAssignmentRestoreSnapshot[]
-    dependencies?: CustomerDeleteDependenciesSnapshot
-    relationshipTypes: CompanyRelationshipTypeChange
+type CompanyDeleteInput = { body?: Record<string, unknown>; query?: Record<string, unknown> }
+type CompanyDeleteResult = {
+  entityId: string
+  labelAssignments?: LabelAssignmentRestoreSnapshot[]
+  dependencies?: CustomerDeleteDependenciesSnapshot
+  relationshipTypes: CompanyRelationshipTypeChange
+}
+
+async function expectedIdentifiersForDeleteRedo(
+  em: EntityManager,
+  company: CustomerEntity,
+  profile: CustomerCompanyProfile | null,
+  logEntry: CommandUndoLogEntry,
+  translate: TranslateWithFallbackFn,
+): Promise<IdentifierSnapshot[]> {
+  const payload = extractUndoPayload<CompanyUndoPayload>(logEntry)
+  const before = payload?.before
+  if (!before || !profile || before.entity.id !== company.id || before.entity.tenantId !== company.tenantId ||
+      before.entity.organizationId !== company.organizationId || before.profile.id !== profile.id ||
+      (before.profile.taxId ?? null) !== (profile.taxId ?? null)) throw identifierConflict(translate)
+  const expected = payload.identifiers ?? []
+  const taxId = before.profile.taxId
+  if (!taxId || expected.some((row) => row.isPrimary && !row.deletedAt)) return expected
+
+  const scope = identifierScope(company)
+  const restored = await findOneWithDecryption(em, CustomerCompanyIdentifier, {
+    ...scope, isPrimary: true, deletedAt: null,
+  }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+  if (!restored) return expected
+  const undoneAt = new Date(logEntry.updatedAt ?? '').getTime()
+  if (!Number.isFinite(undoneAt) || restored.updatedAt.getTime() > undoneAt || restored.createdAt.getTime() > undoneAt ||
+      restored.type !== 'generic_tax' || restored.category !== 'tax' || restored.country !== null ||
+      restored.rawValue !== taxId || restored.value !== taxId || restored.normalizationVersion !== 1 ||
+      restored.verifiedAt || restored.verificationSource) {
+    throw identifierConflict(translate)
   }
-> =
+  return [...expected, identifierSnapshot(restored)]
+}
+
+const deleteCompanyCommand =
   {
     id: 'customers.companies.delete',
     atomicReplay: true,
@@ -1462,7 +1495,7 @@ const deleteCompanyCommand: CommandHandler<
       if (snapshot && ctx.transactionalEm) companiesDeleteSnapshots.set(ctx.transactionalEm, snapshot)
       return snapshot ? { before: snapshot } : {}
     },
-    async execute(input, ctx) {
+    async execute(input, ctx, replay?: CommandUndoLogEntry): Promise<CompanyDeleteResult> {
       const id = requireId(input, 'Company id required')
       const baseEm = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
       const target = await findScopedCustomerCommandTarget(baseEm, CustomerEntity, { id, kind: 'company', deletedAt: null }, {
@@ -1508,7 +1541,8 @@ const deleteCompanyCommand: CommandHandler<
           organizationId: record.organizationId,
         })
 
-        const identifiers = await removeCompanyIdentifiers(em, identifierScope(record), translate)
+        const expected = replay ? await expectedIdentifiersForDeleteRedo(em, record, profile, replay, translate) : undefined
+        const identifiers = await removeCompanyIdentifiers(em, identifierScope(record), translate, expected)
         await em.nativeUpdate(CustomerPersonProfile, { company: record }, { company: null })
         // Soft-deleted person links keep their `company_entity_id` foreign key, so the hard
         // delete below would violate it. The guard above already proved no active link
@@ -1629,6 +1663,9 @@ const deleteCompanyCommand: CommandHandler<
       const result = { entityId: record.id, labelAssignments, ...(dependencies && { dependencies }), relationshipTypes }
       companyIdentifierSnapshots.set(result, identifiers)
       return result
+    },
+    redo({ input, ctx, logEntry }): Promise<CompanyDeleteResult> {
+      return deleteCompanyCommand.execute(input, ctx, logEntry)
     },
     buildLog: async ({ result, snapshots }) => {
       const captured = snapshots.before as CompanySnapshot | undefined
@@ -1976,7 +2013,7 @@ const deleteCompanyCommand: CommandHandler<
         await emitQueryIndexUpsertEvents(ctx, dealUpserts)
       })
     },
-  }
+  } satisfies CommandHandler<CompanyDeleteInput, CompanyDeleteResult>
 
 registerCommand(createCompanyCommand)
 registerCommand(updateCompanyCommand)
