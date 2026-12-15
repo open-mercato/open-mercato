@@ -138,6 +138,7 @@ export type ResolvedEntitySearchFieldPolicy = {
 
 type ModuleEntityPolicyEntry = {
   enumFields: Set<string>
+  hashOnlyFields: Set<string>
   longTextFields: Set<string>
   literalSearchFields: Set<string>
   nonSearchableMetadataFields: Set<string>
@@ -187,6 +188,7 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
       if (!entry) {
         entry = {
           enumFields: new Set<string>(),
+          hashOnlyFields: new Set<string>(),
           longTextFields: new Set<string>(),
           literalSearchFields: new Set<string>(),
           nonSearchableMetadataFields: new Set<string>(),
@@ -195,6 +197,7 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
       }
       if (entity.fieldPolicy) {
         addNormalizedFields(entry.enumFields, entity.fieldPolicy.enumFields)
+        addNormalizedFields(entry.hashOnlyFields, entity.fieldPolicy.hashOnly)
         addNormalizedFields(entry.longTextFields, entity.fieldPolicy.longTextFields)
         addNormalizedFields(entry.literalSearchFields, entity.fieldPolicy.literalSearchFields)
         addNormalizedFields(entry.nonSearchableMetadataFields, entity.fieldPolicy.nonSearchableMetadataFields)
@@ -288,6 +291,12 @@ export function isLongTextSearchField(
   const normalized = normalizeSearchPolicyFieldName(field)
   if (!normalized.length) return false
   return policy.longTextFields.has(normalized)
+}
+
+export function isHashOnlySearchField(entityType: string, field: string): boolean {
+  return getModulePolicyMap()
+    .get(normalizeEntityType(entityType))
+    ?.hashOnlyFields.has(normalizeSearchPolicyFieldName(field)) ?? false
 }
 
 export function resolveEntityTokenParentSource(entityType: string): SearchTokenParentSource | undefined {

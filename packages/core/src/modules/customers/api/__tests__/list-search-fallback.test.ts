@@ -103,3 +103,20 @@ describe.each([
     )
   })
 })
+
+it('searches company tax ID through the scoped token source without adding a plaintext fallback', async () => {
+  mockResolveListSearchEntityIds.mockReset().mockResolvedValue(null)
+
+  const filters = await buildSearchFilters('../companies/route', { search: 'QA1234567890' })
+
+  expect(mockResolveListSearchEntityIds).toHaveBeenCalledWith(expect.objectContaining({
+    ctx,
+    sources: expect.arrayContaining([
+      expect.objectContaining({
+        entityType: expect.stringMatching(/:customer_company_profile$/),
+        fields: expect.arrayContaining(['tax_id']),
+      }),
+    ]),
+  }))
+  expect(filters.$or).not.toContainEqual({ tax_id: expect.anything() })
+})
