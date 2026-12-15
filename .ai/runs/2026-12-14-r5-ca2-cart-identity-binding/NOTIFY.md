@@ -32,3 +32,18 @@
 
 ## 2026-12-14T17:29:16Z — run end (blocked on owner decision)
 - PR https://github.com/open-mercato/open-mercato/pull/12567 stays a draft with `Status: in-progress`: Step 3.1 waits for RL-17 (named core-team `waiver_by`). Labels: review, bug, security, needs-qa, priority-high, risk-high. Lock released after this commit; worktree removed. Resume with `om-auto-continue-pr-loop 12567`.
+
+## 2026-12-15T08:20:57Z — om-auto-continue-pr-loop resume
+- Resumed by: @adeptofvoltron (claim run `om-acprl-eb1c93a2-2f0c-4996-b728-53aad53284ae`, lock `refs/om-locks/pr-12567`)
+- Resume point: 3.1 (source: HANDOFF.md and the Tasks table agree)
+- PR head SHA: 244203b5b3
+
+## 2026-12-15T08:24:04Z — decision: RL-17 closed
+- The owner named the waiver signer: `adeptofvoltron` (core team). Their own acknowledgement is on the PR ([comment](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)). No agent posted it.
+- Step 3.1 landed in `8cd093dda5`: `waiver_by: adeptofvoltron` in the record, the acknowledgement link, and the spec changelog says granted.
+- Decision: `origin/main` is not merged in. The skill does not require a current branch, GitHub reports `MERGEABLE`, and CI tests the merge ref.
+- Docs-only gate: the upgrade-notes fragment check and `git diff --check` pass (`final-gate-checks.md`).
+
+## 2026-12-15T08:24:04Z — run end (complete)
+- Every Tasks row is done. The PR body says `Status: complete`, and the PR is flipped to ready-for-review, which starts the full CI for the first time.
+- Labels: review, bug, security, needs-qa, priority-high, risk-high (partner-request left alone). PR https://github.com/open-mercato/open-mercato/pull/12567

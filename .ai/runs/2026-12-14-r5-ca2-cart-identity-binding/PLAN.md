@@ -23,7 +23,7 @@
 | 2 | 2.1 | OpenAPI 404 descriptions and the storefront cart API docs | inline | done | d7748a69c1 |
 | 2 | 2.2 | TC-CART-BIND-01-06 Playwright suite | inline | done | 76a7394767 |
 | 2 | 2.3 | Upgrade note, security-exception record and spec rev 10.11 | inline | done | 9acec0515b |
-| 3 | 3.1 | Name the core-team waiver signer in the security-exception record (RL-17) | inline | done | — |
+| 3 | 3.1 | Name the core-team waiver signer in the security-exception record (RL-17) | inline | done | 8cd093dda5 |
 | 4 | 4.1-review-fix | Review fixes: identity re-checks on every row cart.get reads, buyer before status in reprice, merge target and undo survivor under the locks | inline | done | 838d8edb0b |
 
 `Exec` is `inline` for every Step: Steps 1.2–1.4 share one design (the session read of 1.1, the uniform `404`), and this run is itself a delegated session. Step 3.1 waited for the owner (RL-17). The core-team waiver was granted by `adeptofvoltron` on 2026-12-15 ([acknowledgement](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)), so the PR left draft.

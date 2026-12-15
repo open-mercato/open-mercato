@@ -38,3 +38,19 @@ Not applicable: no UI files changed.
 
 - Full monorepo `yarn test` (see above).
 - GitHub CI skips most jobs while the PR is a draft (including `ephemeral-integration`); they run when it leaves draft, after the core-team waiver (RL-17).
+
+## Resume 2026-12-15 — Step 3.1 (docs-only delta)
+
+**Head:** `8cd093dda5` (on top of `244203b5b3`; no code change since the gate above on `cc1713f6b8`)
+**Runner:** `om-auto-continue-pr-loop`, run `om-acprl-eb1c93a2`
+
+The delta is the security-exception record (`waiver_by: adeptofvoltron` and the acknowledgement link), one sentence of the spec rev 10.11 changelog, and the run-folder files. Docs-only gate:
+
+| Check | Result |
+|---|---|
+| `node scripts/check-upgrade-notes-fragments.mjs` | pass |
+| `git diff --check` | pass |
+| Manual re-read of the delta | done: `waiver_by` names a login in `.github/core-team.json`; the record links the member's own acknowledgement ([comment](https://github.com/open-mercato/open-mercato/pull/12567#issuecomment-7728440962)) |
+| BACKWARD_COMPATIBILITY.md Emergency Security Exception, conditions 1–5 | hold: argued surface, removal limited to the binding check, fragment with storefront and operator steps, spec §16a, record with named signer, `security` label and the member's own comment |
+
+Skipped, docs-only: `validation.commands`, the integration suite and the design-system pass. The code they cover is unchanged since `cc1713f6b8`, gated above. The full CI suite runs for the first time when the PR leaves draft.
