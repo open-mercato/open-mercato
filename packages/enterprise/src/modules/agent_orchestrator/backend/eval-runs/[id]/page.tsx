@@ -910,7 +910,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                 className="tabular-nums text-muted-foreground"
                                 title={t('agent_orchestrator.evalRuns.detail.costTooltip')}
                               >
-                                {formatCaseRunCost(caseRun.costMinor) ?? '—'}
+                                {formatCaseRunCost(caseRun.costMinor, caseRun.currency) ?? '—'}
                               </TableCell>
                               <TableCell>
                                 {caseRun.agentRunId ? (

@@ -33,7 +33,7 @@ import {
   type ServerSort,
 } from '../../components/serverSort'
 import { normalizeRunIdPrefix } from '../../data/validators'
-import { readTracesUrlFilters, type TracesFacetKey } from '../../components/tracesUrlFilters'
+import { readTracesUrlFilters, type TracesFacetKey, type TracesSourceKey } from '../../components/tracesUrlFilters'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
 
@@ -128,6 +128,7 @@ export default function AgentTracesPage() {
   const [error, setError] = React.useState<string | null>(null)
   const [window, setWindow] = React.useState<WindowKey>('7d')
   const [facet, setFacet] = React.useState<FacetKey>(urlFilters.facet ?? 'all')
+  const [sourceFilter, setSourceFilter] = React.useState<TracesSourceKey>(urlFilters.source ?? 'all')
   const [search, setSearch] = React.useState('')
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
@@ -135,7 +136,8 @@ export default function AgentTracesPage() {
   React.useEffect(() => {
     if (urlFilters.facet) setFacet(urlFilters.facet)
     if (urlFilters.agent) setAgentFilters([urlFilters.agent])
-  }, [urlFilters.facet, urlFilters.agent])
+    if (urlFilters.source) setSourceFilter(urlFilters.source)
+  }, [urlFilters.facet, urlFilters.agent, urlFilters.source])
   // One canonical sort state — the toolbar Select and the column headers both
   // read and write it, so the two controls can never diverge.
   const [sort, setSort] = React.useState<ServerSort>(TRACES_DEFAULT_SORT)
@@ -160,6 +162,7 @@ export default function AgentTracesPage() {
       setIsLoading(true)
       setError(null)
       const scoped: Record<string, string> = { window }
+      if (sourceFilter !== 'all') scoped.source = sourceFilter
       if (agentFilter) scoped.agentId = agentFilter
       if (idPrefix) scoped.idPrefix = idPrefix
       const listParams = new URLSearchParams({
@@ -232,7 +235,7 @@ export default function AgentTracesPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t, window, facet, agentFilter, idPrefix, sort, page, pageSize, reloadToken])
+  }, [t, window, facet, sourceFilter, agentFilter, idPrefix, sort, page, pageSize, reloadToken])
 
   // Live refresh: run completions and trace ingests refetch the current page
   // (DOM Event Bridge, org-scoped server-side), coalesced so an event burst
@@ -253,7 +256,7 @@ export default function AgentTracesPage() {
   )
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  React.useEffect(() => { setPage(1) }, [window, facet, agentFilter, idPrefix, sort])
+  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, agentFilter, idPrefix, sort])
 
   // Toolbar Select ↔ header sort sync: derive the Select value from the
   // canonical sort; header-only sorts (e.g. status) show the custom placeholder.
@@ -287,7 +290,14 @@ export default function AgentTracesPage() {
           <div className="flex min-w-0 items-center gap-2.5">
             <Avatar label={label ?? row.original.agentId} size="sm" variant="monochrome" icon={agentAvatarIcon(info?.icon ?? null, info?.resultKind)} />
             <div className="min-w-0">
-              <div className="truncate text-sm font-medium text-foreground" data-testid="trace-row-agent-label">{label ?? row.original.agentId}</div>
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-medium text-foreground" data-testid="trace-row-agent-label">{label ?? row.original.agentId}</span>
+                {row.original.source === 'eval' ? (
+                  <span className="shrink-0" data-testid="trace-row-eval-badge">
+                    <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
+                  </span>
+                ) : null}
+              </div>
               {label && label !== row.original.agentId ? (
                 <div className="truncate font-mono text-xs text-muted-foreground">{row.original.agentId}</div>
               ) : null}
@@ -411,9 +421,9 @@ export default function AgentTracesPage() {
     },
   ], [t, locale, agentIcons, agentLabels])
 
-  // Empty only when the whole window is empty (not just a filtered facet/page
+  // Empty only when the whole window is empty (not just a filtered facet/source/page
   // or an active run-id search — those get the table's own empty state).
-  const showEmpty = !isLoading && !error && counts.all === 0 && facet === 'all' && !agentFilter && !idPrefix
+  const showEmpty = !isLoading && !error && counts.all === 0 && facet === 'all' && sourceFilter === 'all' && !agentFilter && !idPrefix
 
   return (
     <Page>
@@ -440,6 +450,16 @@ export default function AgentTracesPage() {
                 <SearchInput value={search} onChange={setSearch} placeholder={t('agent_orchestrator.traces.searchPlaceholder')} />
               </div>
               <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                <SegmentedControl
+                  value={sourceFilter}
+                  onValueChange={(value) => setSourceFilter(value as TracesSourceKey)}
+                  aria-label={t('agent_orchestrator.traces.source.label')}
+                  data-testid="traces-source-filter"
+                >
+                  <SegmentedControlItem value="all">{t('agent_orchestrator.traces.source.all')}</SegmentedControlItem>
+                  <SegmentedControlItem value="runtime">{t('agent_orchestrator.traces.source.runtime')}</SegmentedControlItem>
+                  <SegmentedControlItem value="eval">{t('agent_orchestrator.traces.source.eval')}</SegmentedControlItem>
+                </SegmentedControl>
                 <div
                   className="flex items-center gap-1.5"
                   title={t('agent_orchestrator.traces.windowTooltip')}

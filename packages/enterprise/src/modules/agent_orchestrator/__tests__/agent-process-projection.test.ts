@@ -9,6 +9,7 @@ import {
   deriveProcessStatus,
   recomputeProcessInstance,
   recomputeFromEvent,
+  recordMilestoneReached,
 } from '../lib/processes/processProjection'
 import { emitAgentOrchestratorEvent } from '../events'
 
@@ -34,6 +35,7 @@ function createFakeEm() {
     return Object.entries(where).every(([key, value]) => (row[key] ?? null) === value)
   }
 
+  const findOneCalls: Array<{ entity: unknown; where: Record<string, unknown>; opts?: unknown }> = []
   const em = {
     fork() {
       return em
@@ -55,14 +57,56 @@ function createFakeEm() {
         if (!store.includes(row)) store.push(row)
       }
     },
-    async findOne(entity: unknown, where: Record<string, unknown>) {
+    async findOne(entity: unknown, where: Record<string, unknown>, opts?: unknown) {
+      findOneCalls.push({ entity, where, opts })
       return storeFor(entity).find((row) => matches(row, where)) ?? null
     },
     async find(entity: unknown, where: Record<string, unknown>, _opts?: unknown) {
       return storeFor(entity).filter((row) => matches(row, where))
     },
+    getConnection() {
+      return {
+        async execute(sql: string, params: unknown[] = []) {
+          const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase()
+          if (normalized.startsWith('update process_instances')) {
+            const [entryJson, nowAt, _updatedAt, tenantId, organizationId, workflowInstanceId, key] = params
+            const row = storeFor(ProcessInstance).find(
+              (candidate) =>
+                candidate.tenantId === tenantId &&
+                candidate.organizationId === organizationId &&
+                candidate.workflowInstanceId === workflowInstanceId &&
+                (candidate.deletedAt ?? null) === null,
+            )
+            if (!row) return []
+            const current = Array.isArray(row.milestonesReached)
+              ? (row.milestonesReached as Array<{ key: string }>)
+              : []
+            if (current.some((item) => item.key === key)) return []
+            const appended = JSON.parse(String(entryJson)) as Array<{ key: string; at: string; data: unknown }>
+            row.milestonesReached = [...current, ...appended]
+            const prevTime = row.lastActivityAt instanceof Date ? row.lastActivityAt.getTime() : 0
+            const nextTime = nowAt instanceof Date ? nowAt.getTime() : Date.now()
+            row.lastActivityAt = new Date(Math.max(prevTime, nextTime))
+            row.updatedAt = nowAt
+            return [{ id: row.id, status: row.status }]
+          }
+          if (normalized.startsWith('select id, status from process_instances')) {
+            const [tenantId, organizationId, workflowInstanceId] = params
+            const row = storeFor(ProcessInstance).find(
+              (candidate) =>
+                candidate.tenantId === tenantId &&
+                candidate.organizationId === organizationId &&
+                candidate.workflowInstanceId === workflowInstanceId &&
+                (candidate.deletedAt ?? null) === null,
+            )
+            return row ? [{ id: row.id, status: row.status }] : []
+          }
+          throw new Error(`Unexpected SQL in test fake: ${sql}`)
+        },
+      }
+    },
   }
-  return { em: em as unknown as EntityManager, storeFor }
+  return { em: em as unknown as EntityManager, storeFor, findOneCalls }
 }
 
 function seedRun(
@@ -188,6 +232,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
         subjectLabel: 'CASE-2026-04417',
         subjectTitle: 'High-value case — settlement adjudication',
         valueMinor: 1840000,
+        currency: 'EUR',
         fraud: false,
       },
     })
@@ -201,6 +246,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
       subjectType: 'Motor',
       subjectLabel: 'CASE-2026-04417',
       subjectValueMinor: 1840000,
+      subjectCurrency: 'EUR',
       status: 'waiting_on_you',
       runCount: 1,
       pendingProposalCount: 1,
@@ -225,15 +271,38 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
       updatedAt: new Date('2026-07-10T09:05:05Z'),
     })
     const second = await recomputeProcessInstance(em, SCOPE, PROCESS)
-    expect(second?.processRowId).toBe(first?.processRowId)
+    expect(second?.executionId).toBe(first?.executionId)
     expect(storeFor(ProcessInstance)).toHaveLength(1)
     expect(rows[0]).toMatchObject({
       runCount: 2,
       costMinor: 65,
+      currency: 'PLN',
+      subjectCurrency: 'EUR',
       subjectLabel: 'CASE-2026-04417',
       agentIds: ['claims.coverage', 'claims.intake'],
       currentStage: 'coverage',
     })
+  })
+
+  it('keeps subjectCurrency (EUR) and currency (USD) strictly separate without clobbering', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor, { costMinor: 120, currency: 'USD' })
+    seedProposal(storeFor)
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: {
+        subjectType: 'Claim',
+        subjectLabel: 'CLM-100',
+        valueMinor: 500000,
+        currency: 'EUR',
+      },
+    })
+
+    const [row] = storeFor(ProcessInstance)
+    expect(row.subjectValueMinor).toBe(500000)
+    expect(row.subjectCurrency).toBe('EUR')
+    expect(row.costMinor).toBe(120)
+    expect(row.currency).toBe('USD')
   })
 
   it('replaying the same event is a no-op on row count and aggregates', async () => {
@@ -246,6 +315,28 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     const rows = storeFor(ProcessInstance)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ runCount: 1, pendingProposalCount: 1 })
+  })
+
+  it('normalizes whitespace-only subjectLabel to null while preserving other subject fields', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor)
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: {
+        subjectType: 'Motor',
+        subjectId: 'claim-42',
+        subjectLabel: '   ',
+        subjectTitle: 'Windshield crack',
+      },
+    })
+    const rows = storeFor(ProcessInstance)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      subjectType: 'Motor',
+      subjectId: 'claim-42',
+      subjectLabel: null,
+      subjectTitle: 'Windshield crack',
+    })
   })
 
   it('terminal latch: a late agent recompute never downgrades a terminal status', async () => {
@@ -326,5 +417,57 @@ describe('recomputeFromEvent — payload plumbing', () => {
     )
     expect(crossOrg).toBeNull()
     expect(storeFor(ProcessInstance)).toHaveLength(1)
+  })
+})
+
+describe('recordMilestoneReached — atomic JSONB append & recompute isolation', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  it('preserves both milestones under concurrent parallel branch emissions and stays idempotent per key', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor)
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+
+    const [a, b, dup] = await Promise.all([
+      recordMilestoneReached(em, SCOPE, PROCESS, { key: 'branch_a', at: '2026-07-10T10:00:00.000Z' }),
+      recordMilestoneReached(em, SCOPE, PROCESS, { key: 'branch_b', at: '2026-07-10T10:00:01.000Z' }),
+      recordMilestoneReached(em, SCOPE, PROCESS, { key: 'branch_a', at: '2026-07-10T10:00:02.000Z' }),
+    ])
+
+    expect(a?.executionId).toBeTruthy()
+    expect(b?.executionId).toBe(a?.executionId)
+    expect(dup?.executionId).toBe(a?.executionId)
+
+    const [row] = storeFor(ProcessInstance)
+    const keys = (row.milestonesReached as Array<{ key: string }>).map((entry) => entry.key)
+    expect(keys).toEqual(['branch_a', 'branch_b'])
+    // Only the two unique insertions emit process.updated; the duplicate is a silent no-op.
+    expect(emitAgentOrchestratorEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns null when no live ProcessInstance exists for the scope', async () => {
+    const { em } = createFakeEm()
+    expect(await recordMilestoneReached(em, SCOPE, PROCESS, { key: 'intake' })).toBeNull()
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+  })
+
+  it('excludes milestonesReached in recomputeProcessInstance so concurrent recomputes never clobber milestones', async () => {
+    const { em, storeFor, findOneCalls } = createFakeEm()
+    seedRun(storeFor)
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    await recordMilestoneReached(em, SCOPE, PROCESS, { key: 'assessed', at: '2026-07-10T10:05:00.000Z' })
+
+    // Recompute runs after the milestone was appended.
+    seedProposal(storeFor)
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+
+    const processInstanceLookups = findOneCalls.filter((call) => call.entity === ProcessInstance)
+    expect(processInstanceLookups.length).toBeGreaterThan(0)
+    for (const lookup of processInstanceLookups) {
+      expect(lookup.opts).toEqual({ exclude: ['milestonesReached'] })
+    }
+    const [row] = storeFor(ProcessInstance)
+    expect((row.milestonesReached as Array<{ key: string }>).map((m) => m.key)).toEqual(['assessed'])
   })
 })

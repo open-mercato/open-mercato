@@ -118,6 +118,7 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
         ...scope,
         processDefinitionId: definition.id,
         idempotencyKey: input.idempotencyKey,
+        deletedAt: null,
       }, { fields: ['id'] })
       if (existing) {
         await tryPublishProcessStart(ctx.container, { id: existing.id, ...scope })
@@ -160,6 +161,7 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
           ...scope,
           processDefinitionId: definition.id,
           idempotencyKey: input.idempotencyKey,
+          deletedAt: null,
         }, { fields: ['id'] })
         if (winner) {
           await tryPublishProcessStart(ctx.container, { id: winner.id, ...scope })
