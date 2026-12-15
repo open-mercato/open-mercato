@@ -686,4 +686,98 @@ describe('subject erasure planner and registry', () => {
       ])
     },
   )
+
+  it('always evaluates alwaysEvaluateOnErasure classes on identifier-only erasures regardless of identifier kind', async () => {
+    const registry = buildSubjectPrivacyRegistry([
+      {
+        id: 'customers',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'customers.people',
+              subjectKinds: ['customers:person'],
+              tables: ['customer_entities'],
+              handler: 'customersPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'root' as const,
+              capabilities: ['export', 'erase'] as const,
+              identifierKinds: ['email', 'person_id'],
+            },
+          ],
+        },
+      },
+      {
+        id: 'entities',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'entities.custom_entity_records',
+              subjectKinds: ['customers:person'],
+              tables: ['custom_entities_storage'],
+              handler: 'entitiesCustomRecordsPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'dependant' as const,
+              capabilities: ['export', 'erase'] as const,
+              identifierKinds: ['person_id'],
+              alwaysEvaluateOnErasure: true,
+            },
+          ],
+        },
+      },
+    ])
+
+    const customRecordsErase = jest.fn(async () => ({
+      deleted: 0,
+      anonymized: 0,
+      retained: [],
+      touched: [],
+      filesToDelete: [],
+      blockers: [
+        {
+          table: 'custom_entities_storage',
+          count: 1,
+          reason: 'coverage_unknown' as const,
+          canFallbackAnonymize: false,
+          detailKey: 'entities.privacy.customEntities.unclassified',
+        },
+      ],
+    }))
+
+    const handlers: Record<string, any> = {
+      customersPrivacyHandler: {
+        findSubjects: async () => [],
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }),
+      },
+      entitiesCustomRecordsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: customRecordsErase,
+      },
+    }
+
+    // Identifier-only erasure with email (NOT declared in entities.custom_entity_records.identifierKinds)
+    // MUST still invoke entities.custom_entity_records and fail closed on unclassified storage!
+    const preview = await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      {
+        scope: { tenantId, organizationId: orgId },
+        actorUserId,
+        mode: 'hard_delete',
+        hardDeletePolicy: 'strict',
+        target: { verifiedIdentifiers: [{ kind: 'email', value: 'guest@example.com' }] },
+      },
+    )
+
+    expect(customRecordsErase).toHaveBeenCalledTimes(1)
+    expect(preview.canApply).toBe(false)
+    expect(preview.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          classId: 'entities.custom_entity_records',
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+        }),
+      ]),
+    )
+  })
 })

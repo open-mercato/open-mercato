@@ -1,4 +1,21 @@
 import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+import { resolveCustomEntityStorageGdprReturnDynamicPaths } from './lib/custom-entity-privacy'
+
+/**
+ * Reviewed safe scalar and primitive-array leaf paths inside
+ * `custom_entities.privacy_policy_json`.
+ */
+const CUSTOM_ENTITY_PRIVACY_POLICY_PATHS = [
+  'classification',
+  'reason',
+  'ownerSubjectKind',
+  'ownerFieldKey',
+  'eraseMode',
+  'exportFieldKeys',
+  'retainedFieldKeys',
+  'retentionDays',
+  'gdprReturnFieldKeys',
+] as const
 
 /**
  * Reviewed safe scalar and primitive-array leaf paths inside
@@ -132,6 +149,9 @@ export const dataExit: DataExitModuleDeclaration = {
           'updated_at',
           'deleted_at',
         ],
+        allowNestedPaths: {
+          privacy_policy_json: [...CUSTOM_ENTITY_PRIVACY_POLICY_PATHS],
+        },
       },
       'entities:custom_field_def': {
         allowFields: [
@@ -169,10 +189,13 @@ export const dataExit: DataExitModuleDeclaration = {
           'entity_type',
           'entity_id',
           'organization_id',
+          'anonymized_at',
           'created_at',
           'updated_at',
           'deleted_at',
         ],
+        dynamicNestedColumns: ['doc'],
+        resolveDynamicNestedPaths: resolveCustomEntityStorageGdprReturnDynamicPaths,
       },
       'entities:custom_field_value': {
         allowFields: [

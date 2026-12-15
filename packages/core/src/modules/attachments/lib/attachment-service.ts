@@ -286,6 +286,7 @@ export type PrivacyAttachmentScope = {
 export type AttachmentRecordOwnerRef = {
   entityType: string
   recordId: string
+  organizationId?: string | null
 }
 
 export type AttachmentSummaryForExport = {
@@ -380,7 +381,11 @@ export interface AttachmentService {
   deleteByIds?(
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
-    opts?: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] },
+    opts?: {
+      dryRun?: boolean
+      touchedRefs?: readonly AttachmentRecordOwnerRef[]
+      requirePrimaryOwnerInTouchedRefs?: boolean
+    },
   ): Promise<AttachmentDeleteByIdsResult>
   enumerateForDataExit?(
     scope: DataExitScope,
@@ -1101,7 +1106,10 @@ export class DefaultAttachmentService implements AttachmentService {
       new Map(
         refs
           .filter((ref) => ref.entityType && ref.recordId)
-          .map((ref) => [`${ref.entityType}\0${ref.recordId}`, ref]),
+          .map((ref) => [
+            `${ref.entityType}\0${ref.recordId}\0${ref.organizationId === undefined ? '*' : (ref.organizationId ?? 'null')}`,
+            ref,
+          ]),
       ).values(),
     )
     if (uniqueRefs.length === 0) return []
@@ -1114,7 +1122,15 @@ export class DefaultAttachmentService implements AttachmentService {
       const batch = uniqueRefs.slice(offset, offset + batchSize)
       const where: Record<string, unknown> = {
         tenantId: scope.tenantId,
-        $or: batch.map((ref) => ({ entityId: ref.entityType, recordId: ref.recordId })),
+        $or: batch.map((ref) => {
+          const base = { entityId: ref.entityType, recordId: ref.recordId }
+          if (ref.organizationId === undefined) return base
+          if (ref.organizationId === null) return { ...base, organizationId: null }
+          return {
+            ...base,
+            $or: [{ organizationId: ref.organizationId }, { organizationId: null }],
+          }
+        }),
       }
       if (scope.organizationId) {
         where.$and = [
@@ -1129,6 +1145,14 @@ export class DefaultAttachmentService implements AttachmentService {
         decryptScope,
       )
       for (const row of rows) {
+        const rowOrgId = row.organizationId ?? null
+        const matchesBatchRef = batch.some((ref) => {
+          if (ref.entityType !== row.entityId || ref.recordId !== row.recordId) return false
+          if (ref.organizationId === undefined) return true
+          if (ref.organizationId === null) return rowOrgId === null
+          return rowOrgId === ref.organizationId || rowOrgId === null
+        })
+        if (!matchesBatchRef) continue
         results.push({
           attachmentId: row.id,
           fileName: row.fileName,
@@ -1201,7 +1225,11 @@ export class DefaultAttachmentService implements AttachmentService {
   async deleteByIds(
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
-    opts: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] } = {},
+    opts: {
+      dryRun?: boolean
+      touchedRefs?: readonly AttachmentRecordOwnerRef[]
+      requirePrimaryOwnerInTouchedRefs?: boolean
+    } = {},
   ): Promise<AttachmentDeleteByIdsResult> {
     if (!scope.tenantId || ids.length === 0) {
       return { deleted: 0, skippedShared: [], failedIds: [] }
@@ -1211,8 +1239,10 @@ export class DefaultAttachmentService implements AttachmentService {
       return { deleted: 0, skippedShared: [], failedIds: [] }
     }
 
+    const touchedRefs = opts.touchedRefs
+    const requirePrimaryOwner = opts.requirePrimaryOwnerInTouchedRefs === true
     const touchedSet = new Set(
-      (opts.touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
+      (touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
     )
     const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
     const scopeWhere = {
@@ -1235,16 +1265,38 @@ export class DefaultAttachmentService implements AttachmentService {
     const failedIds: string[] = []
     let deleted = 0
 
-    const hasUntouchedAssignment = (attachment: Attachment) =>
-      touchedSet.size > 0 &&
-      (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
+    const matchesPrimaryOwnerRef = (
+      entityType: string,
+      recordId: string,
+      attachmentOrgId: string | null | undefined,
+    ): boolean => {
+      if (!touchedRefs || touchedRefs.length === 0) return false
+      const normalizedAttachmentOrg = attachmentOrgId ?? null
+      return touchedRefs.some((ref) => {
+        if (ref.entityType !== entityType || ref.recordId !== recordId) return false
+        if (ref.organizationId === undefined) return true
+        if (ref.organizationId === null) return normalizedAttachmentOrg === null
+        return normalizedAttachmentOrg === null || ref.organizationId === normalizedAttachmentOrg
+      })
+    }
+
+    const isPreservedByOwnershipOrSharing = (attachment: Attachment): boolean => {
+      if (
+        requirePrimaryOwner &&
+        !matchesPrimaryOwnerRef(attachment.entityId, attachment.recordId, attachment.organizationId)
+      ) {
+        return true
+      }
+      if (touchedSet.size === 0) return false
+      return (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
         const isOwner = assignment.type === attachment.entityId && assignment.id === attachment.recordId
         return !isOwner && !touchedSet.has(`${assignment.type}\0${assignment.id}`)
       })
+    }
 
     if (opts.dryRun) {
       for (const row of rows) {
-        if (hasUntouchedAssignment(row)) skippedShared.push(row.id)
+        if (isPreservedByOwnershipOrSharing(row)) skippedShared.push(row.id)
         else deleted += 1
       }
       return { deleted, skippedShared, failedIds }
@@ -1266,7 +1318,7 @@ export class DefaultAttachmentService implements AttachmentService {
             if (locked.partitionCode !== row.partitionCode || locked.storagePath !== row.storagePath) {
               throw new Error('[internal] Attachment storage changed during privacy cleanup')
             }
-            if (hasUntouchedAssignment(locked)) return true
+            if (isPreservedByOwnershipOrSharing(locked)) return true
             const organizationId = locked.organizationId ?? scope.organizationId ?? null
             const purge = organizationId ? await purgeDocumentStructure(
               tx,

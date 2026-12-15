@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import crypto from 'node:crypto'
@@ -98,6 +99,7 @@ export type ExecutorProgress = {
 
 export type ExecutorDeps = {
   exec: SqlExecutor
+  em?: EntityManager | null
   decrypt?: RowDecryptor
   strategyContext: (item: PlannedItem & { kind: 'strategy' }, cursor: unknown | null, signal: AbortSignal) => DataExitContext
   externalObjectContext?: (signal: AbortSignal) => DataExitContext
@@ -472,6 +474,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
               after: cursor,
               limit: DATA_EXIT_BATCH_SIZE,
               decrypt: deps.decrypt,
+              em: deps.em,
             })
             for (const row of batch.rows) {
               const line = `${JSON.stringify(row)}\n`
@@ -492,6 +495,25 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
                 const set = omittedNestedPathsMap.get(targetKey) ?? new Set<string>()
                 for (const nestedPath of batch.omittedNestedPaths) set.add(nestedPath)
                 omittedNestedPathsMap.set(targetKey, set)
+              }
+              if (batch.unresolvedSources?.length) {
+                for (const entry of batch.unresolvedSources) {
+                  const exists = runtimeUnresolvedSources.some(
+                    (existing) =>
+                      existing.kind === 'entity_projection' &&
+                      existing.moduleId === item.moduleId &&
+                      existing.target === entry.target &&
+                      existing.reason === entry.reason,
+                  )
+                  if (!exists) {
+                    runtimeUnresolvedSources.push({
+                      kind: 'entity_projection',
+                      moduleId: item.moduleId,
+                      target: entry.target,
+                      reason: entry.reason,
+                    })
+                  }
+                }
               }
             } else if (item.entityId === ATTACHMENT_ENTITY_ID) {
               for (const row of batch.rows) if (typeof row.id === 'string') pendingAttachmentIds.push(row.id)

@@ -159,6 +159,7 @@ export async function loadRunRuntime(container: AwilixContainer, run: DataExitRu
   return {
     plan: runtime.plan,
     archivePassword,
+    em: runtime.em,
     exec: runtime.exec,
     decrypt,
     strategyContext,

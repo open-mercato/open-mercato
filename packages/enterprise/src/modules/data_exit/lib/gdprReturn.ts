@@ -91,25 +91,74 @@ export function sanitizeGdprReturnPolicy(
     }
   }
 
+  const dynamicNestedColumns: string[] = []
+  const seenDynamicCols = new Set<string>()
+  for (const column of policy.dynamicNestedColumns ?? []) {
+    if (!nonDeniedSet.has(column) || isColumnDenied(column, extraDenied) || seenDynamicCols.has(column)) continue
+    seenDynamicCols.add(column)
+    dynamicNestedColumns.push(column)
+  }
+
   const exportedSet = new Set<string>([...allowFields, ...Object.keys(allowNestedPaths)])
   const exportedColumns = columns.filter((column) => exportedSet.has(column))
   const omittedColumns = columns
-    .filter((column) => !exportedSet.has(column))
+    .filter((column) => !exportedSet.has(column) && !(policy.resolveDynamicNestedPaths && seenDynamicCols.has(column)))
     .sort((left, right) => left.localeCompare(right))
-  const internalReadColumns = INTERNAL_DECRYPTION_COLUMNS.filter(
-    (column) => nonDeniedSet.has(column) && !exportedSet.has(column),
+  const internalReadColumns = Array.from(
+    new Set([
+      ...INTERNAL_DECRYPTION_COLUMNS.filter(
+        (column) => nonDeniedSet.has(column) && !exportedSet.has(column),
+      ),
+      ...dynamicNestedColumns.filter((column) => !exportedSet.has(column)),
+    ]),
   )
 
   return {
     policy: {
       allowFields,
       ...(Object.keys(allowNestedPaths).length > 0 ? { allowNestedPaths } : {}),
+      ...(dynamicNestedColumns.length > 0 ? { dynamicNestedColumns } : {}),
+      ...(policy.resolveDynamicNestedPaths ? { resolveDynamicNestedPaths: policy.resolveDynamicNestedPaths } : {}),
     },
     exportedColumns,
     internalReadColumns,
     omittedColumns,
     omittedNestedPaths: Array.from(new Set(omittedNestedPaths)).sort((left, right) => left.localeCompare(right)),
   }
+}
+
+export function sanitizeDynamicGdprNestedPaths(
+  dynamicAllowNestedPaths: Readonly<Record<string, readonly string[]>> | undefined,
+  allowedDynamicColumns: readonly string[] | undefined,
+  extraDenied: ReadonlySet<string> = new Set(),
+): Record<string, string[]> {
+  if (!dynamicAllowNestedPaths || !allowedDynamicColumns?.length) return {}
+  const allowedColSet = new Set(allowedDynamicColumns)
+  const sanitized: Record<string, string[]> = {}
+  for (const [column, paths] of Object.entries(dynamicAllowNestedPaths)) {
+    if (!allowedColSet.has(column) || isColumnDenied(column, extraDenied)) continue
+    const safePaths: string[] = []
+    const seen = new Set<string>()
+    for (const pathExpr of paths) {
+      if (typeof pathExpr !== 'string' || pathExpr.length === 0 || seen.has(pathExpr)) continue
+      const segments = pathExpr.split('.')
+      if (
+        segments.some((segment) => {
+          if (!/^(?:cf:)?[a-zA-Z_][a-zA-Z0-9_]*$/.test(segment)) return true
+          const bareSegment = segment.replace(/^cf[:_]/, '')
+          return isColumnDenied(segment, extraDenied) || isColumnDenied(bareSegment, extraDenied)
+        })
+      ) {
+        continue
+      }
+      seen.add(pathExpr)
+      safePaths.push(pathExpr)
+    }
+    if (safePaths.length > 0) {
+      sanitized[column] = safePaths
+    }
+  }
+  return sanitized
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -163,7 +212,13 @@ export function parseDecryptedGdprNestedPaths(
     }
     if (nestedMap) {
       for (const column of Object.keys(nestedMap)) {
-        if (column in decryptedRow) assertDecrypted(decryptedRow[column])
+        const value = decryptedRow[column]
+        // Only check whole-column ciphertext strings here; plain objects (including
+        // custom_entities_storage.doc) are checked AFTER allowlist projection so
+        // non-allowlisted legacy ciphertext fields never abort gdpr_return.
+        if (typeof value === 'string') {
+          assertDecrypted(value)
+        }
       }
     }
   }
@@ -176,7 +231,6 @@ export function parseDecryptedGdprNestedPaths(
     if (raw[column] === value) continue
     if (isRotationCiphertextShape(value)) continue
     const parsed = parseDecryptedFieldValue(value)
-    if (assertDecrypted) assertDecrypted(parsed)
     if (isPlainObject(parsed)) {
       next ??= { ...decryptedRow }
       next[column] = parsed

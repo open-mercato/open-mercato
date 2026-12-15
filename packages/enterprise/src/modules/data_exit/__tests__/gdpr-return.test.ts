@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { AwilixContainer } from 'awilix'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type {
@@ -13,7 +14,7 @@ import type {
 import { dataExitCreateRunSchema, resolveScopeRunMode } from '../data/validators'
 import { parseExportArgs } from '../lib/cliArgs'
 import { estimatePlan } from '../lib/estimator'
-import { buildGdprReturnSummary, runProfile } from '../lib/gdprReturn'
+import { buildGdprReturnSummary, runProfile, sanitizeDynamicGdprNestedPaths } from '../lib/gdprReturn'
 import { moveIntoOutputDir, prepareFreshOutputDir } from '../lib/localOutput'
 import type { DataExitManifest } from '../lib/manifest'
 import {
@@ -1400,5 +1401,131 @@ describe('GDPR tenant return — encrypted JSONB snapshot parsing & sealed agent
         reason: 'storage_unavailable',
       },
     ])
+  })
+
+  it('asserts ciphertext only on projected output and preserves cf:-prefixed dynamic doc paths while still blocking secrets', async () => {
+    expect(
+      sanitizeDynamicGdprNestedPaths(
+        { doc: ['title', 'cf:title', 'cf_summary', 'cf:password_hash', 'cf:api_secret'] },
+        ['doc'],
+      ),
+    ).toEqual({
+      doc: ['title', 'cf:title', 'cf_summary'],
+    })
+
+    const scope = { tenantId: TENANT, organizationId: ORG_A }
+    const otherDek = crypto.randomBytes(32).toString('base64')
+    const legacyRemovedCipher = encryptWithAesGcm('legacy-removed-field', otherDek).value
+    const storageTable = makeTable('entities', 'custom_entity_storage', 'custom_entities_storage', [
+      'tenant_id',
+      'organization_id',
+      'entity_type',
+      'entity_id',
+      'doc',
+    ])
+    const declarations: ModuleDataExitDeclaration[] = [
+      {
+        moduleId: 'entities',
+        gdprReturn: {
+          entities: {
+            'entities:custom_entity_storage': {
+              allowFields: ['id', 'entity_type', 'entity_id', 'organization_id'],
+              dynamicNestedColumns: ['doc'],
+              resolveDynamicNestedPaths: async () => ({
+                allowNestedPaths: { doc: ['cf:title'] },
+              }),
+            },
+          },
+        },
+      },
+    ]
+
+    const plan = buildDataExitPlan({
+      tables: [storageTable],
+      declarations,
+      scope,
+      profile: 'gdpr_return',
+      includeFiles: false,
+    })
+
+    // Non-allowlisted legacy ciphertext in doc must NOT abort gdpr_return, and cf:title IS exported
+    const outDir = path.join(workspace, 'gdpr-cf-projected')
+    fs.mkdirSync(outDir, { recursive: true })
+    const sealed: SealedPart[] = []
+    const okResult = await executeDataExit(
+      {
+        runId: 'run-gdpr-cf-ok',
+        scope,
+        mode: 'plain',
+        profile: 'gdpr_return',
+        includeFiles: false,
+        partSizeBytes: 512 * 1024,
+        plan,
+        workspaceDir: workspace,
+      },
+      {
+        exec: async () => [
+          {
+            id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+            tenant_id: TENANT,
+            organization_id: ORG_A,
+            entity_type: 'custom:doc_with_cf',
+            entity_id: 'rec-cf-1',
+            doc: {
+              'cf:title': 'Decrypted CF Title',
+              removed_encrypted_field: legacyRemovedCipher,
+            },
+          },
+        ],
+        decrypt: async (_entityId, row) => row,
+        strategyContext: () => ({ scope, mode: 'plain' }) as DataExitContext,
+        onSeal: async (part) => {
+          const target = path.join(outDir, part.fileName)
+          fs.copyFileSync(part.filePath, target)
+          fs.rmSync(part.filePath)
+          sealed.push({ ...part, filePath: target })
+        },
+      },
+    )
+
+    expect(okResult.status).toBe('completed')
+    const entries = extractArchiveEntries(sealed)
+    const rowsJsonl = entries.get('modules/entities/custom_entity_storage.jsonl')!.toString('utf8').trim()
+    const exportedRow = JSON.parse(rowsJsonl)
+    expect(exportedRow.doc).toEqual({ 'cf:title': 'Decrypted CF Title' })
+    expect(rowsJsonl).not.toContain(legacyRemovedCipher)
+
+    // Still fails closed if the PROJECTED allowlisted leaf itself remains ciphertext
+    await expect(
+      executeDataExit(
+        {
+          runId: 'run-gdpr-cf-projected-cipher',
+          scope,
+          mode: 'plain',
+          profile: 'gdpr_return',
+          includeFiles: false,
+          partSizeBytes: 512 * 1024,
+          plan,
+          workspaceDir: workspace,
+        },
+        {
+          exec: async () => [
+            {
+              id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2',
+              tenant_id: TENANT,
+              organization_id: ORG_A,
+              entity_type: 'custom:doc_with_cf',
+              entity_id: 'rec-cf-2',
+              doc: {
+                'cf:title': legacyRemovedCipher,
+              },
+            },
+          ],
+          decrypt: async (_entityId, row) => row,
+          strategyContext: () => ({ scope, mode: 'plain' }) as DataExitContext,
+          onSeal: async () => undefined,
+        },
+      ),
+    ).rejects.toThrow(DataExitError)
   })
 })

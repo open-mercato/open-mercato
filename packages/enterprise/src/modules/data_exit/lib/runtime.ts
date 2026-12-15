@@ -233,6 +233,7 @@ export function createStrategyContextFactory(input: {
         after,
         limit: Math.min(opts?.limit ?? DATA_EXIT_BATCH_SIZE, DATA_EXIT_BATCH_SIZE),
         decrypt: input.decrypt,
+        em: input.em,
       })
       return { rows: batch.rows, cursor: batch.done ? null : batch.cursor }
     },

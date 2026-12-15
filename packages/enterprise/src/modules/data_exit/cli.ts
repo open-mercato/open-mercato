@@ -252,6 +252,7 @@ const exportCommand: ModuleCli = {
           archivePassword: args.archivePassword,
         },
         {
+          em: runtime.em,
           exec: runtime.exec,
           decrypt,
           strategyContext,

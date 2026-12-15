@@ -572,8 +572,11 @@ export async function executeSubjectErasure(
       subjects.length === 0 &&
       normalizedIdentifiers.length > 0 &&
       (dataClass.identifierKinds ?? []).some((kind) => requestedIdKinds.has(kind))
+    const forceEvaluate =
+      dataClass.alwaysEvaluateOnErasure === true &&
+      (subjects.length > 0 || normalizedIdentifiers.length > 0)
 
-    if (matchingSubjects.length === 0 && !matchesByIdentifier) {
+    if (matchingSubjects.length === 0 && !matchesByIdentifier && !forceEvaluate) {
       item.status = 'skipped'
       completedClasses += 1
       return { failed: false }
@@ -747,6 +750,8 @@ export async function executeSubjectErasure(
   }
 
   const domainBlocked = runtimeBlockers.length > 0
+  const hasCoverageUnknownBlocker =
+    hasCoverageGap || runtimeBlockers.some((blocker) => blocker.reason === 'coverage_unknown')
   if (
     domainBlocked &&
     !hasOwnerReceipts &&
@@ -763,7 +768,7 @@ export async function executeSubjectErasure(
       report: null,
       reportExpiresAt: null,
       blockers: runtimeBlockers,
-      errorCode: hasCoverageGap ? 'coverage_unknown' : 'erasure_live_blocker',
+      errorCode: hasCoverageUnknownBlocker ? 'coverage_unknown' : 'erasure_live_blocker',
       totals: summarizeTotals(items, checkpoint),
     }
   }
@@ -867,6 +872,8 @@ export async function executeSubjectErasure(
   const totals = summarizeTotals(items, checkpoint)
 
   if (hasUnfinished || hasCoverageGap || runtimeBlockers.length > 0) {
+    const hasCoverageUnknownFinal =
+      hasCoverageGap || runtimeBlockers.some((blocker) => blocker.reason === 'coverage_unknown')
     return {
       status: 'incomplete',
       items,
@@ -875,7 +882,7 @@ export async function executeSubjectErasure(
       report: null,
       reportExpiresAt,
       blockers: runtimeBlockers,
-      errorCode: hasCoverageGap
+      errorCode: hasCoverageUnknownFinal
         ? 'coverage_unknown'
         : runtimeBlockers.length > 0
           ? 'erasure_live_blocker'

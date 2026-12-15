@@ -94,10 +94,10 @@ describe('entities data-exit GDPR return declaration', () => {
 
     expect(entitiesPrivacy.dataClasses.map((entry) => entry.id)).toEqual([
       'entities.custom_field_values',
+      'entities.custom_entity_records',
     ])
     expect(Object.keys(entitiesPrivacy.exemptTables ?? {}).sort()).toEqual([
       'custom_entities',
-      'custom_entities_storage',
       'custom_field_defs',
       'custom_field_entity_configs',
       'encryption_maps',
@@ -143,6 +143,11 @@ describe('entities data-exit GDPR return declaration', () => {
     // Explicit fail-closed omissions for dynamic/opaque JSONB payloads
     expect(declaredEntities['entities:custom_entity_storage'].allowFields).not.toContain('doc')
     expect(declaredEntities['entities:custom_entity_storage'].allowNestedPaths).toBeUndefined()
+    expect(declaredEntities['entities:custom_entity_storage'].dynamicNestedColumns).toEqual(['doc'])
+    expect(typeof declaredEntities['entities:custom_entity_storage'].resolveDynamicNestedPaths).toBe('function')
+    expect(declaredEntities['entities:custom_entity'].allowNestedPaths?.privacy_policy_json).toEqual(
+      expect.arrayContaining(['classification', 'ownerSubjectKind', 'ownerFieldKey', 'eraseMode', 'gdprReturnFieldKeys']),
+    )
     expect(declaredEntities['entities:encryption_map'].allowFields).not.toContain('fields_json')
     expect(declaredEntities['entities:encryption_map'].allowNestedPaths).toBeUndefined()
   })
@@ -158,6 +163,12 @@ describe('entities data-exit GDPR return declaration', () => {
         default_editor: 'plain',
         show_in_sidebar: true,
         access_restricted: true,
+        privacy_policy_json: {
+          classification: 'no_personal_data',
+          reason: 'Equipment registry without personal data',
+          gdprReturnFieldKeys: ['serial_code'],
+          unexpectedNested: 'OMIT_PRIVACY_EXTRA',
+        },
         organization_id: ORG_ID,
         tenant_id: TENANT_ID,
         is_active: true,
@@ -178,6 +189,11 @@ describe('entities data-exit GDPR return declaration', () => {
       default_editor: 'plain',
       show_in_sidebar: true,
       access_restricted: true,
+      privacy_policy_json: {
+        classification: 'no_personal_data',
+        reason: 'Equipment registry without personal data',
+        gdprReturnFieldKeys: ['serial_code'],
+      },
       organization_id: ORG_ID,
       is_active: true,
       created_at: '2026-11-01T08:00:00.000Z',
@@ -185,7 +201,9 @@ describe('entities data-exit GDPR return declaration', () => {
       deleted_at: null,
     })
     expect(entityResult.omittedFields).toEqual(['tenant_id', 'unexpected_column'])
+    expect(entityResult.omittedNestedPaths).toEqual(['privacy_policy_json.unexpectedNested'])
     expect(JSON.stringify(entityResult.projected)).not.toContain(TENANT_ID)
+    expect(JSON.stringify(entityResult.projected)).not.toContain('OMIT_PRIVACY_EXTRA')
 
     const valueResult = projectGdprReturnRecord(
       {
@@ -362,6 +380,7 @@ describe('entities data-exit GDPR return declaration', () => {
           title: 'OMIT_DYNAMIC_DOC',
           nested: { secretNote: 'OMIT_DYNAMIC_SECRET' },
         },
+        anonymized_at: null,
         created_at: '2026-11-01T08:00:00.000Z',
         updated_at: '2026-12-01T09:00:00.000Z',
         deleted_at: null,
@@ -374,6 +393,7 @@ describe('entities data-exit GDPR return declaration', () => {
       entity_type: 'example:calendar_entity',
       entity_id: RECORD_ID,
       organization_id: ORG_ID,
+      anonymized_at: null,
       created_at: '2026-11-01T08:00:00.000Z',
       updated_at: '2026-12-01T09:00:00.000Z',
       deleted_at: null,
@@ -418,7 +438,7 @@ describe('entities data-exit GDPR return declaration', () => {
 
     for (const file of runtimeFiles) {
       const src = fs.readFileSync(file, 'utf8')
-      expect(src).not.toMatch(/\bStorageDriver\b|\bstorageDriverFactory\b|\battachmentService\b/)
+      expect(src).not.toMatch(/\bStorageDriver\b|\bstorageDriverFactory\b|\bcreateScoped\b/)
       expect(src).not.toMatch(/\bwriteFile(?:Sync)?\b|\bcreateWriteStream\b/)
     }
   })

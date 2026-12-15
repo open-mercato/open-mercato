@@ -34,6 +34,7 @@ export type ManifestPartRef = {
 export type ManifestUnresolvedSourceReason =
   | 'missing_projection'
   | 'unmapped_table_missing_projection'
+  | 'unclassified_custom_entity_doc'
   | 'strategy_without_gdpr_projection'
   | 'missing_external_object_source'
   | 'source_enumeration_failed'

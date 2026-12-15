@@ -276,6 +276,12 @@ export type PrivacyDataClass = {
   derivedStores?: string[]
   retentionSetting?: string
   identifierKinds?: string[]
+  /**
+   * Additive: when true, erasure planning and execution always invoke this class
+   * (even on identifier-only erasures or subjects outside `subjectKinds`) so
+   * dynamic/runtime storage can verify classification coverage fail-closed.
+   */
+  alwaysEvaluateOnErasure?: boolean
 }
 
 export function resolveEffectiveEraseMode(
@@ -382,6 +388,7 @@ export const privacyDataClassSchema = z
     derivedStores: z.array(z.string().trim().min(1).max(120)).optional(),
     retentionSetting: z.string().min(1).max(200).optional(),
     identifierKinds: z.array(privacyIdentifierKindValueSchema).optional(),
+    alwaysEvaluateOnErasure: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
     const hasTables = value.tables.length > 0

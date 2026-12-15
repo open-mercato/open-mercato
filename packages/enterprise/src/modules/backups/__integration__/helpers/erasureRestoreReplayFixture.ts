@@ -74,8 +74,9 @@ import customersPrivacy from '@open-mercato/core/modules/customers/privacy'
 import { createCustomersPrivacyHandler } from '@open-mercato/core/modules/customers/lib/privacy'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import directoryPrivacy from '@open-mercato/core/modules/directory/privacy'
-import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { CustomEntity, CustomEntityStorage, CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import entitiesPrivacy from '@open-mercato/core/modules/entities/privacy'
+import { createEntitiesCustomRecordsPrivacyHandler } from '@open-mercato/core/modules/entities/lib/custom-entity-privacy-handler'
 import { createEntitiesPrivacyHandler, createEntitiesPrivacyService } from '@open-mercato/core/modules/entities/lib/privacy'
 import {
   EntityIndexRow,
@@ -161,6 +162,8 @@ const REPLAY_FIXTURE_ENTITIES = [
   CustomerUserPasswordReset,
   CustomerUserInvitation,
   ActionLog,
+  CustomEntity,
+  CustomEntityStorage,
   CustomFieldDef,
   CustomFieldValue,
   EntityIndexRow,
@@ -226,6 +229,8 @@ const REPLAY_FIXTURE_ENTITY_IDS = {
   },
   audit_logs: { action_log: 'audit_logs:action_log' },
   entities: {
+    custom_entity: 'entities:custom_entity',
+    custom_entity_storage: 'entities:custom_entity_storage',
     custom_field_def: 'entities:custom_field_def',
     custom_field_value: 'entities:custom_field_value',
   },
@@ -528,6 +533,7 @@ function createReplayContainer(em: EntityManager): AwilixContainer {
     auditLogsPrivacyHandler: asValue(createAuditLogsPrivacyHandler(actionLogService)),
     entitiesPrivacyService: asValue(entitiesPrivacyService),
     entitiesPrivacyHandler: asValue(createEntitiesPrivacyHandler(em, entitiesPrivacyService)),
+    entitiesCustomRecordsPrivacyHandler: asValue(createEntitiesCustomRecordsPrivacyHandler(em)),
     queryIndexPrivacyHandler: asValue(createQueryIndexPrivacyHandler(em)),
     dataExitPrivacyHandler: asValue(createDataExitPrivacyHandler(em)),
   })

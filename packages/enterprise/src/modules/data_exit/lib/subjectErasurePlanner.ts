@@ -566,8 +566,11 @@ export async function previewSubjectErasure(
       subjects.length === 0 &&
       verifiedIdentifiers.length > 0 &&
       (dataClass.identifierKinds ?? []).some((kind) => requestedIdKinds.has(kind))
+    const forceEvaluate =
+      dataClass.alwaysEvaluateOnErasure === true &&
+      (subjects.length > 0 || verifiedIdentifiers.length > 0)
 
-    if (matchingSubjects.length === 0 && !matchesByIdentifier) {
+    if (matchingSubjects.length === 0 && !matchesByIdentifier && !forceEvaluate) {
       return null
     }
 
