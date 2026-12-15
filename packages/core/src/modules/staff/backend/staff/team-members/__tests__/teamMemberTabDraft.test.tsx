@@ -7,12 +7,13 @@ import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import StaffTeamMemberDetailPage from '../[id]/page'
 
+const pushMock = jest.fn()
 const confirmMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
 const updateCrudMock = jest.fn()
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn(), refresh: jest.fn() }),
+  useRouter: () => ({ push: pushMock, replace: jest.fn(), prefetch: jest.fn(), refresh: jest.fn() }),
   usePathname: () => '/backend/staff/team-members/member-1',
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -90,6 +91,7 @@ jest.mock('@open-mercato/ui/backend/messages', () => ({
 
 describe('StaffTeamMemberDetailPage panel switching (UI-02)', () => {
   beforeEach(() => {
+    pushMock.mockReset()
     confirmMock.mockReset()
     updateCrudMock.mockReset()
     readApiResultOrThrowMock.mockReset().mockResolvedValue({
@@ -104,6 +106,24 @@ describe('StaffTeamMemberDetailPage panel switching (UI-02)', () => {
       fireEvent.click(tab)
     })
   }
+
+  it('stays on Details for edits made during save and redirects after saving the newer draft', async () => {
+    let finishSave!: () => void
+    updateCrudMock.mockReturnValueOnce(new Promise<void>((resolve) => { finishSave = resolve }))
+    const view = renderWithProviders(<StaffTeamMemberDetailPage params={{ id: 'member-1' }} />)
+    const input = await view.findByDisplayValue('Staff member')
+    const form = input.closest('form')!
+    fireEvent.change(input, { target: { value: 'First edit' } })
+    fireEvent.submit(form)
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
+    fireEvent.change(input, { target: { value: 'Second edit' } })
+    await act(async () => { finishSave() })
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(input).toHaveValue('Second edit')
+    fireEvent.submit(form)
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/backend/staff/team-members'))
+    expect(updateCrudMock.mock.calls[1][1]).toMatchObject({ displayName: 'Second edit' })
+  })
 
   it('switches immediately without prompting when Details is clean', async () => {
     const view = renderWithProviders(<StaffTeamMemberDetailPage params={{ id: 'member-1' }} />)

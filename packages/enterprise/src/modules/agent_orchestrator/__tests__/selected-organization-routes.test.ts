@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as disposeProposal } from '../api/proposals/[id]/dispose/route'
 
@@ -117,5 +118,24 @@ describe('POST /api/agent_orchestrator/proposals/:id/dispose — selected organi
     const res = await disposeRequest()
     expect(res.status).toBe(400)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('returns the interceptor refusal in the command response', async () => {
+    selectOrganization(SELECTED_ORG)
+    const body = { error: 'Action refused', code: 'example_policy' }
+    execute.mockRejectedValueOnce(new CommandInterceptorError('Action refused', { status: 422, body }))
+
+    const response = await disposeRequest()
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual(body)
+  })
+
+  it('preserves the fallback for a rejection without a status', async () => {
+    selectOrganization(SELECTED_ORG)
+    const error = new CommandInterceptorError('Action refused')
+    execute.mockRejectedValueOnce(error)
+
+    await expect(disposeRequest()).rejects.toBe(error)
   })
 })

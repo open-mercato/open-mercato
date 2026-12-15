@@ -458,7 +458,12 @@ Refused calls are audited too. A call for an unknown tool, or for a tool hidden 
 
 Every call gets a correlation id: the `x-correlation-id` request header when it is valid (max 128 characters, `[A-Za-z0-9._:-]`), otherwise a fresh UUID. MCP tool results echo it as `_meta.correlationId`, so a client can quote it when reporting a problem.
 
-Retention: `ai_assistant.mcp_tool_call` is included in the core access-log resource kinds by default when `ai_assistant` is loaded, so MCP audit rows are retained for `AUDIT_LOGS_CORE_RETENTION_DAYS` (default **7 days**). Access logs outside the core resource kinds rotate after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 hours). To promote additional custom resource kinds to the core window, add them to `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` (comma-separated). Ensure `AUDIT_LOGS_*` retention variables are set identically across all processes writing to `access_logs` (`app`, `mcp`, workers) because each process runs rotation. If any writer runs an older release or does not load `ai_assistant`, keep `ai_assistant.mcp_tool_call` in `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` on every writer until all writers register the default.
+Transport-level authentication failures are recorded without changing HTTP 401/429 responses or writing to the database before API-key authentication succeeds:
+
+- **Invalid or expired `x-om-session-token` header on a valid API key (`mcp:serve-http`):** writes one tenant-scoped `access_logs` row (best effort, bounded to 500 ms) with `resource_kind: 'ai_assistant.mcp_transport_auth'`, `resource_id: <apiKeyId>`, `access_type: 'auth'`, and `context: { channel: 'mcp', mcpServer: 'http', apiKeyId, principal: 'api_key', outcome: 'denied', reason: 'session_token_invalid', correlationId }`. The session token value is never recorded.
+- **Missing, invalid/expired, inactive-tenant, or throttled API key (`mcp:serve-http` and `mcp:dev`):** emits a rate-limited structured `warn` log (at most once per minute per server, reason, and remote address, with `suppressedCount`) plus the low-cardinality `om.mcp.transport_auth.rejected` telemetry counter. The log includes `keyPrefix` only when the supplied header matches the generated `omk_<8 hex>.<body>` shape (the first 12 characters); secret bytes and malformed values are never logged.
+
+Retention: `ai_assistant.mcp_tool_call` and `ai_assistant.mcp_transport_auth` are included in the core access-log resource kinds by default when `ai_assistant` is loaded, so MCP audit rows are retained for `AUDIT_LOGS_CORE_RETENTION_DAYS` (default **7 days**). Access logs outside the core resource kinds rotate after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 hours). To promote additional custom resource kinds to the core window, add them to `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` (comma-separated). Ensure `AUDIT_LOGS_*` retention variables are set identically across all processes writing to `access_logs` (`app`, `mcp`, workers) because each process runs rotation. If any writer runs an older release or does not load `ai_assistant`, keep `ai_assistant.mcp_tool_call` and `ai_assistant.mcp_transport_auth` in `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` on every writer until all writers register the default.
 
 ### Mutation modes
 
@@ -508,7 +513,7 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |
-| `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Comma-separated extra resource kinds to keep for the core retention window (`ai_assistant.mcp_tool_call` is already included by default when `ai_assistant` is loaded). |
+| `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Comma-separated extra resource kinds to keep for the core retention window (`ai_assistant.mcp_tool_call` and `ai_assistant.mcp_transport_auth` are already included by default when `ai_assistant` is loaded). |
 
 ## External agent runtime channel {#external-runtime-channel}
 

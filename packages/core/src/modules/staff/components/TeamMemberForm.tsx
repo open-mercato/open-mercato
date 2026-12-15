@@ -41,6 +41,7 @@ export type TeamMemberFormProps = {
   submitLabel?: string
   backHref: string
   cancelHref: string
+  successRedirect?: string
   embedded?: boolean
   trackDirtyWhenEmbedded?: boolean
   onDirtyChange?: (isDirty: boolean) => void
@@ -116,6 +117,7 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
     submitLabel,
     backHref,
     cancelHref,
+    successRedirect,
     embedded = false,
     trackDirtyWhenEmbedded = false,
     onDirtyChange,
@@ -551,6 +553,7 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
       titleHeadingLevel={titleHeadingLevel}
       backHref={backHref}
       cancelHref={cancelHref}
+      successRedirect={successRedirect}
       resourceId={initialValues.id ? String(initialValues.id) : undefined}
       versionHistory={initialValues.id
         ? { resourceKind: 'staff.teamMember', resourceId: String(initialValues.id) }

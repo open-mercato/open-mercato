@@ -1472,7 +1472,7 @@ function CrudFormImpl<
     resourceId: typeof injectionContext.resourceId
     scopeVersion: number
     generation: number
-    draft: string
+    draftRevision: number
   } | null>(null)
   React.useEffect(() => {
     const intent = deferredSubmit.current
@@ -1482,7 +1482,7 @@ function CrudFormImpl<
       && intent.resourceId === injectionContext.resourceId
       && intent.scopeVersion === getCurrentOrganizationScopeVersion()
       && intent.generation === fieldChangeFormGenerationRef.current
-      && intent.draft === createDirtySnapshot(valuesRef.current)
+      && intent.draftRevision === draftRevisionRef.current
     if (!canSubmit || formReadOnly || !isCurrentDraft) {
       deferredSubmit.current = null
       return
@@ -3216,6 +3216,7 @@ function CrudFormImpl<
         delete mergedRecord[fieldId]
       }
     }
+    const previousBaseline = dirtyBaselineValuesRef.current
     if (!hadUnsavedEdits) {
       // Do not absorb an in-progress edit into the pristine baseline. This effect
       // re-runs whenever the snapshot changes — which includes custom-field
@@ -3230,12 +3231,25 @@ function CrudFormImpl<
       const nextBaselineSnapshot = createDirtySnapshot(mergedValues as Record<string, unknown>)
       if (isIdentitySwitch) {
         dirtyBaselineSnapshotRef.current = nextBaselineSnapshot
-        dirtyBaselineValuesRef.current = { ...mergedValues }
+        dirtyBaselineValuesRef.current = { ...mergedRecord }
       }
       pendingDirtyBaselineCommitRef.current = {
         guardSnapshot: snapshot,
         valuesSnapshot: nextBaselineSnapshot,
-        baselineValues: { ...mergedValues },
+        baselineValues: { ...mergedRecord },
+      }
+    } else if (previousBaseline) {
+      const baselineValues = { ...previousBaseline }
+      for (const definition of cfDefinitions) {
+        const targetId = customEntity ? definition.key : `cf_${definition.key}`
+        if (!editedFieldIds.has(targetId) && readInitialCustomFieldValue(initialRecord, definition.key) !== undefined) {
+          baselineValues[targetId] = mergedRecord[targetId]
+        }
+      }
+      pendingDirtyBaselineCommitRef.current = {
+        guardSnapshot: snapshot,
+        valuesSnapshot: createDirtySnapshot(mergedRecord),
+        baselineValues,
       }
     } else {
       pendingDirtyBaselineCommitRef.current = null
@@ -3463,7 +3477,7 @@ function CrudFormImpl<
         resourceId: injectionContext.resourceId,
         scopeVersion: getCurrentOrganizationScopeVersion(),
         generation: fieldChangeFormGenerationRef.current,
-        draft: createDirtySnapshot(valuesRef.current),
+        draftRevision: draftRevisionRef.current,
       }
       return
     }

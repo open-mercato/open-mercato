@@ -322,8 +322,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
       errorMessage: t('staff.teamMembers.form.errors.update', 'Failed to update team member.'),
     })
     flash(t('staff.teamMembers.form.flash.updated', 'Team member updated.'), 'success')
-    router.push('/backend/staff/team-members')
-  }, [memberId, router, t])
+  }, [memberId, t])
 
   const handleDelete = React.useCallback(async () => {
     if (!memberId) return
@@ -641,6 +640,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                   title={t('staff.teamMembers.form.editTitle', 'Edit team member')}
                   backHref="/backend/staff/team-members"
                   cancelHref="/backend/staff/team-members"
+                  successRedirect="/backend/staff/team-members"
                   initialValues={resolvedInitialValues}
                   onSubmit={handleSubmit}
                   onDelete={handleDelete}
