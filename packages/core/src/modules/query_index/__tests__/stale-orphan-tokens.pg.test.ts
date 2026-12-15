@@ -16,8 +16,12 @@
  *     yarn workspace @open-mercato/core jest stale-orphan-tokens.pg
  */
 import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { Kysely, PostgresDialect, sql } from 'kysely'
+import { createQueryIndexPrivacyHandler } from '../lib/privacy'
 import { purgeOrphans } from '../lib/stale'
+import { upsertIndexRow } from '../lib/indexer'
+import { upsertIndexBatch } from '../lib/batch'
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_COUNT_CAP_PG_URL
 const maybe = PG_URL ? describe : describe.skip
@@ -133,12 +137,84 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
     return rows.rows.map((row) => row.entity_id)
   }
 
+  it('clears only the revisited projection and tokens for a configured exclusion', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: ENTITY,
+    })
+    try {
+      const targetId = randomUUID()
+      const targetScope = { tenantId: TENANT, organizationId: ORG_A }
+      const siblingScope = { tenantId: OTHER_TENANT, organizationId: ORG_B }
+      await addProjection(targetId, targetScope)
+      await addToken(targetId, targetScope)
+      await addProjection(targetId, siblingScope)
+      await addToken(targetId, siblingScope)
+      await addProjection(targetId, targetScope, { entityType: OTHER_ENTITY })
+      await addToken(targetId, targetScope, { entityType: OTHER_ENTITY })
+
+      const em = { getKysely: () => db } as unknown as EntityManager
+      await expect(upsertIndexRow(em, { entityType: ENTITY, recordId: targetId, ...targetScope }))
+        .resolves.toMatchObject({ doc: null, existed: true })
+      await upsertIndexBatch(db, ENTITY, [{ id: targetId, title: 'Sample title' }], {
+        orgId: ORG_A,
+        tenantId: TENANT,
+      })
+
+      const projections = await sql`select entity_type, tenant_id, organization_id from entity_indexes`.execute(db)
+      const tokens = await sql`select entity_type, tenant_id, organization_id from search_tokens`.execute(db)
+      const untouchedScopes = [
+        { entity_type: ENTITY, tenant_id: OTHER_TENANT, organization_id: ORG_B },
+        { entity_type: OTHER_ENTITY, tenant_id: TENANT, organization_id: ORG_A },
+      ]
+      expect(projections.rows).toHaveLength(2)
+      expect(projections.rows).toEqual(expect.arrayContaining(untouchedScopes))
+      expect(tokens.rows).toHaveLength(2)
+      expect(tokens.rows).toEqual(expect.arrayContaining(untouchedScopes))
+    } finally {
+      environment.restore()
+    }
+  })
+
   const projectionIds = async (): Promise<string[]> => {
     const rows = await sql<{ entity_id: string }>`
       select entity_id from entity_indexes order by entity_type, entity_id
     `.execute(db)
     return rows.rows.map((row) => row.entity_id)
   }
+
+  it('erases scoped orphan tokens with only the Query Index privacy driver', async () => {
+    const recordId = randomUUID()
+    const scope = { tenantId: TENANT, organizationId: ORG_A }
+    const ref = { entityType: ENTITY, recordId, organizationId: ORG_A }
+    await addToken(recordId, scope)
+    await addToken(recordId, { ...scope, organizationId: ORG_B })
+    await addToken(recordId, { ...scope, tenantId: OTHER_TENANT })
+    await addToken(recordId, scope, { entityType: OTHER_ENTITY })
+    expect(await projectionIds()).toEqual([])
+
+    const handler = createQueryIndexPrivacyHandler({ getKysely: () => db } as EntityManager)
+    const result = await handler.postErase({
+      scope,
+      mode: 'hard_delete',
+      subjects: [],
+      touchedRefs: [ref],
+      deletedRefs: [ref],
+      anonymizedRefs: [],
+      filesToDelete: [],
+    }, { dryRun: false })
+
+    expect(result).toMatchObject({ deleted: 1, pending: null })
+    const { rows } = await sql<{ entity_type: string; tenant_id: string; organization_id: string }>`
+      select entity_type, tenant_id, organization_id from search_tokens where entity_id = ${recordId}
+    `.execute(db)
+    expect(rows).toHaveLength(3)
+    expect(rows).toEqual(expect.arrayContaining([
+      { entity_type: ENTITY, tenant_id: TENANT, organization_id: ORG_B },
+      { entity_type: ENTITY, tenant_id: OTHER_TENANT, organization_id: ORG_A },
+      { entity_type: OTHER_ENTITY, tenant_id: TENANT, organization_id: ORG_A },
+    ]))
+  })
 
   it('removes tokens whose projection the same run just purged', async () => {
     const scope = { tenantId: TENANT, organizationId: ORG_A }

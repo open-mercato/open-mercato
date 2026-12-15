@@ -4,6 +4,7 @@ import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { schedulerExecutionBacklogSchema } from './health.js'
 import {
   SCHEDULER_TRIGGER_PROVIDER_CONTRACT_VERSION,
   SchedulerTriggerProviderError,
@@ -48,6 +49,7 @@ const packageMetadataSchema = z.object({
 const capabilitiesSchema = z.object({
   activeClock: z.boolean(),
   requiredExecutionBaseline: z.enum(['async', 'local']),
+  executionTransport: z.enum(['baseline-only', 'routed-queue']).optional(),
   supportsNativeInspection: z.boolean().optional(),
   supportsExecutionHistory: z.boolean().optional(),
 })
@@ -57,6 +59,7 @@ const healthSnapshotSchema = z.object({
   observedAt: z.string().datetime({ offset: true }).nullable(),
   reasonCode: reasonCodeSchema.optional(),
   attentionRequiredCount: z.number().int().min(0).optional(),
+  executionBacklog: schedulerExecutionBacklogSchema.optional(),
 })
 
 export type SchedulerTriggerEnv = Record<string, string | undefined>
@@ -90,8 +93,8 @@ type SchedulerTriggerHostState = {
     timeoutMs: number
   }
   resolved: InitializedProviderRuntime | null
-  defaultAsyncProvider?: Promise<SchedulerTriggerProvider | null>
-  resolvedDefaultAsyncProvider?: SchedulerTriggerProvider | null
+  defaultProviders: Map<SchedulerTriggerExecutionBaseline, Promise<SchedulerTriggerProvider | null>>
+  resolvedDefaultProviders: Map<SchedulerTriggerExecutionBaseline, SchedulerTriggerProvider | null>
   healthCache?: CachedHealthEntry
   healthOverride?: (() => Promise<SchedulerTriggerHealthSnapshot> | SchedulerTriggerHealthSnapshot) | null
   closing?: Promise<void>
@@ -105,6 +108,8 @@ function getHost(): SchedulerTriggerHostState {
     registrationsById: new Map(),
     registrationsByPackage: new Map(),
     resolved: null,
+    defaultProviders: new Map(),
+    resolvedDefaultProviders: new Map(),
   }
   return processScope[HOST_KEY]
 }
@@ -203,11 +208,22 @@ export function setSchedulerTriggerProviderRegistrations(
   indexRegistrations(registrations)
 }
 
+function isSchedulerExecutionExternallySelected(env: SchedulerTriggerEnv): boolean {
+  return isExternalQueueSelected('scheduler-execution', env)
+}
+
 function resolveContextKey(env: SchedulerTriggerEnv, selection: SchedulerTriggerSelection): string {
+  let externalExecution = false
+  try {
+    externalExecution = isSchedulerExecutionExternallySelected(env)
+  } catch {
+    externalExecution = false
+  }
   return JSON.stringify([
     selection.mode,
     selection.providerId,
     selection.queueBaseline,
+    externalExecution,
     parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false),
   ])
 }
@@ -248,27 +264,31 @@ function assertExecutionRouteCompatible(
   context: { providerId: string; packageName: string },
   env: SchedulerTriggerEnv,
 ): void {
+  let externalExecutionSelected = false
+  try {
+    externalExecutionSelected = isSchedulerExecutionExternallySelected(env)
+  } catch (error) {
+    throw new SchedulerTriggerProviderError('incompatible_execution_route', undefined, {
+      ...context,
+      cause: error,
+    })
+  }
+  if (externalExecutionSelected) {
+    if (capabilities.executionTransport !== 'routed-queue') {
+      throw new SchedulerTriggerProviderError(
+        'incompatible_execution_route',
+        `[internal] Scheduler trigger provider "${context.providerId}" does not support externally routed "scheduler-execution" queues.`,
+        context,
+      )
+    }
+    return
+  }
   if (capabilities.requiredExecutionBaseline !== selection.queueBaseline) {
     throw new SchedulerTriggerProviderError(
       'incompatible_execution_route',
       `[internal] Scheduler trigger provider "${context.providerId}" requires the "${capabilities.requiredExecutionBaseline}" execution queue baseline, but the effective baseline is "${selection.queueBaseline}".`,
       context,
     )
-  }
-  try {
-    if (isExternalQueueSelected('scheduler-execution', env)) {
-      throw new SchedulerTriggerProviderError(
-        'incompatible_execution_route',
-        `[internal] Scheduler trigger provider "${context.providerId}" requires the reserved "scheduler-execution" queue on the "${capabilities.requiredExecutionBaseline}" baseline.`,
-        context,
-      )
-    }
-  } catch (error) {
-    if (isSchedulerTriggerProviderError(error)) throw error
-    throw new SchedulerTriggerProviderError('incompatible_execution_route', undefined, {
-      ...context,
-      cause: error,
-    })
   }
 }
 
@@ -323,9 +343,16 @@ function validateProviderInstance(
   return provider as SchedulerTriggerProvider
 }
 
+/** @deprecated Use canonical provider IDs in OM_SCHEDULER_TRIGGER_PROVIDER. earliest-removal=0.12.0 */
+const legacySchedulerProviderIds = new Map([
+  ['@open-mercato/scheduler-trigger-bullmq', 'open-mercato/bullmq'],
+  ['@open-mercato/scheduler-trigger-postgres', 'open-mercato/postgres'],
+])
+
 function findRegisteredProvider(selector: string): RegisteredTriggerProvider | null {
   const host = getHost()
-  return host.registrationsById.get(selector) ?? host.registrationsByPackage.get(selector) ?? null
+  const providerId = legacySchedulerProviderIds.get(selector) ?? selector
+  return host.registrationsById.get(providerId) ?? host.registrationsByPackage.get(selector) ?? null
 }
 
 async function instantiateRegisteredProvider(
@@ -393,9 +420,26 @@ async function bootstrapTriggerProviders(
   }
 
   if (selection.mode === 'default') {
+    let externalExecutionSelected = false
+    try {
+      externalExecutionSelected = isSchedulerExecutionExternallySelected(env)
+    } catch (error) {
+      throw new SchedulerTriggerProviderError('incompatible_execution_route', undefined, {
+        providerId: selection.providerId,
+        cause: error,
+      })
+    }
+    if (externalExecutionSelected) {
+      throw new SchedulerTriggerProviderError(
+        'incompatible_execution_route',
+        `[internal] Routing "scheduler-execution" to an external queue driver requires an explicit occurrence-fenced trigger provider (such as "open-mercato/postgres") via OM_SCHEDULER_TRIGGER_PROVIDER.`,
+        { providerId: selection.providerId },
+      )
+    }
     const capabilities: SchedulerTriggerProviderCapabilities = {
       activeClock: selection.queueBaseline === 'local',
       requiredExecutionBaseline: selection.queueBaseline,
+      executionTransport: 'baseline-only',
       supportsNativeInspection: selection.queueBaseline === 'async',
       supportsExecutionHistory: selection.queueBaseline === 'async',
     }
@@ -491,8 +535,9 @@ export function getInitializedSchedulerTriggerRuntime(): Readonly<InitializedPro
 }
 
 /**
- * Resolves the registered BullMQ compatibility provider for default `async` mode,
- * or returns the explicitly selected provider when one is active.
+ * Resolves the registered default trigger provider for the active execution
+ * queue baseline (`open-mercato/local` for `local`, `open-mercato/bullmq` for
+ * `async`), or returns the explicitly selected provider when one is active.
  */
 export async function resolveSchedulerTriggerProviderForOperations(
   options: { env?: SchedulerTriggerEnv } = {},
@@ -500,34 +545,41 @@ export async function resolveSchedulerTriggerProviderForOperations(
   const env = options.env ?? process.env
   await ensureSchedulerTriggerProvidersInitialized({ env })
   const host = getHost()
-  if (host.resolved?.provider) {
-    return host.resolved.provider
-  }
-  if (host.resolved?.selection.queueBaseline !== 'async') {
+  const resolved = host.resolved
+  if (!resolved) {
     return null
   }
-  if (host.resolvedDefaultAsyncProvider !== undefined) {
-    return host.resolvedDefaultAsyncProvider
+  if (resolved.provider) {
+    return resolved.provider
   }
-  const bullmqEntry = host.registrationsById.get('open-mercato/bullmq')
-    ?? host.registrationsByPackage.get('@open-mercato/scheduler-trigger-bullmq')
-  if (!bullmqEntry) {
+  const baseline = resolved.selection.queueBaseline
+  if (host.resolvedDefaultProviders.has(baseline)) {
+    return host.resolvedDefaultProviders.get(baseline) ?? null
+  }
+  const defaultEntry = baseline === 'async'
+    ? (host.registrationsById.get('open-mercato/bullmq')
+      ?? host.registrationsByPackage.get('@open-mercato/scheduler-provider-bullmq'))
+    : (host.registrationsById.get('open-mercato/local')
+      ?? host.registrationsByPackage.get('@open-mercato/scheduler-provider-local'))
+  if (!defaultEntry) {
     return null
   }
-  if (!host.defaultAsyncProvider) {
+  let pending = host.defaultProviders.get(baseline)
+  if (!pending) {
     const timeoutMs = host.initialization?.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const enterpriseEnabled = parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
-    host.defaultAsyncProvider = instantiateRegisteredProvider(bullmqEntry, {
-      selection: host.resolved.selection,
+    pending = instantiateRegisteredProvider(defaultEntry, {
+      selection: resolved.selection,
       env,
       timeoutMs,
       enterpriseEnabled,
     }).then((provider) => {
-      host.resolvedDefaultAsyncProvider = provider
+      host.resolvedDefaultProviders.set(baseline, provider)
       return provider
     })
+    host.defaultProviders.set(baseline, pending)
   }
-  return host.defaultAsyncProvider
+  return pending
 }
 
 export function isExplicitSchedulerTriggerProviderSelected(env: SchedulerTriggerEnv = process.env): boolean {
@@ -543,8 +595,11 @@ export function shouldAutoSpawnSchedulerController(env: SchedulerTriggerEnv = pr
   if (runtime?.provider) {
     return runtime.provider.capabilities.activeClock
   }
-  return selection.providerId === 'open-mercato/postgres'
-    || selection.providerId === '@open-mercato/scheduler-trigger-postgres'
+  return selection.providerId === 'open-mercato/local'
+    || selection.providerId === '@open-mercato/scheduler-provider-local'
+    || selection.providerId === 'open-mercato/postgres'
+    || selection.providerId === '@open-mercato/scheduler-provider-postgres'
+    || legacySchedulerProviderIds.get(selection.providerId) === 'open-mercato/postgres'
 }
 
 export function normalizeTriggerHealthSnapshot(
@@ -565,6 +620,7 @@ export function normalizeTriggerHealthSnapshot(
     ...(parsed.data.attentionRequiredCount !== undefined
       ? { attentionRequiredCount: parsed.data.attentionRequiredCount }
       : {}),
+    ...(parsed.data.executionBacklog ? { executionBacklog: parsed.data.executionBacklog } : {}),
   }
 }
 
@@ -640,6 +696,7 @@ export async function readSchedulerTriggerStatus(options: {
         state: normalized.state,
         observedAt: normalized.observedAt,
         ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
+        ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
       },
       ...(normalized.attentionRequiredCount !== undefined
         ? { attentionRequiredCount: normalized.attentionRequiredCount }
@@ -656,6 +713,7 @@ export async function readSchedulerTriggerStatus(options: {
         state: fixtureOverride.state,
         observedAt: fixtureOverride.observedAt,
         ...(fixtureOverride.reasonCode ? { reasonCode: fixtureOverride.reasonCode } : {}),
+        ...(fixtureOverride.executionBacklog ? { executionBacklog: fixtureOverride.executionBacklog } : {}),
       },
       ...(fixtureOverride.attentionRequiredCount !== undefined
         ? { attentionRequiredCount: fixtureOverride.attentionRequiredCount }
@@ -699,6 +757,7 @@ export async function readSchedulerTriggerStatus(options: {
       state: normalized.state,
       observedAt: normalized.observedAt,
       ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
+      ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
     }
     host.healthCache = {
       key: cacheKey,
@@ -746,8 +805,10 @@ export function closeSchedulerTriggerProviders(): Promise<void> {
   host.closing ??= (async () => {
     const targets: SchedulerTriggerProvider[] = []
     if (host.resolved?.provider) targets.push(host.resolved.provider)
-    if (host.resolvedDefaultAsyncProvider && !targets.includes(host.resolvedDefaultAsyncProvider)) {
-      targets.push(host.resolvedDefaultAsyncProvider)
+    for (const defaultProvider of host.resolvedDefaultProviders.values()) {
+      if (defaultProvider && !targets.includes(defaultProvider)) {
+        targets.push(defaultProvider)
+      }
     }
     for (const provider of targets) {
       try {
@@ -783,8 +844,8 @@ export async function resetSchedulerTriggerProviderRuntimeForTests(): Promise<vo
   host.registrationsByPackage.clear()
   host.initialization = undefined
   host.resolved = null
-  host.defaultAsyncProvider = undefined
-  host.resolvedDefaultAsyncProvider = undefined
+  host.defaultProviders.clear()
+  host.resolvedDefaultProviders.clear()
   host.healthCache = undefined
   host.healthOverride = undefined
   host.closing = undefined

@@ -141,7 +141,7 @@ export const openApi: OpenApiRouteDoc = {
         'Deletes the application row(s) and any gift lines the promotion produced and re-prices the cart, in one transaction under the cart lock (§8.1); then releases the code reservation (if any).',
       responses: [{ status: 200, description: 'Promotion removed' }],
       errors: [
-        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the promotion is not applied to this cart' },
+        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4), or the promotion is not applied to this cart' },
         { status: 409, description: 'Optimistic-lock conflict, or `cart_not_active` when the cart stopped being active (for example a checkout lock that took the cart lock first); no promotion, line or price change was written and the code reservation is kept' },
         { status: 423, description: '`cart_locked`: the cart is locked for checkout' },
         { status: 429, description: 'Rate limited' },

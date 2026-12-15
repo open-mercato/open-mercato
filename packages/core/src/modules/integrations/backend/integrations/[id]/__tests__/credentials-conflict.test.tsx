@@ -267,9 +267,13 @@ describe('Integration credentials — optimistic-lock conflict surfacing (#3676)
     await waitFor(() => expect(saved).toBe(true))
     expect(getByRole('button', { name: 'Saving...' })).toBeDisabled()
     expect(container.querySelector('form')).toBe(originalForm)
+    expect(getByRole('textbox', { name: /publishable key/i })).toBeDisabled()
+    expect(originalForm.querySelector('input[type="password"]')).toBeDisabled()
     await act(async () => { finishReload() })
     await waitFor(() => expect(container.querySelector('form')).not.toBe(originalForm))
     expect(getByRole('button', { name: 'Save credentials' })).toBeEnabled()
+    expect(getByRole('textbox', { name: /publishable key/i })).toBeEnabled()
+    expect(container.querySelector('input[type="password"]')).toBeEnabled()
   })
 
   it('keeps an unconfigured required secret mandatory and does not submit an empty value', async () => {

@@ -161,6 +161,7 @@ export type DeleteRecordParams = {
   entityId: EntityId
   recordId: string
   tenantId: string
+  requireAcknowledgement?: boolean
 }
 
 /**
@@ -199,6 +200,12 @@ export type ReindexAllParams = {
   onProgress?: (progress: ReindexProgress) => void
   /** Whether to use queue for batch processing (default: false) */
   useQueue?: boolean
+}
+
+type FulltextReindexRun = {
+  generation: string
+  isActive: () => Promise<boolean>
+  enqueue: (publish: () => Promise<unknown>) => Promise<boolean>
 }
 
 /**
@@ -711,6 +718,10 @@ export class SearchIndexer {
    * Delete a record from the search index.
    */
   async deleteRecord(params: DeleteRecordParams): Promise<void> {
+    if (params.requireAcknowledgement) {
+      await this.searchService.delete(params.entityId, params.recordId, params.tenantId, { requireAcknowledgement: true })
+      return
+    }
     await this.searchService.delete(params.entityId, params.recordId, params.tenantId)
   }
 
@@ -927,7 +938,7 @@ export class SearchIndexer {
    * When `useQueue` is true, batches are enqueued for background processing by workers.
    * When `useQueue` is false (default), batches are indexed directly (blocking).
    */
-  async reindexEntityToFulltext(params: ReindexEntityParams): Promise<ReindexResult> {
+  async reindexEntityToFulltext(params: ReindexEntityParams & { run?: FulltextReindexRun }): Promise<ReindexResult> {
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -937,6 +948,7 @@ export class SearchIndexer {
       errors: [],
     }
 
+    if (params.run && !await params.run.isActive()) return result
     if (!isEntityIndexStrategyAllowed(params.entityId, 'fulltext', this.moduleConfigs)) return result
 
     const fulltext = this.getFulltextStrategy()
@@ -1030,18 +1042,26 @@ export class SearchIndexer {
 
           // Index to fulltext - either via queue or directly
           if (indexableRecords.length > 0) {
-            if (params.useQueue && this.fulltextQueue) {
+            const queue = this.fulltextQueue
+            if (params.useQueue && queue) {
               // Enqueue batch for background processing - only pass minimal references
               // Worker will load fresh data from entity_indexes table
-              await this.fulltextQueue.enqueue({
+              const publish = () => queue.enqueue({
                 jobType: 'batch-index',
                 tenantId: params.tenantId,
                 organizationId: params.organizationId,
                 records: indexableRecords.map((r) => ({ entityId: r.entityId, recordId: r.recordId })),
+                reindexGeneration: params.run?.generation ?? null,
               })
+              if (params.run) {
+                if (!await params.run.enqueue(publish)) break
+              } else {
+                await publish()
+              }
               jobsEnqueued += 1
               totalProcessed += indexableRecords.length
             } else {
+              if (params.run && !await params.run.isActive()) break
               // Direct indexing (blocking)
               try {
                 await fulltext.bulkIndex(indexableRecords)
@@ -1057,7 +1077,7 @@ export class SearchIndexer {
             }
           }
 
-          if (queryResult.items.length < pageSize) {
+          if (queryResult.items.length < pageSize || (params.run && !await params.run.isActive())) {
             break
           }
           page += 1
@@ -1103,7 +1123,7 @@ export class SearchIndexer {
    * When `useQueue` is true, batches are enqueued for background processing by workers.
    * When `useQueue` is false (default), batches are indexed directly (blocking).
    */
-  async reindexAllToFulltext(params: ReindexAllParams): Promise<ReindexResult> {
+  async reindexAllToFulltext(params: ReindexAllParams & { run?: FulltextReindexRun }): Promise<ReindexResult> {
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -1113,6 +1133,7 @@ export class SearchIndexer {
       errors: [],
     }
 
+    if (params.run && !await params.run.isActive()) return result
     const fulltext = this.getFulltextStrategy()
     if (!fulltext) {
       result.success = false
@@ -1134,6 +1155,7 @@ export class SearchIndexer {
     const entities = this.listEnabledEntities()
 
     for (const entityId of entities) {
+      if (params.run && !await params.run.isActive()) break
       const entityResult = await this.reindexEntityToFulltext({
         entityId,
         tenantId: params.tenantId,
@@ -1141,6 +1163,7 @@ export class SearchIndexer {
         recreateIndex: clearIndex && organizationScoped,
         onProgress: params.onProgress,
         useQueue: params.useQueue,
+        run: params.run,
       })
 
       result.entitiesProcessed += entityResult.entitiesProcessed

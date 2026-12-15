@@ -14,6 +14,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { WmsReservationService } from '../wmsReservationService'
 import {
   InventoryBalance,
+  InventoryMovement,
   InventoryReservation,
   ProductInventoryProfile,
   Warehouse,
@@ -469,6 +470,12 @@ describe('WmsReservationService scope enforcement', () => {
     await service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 4 }))
 
     const scopedEntities = [Warehouse, InventoryBalance, InventoryReservation]
+    const movementLookups = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryMovement)
+    expect(movementLookups.length).toBeGreaterThan(0)
+    for (const call of movementLookups) {
+      expect(call[2]).toMatchObject({ tenantId: TENANT })
+      expect(call[2]).not.toHaveProperty('organizationId')
+    }
     const scopedCalls = [...findOneWithDecryption.mock.calls, ...findWithDecryption.mock.calls].filter(
       (call) => scopedEntities.includes(call[1]),
     )

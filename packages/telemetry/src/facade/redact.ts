@@ -29,14 +29,29 @@ const AUTH_SCHEME_RE = /\b(Bearer|Basic|ApiKey)\s+[A-Za-z0-9._~+/=-]+/gi
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{4,512}\.[A-Za-z0-9_-]{3,8192}\.[A-Za-z0-9_-]{8,1024}/g
 // Open Mercato API keys (`omk_<8hex>.<48hex>`, generated in api_keys/services/apiKeyService.ts).
 const OMK_API_KEY_RE = /\bomk_[0-9a-f]{8}\.[0-9a-f]{48}\b/gi
+const WHITESPACE_RE = /\s/
 
 export function redactPii(text: string): string {
-  return text
-    .replace(EMAIL_RE, '[redacted-email]')
-    .replace(SECRET_HEADER_RE, (_match, name: string, separator: string) => `${name}${separator}[redacted]`)
-    .replace(AUTH_SCHEME_RE, (_match, scheme: string) => `${scheme} [redacted]`)
-    .replace(JWT_RE, '[redacted]')
-    .replace(OMK_API_KEY_RE, '[redacted]')
+  // Shortest possible match across all 5 patterns is a 6-char email (`a@b.cd`).
+  if (text.length < 6) return text
+  let out = text
+  const hasDot = out.indexOf('.') !== -1
+  if (hasDot && out.indexOf('@') !== -1) {
+    out = out.replace(EMAIL_RE, '[redacted-email]')
+  }
+  if (out.length >= 8 && (out.indexOf(':') !== -1 || out.indexOf('=') !== -1)) {
+    out = out.replace(SECRET_HEADER_RE, (_match, name: string, separator: string) => `${name}${separator}[redacted]`)
+  }
+  if (out.length >= 7 && WHITESPACE_RE.test(out)) {
+    out = out.replace(AUTH_SCHEME_RE, (_match, scheme: string) => `${scheme} [redacted]`)
+  }
+  if (hasDot && out.length >= 20 && out.indexOf('eyJ') !== -1) {
+    out = out.replace(JWT_RE, '[redacted]')
+  }
+  if (hasDot && out.length >= 61 && out.indexOf('_') !== -1) {
+    out = out.replace(OMK_API_KEY_RE, '[redacted]')
+  }
+  return out
 }
 
 const UUID_PATH_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

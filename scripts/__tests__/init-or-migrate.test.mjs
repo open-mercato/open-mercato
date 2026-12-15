@@ -233,3 +233,45 @@ test('CLI recovery retry executes without re-running encryption preflight', () =
     fs.rmSync(binDir, { recursive: true, force: true })
   }
 })
+
+test('default SYNC_ROLE_ACLS_COMMAND passes --if-changed on subsequent boots', () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-or-migrate-default-sync-'))
+  const yarnLog = path.join(binDir, 'yarn.log')
+  const fakeYarn = path.join(binDir, 'yarn')
+  fs.writeFileSync(fakeYarn, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(yarnLog)}\n`, { mode: 0o755 })
+
+  try {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-or-migrate-default-'))
+    const markerFile = path.join(tempDir, 'marker', '.seeded')
+    const copiedScript = path.join(tempDir, 'init-or-migrate.sh')
+    fs.copyFileSync(scriptPath, copiedScript)
+    fs.writeFileSync(path.join(tempDir, 'encryption-preflight.mjs'), `
+      import { spawnSync } from 'node:child_process'
+      const result = spawnSync('sh', ['-c', process.argv[3]], { stdio: 'inherit', env: process.env })
+      process.exit(result.status ?? 1)
+    `)
+    fs.mkdirSync(path.dirname(markerFile), { recursive: true })
+    fs.writeFileSync(markerFile, '')
+
+    const env = {
+      ...process.env,
+      INIT_MARKER_FILE: markerFile,
+      MIGRATE_COMMAND: 'true',
+      PATH: `${binDir}:${process.env.PATH}`,
+    }
+    delete env.SYNC_ROLE_ACLS_COMMAND
+
+    try {
+      const result = spawnSync('sh', [copiedScript], { env, encoding: 'utf8' })
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(
+        fs.readFileSync(yarnLog, 'utf8').trim().split('\n'),
+        ['mercato auth sync-role-acls --if-changed'],
+      )
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})

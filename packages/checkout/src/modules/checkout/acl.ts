@@ -30,6 +30,18 @@ export const features = [
     module: 'checkout',
     dependsOn: ['checkout.view'],
   },
+  {
+    id: 'checkout.sessions.view',
+    title: 'View checkout sessions',
+    module: 'checkout',
+    dependsOn: ['checkout.view'],
+  },
+  {
+    id: 'checkout.sessions.manage',
+    title: 'Manage checkout sessions (force-expire, force re-price)',
+    module: 'checkout',
+    dependsOn: ['checkout.sessions.view'],
+  },
 ]
 
 export default features

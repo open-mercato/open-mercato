@@ -1,0 +1,135 @@
+{
+  "name": "@open-mercato/enterprise-storage-cloudflare-r2",
+  "version": "0.11.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE.md",
+  "description": "Cloudflare R2 Enterprise storage provider for Open Mercato (zero-SDK SigV4 streaming)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "storageDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/cloudflare-r2",
+      "driverKey": "cloudflare-r2",
+      "mode": "remote",
+      "edition": "enterprise",
+      "labelKey": "attachments.storageProviders.cloudflareR2.label",
+      "defaultLabel": "Cloudflare R2",
+      "credentialModes": [
+        "env"
+      ],
+      "capabilities": {
+        "streamingUpload": true,
+        "streamingDownload": true,
+        "conditionalCreateOnly": true,
+        "signedUrls": true,
+        "listObjects": true,
+        "pendingUploadCleanup": true
+      },
+      "configFields": [
+        {
+          "key": "bucket",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.bucketLabel",
+          "defaultLabel": "Bucket",
+          "placeholderKey": "attachments.partitions.form.bucketPlaceholder",
+          "defaultPlaceholder": "Leave empty to use OM_STORAGE_R2_BUCKET"
+        },
+        {
+          "key": "jurisdiction",
+          "type": "select",
+          "labelKey": "attachments.partitions.form.jurisdictionLabel",
+          "defaultLabel": "Jurisdiction",
+          "options": [
+            {
+              "value": "default",
+              "labelKey": "attachments.partitions.form.jurisdictionDefault",
+              "defaultLabel": "Default (Global)"
+            },
+            {
+              "value": "eu",
+              "labelKey": "attachments.partitions.form.jurisdictionEu",
+              "defaultLabel": "European Union (EU)"
+            },
+            {
+              "value": "fedramp",
+              "labelKey": "attachments.partitions.form.jurisdictionFedramp",
+              "defaultLabel": "FedRAMP"
+            }
+          ]
+        },
+        {
+          "key": "pathPrefix",
+          "type": "text",
+          "labelKey": "attachments.partitions.form.pathPrefixLabel",
+          "defaultLabel": "Path prefix",
+          "placeholderKey": "attachments.partitions.form.pathPrefixPlaceholder",
+          "defaultPlaceholder": "Optional key prefix inside bucket"
+        },
+        {
+          "key": "credentialsEnvPrefix",
+          "type": "text",
+          "superAdminOrAllowlistedOnly": true,
+          "labelKey": "attachments.partitions.form.credentialsEnvPrefixLabel",
+          "defaultLabel": "Credentials env prefix",
+          "helpKey": "attachments.partitions.form.credentialsEnvPrefixHelp",
+          "defaultHelp": "Reads {PREFIX}_ACCESS_KEY_ID and {PREFIX}_SECRET_ACCESS_KEY from environment variables (superadmin or allowlisted prefixes only).",
+          "credentialModes": [
+            "env"
+          ]
+        }
+      ],
+      "requiredEnv": [
+        {
+          "envVar": "OM_STORAGE_R2_ACCOUNT_ID",
+          "hintKey": "attachments.storageProviders.cloudflareR2.env.accountId",
+          "defaultHint": "Cloudflare 32-hex account ID for the R2 S3-API endpoint"
+        },
+        {
+          "envVar": "OM_STORAGE_R2_ACCESS_KEY_ID",
+          "hintKey": "attachments.storageProviders.cloudflareR2.env.accessKeyId",
+          "defaultHint": "Cloudflare R2 S3-API access key ID"
+        },
+        {
+          "envVar": "OM_STORAGE_R2_SECRET_ACCESS_KEY",
+          "hintKey": "attachments.storageProviders.cloudflareR2.env.secretAccessKey",
+          "defaultHint": "Cloudflare R2 S3-API secret access key"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --config jest.config.cjs"
+  },
+  "dependencies": {
+    "@open-mercato/enterprise-storage-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.3.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-storage-cloudflare-r2"
+  }
+}

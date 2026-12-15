@@ -1,0 +1,82 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CheckoutSessionEvent } from '../data/entities'
+
+const PII_KEY_PATTERN = /email|phone|address|firstname|lastname|name|card|cvv|secret|token|password|ip\b|user_agent|useragent/i
+
+function redactValue(value: unknown): unknown {
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value
+  if (value instanceof Date) return value.toISOString()
+  if (Array.isArray(value)) {
+    return value
+      .map((entry) => redactValue(entry))
+      .filter((entry) => entry !== undefined)
+  }
+  if (typeof value === 'object') return redactSessionEventPayload(value as Record<string, unknown>)
+  return undefined
+}
+
+/**
+ * §4.2/§13: session event payloads hold ids, codes, amounts and statuses only. Keys whose name
+ * looks like personal data are dropped recursively and only plain values survive, so a caller
+ * cannot persist an address, e-mail, phone, card data or a secret by forgetting to redact.
+ */
+export function redactSessionEventPayload(
+  input: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!input) return null
+  const result: Record<string, unknown> = {}
+  for (const [key, rawValue] of Object.entries(input)) {
+    if (PII_KEY_PATTERN.test(key)) continue
+    const value = redactValue(rawValue)
+    if (value === undefined) continue
+    result[key] = value
+  }
+  return result
+}
+
+export type SessionEventKind =
+  | 'step_entered'
+  | 'field_updated'
+  | 'rate_quoted'
+  | 'promotions_evaluated'
+  | 'cart_locked'
+  | 'stock_reserved'
+  | 'credit_reserved'
+  | 'document_created'
+  | 'stock_committed'
+  | 'promotions_registered'
+  | 'payment_initiated'
+  | 'payment_result'
+  | 'approval_state'
+  | 'recovery'
+  | 'compensation'
+  | 'failure'
+  | 'session_created'
+  | 'session_canceled'
+
+export type SessionEventActor = 'buyer' | 'system' | 'merchant' | 'agent'
+
+/** Appends one row to the append-only session audit trail; the payload is redacted here. */
+export async function writeSessionEvent(
+  em: EntityManager,
+  input: {
+    tenantId: string
+    organizationId: string
+    sessionId: string
+    kind: SessionEventKind
+    actor: SessionEventActor
+    payload?: Record<string, unknown> | null
+  },
+): Promise<void> {
+  const event = em.create(CheckoutSessionEvent, {
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    sessionId: input.sessionId,
+    kind: input.kind,
+    actor: input.actor,
+    payload: redactSessionEventPayload(input.payload ?? null),
+  })
+  em.persist(event)
+  await em.flush()
+}

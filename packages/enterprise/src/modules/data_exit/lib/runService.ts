@@ -7,10 +7,13 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
-import { DataExitRun } from '../data/entities'
+import { DataExitRun, DataExitRunItem } from '../data/entities'
+import { emitDataExitEvent } from '../events'
 import { estimatePlan } from './estimator'
 import { toEstimateSnapshot } from './estimateService'
 import { resolveDataExitConfig, type DataExitRuntimeConfig } from './config'
@@ -21,10 +24,14 @@ import {
   DATA_EXIT_LEASE_LOST,
   deletePendingPartUpload,
   ensureRunItems,
+  erasureOwnerReceiptTransaction,
+  finalizeErasureRun,
   finalizeRun,
   isCancelRequested,
   loadCheckpoint,
   markRetrying,
+  beginErasureEffects,
+  persistErasureCheckpoint,
   persistSeal,
   recordHeartbeat,
   registerPartUpload,
@@ -38,6 +45,8 @@ import {
   loadDataExitPlan,
 } from './runtime'
 import { DataExitError } from './tableJsonExporter'
+import { recordSubjectErasureDsrAction } from './subjectAudit'
+import { buildErasurePlanItems, executeSubjectErasure } from './subjectErasureExecutor'
 import { buildSubjectPlanItems, executeSubjectExport } from './subjectExecutor'
 import { buildSubjectPrivacyRegistry, resolvePrivacyHandler } from './subjectRegistry'
 
@@ -90,7 +99,14 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
         partitionReady = true
       }
       const storageScope = scope.organizationId ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : undefined
-      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION, storageScope)
+      try {
+        return await factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION, storageScope)
+      } catch (error) {
+        if (isAttachmentStorageConfigurationError(error) || isStorageDriverError(error)) {
+          throw new DataExitError('storage_unavailable', '[internal] Data exit storage provider unavailable')
+        }
+        throw error
+      }
     },
   })
 }
@@ -237,6 +253,158 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
           now: ctx.now,
         },
       )
+    },
+    async executeErasure(run, ctx) {
+      const decryptedRun = await findOneWithDecryption(
+        em.fork(),
+        DataExitRun,
+        { id: run.id },
+        undefined,
+        { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
+      )
+      const subjectRequest = decryptedRun?.subjectRequest ?? run.subjectRequest ?? null
+      const registry = buildSubjectPrivacyRegistry()
+      const planItems = buildErasurePlanItems(registry)
+      await ensureRunItems(em.fork(), run, { items: planItems })
+      const existingItems = await em
+        .fork()
+        .find(DataExitRunItem, { runId: run.id, deletedAt: null }, { orderBy: { position: 'asc' } })
+
+      const mode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
+      const policy = run.erasurePolicy ?? 'strict'
+      const identifierKinds = Array.from(
+        new Set((subjectRequest?.identifiers ?? []).map((entry) => entry.kind)),
+      ).sort((a, b) => a.localeCompare(b))
+      const subjectCount = subjectRequest?.subjects?.length ?? 0
+
+      await recordSubjectErasureDsrAction(container, {
+        action: 'started',
+        tenantId: run.tenantId,
+        organizationId: run.organizationId ?? null,
+        actorUserId: run.requestedByUserId ?? null,
+        resourceId: run.id,
+        mode,
+        policy,
+        via: 'api',
+        identifierKinds,
+        subjectCount,
+      })
+
+      const execution = await executeSubjectErasure(
+        {
+          run,
+          subjectRequest,
+          registry,
+          existingItems,
+          existingCheckpoint: run.erasureCheckpoint ?? null,
+          via: 'api',
+        },
+        {
+          container,
+          now: ctx.now,
+          config,
+          beginEffects: async (checkpoint) => {
+            const started = await beginErasureEffects(em, run.id, checkpoint, ctx.leaseId)
+            if (started) checkpoint.effectsStarted = true
+            return started
+          },
+          ownerReceiptTransaction: (receiptId) => erasureOwnerReceiptTransaction(em, run.id, ctx.leaseId, receiptId),
+          onCheckpoint: async ({ checkpoint, items, progress }) => {
+            await persistErasureCheckpoint(em, run.id, {
+              checkpoint,
+              items,
+              leaseId: ctx.leaseId,
+              now: ctx.now(),
+            })
+            const recordsDone = items.reduce((acc, item) => acc + item.recordsDone, 0)
+            await ctx.onProgress({
+              recordsDone,
+              filesDone: checkpoint.filesToDelete.length,
+              bytesDone: 0,
+              partsSealed: 0,
+              currentItem: progress.currentClass,
+            })
+          },
+        },
+      )
+
+      const finishedRun = await finalizeErasureRun(em, run.id, {
+        status: execution.status,
+        items: execution.items,
+        checkpoint: execution.checkpoint,
+        scrubbedSubjectRequest: execution.scrubbedSubjectRequest,
+        report: execution.report,
+        reportExpiresAt: execution.reportExpiresAt,
+        errorCode: execution.errorCode,
+        leaseId: ctx.leaseId,
+        now: ctx.now(),
+      })
+
+      await recordSubjectErasureDsrAction(container, {
+        action: finishedRun.status === 'cancelled' ? 'cancelled' : execution.status,
+        tenantId: run.tenantId,
+        organizationId: run.organizationId ?? null,
+        actorUserId: run.requestedByUserId ?? null,
+        resourceId: run.id,
+        mode,
+        policy,
+        via: 'api',
+        identifierKinds,
+        subjectCount,
+        deleted: execution.totals.deleted,
+        anonymized: execution.totals.anonymized,
+        retained: execution.totals.retained,
+        blockerCount: execution.blockers.length,
+        certificateSha256: execution.report?.certificateSha256 ?? null,
+      })
+
+      try {
+        if (execution.status === 'completed' && execution.report) {
+          await emitDataExitEvent(
+            'data_exit.subject_erasure.completed',
+            {
+              runId: run.id,
+              tenantId: run.tenantId,
+              organizationId: run.organizationId ?? null,
+              mode,
+              policy,
+              subjects: execution.report.subjects,
+              deleted: execution.totals.deleted,
+              anonymized: execution.totals.anonymized,
+              retained: execution.totals.retained,
+              certificateSha256: execution.report.certificateSha256,
+            },
+            { persistent: true, tenantId: run.tenantId, organizationId: run.organizationId ?? null },
+          )
+        } else if (execution.status === 'incomplete') {
+          const incompleteClasses = execution.items
+            .filter((item) => item.status === 'incomplete' || item.status === 'failed' || item.status === 'queued')
+            .map((item) => item.classId)
+          await emitDataExitEvent(
+            'data_exit.subject_erasure.incomplete',
+            {
+              runId: run.id,
+              tenantId: run.tenantId,
+              organizationId: run.organizationId ?? null,
+              mode,
+              incompleteClasses,
+            },
+            { persistent: true, tenantId: run.tenantId, organizationId: run.organizationId ?? null },
+          )
+        }
+      } catch (eventError) {
+        logger.warn('Failed to emit subject erasure lifecycle event', { err: eventError, runId: run.id })
+        getTelemetryRuntime()?.reportError(eventError, {
+          module: 'data_exit',
+          code: 'data_exit.erasure_event_failed',
+        })
+      }
+
+      return {
+        status: finishedRun.status === 'cancelled' ? 'cancelled' : execution.status,
+        finishedRun,
+        errorCode: finishedRun.errorCode ?? null,
+      }
     },
   }
 }
