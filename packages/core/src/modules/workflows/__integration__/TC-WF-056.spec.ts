@@ -128,7 +128,7 @@ async function seedPendingProposal(scope: {
               label: 'Update deal',
               actions: [
                 {
-                  commandId: 'customers.deals.update',
+                  type: 'customers.deals.update',
                   payload: { stage: PROPOSED_STAGE, owner: PROPOSED_OWNER },
                 },
               ],
