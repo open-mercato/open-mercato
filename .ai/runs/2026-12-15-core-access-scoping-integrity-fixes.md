@@ -75,11 +75,11 @@ Every included fix was verified directly against `origin/main` source and its li
 
 ### Phase 1: Auth, Dashboards & Workflows Access Control
 
-- [ ] 1.1 Invalidate cached role sidebars on role layout save/clear (#12500)
-- [ ] 1.2 Correlate auth ACL updates with audit entries and emit scoped event (#12170)
-- [ ] 1.3 Enforce dashboards.view permission on backend home page and create-app template (#12459)
-- [ ] 1.4 Honor consolidated feature overrides in workflow task authorization (#12428)
-- [ ] 1.5 Guard and audit code workflow definition overrides (#11626)
+- [x] 1.1 Invalidate cached role sidebars on role layout save/clear (#12500) — 8858c7e365
+- [x] 1.2 Correlate auth ACL updates with audit entries and emit scoped event (#12170) — 8b5a4371bb
+- [x] 1.3 Enforce dashboards.view permission on backend home page and create-app template (#12459) — f5b0377347
+- [x] 1.4 Honor consolidated feature overrides in workflow task authorization (#12428) — 0079da02eb
+- [x] 1.5 Guard and audit code workflow definition overrides (#11626) — 1ffa2b729d
 
 ### Phase 2: Backoffice Module Scoping, Visibility & Policy Enforcement
 
