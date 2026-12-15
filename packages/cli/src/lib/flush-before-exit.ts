@@ -1,4 +1,5 @@
 import { runDeferredShutdownHooks } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { flushTelemetry } from './flush-telemetry'
 
 export type ExitFlushSteps = {
@@ -52,6 +53,10 @@ export async function flushBeforeExit(steps: Partial<ExitFlushSteps> = {}): Prom
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     console.warn(`[runtime] Deferred shutdown hooks on exit failed: ${reason}`)
+    reportTelemetryError(error, {
+      module: 'cli',
+      code: 'cli.deferred_shutdown_exit_failed',
+    })
   }
   await (steps.flushTelemetry ?? flushTelemetry)()
 }

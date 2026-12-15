@@ -231,8 +231,8 @@ describe('deferred shutdown registry', () => {
 
     // The deadline timer for hung-hook should be unref'd.
     const unrefSpies = setTimeoutSpy.mock.results
-      .map((r) => r.value as ReturnType<typeof setTimeout> | undefined)
-      .filter((t): t is ReturnType<typeof setTimeout> => t !== undefined)
+      .map((result) => result.value as ReturnType<typeof setTimeout> | undefined)
+      .filter((timer): timer is ReturnType<typeof setTimeout> => timer !== undefined)
     expect(unrefSpies.length).toBeGreaterThanOrEqual(2)
 
     await jest.advanceTimersByTimeAsync(10)
@@ -247,7 +247,7 @@ describe('deferred shutdown registry', () => {
     expect(jest.getTimerCount()).toBe(0)
 
     const timeoutWarnings = logRecords.filter(
-      (r) => r.level === 'warn' && r.fields?.hookId === 'hung-hook',
+      (record) => record.level === 'warn' && record.fields?.hookId === 'hung-hook',
     )
     expect(timeoutWarnings).toHaveLength(1)
     expect(reportError).toHaveBeenCalledTimes(1)
