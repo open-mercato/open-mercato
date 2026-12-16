@@ -89,18 +89,29 @@ jest.mock('@open-mercato/ui/primitives/input', () => ({
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
 }))
 
+const mockSelectHandlers = new Map<string, (next: string) => void>()
+
 jest.mock('@open-mercato/ui/primitives/select', () => {
   type TriggerProps = ChildrenProps & React.ButtonHTMLAttributes<HTMLButtonElement>
+  type MockSelectProps = ChildrenProps & {
+    value?: string
+    onValueChange?: (next: string) => void
+  }
   return {
     __esModule: true,
-    Select: ({ children }: ChildrenProps) => <div>{children}</div>,
+    Select: ({ children, value, onValueChange }: MockSelectProps) => {
+      if (onValueChange) {
+        mockSelectHandlers.set(value ?? '__empty__', onValueChange)
+      }
+      return <div>{children}</div>
+    },
     SelectTrigger: ({ children, ...props }: TriggerProps) => (
       <button type="button" {...props}>
         {children}
       </button>
     ),
-    SelectValue: ({ placeholder }: { placeholder?: React.ReactNode }) => (
-      <span>{placeholder ?? ''}</span>
+    SelectValue: ({ placeholder, children }: { placeholder?: React.ReactNode; children?: React.ReactNode }) => (
+      <span>{children ?? placeholder ?? ''}</span>
     ),
     SelectContent: ({ children }: ChildrenProps) => <div>{children}</div>,
     SelectItem: ({ children }: ChildrenProps) => <div>{children}</div>,
@@ -274,6 +285,7 @@ describe('LineItemDialog customer price (issue #12375)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockLookups.clear()
+    mockSelectHandlers.clear()
     mockLatestValues = {}
     mockLocale = 'en-US'
     catalogRows = [listRow]
@@ -462,5 +474,35 @@ describe('LineItemDialog customer price (issue #12375)', () => {
 
     await act(async () => { await capturedSubmit?.(mockLatestValues) })
     expect(mockCreateCrud.mock.calls[0][1]).toMatchObject({ currencyCode: 'USD', unitPriceNet: '85.5', quantity: 49 })
+  })
+
+  it('ignores empty Select onValueChange events emitted while defaultSalesUnit options are still loading', async () => {
+    productUnit = 'box'
+    let releaseConversions: () => void = () => {}
+    const conversionsGate = new Promise<void>((resolve) => { releaseConversions = resolve })
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/catalog/product-unit-conversions')) {
+        await conversionsGate
+      }
+      return routeApiCall(url)
+    })
+
+    render(
+      <LineItemDialog
+        open kind="order" documentId="order-1" currencyCode="USD" customerId="acme" channelId="web"
+        organizationId="org-1" tenantId="tenant-1" onOpenChange={() => {}} onSaved={async () => {}}
+      />,
+    )
+    await act(async () => { await lookup('Search product').fetchItems('Desk') })
+    await act(async () => { lookup('Search product').onChange('prod-1') })
+
+    // Simulate Radix SelectBubbleInput emitting onValueChange('') when value='box' has no SelectItem yet
+    expect(mockLatestValues.quantityUnit).toBe('box')
+    await act(async () => { mockSelectHandlers.get('box')?.('') })
+    expect(mockLatestValues.quantityUnit).toBe('box')
+
+    releaseConversions()
+    await waitFor(() => expect(currentPrice()).toEqual(['contract', '1026', 'net']))
+    expect(buyerQueries().at(-1)).toMatchObject({ quantity: '12' })
   })
 })

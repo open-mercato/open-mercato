@@ -1362,7 +1362,7 @@ export function LineItemDialog({
         }
       }
     },
-    [parseUserNumber, t],
+    [locale, parseUserNumber, t],
   );
 
   const selectPriceAfterRefresh = React.useCallback(
@@ -1682,7 +1682,9 @@ export function LineItemDialog({
       }
       if (productId) {
         const currentQuantity =
-          typeof values?.quantity === "string" ? values.quantity : 1;
+          typeof values?.quantity === "string" || typeof values?.quantity === "number"
+            ? values.quantity
+            : 1;
         const currentQuantityUnit =
           typeof values?.quantityUnit === "string" ? values.quantityUnit : null;
         void loadPrices(
@@ -1731,7 +1733,9 @@ export function LineItemDialog({
       void loadPrices(
         productId,
         null,
-        typeof values.quantity === "string" ? values.quantity : 1,
+        typeof values.quantity === "string" || typeof values.quantity === "number"
+          ? values.quantity
+          : 1,
         typeof values.quantityUnit === "string" ? values.quantityUnit : null,
       );
     },
@@ -3150,11 +3154,25 @@ export function LineItemDialog({
               />
             );
           }
+          const selectedUnitCode =
+            typeof value === "string" && value ? value : null;
+          const selectedUnitOption = selectedUnitCode
+            ? (unitOptions.find((option) => option.code === selectedUnitCode) ??
+              null)
+            : null;
+          const selectedUnitLabel = selectedUnitOption
+            ? selectedUnitOption.isBase
+              ? `${selectedUnitOption.code} (${t("sales.documents.items.baseUnitTag", "base")})`
+              : selectedUnitOption.code
+            : (selectedUnitCode ?? undefined);
           return (
             <Select
-              value={typeof value === "string" && value ? value : undefined}
+              value={selectedUnitCode ?? undefined}
               onValueChange={(next) => {
-                const nextValue = next || null;
+                // Radix SelectBubbleInput fires an empty-string change event when a
+                // controlled value (e.g. defaultSalesUnit) is set before unitOptions load.
+                if (!next) return;
+                const nextValue = next;
                 const nextUnitPrice = convertUnitPriceForUnitChange(
                   values?.unitPrice,
                   typeof value === "string" ? value : null,
@@ -3211,7 +3229,9 @@ export function LineItemDialog({
               <SelectTrigger>
                 <SelectValue
                   placeholder={t("sales.documents.items.quantityUnitSelect", "Select unit")}
-                />
+                >
+                  {selectedUnitLabel}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {unitOptions.map((option) => (

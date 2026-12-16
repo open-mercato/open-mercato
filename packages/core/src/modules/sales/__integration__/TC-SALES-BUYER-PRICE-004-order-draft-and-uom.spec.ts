@@ -48,11 +48,9 @@ async function selectProductInDialog(page: Page, sku: string, title: string) {
   const productSearch = dialog.getByPlaceholder('Search product');
   await expect(productSearch).toBeVisible();
   await productSearch.fill(sku);
-  const optionRow = dialog.locator('div, li, button').filter({ hasText: title }).filter({
-    has: dialog.getByRole('button', { name: 'Select', exact: true }),
-  }).first();
-  await expect(optionRow).toBeVisible();
-  await optionRow.getByRole('button', { name: 'Select', exact: true }).click();
+  const option = dialog.getByRole('option', { name: new RegExp(title) }).first();
+  await expect(option).toBeVisible();
+  await option.click();
 }
 
 /**
@@ -61,6 +59,7 @@ async function selectProductInDialog(page: Page, sku: string, title: string) {
  */
 test.describe('TC-SALES-BUYER-PRICE-004: Order draft lines and UOM conversion buyer pricing', () => {
   test('preselects UOM-converted customer contract and tier prices on order create draft lines and order detail', async ({ page, request }) => {
+    test.setTimeout(45_000);
     const token = await getAuthToken(request, 'admin');
     const suffix = randomUUID().slice(0, 8);
 
@@ -172,26 +171,38 @@ test.describe('TC-SALES-BUYER-PRICE-004: Order draft lines and UOM conversion bu
 
       // 1. Order Create form (SalesDocumentForm -> SalesOrderDraftLines -> LineItemDialog)
       await page.goto('/backend/sales/documents/create?kind=order');
+
+      // 1a. Opening Add item BEFORE choosing a customer must NOT preselect a buyer price
+      await page.getByRole('button', { name: 'Add item', exact: true }).first().click();
+      const preCustomerDialog = page.getByRole('dialog').last();
+      await expect(preCustomerDialog).toBeVisible();
+      await selectProductInDialog(page, productSku, productTitle);
+      await expect(preCustomerDialog.getByPlaceholder('0.00')).toHaveValue('');
+      await expect(preCustomerDialog.getByText('Price for this customer')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(preCustomerDialog).toBeHidden();
+
+      // 1b. Select the customer -> reopen Add item -> UOM-converted buyer price preselects cleanly
       const customerInput = page.getByPlaceholder(/Search customers/i).first();
       await expect(customerInput).toBeVisible();
       await customerInput.fill(companyName);
-      const customerRow = page.locator('div, li, button').filter({ hasText: companyName }).filter({
-        has: page.getByRole('button', { name: 'Select', exact: true }),
-      }).first();
-      await expect(customerRow).toBeVisible();
-      await customerRow.getByRole('button', { name: 'Select', exact: true }).click();
+      const customerOption = page.getByRole('option', { name: new RegExp(companyName) }).first();
+      await expect(customerOption).toBeVisible();
+      await customerOption.click();
 
       await page.getByRole('button', { name: 'Add item', exact: true }).first().click();
       const draftDialog = page.getByRole('dialog').last();
       await expect(draftDialog).toBeVisible();
       await selectProductInDialog(page, productSku, productTitle);
 
-      // 1 box = 12 pc -> contract price 85.5 * 12 = 1026
+      // 1 box = 12 pc -> unit defaults to box, normalization preview shows 1 box → 12 pc, price = 85.5 * 12 = 1026
+      await expect(draftDialog.getByText(/1 box\s*→\s*12 pc/i)).toBeVisible();
       await expect(draftDialog.getByPlaceholder('0.00')).toHaveValue('1026');
       await expect(draftDialog.getByText('Price for this customer')).toBeVisible();
 
       // 5 boxes = 60 pc >= 50 pc tier -> 79 * 12 = 948
       await draftDialog.getByRole('textbox', { name: 'Quantity', exact: true }).fill('5');
+      await expect(draftDialog.getByText(/5 box\s*→\s*60 pc/i)).toBeVisible();
       await expect(draftDialog.getByPlaceholder('0.00')).toHaveValue('948');
 
       // Add draft line into the order creation form
