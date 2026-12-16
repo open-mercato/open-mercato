@@ -58,8 +58,7 @@ test('TC-WEBHOOK-019: repeated stale saves keep the other user’s full record a
   }
 
   await page.getByTestId('record-conflict-banner').getByRole('button', { name: 'Refresh', exact: true }).click()
-  await expect(page.getByRole('heading', { name: endpoint.name, exact: true })).toBeVisible()
-  await openEditor(page, endpoint)
+  await expect(name).toHaveValue(endpoint.name)
   await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue(concurrent.description!)
   await name.fill(desiredName)
   const saved = page.waitForResponse((response) => (
