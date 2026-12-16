@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { createProductFixture, createVariantFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
@@ -18,7 +19,14 @@ const POLICIES_API_BASE = '/api/availability/policies'
 const UNDO_CONFLICT_CODE = 'availability.policies.errors.undoConflict'
 const UNDO_CONFLICT_MESSAGE = 'This policy changed since the action you are undoing. Undo was refused.'
 
-type PolicyRow = { id?: string; isActive?: boolean; minOrderQuantity?: number | null; lowStockThreshold?: number | null }
+type PolicyRow = {
+  id?: string
+  productId?: string | null
+  variantId?: string | null
+  isActive?: boolean
+  minOrderQuantity?: number | null
+  lowStockThreshold?: number | null
+}
 
 async function createPolicy(request: APIRequestContext, token: string): Promise<string> {
   const response = await apiRequest(request, 'POST', POLICIES_API_BASE, {
@@ -122,6 +130,71 @@ test.describe('TC-AVAIL-006: availability policy undo refuses a stale snapshot',
       )
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, POLICIES_API_BASE, policyId)
+    }
+  })
+
+  test('undo of a catalog-target update restores a live variant and refuses with 400 after the variant is deleted (#9248)', async ({
+    request,
+  }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let productId: string | null = null
+    let policyId: string | null = null
+    try {
+      productId = await createProductFixture(request, adminToken, {
+        title: `QA AVAIL 006 Undo ${stamp}`,
+        sku: `qa-avail-006-${stamp}`,
+      })
+      const variantId = await createVariantFixture(request, adminToken, {
+        productId,
+        name: `QA AVAIL 006 Variant ${stamp}`,
+        sku: `qa-avail-006-v-${stamp}`,
+      })
+
+      const created = await apiRequest(request, 'POST', POLICIES_API_BASE, {
+        token: adminToken,
+        data: { ...getTokenContext(adminToken), productId, variantId, isActive: true },
+      })
+      expect(created.status(), 'variant policy fixture create').toBe(201)
+      policyId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'policy id')
+
+      const detachLive = await updatePolicy(request, adminToken, { id: policyId, variantId: null })
+      await undoOk(request, adminToken, detachLive.undoToken, 'restore live variant target')
+      await expect.poll(() => readPolicy(request, adminToken, policyId as string), { timeout: 15_000 }).toEqual(
+        expect.objectContaining({ productId, variantId }),
+      )
+
+      const detachBeforeDelete = await updatePolicy(request, adminToken, { id: policyId, variantId: null })
+      const deletedVariant = await apiRequest(
+        request,
+        'DELETE',
+        `/api/catalog/variants?id=${encodeURIComponent(variantId)}`,
+        { token: adminToken },
+      )
+      expect(deletedVariant.ok(), `delete variant fixture status ${deletedVariant.status()}`).toBeTruthy()
+
+      const refused = await undoByToken(request, adminToken, detachBeforeDelete.undoToken)
+      const refusedBody = await readJsonSafe<{ error?: string }>(refused)
+      expect(refused.status(), `deleted variant undo body ${JSON.stringify(refusedBody)}`).toBe(400)
+      expect(refusedBody?.error).toBe('No such variant')
+
+      await expect.poll(() => readPolicy(request, adminToken, policyId as string), { timeout: 15_000 }).toEqual(
+        expect.objectContaining({ productId, variantId: null }),
+      )
+
+      const retried = await undoByToken(request, adminToken, detachBeforeDelete.undoToken)
+      const retriedBody = await readJsonSafe<{ error?: string }>(retried)
+      expect(retried.status(), `retried undo after 400 should not lock token: ${JSON.stringify(retriedBody)}`).toBe(400)
+      expect(retriedBody?.error).toBe('No such variant')
+
+      const settingsOnly = await updatePolicy(request, adminToken, { id: policyId, lowStockThreshold: 9 })
+      await undoOk(request, adminToken, settingsOnly.undoToken, 'settings-only update undo')
+      await expect.poll(() => readPolicy(request, adminToken, policyId as string), { timeout: 15_000 }).toEqual(
+        expect.objectContaining({ productId, variantId: null, lowStockThreshold: null }),
+      )
+    } finally {
+      await deleteGeneralEntityIfExists(request, adminToken, POLICIES_API_BASE, policyId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
     }
   })
 })
