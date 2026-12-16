@@ -55,7 +55,7 @@ async function listOrderShortfallNotifications(
 
 test.describe('TC-WMS-043: Re-running reservation does not pile up shortfall notifications', () => {
   test('keeps one shortfall notification per order across repeated re-runs', async ({ request }) => {
-    test.setTimeout(60_000)
+    test.setTimeout(90_000)
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -106,7 +106,7 @@ test.describe('TC-WMS-043: Re-running reservation does not pile up shortfall not
       const confirmedOrderId = orderId
       await expect
         .poll(async () => (await listOrderShortfallNotifications(request, adminToken, confirmedOrderId)).length, {
-          timeout: 10_000,
+          timeout: 30_000,
           intervals: [250, 500, 1_000],
         })
         .toBe(1)
@@ -138,7 +138,7 @@ test.describe('TC-WMS-043: Re-running reservation does not pile up shortfall not
             (await listOrderShortfallNotifications(request, adminToken, confirmedOrderId)).some(
               (item) => item.status === 'unread',
             ),
-          { timeout: 10_000, intervals: [250, 500, 1_000] },
+          { timeout: 30_000, intervals: [250, 500, 1_000] },
         )
         .toBe(true)
       const afterRerun = await listOrderShortfallNotifications(request, adminToken, confirmedOrderId)

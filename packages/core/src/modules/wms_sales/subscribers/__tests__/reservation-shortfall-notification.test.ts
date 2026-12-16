@@ -9,7 +9,7 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
   resolveNotificationService: () => ({ createForFeature: createForFeatureMock }),
 }))
 
-describe('wms reservation-shortfall-notification subscriber', () => {
+describe('wms_sales reservation-shortfall-notification subscriber', () => {
   const queryEngine = { query: jest.fn(async () => ({ items: [{ id: 'variant-1', sku: 'SKU-1' }] })) }
   const ctx = {
     resolve: <T = unknown>(name: string): T => {
