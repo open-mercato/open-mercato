@@ -32,7 +32,11 @@ Public route schemas and event scopes stay in place. The setting controls derive
 
 ## Migration & Backward Compatibility
 
-Set the same value wherever query-index work runs. An empty value preserves existing behavior. For queries requesting custom-field or localized data, the existing hybrid query engine treats a blocked entity as having no index rows and uses the basic query engine fallback. Automatic reindex scheduling is also skipped for blocked types. This does not imply every list query takes the fallback or that token-search behavior is unchanged. Token search for a blocked type may return fewer matches. Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. The command schedules a persistent purge job; verify its completion and any maintenance errors rather than treating scheduling as successful deletion. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows. Removing an ID from the setting across the same processes allows existing rebuild commands to repopulate its index; restoration still depends on successful maintenance. The source records are not deleted by this option.
+Set the same value wherever query-index work runs. An empty value preserves existing behavior. For queries requesting custom-field or localized data, the existing hybrid query engine treats a blocked entity as having no index rows and uses the basic query engine fallback. Automatic reindex scheduling is also skipped for blocked types. This does not imply every list query takes the fallback or that token-search behavior is unchanged. Token search for a blocked type may return fewer matches.
+
+Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. The command schedules a persistent purge job; verify its completion and any maintenance errors rather than treating scheduling as successful deletion. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows.
+
+Removing an ID from the setting across the same processes allows existing rebuild commands to repopulate its index; restoration still depends on successful maintenance. The source records are not deleted by this option.
 
 ## Risks & Impact Review
 
@@ -91,4 +95,4 @@ No schema, public route, event, ACL, CLI or runtime contract is changed by this 
 ## Changelog
 
 - 2026-12-14 — Proposed query-index entity exclusions.
-- 2026-12-16 — Reconciled merged implementation status, historical plan, exact-match pitfalls, query fallback, scoped cleanup limits existing coverage and original author/review provenance; retained the original design path.
+- 2026-12-16 — Reconciled merged implementation status, historical plan, exact-match pitfalls, query fallback, scoped cleanup limits, existing coverage and original author/review provenance; retained the original design path.
