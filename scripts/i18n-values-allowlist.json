@@ -74,6 +74,7 @@
       "design_system.gallery.screens.setupWizard.steps.team": "Team",
       "design_system.gallery.variantTitles.Minimal": "Minimal",
       "example.portal.dashboard.quickLinks.support.label": "Support",
+      "finance_previews.screen.dashboardPeriod": "September 2026",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
@@ -118,6 +119,8 @@
       "design_system.gallery.screens.recordDetail.meta.segment": "Segment",
       "design_system.gallery.screens.recordList.columns.status": "Status",
       "design_system.gallery.screens.setupWizard.fields.region": "Region",
+      "finance_previews.screen.dashboardPlan": "Plan",
+      "finance_previews.summary.bank": "Bank",
       "security.admin.portalMfa.fields.status": "Status"
     },
     "ko": {
