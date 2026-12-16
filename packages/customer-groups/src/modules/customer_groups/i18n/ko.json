@@ -238,6 +238,7 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "{until}까지",
   "customer_groups.nav.group": "고객 그룹",
+  "customer_groups.optionalRequires.scheduler": "대기 중인 구매 승인의 시간별 만료",
   "customer_groups.widgets.groupPicker.label": "고객 그룹",
   "customer_groups.widgets.groupPicker.placeholder": "고객 그룹 검색…",
   "customer_groups.widgets.groupPicker.priority": "우선순위 {priority}",
