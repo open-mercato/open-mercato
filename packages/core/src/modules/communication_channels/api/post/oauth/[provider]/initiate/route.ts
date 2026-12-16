@@ -149,89 +149,10 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
   const activeOrganizationId = validatedOrgScope.organizationId
 
-  // Enforce provider-specific connect policy (for example `calendar_sync.connect`
-  // for calendar providers) alongside the route's `connect_user_channel` gate.
-  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
-  if (extraRequiredFeatures.length > 0) {
-    const rbac = (() => {
-      try {
-        return container.resolve('rbacService') as RbacServiceLike
-      } catch {
-        return null
-      }
-    })()
-    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
-      return NextResponse.json(
-        { error: 'Forbidden', code: 'missing_required_feature' },
-        { status: 403 },
-      )
-    }
-    const allowed = await rbac.userHasAllFeatures(auth.sub as string, extraRequiredFeatures, {
-      tenantId: auth.tenantId as string,
-      organizationId: activeOrganizationId,
-    })
-    if (!allowed) {
-      return NextResponse.json(
-        { error: 'Forbidden', code: 'missing_required_feature' },
-        { status: 403 },
-      )
-    }
-  }
-
-  // Reject disabled provider integrations fail-closed when state service is available.
-  const stateService = (() => {
-    try {
-      return container.resolve('integrationStateService') as IntegrationStateServiceLike
-    } catch {
-      return null
-    }
-  })()
-  const integrationId = `channel_${provider}`
-  if (stateService && typeof stateService.isEnabled === 'function') {
-    let enabled: boolean
-    try {
-      if (activeOrganizationId) {
-        enabled = await stateService.isEnabled(integrationId, {
-          tenantId: auth.tenantId as string,
-          organizationId: activeOrganizationId,
-        })
-      } else if (validatedOrgScope.filter.organizationIds && validatedOrgScope.filter.organizationIds.length > 0) {
-        const checks = await Promise.all(
-          validatedOrgScope.filter.organizationIds.map((orgId) =>
-            stateService.isEnabled(integrationId, {
-              tenantId: auth.tenantId as string,
-              organizationId: orgId,
-            }),
-          ),
-        )
-        enabled = checks.some(Boolean)
-      } else {
-        enabled = getIntegration(integrationId)?.defaultState?.isEnabled !== false
-      }
-    } catch (err) {
-      logger.warn('integrationStateService.isEnabled failed during OAuth initiate', { provider, err })
-      getTelemetryRuntime()?.reportError(err, {
-        module: 'communication_channels',
-        code: 'communication_channels.oauth_initiate.integration_state_failed',
-      })
-      return NextResponse.json(
-        { error: 'Provider status temporarily unavailable', code: 'provider_status_unavailable' },
-        { status: 503 },
-      )
-    }
-    if (!enabled) {
-      return NextResponse.json(
-        {
-          error: `${provider} integration is currently disabled.`,
-          code: 'provider_disabled',
-        },
-        { status: 409 },
-      )
-    }
-  }
-
   // Server-side reconnect binding: validate owner, tenant, organization, and
-  // provider before issuing the OAuth state cookie.
+  // provider BEFORE evaluating org-scoped RBAC and integration enabled state so
+  // All-organizations reconnects check policy against the target channel's org
+  // and non-owned channel UUIDs return a masked 404 (no 403/404 divergence).
   let boundReconnectChannelId: string | undefined
   let boundExpectedSubject: string | undefined
   let reconnectOrgId: string | null | undefined
@@ -303,6 +224,91 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
   }
 
+  const policyOrganizationId = boundReconnectChannelId
+    ? (reconnectOrgId ?? activeOrganizationId)
+    : activeOrganizationId
+
+  // Enforce provider-specific connect policy (for example `calendar_sync.connect`
+  // for calendar providers) alongside the route's `connect_user_channel` gate.
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
+  if (extraRequiredFeatures.length > 0) {
+    const rbac = (() => {
+      try {
+        return container.resolve('rbacService') as RbacServiceLike
+      } catch {
+        return null
+      }
+    })()
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+      return NextResponse.json(
+        { error: 'Forbidden', code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+    const allowed = await rbac.userHasAllFeatures(auth.sub as string, extraRequiredFeatures, {
+      tenantId: auth.tenantId as string,
+      organizationId: policyOrganizationId,
+    })
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Forbidden', code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+  }
+
+  // Reject disabled provider integrations fail-closed when state service is available.
+  const stateService = (() => {
+    try {
+      return container.resolve('integrationStateService') as IntegrationStateServiceLike
+    } catch {
+      return null
+    }
+  })()
+  const integrationId = `channel_${provider}`
+  if (stateService && typeof stateService.isEnabled === 'function') {
+    let enabled: boolean
+    try {
+      if (policyOrganizationId) {
+        enabled = await stateService.isEnabled(integrationId, {
+          tenantId: auth.tenantId as string,
+          organizationId: policyOrganizationId,
+        })
+      } else if (validatedOrgScope.filter.organizationIds && validatedOrgScope.filter.organizationIds.length > 0) {
+        const checks = await Promise.all(
+          validatedOrgScope.filter.organizationIds.map((orgId) =>
+            stateService.isEnabled(integrationId, {
+              tenantId: auth.tenantId as string,
+              organizationId: orgId,
+            }),
+          ),
+        )
+        enabled = checks.some(Boolean)
+      } else {
+        enabled = getIntegration(integrationId)?.defaultState?.isEnabled !== false
+      }
+    } catch (err) {
+      logger.warn('integrationStateService.isEnabled failed during OAuth initiate', { provider, err })
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'communication_channels',
+        code: 'communication_channels.oauth_initiate.integration_state_failed',
+      })
+      return NextResponse.json(
+        { error: 'Provider status temporarily unavailable', code: 'provider_status_unavailable' },
+        { status: 503 },
+      )
+    }
+    if (!enabled) {
+      return NextResponse.json(
+        {
+          error: `${provider} integration is currently disabled.`,
+          code: 'provider_disabled',
+        },
+        { status: 409 },
+      )
+    }
+  }
+
   const credentialsService = (() => {
     try {
       return container.resolve('integrationCredentialsService') as CredentialsServiceLike
@@ -315,10 +321,9 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // userId = null). A missing row means the provider has not been set up yet;
   // we surface that as an actionable error instead of handing an empty object to
   // the adapter (which would throw a cryptic Zod "expected string" message).
-  const credentialLookupOrgId = boundReconnectChannelId ? (reconnectOrgId ?? activeOrganizationId) : activeOrganizationId
   const credentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: auth.tenantId as string,
-    organizationId: credentialLookupOrgId,
+    organizationId: policyOrganizationId,
   }, {
     requireComplete: true,
     fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,
@@ -425,6 +430,7 @@ export const openApi = {
         { status: 422, description: 'Invalid request body' },
         { status: 500, description: 'OAuth state secret missing or state encryption failed' },
         { status: 502, description: 'Adapter failed to build authorize URL' },
+        { status: 503, description: 'Provider status temporarily unavailable' },
       ],
     },
   },

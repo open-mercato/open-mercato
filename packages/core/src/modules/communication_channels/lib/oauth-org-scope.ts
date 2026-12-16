@@ -86,25 +86,37 @@ export async function resolveValidatedOrganizationScopeForOAuth(params: {
   }
 
   const isAllOrganizations = scope.selectedId === null
-  const candidate =
-    scope.selectedId ??
-    resolveActiveOrganizationId(auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown }) ??
-    null
-
-  if (candidate && !isOrganizationPermitted(candidate)) {
+  if (scope.selectedId !== null) {
+    if (!isOrganizationPermitted(scope.selectedId)) {
+      return {
+        organizationId: null,
+        isAllOrganizations: false,
+        isOrganizationPermitted: () => false,
+        rejected: true,
+        empty: false,
+        scope,
+        filter,
+      }
+    }
     return {
-      organizationId: null,
+      organizationId: scope.selectedId,
       isAllOrganizations: false,
-      isOrganizationPermitted: () => false,
-      rejected: true,
+      isOrganizationPermitted,
+      rejected: false,
       empty: false,
       scope,
       filter,
     }
   }
 
+  const fallback =
+    resolveActiveOrganizationId(
+      auth as { orgId?: string | null; actorOrgId?: unknown; tenantId?: string | null; actorTenantId?: unknown },
+    ) ?? null
+  const organizationId = fallback && isOrganizationPermitted(fallback) ? fallback : null
+
   return {
-    organizationId: candidate,
+    organizationId,
     isAllOrganizations,
     isOrganizationPermitted,
     rejected: false,

@@ -206,6 +206,57 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect((await res.json()).code).toBe('provider_status_unavailable')
   })
 
+  it('evaluates isEnabled against target reconnect channel org under All organizations scope', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_ID,
+      actorTenantId: TENANT_ID,
+      isSuperAdmin: true,
+    })
+    mockResolveOrgScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+      providerKey: 'google_calendar',
+      externalIdentifier: 'alex@example.org',
+      channelState: { providerSubject: 'sub-alex-123' },
+    })
+
+    // Disabled in OTHER_ORG_ID even though enabled in actor's home ORG_ID -> 409
+    mockIsEnabled.mockImplementation(async (_id: string, scope: { organizationId: string }) =>
+      scope.organizationId === ORG_ID,
+    )
+    const deniedReq = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync', reconnectChannelId: CHANNEL_ID }),
+    })
+    const deniedRes = await POST(deniedReq, { params: { provider: 'google_calendar' } })
+    expect(deniedRes.status).toBe(409)
+    expect((await deniedRes.json()).code).toBe('provider_disabled')
+
+    // Enabled in OTHER_ORG_ID even though disabled in actor's home ORG_ID -> 200
+    mockIsEnabled.mockImplementation(async (_id: string, scope: { organizationId: string }) =>
+      scope.organizationId === OTHER_ORG_ID,
+    )
+    const allowedReq = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync', reconnectChannelId: CHANNEL_ID }),
+    })
+    const allowedRes = await POST(allowedReq, { params: { provider: 'google_calendar' } })
+    expect(allowedRes.status).toBe(200)
+  })
+
   it('binds reconnectChannelId, expectedSubject, and loginHint when caller owns the target channel', async () => {
     mockFindOneWithDecryption.mockResolvedValue({
       id: CHANNEL_ID,
