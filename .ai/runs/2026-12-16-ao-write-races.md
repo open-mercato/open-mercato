@@ -34,10 +34,10 @@ Indexes/migrations, settings routes, encryption/KPI, docs (sibling PRs B, C, D).
 
 ### Phase 1: Fix the races
 
-- [ ] 1.1 C1 dispose conditional claim + concurrent-verdict test
-- [ ] 1.2 C2 projection row lock + terminal race test
-- [ ] 1.3 C6 trigger admission lock + soft-delete exclusion + tests
-- [ ] 1.4 C7 eval complete/cancel guards + case-run claim + tests
+- [x] 1.1 C1 dispose conditional claim + concurrent-verdict test — f765cde0d73
+- [x] 1.2 C2 projection row lock + terminal race test — 27ee11a96d9
+- [x] 1.3 C6 trigger admission lock + soft-delete exclusion + tests — 6903311165a
+- [x] 1.4 C7 eval complete/cancel guards + case-run claim + tests — 3a755dc1a15
 
 ### Phase 2: Ship
 
