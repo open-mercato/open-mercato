@@ -100,8 +100,8 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
         const grid = await apiRequest(request, 'GET', gridUrl, { token })
         const gridBody = await readJsonSafe<{ items: Array<{ id: string }> }>(grid)
         expect(gridBody?.items[0]?.id).toBe(quoteId)
-        const warmed = await apiRequest(request, 'GET', gridUrl, { token })
-        expect(warmed.headers()['x-om-cache']).toBe('hit')
+        const repeatedGrid = await apiRequest(request, 'GET', gridUrl, { token })
+        expect(repeatedGrid.headers()['x-om-cache']).toBeUndefined()
       }
 
       const send = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
