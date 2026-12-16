@@ -1333,6 +1333,7 @@
   "ui.devRuntime.issues.warmup_failed": "앱 시작이 완료되지 않았습니다",
   "ui.devRuntime.logs.empty": "진단 로그가 아직 없습니다.",
   "ui.devRuntime.logs.splashHint": "전체 시작 스트림:",
+  "ui.devRuntime.noIncident": "인시던트 세부 정보가 없습니다",
   "ui.dialog.close.ariaLabel": "닫기",
   "ui.dialogs.confirm.cancelText": "취소",
   "ui.dialogs.confirm.confirmText": "확인",

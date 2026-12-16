@@ -1333,6 +1333,7 @@
   "ui.devRuntime.issues.warmup_failed": "Aplikacja nie dokończyła uruchamiania",
   "ui.devRuntime.logs.empty": "Brak linii diagnostycznych.",
   "ui.devRuntime.logs.splashHint": "Pełny strumień startu:",
+  "ui.devRuntime.noIncident": "Brak szczegółów incydentu",
   "ui.dialog.close.ariaLabel": "Zamknij",
   "ui.dialogs.confirm.cancelText": "Anuluj",
   "ui.dialogs.confirm.confirmText": "Potwierdź",
