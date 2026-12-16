@@ -211,7 +211,7 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
   const token = await getAuthToken(request, 'superadmin')
   const actor = await createMultiOrgAdmin(request, {
     label: 'privacy-inbox-scope',
-    features: ['privacy.requests.view', 'privacy.requests.intake'],
+    features: ['privacy.requests.view', 'privacy.requests.intake', 'directory.organizations.view'],
   })
   const ids: string[] = []
   let forbiddenOrgId: string | null = null
