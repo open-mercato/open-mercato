@@ -83,6 +83,18 @@ export const dataExit: DataExitModuleDeclaration = {
   },
   gdprReturn: {
     entities: {
+      'checkout:checkout_session': {
+        allowFields: [
+          'id', 'organization_id', 'cart_id', 'store_id', 'link_id',
+          'channel', 'status', 'step', 'currency_code', 'locale', 'email', 'phone',
+          'customer_id', 'customer_user_id', 'delivery_window_id', 'payment_method_code',
+          'outcome_kind', 'sales_order_id', 'sales_quote_id', 'terms_accepted_at',
+          'expires_at', 'completed_at', 'created_at', 'updated_at', 'deleted_at',
+        ],
+      },
+      'checkout:checkout_session_event': {
+        allowFields: ['id', 'organization_id', 'session_id', 'kind', 'actor', 'created_at'],
+      },
       'checkout:checkout_link_template': {
         allowFields: [...CHECKOUT_LINK_TEMPLATE_ALLOW_FIELDS],
         allowNestedPaths: {
