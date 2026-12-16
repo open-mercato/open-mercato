@@ -162,6 +162,7 @@ services:
       - pkg_cart_dist:/app/packages/cart/dist
       - pkg_customer_groups_dist:/app/packages/customer-groups/dist
       - pkg_ecommerce_dist:/app/packages/ecommerce/dist
+      - pkg_ledger_dist:/app/packages/ledger/dist
       - pkg_promotions_dist:/app/packages/promotions/dist
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
@@ -328,6 +329,7 @@ services:
       - pkg_cart_dist:/app/packages/cart/dist
       - pkg_customer_groups_dist:/app/packages/customer-groups/dist
       - pkg_ecommerce_dist:/app/packages/ecommerce/dist
+      - pkg_ledger_dist:/app/packages/ledger/dist
       - pkg_promotions_dist:/app/packages/promotions/dist
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
@@ -706,6 +708,8 @@ volumes:
     name: mercato-pkg-customer-groups-dist-${DEPLOY_ENV:-local}
   pkg_ecommerce_dist:
     name: mercato-pkg-ecommerce-dist-${DEPLOY_ENV:-local}
+  pkg_ledger_dist:
+    name: mercato-pkg-ledger-dist-${DEPLOY_ENV:-local}
   pkg_promotions_dist:
     name: mercato-pkg-promotions-dist-${DEPLOY_ENV:-local}
   pkg_events_dist:

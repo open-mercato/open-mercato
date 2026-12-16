@@ -411,28 +411,31 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // reported it as drift and `template:sync:fix` would have silently
   // re-enabled it there.
   ledger: {
-    source: `  { id: 'ledger', from: '@open-mercato/core' },`,
-    template: `  // General Ledger core engine — ships with the scaffold but stays disabled
-  // here until its module fact-sheet gains catalog coverage (run the
+    source: `  { id: 'ledger', from: '@open-mercato/ledger' },`,
+    template: `  // General Ledger core engine — stays disabled in the scaffold until its
+  // module fact-sheet gains catalog coverage (run the
   // om-refresh-standalone-harness skill to add it, then enable this line).
   // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
-  // deliberate divergence, not drift.
-  // { id: 'ledger', from: '@open-mercato/core' },`,
+  // deliberate divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'ledger', from: '@open-mercato/ledger' },`,
   },
   sales_invoices_gl_posting: {
-    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
+    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
     template: `  // Sales Invoice GL Posting — requires the General Ledger above, so it stays
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
-  // (scripts/template-sync.ts) as a deliberate divergence, not drift.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
+  // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
+  // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
   },
   journal_entry_line_dimensions: {
-    source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/core' },`,
+    source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
     template: `  // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
   // ledger, so it stays disabled here while ledger is. Tracked in
   // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
-  // divergence, not drift.
-  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/core' },`,
+  // divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
   },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,

@@ -36,6 +36,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..')
 const ALIASES = [
   { test: /^#generated\/(.*)$/, to: (m) => path.join(ROOT, 'packages/core/generated', m[1]) },
   { test: /^@open-mercato\/core\/generated\/(.*)$/, to: (m) => path.join(ROOT, 'packages/core/generated', m[1]) },
+  { test: /^@open-mercato\/ledger\/(.*)$/, to: (m) => path.join(ROOT, 'packages/ledger/src', m[1]) },
   { test: /^@open-mercato\/core\/(.*)$/, to: (m) => path.join(ROOT, 'packages/core/src', m[1]) },
   { test: /^@open-mercato\/content\/(.*)$/, to: (m) => path.join(ROOT, 'packages/content/src', m[1]) },
   { test: /^@open-mercato\/cli\/(.*)$/, to: (m) => path.join(ROOT, 'packages/cli/src', m[1]) },
