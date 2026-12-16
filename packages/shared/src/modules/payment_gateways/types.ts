@@ -255,6 +255,10 @@ export interface CancelResult {
 export interface GetStatusInput {
   sessionId: string
   credentials: Record<string, unknown>
+  /** Expected transaction amount from the stored GatewayTransaction so adapters can reject agreeing positive underpayments. */
+  expectedAmount?: number
+  /** Expected transaction currency code (ISO 4217) from the stored GatewayTransaction. */
+  expectedCurrency?: string
 }
 
 export interface GatewayPaymentStatus {
