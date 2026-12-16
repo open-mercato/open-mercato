@@ -697,7 +697,7 @@ describe('unitPriceOverride — D-R5-19 (slice CA2b, D-CA2b-1)', () => {
     expect(stored.unitPriceOverride).toMatchObject({ amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 })
     expect(stored.unitPriceOverrideBasis).toBe('net')
     expect(stored.unitPriceNet).toBe('19.99')
-    expect(stored.unitPriceGross).toBeNull()
+    expect(stored.unitPriceGross).toBe('23.99')
     expect(stored.taxRate).toBe('20')
     expect(stored.priceRowId).toBeNull()
     expect(stored.priceKindId).toBeNull()
@@ -729,11 +729,39 @@ describe('unitPriceOverride — D-R5-19 (slice CA2b, D-CA2b-1)', () => {
 
     expect(result.status).toBe('added')
     expect(seededCartLines[0].unitPriceGross).toBe('49.5')
-    expect(seededCartLines[0].unitPriceNet).toBeNull()
+    expect(seededCartLines[0].unitPriceNet).toBe('45.83')
     expect(seededCartLines[0].taxRate).toBe('8.0000')
     expect(calculation.calculateLine).toHaveBeenCalledWith(expect.objectContaining({
       line: expect.objectContaining({ unitPriceGrossExact: '49.5', unitPriceNetExact: null, taxRate: 8 }),
     }))
+  })
+
+  it('refuses a system context scoped to another tenant or organization than the cart with 403', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const resolveLinePrice = jest.fn()
+    const scopedTo = (tenantId: string, organizationId: string): CommandRuntimeContext => ({
+      ...systemCtx(makeEm(), { resolveLinePrice }),
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      organizationScope: { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId },
+    })
+
+    await expect(handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      scopedTo('other-tenant', ORG_ID),
+    )).rejects.toMatchObject({ status: 403 })
+    await expect(handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      scopedTo(TENANT_ID, 'other-org'),
+    )).rejects.toMatchObject({ status: 403 })
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+
+    const result = await handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      { ...scopedTo(TENANT_ID, ORG_ID), container: systemCtx(makeEm()).container },
+    )
+    expect(result.status).toBe('added')
   })
 
   it("prefers the variant's own tax rate over the product's when no row carries one", async () => {
@@ -823,6 +851,38 @@ describe('unitPriceOverride — D-R5-19 (slice CA2b, D-CA2b-1)', () => {
     expect(seededCartLines[0].priceRowId).toBe('price-row-1')
     expect(seededCartLines[0].unitPriceOverride).toBeNull()
     expect(seededCartLines[0].unitPriceOverrideBasis).toBeNull()
+  })
+
+  it('a merge that replaces a different override is undone back to the previous override', async () => {
+    seedOverrideLine()
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const ctx = systemCtx(makeEm())
+
+    const merged = await handler.execute(addInput({ quantity: 1, unitPriceOverride: { amount: usd('30.00'), basis: 'gross' } }), ctx)
+
+    expect(merged.status).toBe('merged')
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '30' })
+    expect(seededCartLines[0].unitPriceOverrideBasis).toBe('gross')
+    expect(seededCartLines[0].unitPriceGross).toBe('30')
+    expect(seededCartLines[0].unitPriceNet).toBe('25')
+
+    const logEntry = await handler.buildLog!({ input: {} as any, result: merged, ctx, snapshots: {} })
+    expect((logEntry as any).payload.undo.beforeUnitPriceOverride).toEqual({
+      amount: '19.99',
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 2,
+      basis: 'net',
+    })
+    await handler.undo!({
+      input: {} as any,
+      ctx,
+      logEntry: { ...(logEntry as any), commandPayload: (logEntry as any).payload } as unknown as CommandUndoLogEntry,
+    })
+
+    expect(seededCartLines[0].quantity).toBe('2')
+    expect(seededCartLines[0].unitPriceNet).toBe('19.99')
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 })
+    expect(seededCartLines[0].unitPriceOverrideBasis).toBe('net')
   })
 
   it('a plain add that merges into an override line keeps the override', async () => {

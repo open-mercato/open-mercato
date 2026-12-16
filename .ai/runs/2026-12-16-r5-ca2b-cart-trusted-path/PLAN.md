@@ -25,6 +25,7 @@
 | 2 | 2.2 | TRUST-02 HTTP half: public line bodies refuse unitPriceOverride | inline | done | 105ee8781c |
 | 2 | 2.3 | Upgrade note and spec rev 10.12 | inline | done | 5cd4b0569e |
 | 2 | 2.4-gate-fix | Gate fixes: money check type members, core compat snapshot copy | inline | done | 6c672ea1c1 |
+| 3 | 3.1-review-fix | Review fixes: override lines store both unit sides (M1), override privilege scoped to the cart's tenant/org (m2), merge-replace undo test (m3) | inline | done | (this commit) |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session, and Steps 1.2–1.5 share one design (the identity table, the override shape and its pricing helper).
 

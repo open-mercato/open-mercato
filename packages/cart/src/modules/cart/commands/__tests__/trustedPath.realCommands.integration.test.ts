@@ -124,7 +124,7 @@ describeWithPostgres('cart trusted path (real commands, PostgreSQL) — TC-CART-
     expect(overrideLine.unitPriceOverride?.currencyCode).toBe('USD')
     expect(Number(overrideLine.unitPriceOverride?.amount)).toBe(25)
     expect(Number(overrideLine.unitPriceGross)).toBe(25)
-    expect(overrideLine.unitPriceNet).toBeNull()
+    expect(Number(overrideLine.unitPriceNet)).toBe(20.83)
     expect(Number(overrideLine.taxRate)).toBe(20)
     expect(overrideLine.priceRowId).toBeNull()
     expect(overrideLine.priceKindId).toBeNull()

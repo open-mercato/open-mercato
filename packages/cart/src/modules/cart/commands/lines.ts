@@ -6,7 +6,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { badRequest, conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -480,8 +480,11 @@ async function priceLineFromUnitPriceOverride(
  * body carries the field (`.strict()`), so any other caller is a programming error: refused.
  */
 function assertUnitPriceOverrideAllowed(ctx: CommandRuntimeContext, cart: Cart): void {
-  if (ctx.systemActor === true && cart.channel === 'pay_link') return
-  throw forbidden('[internal] unitPriceOverride may only be set by the trusted pay-link seeding path')
+  if (ctx.systemActor !== true || cart.channel !== 'pay_link') {
+    throw forbidden('[internal] unitPriceOverride may only be set by the trusted pay-link seeding path')
+  }
+  ensureTenantScope(ctx, cart.tenantId)
+  ensureOrganizationScope(ctx, cart.organizationId)
 }
 
 // ---------------------------------------------------------------------------

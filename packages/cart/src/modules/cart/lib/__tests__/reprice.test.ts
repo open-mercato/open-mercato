@@ -237,7 +237,7 @@ describe('buildCartLineRepricePhases', () => {
 
       expect(plainLine.unitPriceNet).toBe('8')
       expect(overrideLine.unitPriceGross).toBe('49.00')
-      expect(overrideLine.unitPriceNet).toBeNull()
+      expect(overrideLine.unitPriceNet).toBe('39.84')
       expect(overrideLine.taxRate).toBe('23')
       expect(overrideLine.priceRowId).toBeNull()
       expect(overrideLine.priceKindId).toBeNull()
@@ -259,6 +259,7 @@ describe('buildCartLineRepricePhases', () => {
       for (const phase of phases) await phase()
 
       expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(overrideLine.unitPriceNet).toBe('45.37')
       expect(overrideLine.taxRate).toBe('8')
       expect(touched).toEqual([overrideLine])
     })
@@ -276,7 +277,7 @@ describe('buildCartLineRepricePhases', () => {
       for (const phase of phases) await phase()
 
       expect(line.unitPriceNet).toBe('5.5')
-      expect(line.unitPriceGross).toBeNull()
+      expect(line.unitPriceGross).toBe('6.6')
       expect(line.priceRowId).toBeNull()
     })
   })
@@ -341,6 +342,24 @@ describe('toCartTotalsLineSnapshot', () => {
       taxRate: 20,
       discountAmount: null,
       discountAmountBasis: null,
+    })
+  })
+
+  it('feeds an override line to the totals from its override side alone, never the derived side (slice CA2b, §4.2)', () => {
+    const line = makeLine({
+      unitPriceOverride: { amount: '49.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'gross',
+      unitPriceNet: '40.83',
+      unitPriceGross: '49.00',
+      taxRate: '20',
+    })
+    const snapshot = toCartTotalsLineSnapshot(line, 'USD')
+    expect(snapshot).toMatchObject({
+      unitPriceNet: null,
+      unitPriceGross: null,
+      unitPriceNetExact: null,
+      unitPriceGrossExact: '49.00',
+      taxRate: 20,
     })
   })
 

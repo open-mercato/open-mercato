@@ -13,7 +13,7 @@ import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core
 import { Cart, CartLine } from '../data/entities'
 import { absDecimal, decimalToString, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 import { resolvedPriceString, samePrice } from './exactPricing'
-import { applyUnitPriceOverrideSnapshot, hasUnitPriceOverride, pickOverrideTaxRate, readUnitPriceOverride } from './unitPriceOverride'
+import { applyUnitPriceOverrideSnapshot, pickOverrideTaxRate, readUnitPriceOverride, unitPriceOverrideTotalsInput } from './unitPriceOverride'
 
 // Step 5.1 — the whole-cart re-pricing engine behind the `cart.reprice` command (triggers
 // 2-4, §5.2) and the real `Cart.totals` aggregate (§3.2). Closes the gap NOTIFY.md has
@@ -149,13 +149,28 @@ function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedA
   line.pricedAt = pricedAt
 }
 
+/**
+ * Release 5, slice CA2b (§4.2) — an override line stores both unit sides, but its totals come
+ * from the override side alone, so the derived side never shifts them by a rounding step.
+ */
+function lineUnitPriceInputs(line: CartLine) {
+  const override = readUnitPriceOverride(line)
+  if (override) return unitPriceOverrideTotalsInput(override, line.taxRate ?? null)
+  return {
+    unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+    unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+    unitPriceNetExact: line.unitPriceNet ?? null,
+    unitPriceGrossExact: line.unitPriceGross ?? null,
+    taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+  }
+}
+
 async function computeLineTotals(
   salesCalculationService: SalesCalculationService,
   cart: Cart,
   line: CartLine,
   amountDecimalPlaces: number,
 ): Promise<Record<string, unknown>> {
-  const exactOnly = hasUnitPriceOverride(line)
   const result = await salesCalculationService.calculateLine({
     documentKind: 'quote',
     line: {
@@ -165,11 +180,7 @@ async function computeLineTotals(
       name: line.name,
       quantity: Number(line.quantity),
       currencyCode: cart.currencyCode,
-      unitPriceNet: !exactOnly && line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
-      unitPriceGross: !exactOnly && line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
-      unitPriceNetExact: line.unitPriceNet ?? null,
-      unitPriceGrossExact: line.unitPriceGross ?? null,
-      taxRate: line.taxRate !== null ? Number(line.taxRate) : null,
+      ...lineUnitPriceInputs(line),
       configuration: line.configuration ?? null,
     },
     context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
@@ -295,14 +306,10 @@ export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): 
     quantity: Number(line.quantity),
     quantityUnit: line.quantityUnit ?? null,
     currencyCode,
-    unitPriceNet: line.unitPriceNet !== null ? Number(line.unitPriceNet) : null,
-    unitPriceGross: line.unitPriceGross !== null ? Number(line.unitPriceGross) : null,
-    unitPriceNetExact: line.unitPriceNet ?? null,
-    unitPriceGrossExact: line.unitPriceGross ?? null,
+    ...lineUnitPriceInputs(line),
     discountAmount,
     discountAmountExact,
     discountAmountBasis: discountAmount !== null ? 'line' : null,
-    taxRate: line.taxRate !== null ? Number(line.taxRate) : null,
     configuration: line.configuration ?? null,
   }
 }

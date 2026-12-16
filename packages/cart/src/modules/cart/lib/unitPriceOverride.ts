@@ -1,5 +1,6 @@
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { countDecimalPlaces, decimalToString, divideDecimals, roundDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { isNegativeMoney } from '@open-mercato/shared/lib/money'
 import type { Money } from '@open-mercato/shared/lib/money'
 import type { Cart, CartLine, CartLineUnitPriceOverrideBasis } from '../data/entities'
@@ -17,7 +18,10 @@ export type CartLineUnitPriceOverrideInput = {
 export type StoredUnitPriceOverride = {
   amount: string
   basis: CartLineUnitPriceOverrideBasis
+  currencyDecimalPlaces: number
 }
+
+const DEFAULT_CURRENCY_DECIMAL_PLACES = 2
 
 type TaxRateSource = string | number | null | undefined
 
@@ -25,7 +29,12 @@ export function readUnitPriceOverride(line: Pick<CartLine, 'unitPriceOverride' |
   const columns = line.unitPriceOverride
   const basis = line.unitPriceOverrideBasis
   if (!columns || columns.amount == null || (basis !== 'net' && basis !== 'gross')) return null
-  return { amount: String(columns.amount), basis }
+  const decimalPlaces = Number(columns.currencyDecimalPlaces)
+  return {
+    amount: String(columns.amount),
+    basis,
+    currencyDecimalPlaces: Number.isInteger(decimalPlaces) && decimalPlaces >= 0 ? decimalPlaces : DEFAULT_CURRENCY_DECIMAL_PLACES,
+  }
 }
 
 export function hasUnitPriceOverride(line: Pick<CartLine, 'unitPriceOverride' | 'unitPriceOverrideBasis'>): boolean {
@@ -50,7 +59,8 @@ export function parseUnitPriceOverrideInput(cart: Pick<Cart, 'currencyCode'>, in
   if (isNegativeMoney(amount)) {
     throw badRequest('[internal] unitPriceOverride.amount must not be negative')
   }
-  return { amount: moneyToColumns(amount).amount, basis: input.basis }
+  const columns = moneyToColumns(amount)
+  return { amount: columns.amount, basis: input.basis, currencyDecimalPlaces: columns.currencyDecimalPlaces }
 }
 
 export function writeUnitPriceOverride(line: CartLine, money: Money, basis: CartLineUnitPriceOverrideBasis): void {
@@ -71,10 +81,27 @@ export function pickOverrideTaxRate(resolvedTaxRatePercent: number | null | unde
   return null
 }
 
-/** The line's price snapshot under an override: no price row, kind or tier is recorded. */
+/**
+ * The other side of an override's unit price, derived at the line's tax rate the way
+ * `taxCalculationService` derives a price row's: rounded to the currency's decimals (or the
+ * amount's own, when finer). Only stored for the readers that need both sides (promotions, the
+ * line view); line and cart totals keep using the override side alone.
+ */
+export function deriveUnitPriceOverrideCounterpart(override: StoredUnitPriceOverride, taxRate: string | null): string {
+  const amount = toDecimal(override.amount)
+  const fraction = taxRate !== null && taxRate.trim() !== '' ? divideDecimals(taxRate, 100) : toDecimal(0)
+  if (!fraction.gt(0)) return decimalToString(amount)
+  const multiplier = fraction.plus(1)
+  const decimalPlaces = Math.max(override.currencyDecimalPlaces, countDecimalPlaces(amount))
+  const counterpart = override.basis === 'net' ? amount.times(multiplier) : divideDecimals(amount, multiplier)
+  return decimalToString(roundDecimal(counterpart, decimalPlaces))
+}
+
+/** The line's price snapshot under an override: both unit sides, no price row, kind or tier. */
 export function applyUnitPriceOverrideSnapshot(line: CartLine, override: StoredUnitPriceOverride, taxRate: string | null, pricedAt: Date): void {
-  line.unitPriceNet = override.basis === 'net' ? override.amount : null
-  line.unitPriceGross = override.basis === 'gross' ? override.amount : null
+  const counterpart = deriveUnitPriceOverrideCounterpart(override, taxRate)
+  line.unitPriceNet = override.basis === 'net' ? override.amount : counterpart
+  line.unitPriceGross = override.basis === 'gross' ? override.amount : counterpart
   line.taxRate = taxRate
   line.priceKindId = null
   line.priceRowId = null
