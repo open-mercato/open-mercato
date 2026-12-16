@@ -20,7 +20,7 @@ import {
   createSalesOrderFixture,
   deleteSalesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/salesFixtures'
-import { ensureBooleanFeatureToggle, ensureRoleFeatures } from './helpers/wmsFixtures'
+import { ensureBooleanFeatureToggle, ensureRoleFeatures } from '../../wms/__integration__/helpers/wmsFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog', 'sales', 'wms_sales', 'feature_toggles', 'notifications'],
