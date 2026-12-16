@@ -242,6 +242,7 @@
   "sales.config.adjustmentKinds.table.empty": "Noch keine Anpassungsarten.",
   "sales.config.adjustmentKinds.table.label": "Bezeichnung",
   "sales.config.adjustmentKinds.title": "Anpassungsarten",
+  "sales.config.nav.sales": "Vertrieb",
   "sales.config.numbering.actions.refresh": "Aktualisieren",
   "sales.config.numbering.actions.refreshing": "Aktualisieren…",
   "sales.config.numbering.actions.reset": "Änderungen zurücksetzen",

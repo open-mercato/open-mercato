@@ -168,6 +168,16 @@ describe('createInitialProductFormValues', () => {
     const second = createInitialProductFormValues()
     expect(first.mediaDraftId).not.toBe(second.mediaDraftId)
   })
+
+  it('uses the provided localized title for the default variant', () => {
+    const values = createInitialProductFormValues({ defaultVariantTitle: 'Domyślny wariant' })
+    expect(values.variants[0].title).toBe('Domyślny wariant')
+    expect(values.variants[0].isDefault).toBe(true)
+  })
+
+  it('keeps the English default variant title when no title is provided', () => {
+    expect(createInitialProductFormValues().variants[0].title).toBe('Default variant')
+  })
 })
 
 describe('createVariantDraft', () => {

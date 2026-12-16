@@ -242,6 +242,7 @@
   "sales.config.adjustmentKinds.table.empty": "No adjustment kinds yet.",
   "sales.config.adjustmentKinds.table.label": "Label",
   "sales.config.adjustmentKinds.title": "Adjustment kinds",
+  "sales.config.nav.sales": "Sales",
   "sales.config.numbering.actions.refresh": "Refresh",
   "sales.config.numbering.actions.refreshing": "Refreshing…",
   "sales.config.numbering.actions.reset": "Reset changes",

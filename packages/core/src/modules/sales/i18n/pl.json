@@ -242,6 +242,7 @@
   "sales.config.adjustmentKinds.table.empty": "Brak typów korekt.",
   "sales.config.adjustmentKinds.table.label": "Etykieta",
   "sales.config.adjustmentKinds.title": "Typy korekt",
+  "sales.config.nav.sales": "Sprzedaż",
   "sales.config.numbering.actions.refresh": "Odśwież",
   "sales.config.numbering.actions.refreshing": "Odświeżanie…",
   "sales.config.numbering.actions.reset": "Resetuj zmiany",

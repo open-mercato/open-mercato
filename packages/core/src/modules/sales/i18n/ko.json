@@ -242,6 +242,7 @@
   "sales.config.adjustmentKinds.table.empty": "아직 조정 종류가 없습니다.",
   "sales.config.adjustmentKinds.table.label": "라벨",
   "sales.config.adjustmentKinds.title": "조정 종류",
+  "sales.config.nav.sales": "판매",
   "sales.config.numbering.actions.refresh": "새로고침",
   "sales.config.numbering.actions.refreshing": "새로고침 중…",
   "sales.config.numbering.actions.reset": "변경사항 초기화",

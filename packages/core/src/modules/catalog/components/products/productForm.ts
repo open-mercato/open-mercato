@@ -672,11 +672,18 @@ export const complianceFormValuesFromApiRecord = (
   };
 };
 
-export const createInitialProductFormValues = (): ProductFormValues => ({
+export const createInitialProductFormValues = (
+  options: { defaultVariantTitle?: string } = {},
+): ProductFormValues => ({
   ...BASE_INITIAL_VALUES,
   firstListedAt: new Date().toISOString().slice(0, 10),
   mediaDraftId: createLocalId(),
-  variants: [createVariantDraft(null, { isDefault: true })],
+  variants: [
+    createVariantDraft(null, {
+      isDefault: true,
+      ...(options.defaultVariantTitle ? { title: options.defaultVariantTitle } : {}),
+    }),
+  ],
 });
 
 export const createVariantDraft = (
