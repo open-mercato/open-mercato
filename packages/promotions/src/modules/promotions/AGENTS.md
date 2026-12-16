@@ -16,7 +16,7 @@ Use `promotions` for the rule-tree evaluation engine, promotional codes, and the
 
 ## Ask First
 
-- Ask before building any Phase 4/5 surface (the extensibility registry, custom rule/benefit types, admin configurator widgets, delivery/payment/address/consent rule types) — these are explicitly hidden in Release 4 (D-R4-14) pending a real data source or owner decision.
+- Ask before building any Phase 4/5 surface (the extensibility registry, custom rule/benefit types, admin configurator widgets, payment/address/consent rule types) — these are explicitly hidden in Release 4 (D-R4-14) pending a real data source or owner decision.
 - Ask before adding a sixth DI service or changing any of the five frozen DI token names (`promotionCacheService`, `promotionCodeService`, `promotionCodeGenerationService`, `promotionUsageService`, `promotionsService`) — SPEC-055's "Release 4 Contract Freeze" names them as STABLE.
 - Ask before changing rounding (half-up at the currency's fraction digits) or the per-benefit `max_discount` ratio-scaling rule across multiple `LINE_DISCOUNT` effects — both are documented judgment calls with worked test cases (`TC-PROM-014`, `TC-PROM-065`) pinned to them.
 - Ask before adding FX conversion to budget enforcement — the current cross-currency skip is deliberate, not a gap waiting to be filled casually.
@@ -55,9 +55,9 @@ yarn jest src/modules/promotions
 
 Pass 1 → Pass 2 → Pass 3, orchestrated by `lib/evaluation-engine.ts`'s `evaluatePromotions` (date window, excluded tags, currency eligibility, optimistic budget pre-check, non-cumulative `break`, tag accumulation — ordering/cumulativity/tag-exclusion all live here; there is no separate `lib/tag-exclusion.ts`).
 
-- **Pass 1 — `lib/rule-evaluators.ts`**: eleven Release-4 rule types (`order_value`, `order_date`, `product_count`, `cart_weight`, `row_total`, `product`, `category` [includes descendants, D-R4-15], `product_attribute`, `customer_group`, `customer_order_history`, `code`). Six more types are reserved in the data model but hidden until a real data source exists (D-R4-14) — do not wire them up speculatively.
+- **Pass 1 — `lib/rule-evaluators.ts`**: evaluators for the nine shipped rule types (`order_value`, `order_date`, `product_count`, `row_total`, `product`, `category` [includes descendants, D-R4-15], `customer_group`, `code`, `delivery_method` [false without in-process delivery context]) and for three hidden ones (`cart_weight`, `product_attribute`, `customer_order_history`). Five more types are reserved in the data model but hidden without an evaluator until a real data source exists (D-R4-14) — do not wire them up speculatively.
 - **Pass 2 — `lib/unit-selection.ts`**: selector ordering, cart-wide cap budget spending (`max_quantity`/`max_lines`/`quantity_step`).
-- **Pass 3 — `lib/effect-resolvers.ts`**: four resolved effect types — `LINE_DISCOUNT`, `CART_DISCOUNT`, `ADD_FREE_ITEM` real; `DELIVERY_DISCOUNT` defined but unreachable in Release 4 (no rule set can produce it, D-R4-14).
+- **Pass 3 — `lib/effect-resolvers.ts`**: four resolved effect types — `LINE_DISCOUNT`, `CART_DISCOUNT`, `ADD_FREE_ITEM`, and `DELIVERY_DISCOUNT`, which resolves only when an in-process caller passes `deliveryMethodCode` and a `Money` `deliveryCost` (checkout): gross basis, `amountNet = amountGross` (D-R5-PR8), no effect for a cost in another currency. `POST /api/promotions/evaluate` rejects delivery context (D-R5-PR5).
 
 ## Key Entities (`data/entities.ts`)
 

@@ -43,7 +43,9 @@
  * attempt that was refused and is backing off.
  *
  * CA6 and CA9a extend this harness with their own commands and peer services (approval,
- * proposals, merge); keep it cart-only until they do.
+ * proposals, merge); keep it cart-only until they do. CA2b adds optional per-context
+ * registrations (`storeContextService`, `rbacService`, `actionLogService`) and a trusted
+ * `system` context built by `buildTrustedCommandContext`, for the `cart.create` trusted path.
  *
  * Database: `OM_CART_PG_URL` names a throwaway database explicitly; otherwise, under
  * `OM_PG_INTEGRATION=1` (the `test:pg-integration` CI job), each suite starts its own
@@ -58,8 +60,10 @@ import {
   CommandBus,
   type CommandExecuteResult,
   type CommandExecutionOptions,
+  type CommandLogMetadata,
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
+import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   CatalogOffer,
@@ -255,14 +259,60 @@ export type SeededGiftPromotion = {
   giftProductId: string
 }
 
+/** Optional per-context DI registrations; an omitted service stays unregistered. */
+export type HarnessContextServices = {
+  storeContextService?: unknown
+  rbacService?: unknown
+  actionLogService?: unknown
+}
+
+export type TrustedHarnessContext = { ctx: CommandRuntimeContext; metadata: CommandLogMetadata }
+
+/** One audit entry the command bus handed to `actionLogService.log`. */
+export type RecordedActionLog = Record<string, unknown>
+
+/** An `actionLogService` that records what the command bus logs and claims nothing. */
+export function createRecordingActionLogService(): { service: unknown; entries: RecordedActionLog[] } {
+  const entries: RecordedActionLog[] = []
+  const service = {
+    async log(input: RecordedActionLog) {
+      const entry = { id: randomUUID(), ...input }
+      entries.push(entry)
+      return entry
+    },
+    async findByUndoToken() {
+      return null
+    },
+    async findByOperationId() {
+      return null
+    },
+    async claimForUndo() {
+      return false
+    },
+    async releaseUndoClaim() {
+      return false
+    },
+    async markUndone() {
+      return null
+    },
+    async claimForRedo() {
+      return false
+    },
+  }
+  return { service, entries }
+}
+
 export type CartRaceHarness = {
   orm: MikroORM
   checkpoints: CheckpointRegistry
   /** Every `evaluate` call the promotions stub answered, in call order. */
   evaluations: RecordedEvaluation[]
   newTenant(): TenantScope
-  requestContext(scope: TenantScope): CommandRuntimeContext
+  requestContext(scope: TenantScope, services?: HarnessContextServices): CommandRuntimeContext
+  /** A request-less `system` context (`buildTrustedCommandContext`) and its audit metadata. */
+  systemContext(scope: TenantScope, reason: string, services?: HarnessContextServices): TrustedHarnessContext
   run<TInput, TResult>(commandId: string, input: TInput, scope: TenantScope): Promise<TResult>
+  runInContext<TInput, TResult>(commandId: string, input: TInput, ctx: CommandRuntimeContext, metadata?: CommandLogMetadata): Promise<TResult>
   seedPricedProduct(scope: TenantScope): Promise<SeededProduct>
   /** A cart with one customer line per product, quantity 1, priced at the base tier. */
   seedBasketCart(scope: TenantScope, products: SeededProduct[]): Promise<SeededCart>
@@ -407,7 +457,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     },
   }
 
-  function buildRequestContainer(): AwilixContainer {
+  function buildRequestContainer(services: HarnessContextServices = {}): AwilixContainer {
     const container = createContainer()
     container.register({
       em: asValue(orm.em.fork()),
@@ -418,12 +468,15 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
       salesCalculationService: asValue(salesCalculation),
       promotionsService: asValue(promotions),
     })
+    if (services.storeContextService !== undefined) container.register({ storeContextService: asValue(services.storeContextService) })
+    if (services.rbacService !== undefined) container.register({ rbacService: asValue(services.rbacService) })
+    if (services.actionLogService !== undefined) container.register({ actionLogService: asValue(services.actionLogService) })
     return container
   }
 
-  function requestContext(scope: TenantScope): CommandRuntimeContext {
+  function requestContext(scope: TenantScope, services?: HarnessContextServices): CommandRuntimeContext {
     return {
-      container: buildRequestContainer(),
+      container: buildRequestContainer(services),
       auth: { sub: 'cart-race-harness', tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
@@ -431,11 +484,25 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     }
   }
 
+  function systemContext(scope: TenantScope, reason: string, services?: HarnessContextServices): TrustedHarnessContext {
+    const trusted = buildTrustedCommandContext({ ...scope, actorType: 'system', reason })
+    return { ctx: { ...trusted.ctx, container: buildRequestContainer(services) }, metadata: trusted.auditMetadata }
+  }
+
   const inFlightCalls = new Set<Promise<void>>()
 
   function run<TInput, TResult>(commandId: string, input: TInput, scope: TenantScope): Promise<TResult> {
+    return runInContext<TInput, TResult>(commandId, input, requestContext(scope))
+  }
+
+  function runInContext<TInput, TResult>(
+    commandId: string,
+    input: TInput,
+    ctx: CommandRuntimeContext,
+    metadata?: CommandLogMetadata,
+  ): Promise<TResult> {
     const execution = commandBus
-      .execute<TInput, TResult>(commandId, { input, ctx: requestContext(scope) })
+      .execute<TInput, TResult>(commandId, { input, ctx, ...(metadata ? { metadata } : {}) })
       .then(({ result }) => result)
     const settled = execution.then(
       () => undefined,
@@ -670,7 +737,9 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     evaluations,
     newTenant: () => ({ tenantId: randomUUID(), organizationId: randomUUID() }),
     requestContext,
+    systemContext,
     run,
+    runInContext,
     seedPricedProduct,
     seedBasketCart,
     seedGiftCodePromotion,
