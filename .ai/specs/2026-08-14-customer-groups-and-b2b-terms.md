@@ -1363,6 +1363,19 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-16 (Release 5 re-landing step CG6 implemented, #12745)
+
+- CG6 implemented: `CustomerPurchaseApproval` with the two decision slots and an `amount_gross_` `MoneyColumns` embed (RL-13), no e-mail columns, the partial unique index on the pending subject, and the two slot-decider checks; schema migration with a real `down()` and a separate forward-only backfill of the decision-note encryption map (§8.4, C4). `customerPurchaseApprovalService` and `customerPurchaseApprovalServiceFactory` are registered `.scoped()` with the resolving scope's `customerGroupsService`, and `customer_accounts`' `customerRbacService` and `configs`' `moduleConfigService` are soft peers. Nothing calls the service in production until cart CA6/CA7 and SA3, and there are no routes until CG7.
+- §6 factory type: the factory returns `TransactionalCustomerPurchaseApprovalService`, the service plus `drainPendingEvents()`, as for credit (CG2b). A queued event carries no `recipientUserIds`: `emitPendingApprovalEvents(events, { em, rbac })` resolves the portal audience at emit time, after the caller's commit, with the same helper the service uses.
+- §6.6 transitions: decide, withdraw and the expiry sweep are each one `UPDATE … RETURNING` guarded on `status = 'pending'`, the slot still `pending` and `expires_at > now()` on the database clock. The decide statement computes the new status with a `CASE` over the other slot in the same statement, and only the call whose statement returned the row emits. This fixes the reference's two-step flip, which let a mid-way decider emit a second `approval.approved` under policy `both`; the real-Postgres suite repeats that race 20 times.
+- §5.6 derived expiry: reads report a pending row past `expires_at` as `expired`, and `getActiveApprovalForSubject` returns `null` for it. `requestApproval` first expires a stale pending row of the same subject (emitting `approval.expired` once) so the partial unique index admits the new request; the insert is `ON CONFLICT … DO NOTHING`, so a lost race answers `created: false` and leaves an outer transaction usable.
+- §6 `withdrawApproval`: a customer user of another company gets `approval_not_found` (as on decide), and a same-company user who is not the requester gets `approval_withdraw_forbidden`; the company is read from `customer_users`, never trusted from the caller.
+- §6 factory path: as for credit, the terms read goes through the DI `customerGroupsService` bound to the request `em`, so it takes a second pooled connection while the caller's transaction is open.
+- `isCustomerPurchaseApprovalServiceError` is the duck-typed guard (`name` plus a known `code`, #8820).
+- §8.4 privacy: the data class `customer_groups.purchase_approvals` (portal users and staff users) keeps the rows with their ids and amounts and clears the decision note of every slot the subject decided; a strict hard delete is blocked with an anonymize fallback (owner decision, option (a)).
+- §11: CG6 adds the shared schedule helper `registerCustomerGroupsSchedules` and `seedDefaults` with the hourly tenant-scoped `expire-approvals` registration; the `customer_groups.register-schedules` upgrade action for existing tenants stays in CG5a (RL-18). The release containing cart CA7 must contain CG5a (owner decision, recorded for the release checklist).
+- §5.6 `expires_at`: computed in SQL as `now() + (days::double precision * interval '1 day')`, so a fractional `approval_expiry_days` works; an invalid or non-positive setting falls back to 14 days.
+
 ### 2026-12-16 — CG6 sequencing (owner decision RL-18 of the eComm Release 5 re-landing)
 
 - §14 Phase 4: CG6 depends on CG1 and CG2b only. CG6 uses nothing from CG3a, CG3b, CG4, CG5a or CG5b. The former CG5b dependency only kept the shared schedule helper in track order.
