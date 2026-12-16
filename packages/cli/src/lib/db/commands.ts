@@ -27,6 +27,9 @@ import {
   type AppliedMigration,
 } from './migration-reindex'
 import { grantNewModuleRoleFeaturesAfterMigrate, isAutoGrantModuleRoleFeaturesEnabled } from './module-role-features'
+import { RENAMED_MODULES } from '@open-mercato/shared/lib/modules/renamed-modules'
+import { createCliMaintenanceClient } from './maintenance-client'
+import { migrationTableName, reconcileRenamedModules, selectApplicableRenames } from './renamed-modules-reconcile'
 
 const QUIET_MODE = process.env.OM_CLI_QUIET === '1' || process.env.MERCATO_QUIET === '1'
 const PROGRESS_EMOJI = ''
@@ -464,6 +467,7 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
 
   await beforeDatabaseMigrate()
   try {
+    await reconcileRenamedModuleState(modules)
     for (const entry of ordered) {
       const modId = entry.id
       const sanitizedModId = sanitizeModuleId(modId)
@@ -566,6 +570,27 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
     }
   }
   await applyNewModuleDefaultRoleFeatures(modules, resolver)
+}
+
+async function reconcileRenamedModuleState(modules: ModuleEntry[]): Promise<void> {
+  const enabledModuleIds = modules.map((entry) => entry.id)
+  if (selectApplicableRenames(enabledModuleIds, RENAMED_MODULES).length === 0) return
+  const client = await createCliMaintenanceClient(getClientUrl(), { pinned: true })
+  await client.connect()
+  try {
+    await reconcileRenamedModules(
+      { query: (sql, params) => client.query(sql, params) },
+      {
+        enabledModuleIds,
+        log: (message) => {
+          if (!QUIET_MODE) console.log(message)
+        },
+        warn: (message) => console.warn(message),
+      },
+    )
+  } finally {
+    await client.end()
+  }
 }
 
 async function countActiveTenants(): Promise<number> {
@@ -738,6 +763,12 @@ export async function dbGreenfield(resolver: PackageResolver, options: Greenfiel
         validateTableName(tableName)
         await client.query(`DROP TABLE IF EXISTS "${tableName}"`)
         console.log(`   ${modId}: dropped table ${tableName}`)
+      }
+      for (const rename of selectApplicableRenames(ordered.map((entry) => entry.id), RENAMED_MODULES)) {
+        const legacyTableName = migrationTableName(rename.from)
+        validateTableName(legacyTableName)
+        await client.query(`DROP TABLE IF EXISTS "${legacyTableName}"`)
+        console.log(`   ${rename.to}: dropped legacy table ${legacyTableName}`)
       }
       await client.query('COMMIT')
     } catch (e) {

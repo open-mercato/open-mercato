@@ -7,6 +7,7 @@ import { resolveInstalledPackageRootWithRequire } from './module-package'
 import { assertModuleNotGatedOff, ModuleGatedOffError } from './modules-config'
 import { inferLegacyWmsIntegrations } from './legacy-wms-integrations'
 import { redirectMovedCoreModules } from './moved-core-modules'
+import { redirectRenamedModules } from './renamed-modules'
 
 export { MOVED_CORE_MODULES } from './moved-core-modules'
 
@@ -833,7 +834,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
       const enabled = loadEnabledModulesFromConfig(appDir)
       const coreModulesDir = pkgDirFor(rootDir, '@open-mercato/core', _isMonorepo, appDir)
       const integrations = resolveLegacyWmsIntegrations(enabled, appDir, coreModulesDir)
-      return redirectMovedCoreModules([...enabled, ...integrations], resolver)
+      return redirectRenamedModules(redirectMovedCoreModules([...enabled, ...integrations], resolver))
     },
 
     getModulePaths: (entry: ModuleEntry) => {
