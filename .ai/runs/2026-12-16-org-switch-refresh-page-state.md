@@ -87,6 +87,6 @@ Decisions agreed with the requester (analysis report, 2026-12-16):
 
 ### Phase 3: Rules, spec, integration coverage
 
-- [ ] 3.1 Spec
-- [ ] 3.2 Agent rule, review checklist, upgrade note
-- [ ] 3.3 Integration test
+- [x] 3.1 Spec — cfea85dda6b
+- [x] 3.2 Agent rule, review checklist, upgrade note — 06cc3d2300c
+- [x] 3.3 Integration test — cee1493fee1
