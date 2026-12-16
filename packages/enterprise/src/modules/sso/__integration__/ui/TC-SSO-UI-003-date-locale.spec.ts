@@ -53,6 +53,17 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
   test.describe.configure({ mode: 'serial' })
   restoreDateLocaleSettingsAfterEach()
 
+  let savedPersonalTz: { token: string; timezone: string | null } | null = null
+
+  test.afterEach(async ({ request }) => {
+    if (!savedPersonalTz) return
+    const { token, timezone } = savedPersonalTz
+    savedPersonalTz = null
+    if (timezone !== null) {
+      await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone } }).catch(() => {})
+    }
+  })
+
   test('renders SSO config list, domain challenge expiry, and SCIM token creation dates with tenant settings', async ({ page, request }) => {
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'superadmin')
@@ -67,6 +78,7 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
     expect(profileRes.status()).toBe(200)
     const originalProfile = await readJsonSafe<{ timezone?: string | null }>(profileRes)
     const originalPersonalTz = originalProfile?.timezone ?? null
+    savedPersonalTz = { token, timezone: originalPersonalTz }
 
     const stamp = randomUUID().slice(0, 8)
     const configName = `QA SSO DateLocale ${stamp}`
@@ -181,6 +193,7 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
       if (originalPersonalTz !== null) {
         await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: originalPersonalTz } }).catch(() => {})
       }
+      savedPersonalTz = null
       if (originalSettings?.settings) {
         await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
       }

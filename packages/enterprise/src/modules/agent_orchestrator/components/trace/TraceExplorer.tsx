@@ -44,13 +44,11 @@ const KIND_STYLE: Record<string, KindStyle> = {
   system: { icon: Settings2, chip: 'bg-muted text-muted-foreground', bar: 'bg-muted-foreground' },
 }
 
-function formatPreciseTime(iso: string | null, locale: string, settings?: DisplaySettings): string | null {
+export function formatPreciseTime(iso: string | null, locale: string, settings?: DisplaySettings): string | null {
   if (!iso) return null
   const parsed = new Date(iso)
   if (Number.isNaN(parsed.getTime())) return null
-  const formatLocale = settings?.locale ?? locale
-  const timeZone = settings?.timeZone ?? undefined
-  return parsed.toLocaleString(formatLocale, {
+  const baseOptions: Intl.DateTimeFormatOptions = {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -58,8 +56,21 @@ function formatPreciseTime(iso: string | null, locale: string, settings?: Displa
     minute: '2-digit',
     second: '2-digit',
     fractionalSecondDigits: 3,
-    ...(timeZone ? { timeZone } : {}),
-  })
+  }
+  const formatLocale = settings?.locale ?? locale
+  const timeZone = settings?.timeZone ?? undefined
+  try {
+    return parsed.toLocaleString(formatLocale, {
+      ...baseOptions,
+      ...(timeZone ? { timeZone } : {}),
+    })
+  } catch {
+    try {
+      return parsed.toLocaleString(locale || 'en', baseOptions)
+    } catch {
+      return parsed.toISOString()
+    }
+  }
 }
 
 function kindStyle(kind: string): KindStyle {

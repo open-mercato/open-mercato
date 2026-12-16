@@ -1,14 +1,14 @@
 import type { useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate, todayInZone, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
 
-const BARE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const FLOATING_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/
 
 /** Calendar-day key used for the timeline's day dividers. */
 export function dayKeyOf(iso: string | null, timeZone?: string | null): string {
   if (!iso) return ''
   const trimmed = iso.trim()
   if (!trimmed) return ''
-  if (BARE_DATE_RE.test(trimmed)) return trimmed
+  if (FLOATING_DATE_RE.test(trimmed)) return trimmed.slice(0, 10)
   const parsed = new Date(trimmed)
   if (Number.isNaN(parsed.getTime())) return trimmed.slice(0, 10)
   return todayInZone(timeZone, parsed)

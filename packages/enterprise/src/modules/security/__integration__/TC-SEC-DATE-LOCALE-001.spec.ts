@@ -30,6 +30,17 @@ test.describe('TC-SEC-DATE-LOCALE-001: Security screens follow tenant date & tim
   test.describe.configure({ mode: 'serial' })
   restoreDateLocaleSettingsAfterEach()
 
+  let savedPersonalTz: { token: string; timezone: string | null } | null = null
+
+  test.afterEach(async ({ request }) => {
+    if (!savedPersonalTz) return
+    const { token, timezone } = savedPersonalTz
+    savedPersonalTz = null
+    if (timezone !== null) {
+      await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone } }).catch(() => {})
+    }
+  })
+
   test('renders enforcement deadlines and user last-login timestamps in the tenant zone and pattern', async ({ page, request }) => {
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'superadmin')
@@ -44,6 +55,7 @@ test.describe('TC-SEC-DATE-LOCALE-001: Security screens follow tenant date & tim
     expect(profileRes.status()).toBe(200)
     const originalProfile = await readJsonSafe<{ timezone?: string | null }>(profileRes)
     const originalPersonalTz = originalProfile?.timezone ?? null
+    savedPersonalTz = { token, timezone: originalPersonalTz }
 
     const stamp = randomUUID().slice(0, 8)
     const orgName = `QA SEC DateLocale ${stamp}`
@@ -110,6 +122,7 @@ test.describe('TC-SEC-DATE-LOCALE-001: Security screens follow tenant date & tim
       if (originalPersonalTz !== null) {
         await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: originalPersonalTz } }).catch(() => {})
       }
+      savedPersonalTz = null
       if (originalSettings?.settings) {
         await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
       }

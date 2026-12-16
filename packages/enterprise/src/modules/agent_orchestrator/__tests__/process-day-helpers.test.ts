@@ -1,4 +1,5 @@
 import { dayKeyOf, dayLabelOf, previousCalendarDay } from '../backend/processes/[id]/dayHelpers'
+import { formatPreciseTime } from '../components/trace/TraceExplorer'
 import type { DisplaySettings } from '@open-mercato/ui/primitives/date-format'
 
 const t = ((key: string) => key) as unknown as Parameters<typeof dayLabelOf>[1]
@@ -19,9 +20,11 @@ describe('process timeline day helpers', () => {
       expect(dayKeyOf('2026-07-12T22:30:00.000Z', 'America/New_York')).toBe('2026-07-12')
     })
 
-    it('keeps bare calendar dates unshifted in every timezone', () => {
+    it('keeps bare calendar dates and floating datetimes unshifted in every timezone', () => {
       expect(dayKeyOf('2026-07-12', 'America/New_York')).toBe('2026-07-12')
       expect(dayKeyOf('2026-07-12', 'Pacific/Kiritimati')).toBe('2026-07-12')
+      expect(dayKeyOf('2026-07-12T23:45:00', 'Pacific/Kiritimati')).toBe('2026-07-12')
+      expect(dayKeyOf('2026-07-12 00:15:00', 'America/New_York')).toBe('2026-07-12')
     })
 
     it('handles null, empty, and unparseable values safely', () => {
@@ -49,6 +52,32 @@ describe('process timeline day helpers', () => {
       expect(dayLabelOf('2026-03-09', t, 'en', nySettings, now)).toBe('agent_orchestrator.process.today')
       expect(dayLabelOf('2026-03-08', t, 'en', nySettings, now)).toBe('agent_orchestrator.process.yesterday')
       expect(dayLabelOf('2026-03-05', t, 'en', nySettings, now)).toBe('05.03.2026 PROC')
+    })
+  })
+
+  describe('formatPreciseTime', () => {
+    it('formats millisecond-precision timestamps in the tenant timezone and falls back safely on invalid Intl inputs', () => {
+      const formatted = formatPreciseTime('2026-07-12T22:30:01.234Z', 'en', {
+        ...SETTINGS,
+        locale: 'en-GB',
+        timeZone: 'Pacific/Kiritimati',
+      })
+      expect(formatted).toContain('13')
+      expect(formatted).toContain('234')
+
+      const fallbackTz = formatPreciseTime('2026-07-12T22:30:01.234Z', 'en', {
+        ...SETTINGS,
+        timeZone: 'Not/A_Real_Zone',
+      })
+      expect(fallbackTz).toBeTruthy()
+      expect(fallbackTz).toContain('234')
+
+      const fallbackLocale = formatPreciseTime('2026-07-12T22:30:01.234Z', 'invalid_locale_###', {
+        ...SETTINGS,
+        locale: 'invalid_locale_###',
+        timeZone: 'Not/A_Real_Zone',
+      })
+      expect(fallbackLocale).toBe('2026-07-12T22:30:01.234Z')
     })
   })
 })
