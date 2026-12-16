@@ -8,7 +8,15 @@ export type RenamedModule = {
 
 export type RenamedModuleManifest = readonly RenamedModule[]
 
-export const RENAMED_MODULES: RenamedModuleManifest = Object.freeze([])
+export const RENAMED_MODULES: RenamedModuleManifest = Object.freeze([
+  {
+    from: 'sales_invoices_gl_posting',
+    to: 'ledger_invoices',
+    package: '@open-mercato/ledger',
+    since: '0.11.0',
+    earliestRemoval: '0.13.0',
+  },
+])
 
 const MODULE_ID_PATTERN = /^[a-z][a-z0-9_]*$/
 

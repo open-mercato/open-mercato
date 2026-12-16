@@ -2,7 +2,7 @@
 
 ## TLDR
 
-Add a generic, manifest-driven way to rename a module ID that has already shipped. A shared manifest (`RENAMED_MODULES`) lists `from → to` pairs. The CLI redirects legacy IDs in `src/modules.ts` with a deprecation warning, and `mercato db migrate` moves the stored state keyed by the legacy ID before any module migration runs: the per-module migration table, `module_configs` rows, the default-role-feature ledger and stored ACL feature IDs. The step runs in one locked transaction, never drops anything and is a no-op on the second run. This change ships the mechanism with an empty manifest; the first real renames (`sales_invoices_gl_posting → ledger_invoices`, `journal_entry_line_dimensions → ledger_dimensions`) follow in separate PRs.
+Add a generic, manifest-driven way to rename a module ID that has already shipped. A shared manifest (`RENAMED_MODULES`) lists `from → to` pairs. The CLI redirects legacy IDs in `src/modules.ts` with a deprecation warning, and `mercato db migrate` moves the stored state keyed by the legacy ID before any module migration runs: the per-module migration table, `module_configs` rows, the default-role-feature ledger and stored ACL feature IDs. The step runs in one locked transaction, never drops anything and is a no-op on the second run. The same change applies it to `sales_invoices_gl_posting → ledger_invoices` together with runtime bridges for one minor release.
 
 ## Overview
 
@@ -19,7 +19,13 @@ Module IDs are FROZEN contract prefixes (`BACKWARD_COMPATIBILITY.md` §1, §5, �
 3. `packages/cli/src/lib/db/renamed-modules-reconcile.ts` runs from `migrateModules` right after `beforeDatabaseMigrate()` and before the first module migration, only for renames whose new ID is enabled. With an empty manifest it opens no connection.
 4. `dbGreenfield` also drops the legacy migration table of an applicable rename.
 
-Runtime bridges for one minor release (legacy API route and backend page aliases with `Deprecation` headers, mapping of code-declared legacy feature IDs, legacy entity IDs) are delivered with the first real rename, where the affected routes exist. Removing a bridge follows `earliestRemoval` or a maintainer decision on Pre-GA status.
+5. Runtime bridges, removed at `earliestRemoval` (0.13.0) or earlier only after a maintainer decision on Pre-GA status:
+   - `authorizeFeatures`, `resolveEffectiveFeatures` (`@open-mercato/shared/security/featurePolicy`) and `matchFeature` (`@open-mercato/shared/lib/auth/featureMatch`) map legacy feature IDs on the requirement and the grant side, so code that still declares `sales_invoices_gl_posting.*` (guards, `defaultRoleFeatures`, API key feature lists) keeps working;
+   - legacy API routes in the renamed module (`api/legacy/**`, `metadata.path` with the old prefix) delegate to the current handlers and add `Deprecation: true` and `Link: <successor>; rel="successor-version"`;
+   - the legacy backend page (`backend/sales_invoices_gl_posting/settings`) redirects to the new one;
+   - `@open-mercato/core/modules/sales_invoices_gl_posting/*` shims retarget the new folder (`targetModuleId` in `moved-modules.manifest.json`); `salesInvoicesGlPostingMetadata` stays as a deprecated alias.
+
+Entity IDs (`sales_invoices_gl_posting:*`) are not bridged: the module declares no custom fields, search, encryption map or query index entries, so no stored row carries them.
 
 ## Architecture
 
@@ -42,18 +48,18 @@ No entity, table or column changes. Data rows are rewritten as listed above. Mig
 
 ## API Contracts
 
-No HTTP API changes. New shared exports: `RenamedModule`, `RenamedModuleManifest`, `RENAMED_MODULES`, `validateRenamedModules`, `findRenamedModule`, `resolveRenamedModuleId`, `mapRenamedFeatureId`, `mapRenamedFeatureList`.
+New paths `/api/ledger_invoices/settings` and `/api/ledger_invoices/settings/accounts`; the `sales_invoices_gl_posting` paths stay as deprecated aliases with identical request and response bodies. New shared exports: `RenamedModule`, `RenamedModuleManifest`, `RENAMED_MODULES`, `validateRenamedModules`, `findRenamedModule`, `resolveRenamedModuleId`, `mapRenamedFeatureId`, `mapRenamedFeatureList`.
 
 ## Migration & Backward Compatibility
 
-- With the empty manifest shipped here, behavior is unchanged: activation, `db migrate` and `db greenfield` do the same work as before.
+- Apps that enable neither ID see no change. Apps that enable `ledger_invoices` (directly or through the redirected legacy entry) get the reconcile step on the next `db migrate`; details and reverse SQL are in `upgrade-notes/unreleased/2026-12-16-ledger-invoices-module-id.md`, contract changes in `upgrade-notes/compatibility-records/2026-12-16-ledger-invoices-module-id.md`.
 - A real rename adds one manifest entry plus: the renamed module, an `upgrade-notes/unreleased/` fragment with `earliest-removal`, deprecated re-export shims for the old import paths and runtime aliases for the old routes, pages and feature IDs for at least one minor release.
 - Stored state is migrated forward only. Downgrading after `db migrate` requires the reverse SQL listed in the rename's upgrade-notes fragment; operators should take a database backup before upgrading.
-- `BACKWARD_COMPATIBILITY.md` surfaces touched by this change: none removed or renamed. The CLI gains an additive pre-migration step; no CLI command or flag changes.
+- `BACKWARD_COMPATIBILITY.md` surfaces: module ID, import paths (§4), API routes (§7) and ACL feature IDs (§10) of `sales_invoices_gl_posting` are renamed with bridges until 0.13.0; nothing is removed. The CLI gains an additive pre-migration step; no CLI command or flag changes.
 
 ## Integration Coverage
 
-No API or UI path changes. Unit tests: manifest validation and feature mapping (`packages/shared/src/lib/modules/__tests__/renamed-modules.test.ts`), activation redirect (`packages/cli/src/lib/__tests__/renamed-modules.test.ts`), reconcile statement order, idempotence, conflicts and rollback with a fixture module `rename_fixture_legacy → rename_fixture_items` (`packages/cli/src/lib/db/__tests__/renamed-modules-reconcile.test.ts`). A PostgreSQL test (`renamed-modules-reconcile.db.test.ts`, enabled by `OM_MODULE_RENAME_TEST_DATABASE_URL`) seeds legacy state in an isolated schema and checks the first run, a no-op second run, the both-tables case and a failure half-way.
+Renamed paths are covered by the existing integration tests moved to the new IDs (`TC-SIGP-001..003`, `TC-GL-017`); `TC-SIGP-002` also checks the legacy API path and its `Deprecation` header. Unit tests: legacy route delegation and headers (`packages/ledger/src/modules/ledger_invoices/api/legacy/__tests__/route.test.ts`), legacy feature mapping (`featurePolicy.test.ts`, `featureMatch.test.ts`), manifest validation and feature mapping (`packages/shared/src/lib/modules/__tests__/renamed-modules.test.ts`), activation redirect (`packages/cli/src/lib/__tests__/renamed-modules.test.ts`), reconcile statement order, idempotence, conflicts and rollback with a fixture module `rename_fixture_legacy → rename_fixture_items` (`packages/cli/src/lib/db/__tests__/renamed-modules-reconcile.test.ts`). A PostgreSQL test (`renamed-modules-reconcile.db.test.ts`, enabled by `OM_MODULE_RENAME_TEST_DATABASE_URL`) seeds legacy state in an isolated schema and checks the first run, a no-op second run, the both-tables case and a failure half-way.
 
 ## Risks & Impact Review
 
@@ -69,7 +75,7 @@ No API or UI path changes. Unit tests: manifest validation and feature mapping (
 ## Final Compliance Report
 
 - Tenant scoping: the step runs as database maintenance and rewrites rows of every tenant by design; it reads and writes no tenant business data.
-- No generated files, migrations, ACL features, events or routes changed. Shared stays domain-free.
+- No migrations or events changed. `tableInventory.generated.ts` is regenerated for the new owner. `RENAMED_MODULES` in shared holds module IDs as data only; shared imports nothing from domain packages.
 - No new environment variables or CLI commands.
 
 ## Changelog
@@ -77,3 +83,4 @@ No API or UI path changes. Unit tests: manifest validation and feature mapping (
 - 2026-12-16: Spec created with the mechanism (shared manifest, activation redirect, pre-migration reconcile, greenfield cleanup) and an empty manifest.
 - 2026-12-16: Added `agent_delegation_grants.scopes` to the feature stores, `jsonb` writes for the ACL and config columns, escaped LIKE patterns.
 - 2026-12-16: Removed the unused `dryRun` option; `db migrate` is the only caller.
+- 2026-12-16: First rename `sales_invoices_gl_posting → ledger_invoices` with runtime bridges (feature ID mapping, legacy API routes, backend redirect, core import shims) in the same change.

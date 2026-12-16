@@ -165,6 +165,26 @@ describe('featurePolicy', () => {
     expect(resolveEffectiveFeatures(subject.grantedFeatures)).toEqual(['auth.users.view'])
   })
 
+  it('maps feature ids of a renamed module on both the requirement and the grant side', () => {
+    mockGetModules.mockReturnValue([
+      ...modules,
+      {
+        id: 'ledger_invoices',
+        features: [{ id: 'ledger_invoices.settings.manage', title: 'Manage settings', module: 'ledger_invoices' }],
+      },
+    ])
+    expect(authorizeFeatures(['sales_invoices_gl_posting.settings.manage'], {
+      grantedFeatures: ['ledger_invoices.settings.manage'],
+    })).toBe(true)
+    expect(authorizeFeatures(['ledger_invoices.settings.manage'], {
+      grantedFeatures: ['sales_invoices_gl_posting.*'],
+    })).toBe(true)
+    expect(authorizeFeatures(['sales_invoices_gl_posting.settings.manage'], {
+      grantedFeatures: ['auth.users.view'],
+    })).toBe(false)
+    expect(resolveEffectiveFeatures(['sales_invoices_gl_posting.settings.manage'])).toContain('ledger_invoices.settings.manage')
+  })
+
   it('denies requirements owned by disabled modules', () => {
     expect(authorizeFeatures(['search.global'], {
       grantedFeatures: ['*'],

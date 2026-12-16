@@ -420,13 +420,13 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // yarn add @open-mercato/ledger, then uncomment the registration.
   // { id: 'ledger', from: '@open-mercato/ledger' },`,
   },
-  sales_invoices_gl_posting: {
-    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
+  ledger_invoices: {
+    source: `  { id: 'ledger_invoices', from: '@open-mercato/ledger' },`,
     template: `  // Sales Invoice GL Posting — requires the General Ledger above, so it stays
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
   // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
   // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
+  // { id: 'ledger_invoices', from: '@open-mercato/ledger' },`,
   },
   journal_entry_line_dimensions: {
     source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,

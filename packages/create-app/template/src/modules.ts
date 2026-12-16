@@ -179,7 +179,7 @@ export const enabledModules: ModuleEntry[] = [
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
   // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
   // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },
+  // { id: 'ledger_invoices', from: '@open-mercato/ledger' },
   // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
   // ledger, so it stays disabled here while ledger is. Tracked in
   // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate

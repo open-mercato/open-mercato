@@ -119,7 +119,7 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
       const vatOutputId = await findAccountByNumber(request, token, headers, '221-1');
 
       // 3. Configure sales invoice GL posting settings (#11389) using imported accounts.
-      const optionsRes = await apiRequest(request, 'GET', '/api/sales_invoices_gl_posting/settings/accounts', {
+      const optionsRes = await apiRequest(request, 'GET', '/api/ledger_invoices/settings/accounts', {
         token,
         headers,
       });
@@ -129,7 +129,7 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
       expect(offeredIds).toContain(receivableId);
       expect(offeredIds).toContain(vatOutputId);
 
-      const saveSettings = await apiRequest(request, 'PUT', '/api/sales_invoices_gl_posting/settings', {
+      const saveSettings = await apiRequest(request, 'PUT', '/api/ledger_invoices/settings', {
         token,
         headers,
         data: {
@@ -230,7 +230,7 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
     } finally {
       if (tenantId) {
         await withClient((client) =>
-          client.query('delete from module_configs where module_id = $1 and tenant_id = $2', ['sales_invoices_gl_posting', tenantId]),
+          client.query('delete from module_configs where module_id = $1 and tenant_id = $2', ['ledger_invoices', tenantId]),
         );
       }
       await deleteCurrenciesEntityIfExists(request, token, '/api/currencies/currencies', altCurrencyId, { headers }).catch(() => undefined);

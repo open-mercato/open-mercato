@@ -32,7 +32,7 @@ co miesiąc."* Filed under "New relative to current scope — to consider
 in future phases": **"Harmonogram rozliczania przychodu w czasie
 (subskrypcje/POC) — własny spec."**
 
-Today, `sales_invoices_gl_posting` posts a `SalesInvoiceLine`'s full
+Today, `ledger_invoices` posts a `SalesInvoiceLine`'s full
 `totalNetAmount` straight to whatever `LedgerAccount` the accountant
 picked in `lineAccounts` at posting time (recorded per line in
 `SalesInvoiceLineRevenueAccount`) — there is no mechanism, anywhere in
@@ -136,7 +136,7 @@ independent implementations of the same pattern, not a shared library
    entry — the only new tenant configuration this module needs is the
    credit side, `deferredRevenueLiabilityAccountId`, via its own
    `ModuleConfigService` entry (reject-if-unset, the same posture
-   `accounts_payable`/`sales_invoices_gl_posting`/`posting_rules` all
+   `accounts_payable`/`ledger_invoices`/`posting_rules` all
    already use for a required-but-unseeded account).
 6. **Early stop recognizes the remainder immediately; it does not
    refund — confirmed by the spec author, 2026-09-25.** The wall names
@@ -532,7 +532,7 @@ independent implementations of the same pattern, not a shared library
     reconciliation (adjusting the remaining schedule to match a partial
     credit) is out of scope for Phase 1: there is no signal for the
     correct treatment in the source material, and `sales` and
-    `sales_invoices_gl_posting` are soft, read-only dependencies. Phase 1 uses the guard reads
+    `ledger_invoices` are soft, read-only dependencies. Phase 1 uses the guard reads
     and accepts the terminal race described in Design decision 13.
 
     **The match key.** The first version of this decision read "any
@@ -660,7 +660,7 @@ independent implementations of the same pattern, not a shared library
     defined (Design decision 11); these were not.
     - **Reclassification entry (`deferRevenueRecognition`).** Its
       `operationDate` is the invoice's `issueDate` — the date
-      `sales_invoices_gl_posting` used for the original revenue posting
+      `ledger_invoices` used for the original revenue posting
       (`operationDate: invoice.issueDate`), and the date on which Odoo
       books its own reclassification (see Literature & Prior Art, Step
       3) — so the amount moves out of income in the period that booked
@@ -763,7 +763,7 @@ independent implementations of the same pattern, not a shared library
   MUST run the correction guard (Design decision 14) before any post
   in `defer`, `accrue` and `stop`.
 - **Depends on**: `ledger` (hard — posts `JournalEntry`), `sales` and
-  `sales_invoices_gl_posting` (soft). The deferral module owns the optional
+  `ledger_invoices` (soft). The deferral module owns the optional
   read adapter and uses IDs and scoped reads, without cross-module ORM relations.
 
 ### Access Control
@@ -819,7 +819,7 @@ the last part.
 | Touchpoint | Mechanism | Owner | Module-absent behavior |
 |---|---|---|---|
 | `sales.SalesInvoiceLine` and its parent `SalesInvoice` | Read through the deferral module's optional source adapter, with the permission and visibility checks above | `deferred_revenue` | With `sales` disabled, the adapter makes no invoice query. The authorized preview/create source lookup returns its usual 404 when the line is unavailable |
-| `sales_invoices_gl_posting.SalesInvoiceLineRevenueAccount` | Scoped lookup after the posting module registration is confirmed | `deferred_revenue` | With posting disabled, preview/create return the same 404 as a line without a posting record, without querying the absent module. A registered module with a broken lookup returns the standard scoped API error path |
+| `ledger_invoices.SalesInvoiceLineRevenueAccount` | Scoped lookup after the posting module registration is confirmed | `deferred_revenue` | With posting disabled, preview/create return the same 404 as a line without a posting record, without querying the absent module. A registered module with a broken lookup returns the standard scoped API error path |
 | `sales.SalesCreditMemo`, `SalesCreditMemoLine`, `SalesReturnLine` and `SalesInvoiceLine.order_line_id` | The correction adapter reads the scoped match keys from Design decision 14 on the supplied manager | `deferred_revenue` | When `sales` is intentionally disabled, skip peer queries and retain existing correction holds. A registered peer must provide a successful correction read before posting. Unavailable schema or a failed read blocks the posting unit (Design decision 14) |
 | `ledger.postJournalEntry` / `ledger.reverseJournalEntry` | Nested `commandBus.execute` with the outer `transactionalEm` and its owned `transactionLifetime`. The composing caller emits `ledger.journal_entry.posted` after commit (Design decision 12) | `ledger` owns the command and event contracts. `deferred_revenue` owns composition | Hard `requires` on `ledger` |
 
@@ -1353,7 +1353,7 @@ detection discussion.
   in-request scan unreliable) applies here unchanged.
 - **Integration prerequisites.** Ledger posting and reversal have shipped in
   #9860, and the Sales Invoice GL Posting module and revenue-account entity are
-  registered in `sales_invoices_gl_posting`. Deferred revenue still needs the
+  registered in `ledger_invoices`. Deferred revenue still needs the
   ledger ambient-command adapter, the posting read path and the invoice action
   host in its implementation. Verify those dependencies and the failed-read
   behavior before enabling the feature (Design decisions 12 and 14, Frontend
@@ -1467,7 +1467,7 @@ compatibility note — the initial draft had none).
   established behavior. Existing API, event and entity shapes are preserved.
   The merged chart-of-accounts specification includes template entry `840`.
 - **Dependency/activation order.** `deferred_revenue` requires `ledger` and
-  detects `sales` and `sales_invoices_gl_posting` as optional peers. Creating a
+  detects `sales` and `ledger_invoices` as optional peers. Creating a
   deferral requires a scoped posted invoice line from both peers. Saved schedules
   remain readable when a peer is disabled. Each organization must configure
   its deferred-revenue liability account before creating a deferral.
@@ -1490,7 +1490,7 @@ compatibility note — the initial draft had none).
   data migration.
 - **Unconfigured-module behavior.** With
   `deferredRevenueLiabilityAccountId` unset, every
-  `deferRevenueRecognition` call rejects (**422**); `sales_invoices_gl_posting`
+  `deferRevenueRecognition` call rejects (**422**); `ledger_invoices`
   keeps posting full revenue at invoice time exactly as it does today
   — the module is fully opt-in per tenant, and its absence changes no
   existing posting behavior.
@@ -1540,7 +1540,7 @@ review's own framing).
 | 17 | `stop` where a matching `SalesCreditMemo` commits **between the correction preflight and catch-up** (**added 2026-11-18**) | Catch-up holds the affected row as `blockedByCorrection` and sets `correctionDetectedAt`; step 3's gate rejects it → **409 `STOP_CATCH_UP_INCOMPLETE`** with the correction count; no row voided, status stays `ACTIVE` |
 | 18 | `stop` where a matching `SalesCreditMemo` commits **after catch-up but before step 3's final correction read** (**added 2026-11-18**) | Step 3's under-lock re-read of `correctionDetectedAt` and the match queries aborts before posting: the transaction rolls back, no final `JournalEntry` is posted, no row is voided, status stays `ACTIVE`, **409 `STOP_CATCH_UP_INCOMPLETE`** |
 | 19 | Each financial command passes the `withAtomicFlush` manager and the exact `getTransactionLifetime(em)` token | Ledger checks final input on that manager before posting. Missing or mismatched lifetime is refused for this composition path. Ordinary and manager-only ledger callers keep their existing behavior |
-| 20 | Disable `sales` or `sales_invoices_gl_posting` individually | The adapter performs no reads against the disabled peer. Authorized preview/create receives its usual 404 for the unavailable source/posting row. Scoped saved schedules remain readable. Previously recorded correction holds remain effective |
+| 20 | Disable `sales` or `ledger_invoices` individually | The adapter performs no reads against the disabled peer. Authorized preview/create receives its usual 404 for the unavailable source/posting row. Scoped saved schedules remain readable. Previously recorded correction holds remain effective |
 | 21 | A registered sales module lacks metadata or a required correction table, or its correction query fails | Preview/create or stop preflight returns the documented 503. During accrual or catch-up the affected row counts as `failed`. A stop finalization failure rolls back that step and retains committed catch-up. No ledger write or `correctionDetectedAt` is created for the failed unit |
 | 22 | Run both stop with a remaining balance and ordinary accrual of the last pending row. Pause each posting transaction at a barrier after its last negative correction read. On a second connection commit a matching credit memo before releasing the barrier. | Assert one posting for the stale amount and a null flag. Stop removes the pending rows and commits `STOPPED`; last-row accrual posts the row and commits `COMPLETED`. For each case, repeat accrue and stop. Assert zero blocked rows for accrual, terminal 409 for stop, no further posting and a still-null flag. |
 
@@ -1617,7 +1617,7 @@ Review Heuristic 6.
 - **CRUD routes**: none — every write is a custom command route
   (`deferRevenueRecognition`, `accrueRevenueRecognition`,
   `stopRevenueRecognitionSchedule`), matching
-  `sales_invoices_gl_posting`'s own precedent for a posting action that
+  `ledger_invoices`'s own precedent for a posting action that
   isn't a `makeCrudRoute` list/detail surface. The two list/detail read
   routes (`GET .../deferrals`, `GET .../deferrals/:id`) use
   `makeCrudRoute`'s read side with `indexer: { entityType:
@@ -1636,7 +1636,7 @@ Review Heuristic 6.
   affected `deferralId` and the list tag.
 - **Events**: none declared in Phase 1 — no downstream consumer named
   yet, the same explicit "named, not silently skipped" posture
-  `sales_invoices_gl_posting` already adopted for the identical
+  `ledger_invoices` already adopted for the identical
   situation.
 - **Design System**: the schedule preview/read views use `DataTable`
   for the row list, `StatusBadge` for `RevenueDeferral.status`, and
@@ -1839,7 +1839,7 @@ missing `840` account (Design decision 8).
 | root AGENTS.md | Filter by organization_id / tenant_id | Compliant | All entities carry both (Data Model); Tenant & Organization Scoping (Architecture) states every command/query and cross-module read is scoped by both |
 | root AGENTS.md (Design System Rules) | No hardcoded Tailwind status colors / arbitrary text sizes; semantic tokens | Compliant | Canonical Mechanisms — `StatusBadge` for `status`, `Alert` for blocked/locked states |
 | `.ai/ds-rules.md` + `.ai/ui-components.md` | Shared UI primitives; dialog Cmd/Ctrl+Enter + Escape; `aria-label` on icon-only buttons | Compliant | Canonical Mechanisms — `DataTable`, Stop dialog contract |
-| packages/core/AGENTS.md → API Routes | CRUD routes use `makeCrudRoute` with `indexer: { entityType }` | Compliant | Canonical Mechanisms — read routes only; writes are custom command routes, matching `sales_invoices_gl_posting`'s own precedent |
+| packages/core/AGENTS.md → API Routes | CRUD routes use `makeCrudRoute` with `indexer: { entityType }` | Compliant | Canonical Mechanisms — read routes only; writes are custom command routes, matching `ledger_invoices`'s own precedent |
 | packages/core/AGENTS.md → Encryption | Sensitive/GDPR fields declared in `encryption.ts`, read via `findWithDecryption` | N/A | No PII/GDPR/free-text-about-people fields — `RevenueDeferral`/`RevenueRecognitionScheduleEntry` are pure financial/date/amount records, same posture as `DepreciationScheduleEntry` |
 | packages/ui/AGENTS.md | Backend forms use `CrudForm`; lists use `DataTable`; non-`CrudForm` writes use `useGuardedMutation` | Compliant | Canonical Mechanisms |
 | packages/ui/src/backend/AGENTS.md | All HTTP via `apiCall`/`apiCallOrThrow` | Compliant | Canonical Mechanisms |
@@ -1937,6 +1937,8 @@ frontend contract records the outstanding invoice host dependency and required
 implementation evidence. This review round updates the specification only.
 
 ## Changelog
+
+- **2026-12-16** — References to the `sales_invoices_gl_posting` module updated to its new id `ledger_invoices` (`.ai/specs/2026-12-16-module-id-rename.md`).
 
 - **2026-12-08** — Specified scoped Money allocation, per-amount precision
   snapshots, API serialization and tests across currency precisions.
