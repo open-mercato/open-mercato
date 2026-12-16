@@ -7,7 +7,6 @@ const separatelyTracked = new Set([
   'packages/core/src/modules/customers/api/deals/bulk-update-owner/route.ts',
   'packages/core/src/modules/customers/api/deals/bulk-update-stage/route.ts',
   'packages/core/src/modules/dictionaries/api/[dictionaryId]/route.ts',
-  'packages/core/src/modules/workflows/api/definitions/[id]/route.ts',
 ])
 const deprecated = new Set(['validateCrudMutationGuard', 'runCrudMutationGuardAfterSuccess'])
 
