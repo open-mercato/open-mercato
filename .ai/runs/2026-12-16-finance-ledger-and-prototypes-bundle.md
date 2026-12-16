@@ -66,9 +66,9 @@ Consolidate six open finance/ledger pull requests (`#6439`, `#11389`, `#12003`, 
 
 ### Phase 2: Resolve inherited review findings, cross-PR interactions, and missing integration tests
 
-- [ ] 2.1 Fix inherited review findings from #11586, #11389, #6439, and #7483
-- [ ] 2.2 Run codegen, template sync, coupling, and i18n checks and resolve cross-PR interactions
-- [ ] 2.3 Audit integration test coverage and add missing integration tests
+- [x] 2.1 Fix inherited review findings from #11586, #11389, #6439, and #7483 — cd5a772631
+- [x] 2.2 Run codegen, template sync, coupling, and i18n checks and resolve cross-PR interactions — cd5a772631
+- [x] 2.3 Audit integration test coverage and add missing integration tests — 7b65b46d12
 
 ### Phase 3: Full validation gate, review, QA with screenshots, and PR finalization
 
