@@ -379,11 +379,7 @@ The exposure config decides which registered tools a server offers at all, befor
 |---------|----------|---------|---------|
 | Allowlist (tool names or prefix globs ending in `*`, comma-separated) | `--tools <csv>` | `OM_MCP_TOOL_ALLOWLIST` | unset = every tool |
 | Denylist (same syntax) | `--exclude-tools <csv>` | `OM_MCP_TOOL_DENYLIST` | empty |
-<<<<<<< HEAD
-| Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `direct` |
-=======
 | Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `approval` |
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 | Include tools that wrap AI agents | `--no-agent-tools` (hides them) | `OM_MCP_AGENT_TOOLS` (boolean) | `true` |
 
 Precedence per setting: CLI flag, then env var, then default. The flags are accepted by `mcp:serve` and `mcp:serve-http`; `mcp:dev` reads the env vars only. An invalid `--mutation-mode` or `OM_MCP_MUTATION_MODE` refuses to start the server, so a typo can never silently turn approval off. Code that reads the env var without starting a server (the `/api/ai_assistant/tools` view, the pending-action re-check) treats an invalid value as `deny`.
@@ -464,21 +460,12 @@ AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA=ai_assistant.mcp_tool_call
 
 | Mode | Behaviour |
 |------|-----------|
-<<<<<<< HEAD
-| `direct` (default) | The tool handler runs immediately, as before. |
-| `deny` | Mutation tools are hidden from `tools/list`. A call returns `MUTATION_REQUIRES_APPROVAL`. |
-| `approval` | The call is validated (exposure, the tool's `requiredFeatures`, input schema) and stored as a pending action; the handler does **not** run. A human approves or rejects it later. |
-
-:::warning Use `approval` in production
-`direct` stays the default for backward compatibility, but it lets any API key with the right features write data with no human in the loop. Set `OM_MCP_MUTATION_MODE=approval` for production deployments that expose write tools over MCP, or `deny` when MCP clients should be read-only.
-=======
 | `approval` (default) | Default across all environments when unset. The call is validated (exposure, the tool's `requiredFeatures`, input schema) and stored as a pending action; the handler does **not** run. A human approves or rejects it later. |
 | `deny` | Mutation tools are hidden from `tools/list`. A call returns `MUTATION_REQUIRES_APPROVAL`. |
-| `direct` (opt-in) | Opt-in via `OM_MCP_MUTATION_MODE=direct` or `--mutation-mode direct`. Typed tool handlers run immediately. Code Mode execution requires an explicit direct setting. |
+| `direct` (opt-in) | Opt-in via `OM_MCP_MUTATION_MODE=direct` or `--mutation-mode direct`. The tool handler runs immediately. |
 
 :::warning `OM_MCP_MUTATION_MODE` defaults to `approval`
-When `OM_MCP_MUTATION_MODE` (and `--mutation-mode`) is unset, Open Mercato defaults to `approval` across development, test, and production (including standalone `mcp:serve-http` / `mcp:serve` processes, full-app Docker Compose, and Railway manifests). Set `OM_MCP_MUTATION_MODE=deny` when MCP clients should be read-only, or set `OM_MCP_MUTATION_MODE=direct` (or `--mutation-mode direct`) only if you deliberately allow unattended writes with no human in the loop.
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
+When `OM_MCP_MUTATION_MODE` (and `--mutation-mode`) is unset, Open Mercato defaults to `approval` across development, test, and production (including standalone `mcp:serve-http` / `mcp:serve` processes). Set `OM_MCP_MUTATION_MODE=deny` when MCP clients should be read-only, or set `OM_MCP_MUTATION_MODE=direct` (or `--mutation-mode direct`) only if you deliberately allow unattended writes with no human in the loop.
 :::
 
 In `approval` mode:
@@ -491,11 +478,6 @@ In `approval` mode:
 - The Code Mode `execute` tool is **not available** in `approval` mode. Its code runs arbitrary `api.request()` calls with the caller's credentials, which an approved execution does not have, so it cannot be queued meaningfully. It is hidden from `tools/list`, and a call on MCP or `/tools/execute` returns `MUTATION_REQUIRES_APPROVAL` with the message that `execute` is not available in approval mode. Tool authors mark such tools with `mcp: { approvalMode: 'refuse' }`. Use typed module tools (which queue normally) for writes, or `search` plus a read-only flow.
 - Agent tools on MCP keep their agent's own `mutationPolicy` in `approval` mode, but every write is queued, including the non-destructive writes of a `destructive-confirm-required` agent (the tool result lists the `pendingActionIds`). In `direct` and `deny` modes agent tools are downgraded to read-only.
 
-<<<<<<< HEAD
-=======
-When the mutation mode is unset, clients can discover typed tools and queue typed writes for approval. To enable Code Mode or run typed writes immediately, explicitly set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. For full-app Compose, the production manifest forwards `OM_MCP_MUTATION_MODE` with an `approval` default on both the app and the MCP sidecar so both use the same mode.
-
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 ### Approving pending actions
 
 Pending MCP actions are approved on the **Pending AI actions** page at `/backend/config/ai-assistant/pending-actions`. It lists rows with their tool, target, requester, channel, and expiry; the detail view shows the mutation preview and **Approve** / **Reject** (with an optional reason) buttons.
@@ -514,7 +496,7 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 |----------|---------|---------|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma-separated tool names or `prefix*` globs to expose. Unset exposes every tool. |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma-separated tool names or `prefix*` globs to hide. Wins over the allowlist. |
-| `OM_MCP_MUTATION_MODE` | `direct` | `direct`, `deny`, or `approval`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Recommended in production: `approval`. |
+| `OM_MCP_MUTATION_MODE` | `approval` | `approval`, `deny`, or `direct`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Set `direct` only to deliberately allow unattended writes. |
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |

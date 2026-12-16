@@ -8,6 +8,7 @@ import {
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   loadLotOptionsForBalanceLocation,
+  loadPutawayTargetLocationOptions,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
@@ -247,5 +248,80 @@ describe('loadLotOptionsForBalanceLocation', () => {
 
     expect(options).toEqual([])
     expect(mockApiCall).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadPutawayTargetLocationOptions', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('suggests every location type the server accepts as a putaway target, not just bins', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-bin', code: 'B1', type: 'bin' },
+          { id: 'loc-rack', code: 'R2', type: 'rack' },
+          { id: 'loc-aisle', code: 'A1', type: 'aisle' },
+          { id: 'loc-staging', code: 'STAGING-1', type: 'staging' },
+          { id: 'loc-dock', code: 'DOCK-01', type: 'dock' },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadPutawayTargetLocationOptions('wh-1', 'R2')
+
+    expect(options).toEqual([
+      { value: 'loc-bin', label: 'B1' },
+      { value: 'loc-rack', label: 'R2' },
+      { value: 'loc-aisle', label: 'A1' },
+    ])
+    const [url] = mockApiCall.mock.calls[0]
+    expect(String(url)).not.toContain('type=')
+  })
+
+  it('continues past a full page of ineligible locations', async () => {
+    const staging = Array.from({ length: 50 }, (_, index) => ({
+      id: `staging-${index}`, code: `ST-${index}`, type: 'staging',
+    }))
+    mockApiCall
+      .mockResolvedValueOnce({ ok: true, result: { items: staging }, status: 200, response: new Response(), cacheStatus: null })
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'bin-1', code: 'B1', type: 'bin' }] }, status: 200, response: new Response(), cacheStatus: null })
+
+    await expect(loadPutawayTargetLocationOptions('wh-1')).resolves.toEqual([{ value: 'bin-1', label: 'B1' }])
+    expect(String(mockApiCall.mock.calls[1][0])).toContain('page=2')
+  })
+
+  it('returns no options when the warehouse id is missing', async () => {
+    const options = await loadPutawayTargetLocationOptions('', 'R2')
+
+    expect(options).toEqual([])
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('rejects when the API call fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, status: 500, result: null, response: new Response(), cacheStatus: null })
+
+    await expect(loadPutawayTargetLocationOptions('wh-1', 'R2')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+
+  it('propagates transport failures rather than returning an empty warehouse', async () => {
+    const failure = new Error('network unavailable')
+    mockApiCall.mockRejectedValue(failure)
+    await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBe(failure)
+  })
+
+  it('keeps a successful empty result distinct from a failed lookup', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: { items: [] }, response: new Response(), cacheStatus: null })
+    await expect(loadPutawayTargetLocationOptions('wh-1')).resolves.toEqual([])
+  })
+
+  it('rejects a malformed successful response instead of reporting an empty warehouse', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: null, response: new Response(), cacheStatus: null })
+    await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
   })
 })

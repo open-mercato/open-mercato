@@ -75,6 +75,7 @@ export async function createDealFixture(
   request: APIRequestContext,
   token: string,
   input: {
+    dealType?: string | null;
     title: string;
     companyIds?: string[];
     personIds?: string[];
@@ -102,6 +103,7 @@ export async function createDealFixture(
   if (input.status) data.status = input.status;
   if (input.expectedCloseAt) data.expectedCloseAt = input.expectedCloseAt;
   if (input.ownerUserId) data.ownerUserId = input.ownerUserId;
+  if (input.dealType !== undefined) data.dealType = input.dealType;
   if (input.closureOutcome) data.closureOutcome = input.closureOutcome;
   return createEntity(request, token, '/api/customers/deals', data, ['dealId', 'id', 'entityId']);
 }

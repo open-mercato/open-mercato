@@ -118,8 +118,6 @@ describe('resolveMcpExposureConfig', () => {
   it('normalizes mutation mode case', () => {
     expect(resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: ' DENY ' }, {}).mutationMode).toBe('deny')
   })
-<<<<<<< HEAD
-=======
 
   it('defaults mutation mode to approval across all environments when unset or blank', () => {
     expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, {})).toEqual(baseConfig)
@@ -135,47 +133,10 @@ describe('resolveMcpExposureConfig', () => {
     expect(resolveMcpExposureConfig({ NODE_ENV: 'production', OM_MCP_MUTATION_MODE: 'deny' }, {}).mutationMode).toBe(
       'deny',
     )
-    expect(resolveMcpExposureConfig({ NODE_ENV: 'production', OM_MCP_MUTATION_MODE: 'direct' }, {})).toEqual({
-      ...baseConfig,
-      mutationMode: 'direct',
-      explicitDirectMode: true,
-    })
-    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'direct' })).toEqual({
-      ...baseConfig,
-      mutationMode: 'direct',
-      explicitDirectMode: true,
-    })
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production', OM_MCP_MUTATION_MODE: 'direct' }, {})).toEqual(directConfig)
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'direct' })).toEqual(directConfig)
     expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'deny' }).mutationMode).toBe('deny')
   })
-})
-
-describe('explicit direct tool exposure', () => {
-  const execute = tool('execute', {
-    isMutation: true,
-    mcp: { approvalMode: 'refuse', explicitDirectOnly: true },
-  })
-
-  it('preserves typed tools and discovery in default mode', () => {
-    const config = resolveMcpExposureConfig({})
-    expect(filterToolsForCaller(
-      [tool('search'), tool('customers.get_person'), tool('customers.create_person', { isMutation: true }), execute],
-      config,
-      { features: [], isSuperAdmin: true },
-    ).map((entry) => entry.name)).toEqual(['search', 'customers.get_person', 'customers.create_person'])
-  })
-
-  it('requires an explicit direct mode even on an allowlist', () => {
-    const config = resolveMcpExposureConfig({ OM_MCP_TOOL_ALLOWLIST: 'execute' })
-    expect(resolveToolHiddenReason(execute, config)).toBe('mutation_mode')
-  })
-
-  it('supports deliberate direct mode via environment or CLI and keeps CLI precedence', () => {
-    expect(isToolExposed(execute, resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: ' direct ' }))).toBe(true)
-    expect(isToolExposed(execute, resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' }, { 'mutation-mode': 'direct' }))).toBe(true)
-    expect(isToolExposed(execute, resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'direct' }, { 'mutation-mode': 'approval' }))).toBe(false)
-    expect(isToolExposed(execute, resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' }))).toBe(false)
-  })
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 })
 
 describe('isMcpMutationMode', () => {

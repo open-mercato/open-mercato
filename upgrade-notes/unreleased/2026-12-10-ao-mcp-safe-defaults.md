@@ -15,7 +15,7 @@ spec: .ai/specs/enterprise/agent-orchestrator/2026-10-21-agent-invocation-access
    - **Action:** Run `yarn mercato agent_orchestrator principals:sync` for every organization that runs agents declaring `principal`, or explicitly set `principal.toolAcl: 'caller'` / `OM_AGENT_TOOL_ACL_MODE=caller` where caller-only tool access is intended.
 
 2. **`OM_MCP_MUTATION_MODE` defaults to `approval` across all environments.**
-   - Extends `#12135` from `NODE_ENV=production` to every environment (`dev`, `test`, `prod`), closing the `NODE_ENV` mismatch where standalone `mercato ai_assistant mcp:serve-http` or `mcp:serve` processes could run in `direct` mode while `next start` ran in `approval` mode.
+   - On v0.10 the previous default was `direct` in every environment; unset `OM_MCP_MUTATION_MODE` now resolves to `approval` for `next start` and standalone `mercato ai_assistant mcp:serve-http` / `mcp:serve` processes alike.
    - **Action:** Set `OM_MCP_MUTATION_MODE=direct` (or `--mutation-mode direct`) in local dev `.env` or deployments that intentionally allow unattended MCP writes / Code Mode `execute`, or `OM_MCP_MUTATION_MODE=deny` for read-only MCP servers.
 
 3. **Startup diagnostic warning for overly broad `MCP_SERVER_API_KEY`.**

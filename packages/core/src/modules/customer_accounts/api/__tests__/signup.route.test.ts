@@ -173,4 +173,31 @@ describe('POST /api/customer_accounts/signup', () => {
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
   })
+
+  test('accepts signup before deferred user-created event delivery finishes', async () => {
+    let finishDelivery: () => void = () => {}
+    const delivery = new Promise<void>((resolve) => { finishDelivery = resolve })
+    mockEmitCustomerAccountsEvent.mockReturnValueOnce(delivery)
+
+    try {
+      const response = await POST(makeRequest({
+        email: 'new@example.com',
+        password: 'Secret123!',
+        displayName: 'New User',
+        tenantId,
+        organizationId,
+      }))
+
+      expect(response.status).toBe(202)
+      expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.user.created', {
+        id: newUserId,
+        email: 'new@example.com',
+        tenantId,
+        organizationId,
+      })
+    } finally {
+      finishDelivery()
+      await delivery
+    }
+  })
 })

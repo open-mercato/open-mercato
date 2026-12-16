@@ -13,6 +13,7 @@ import type { ExchangeRateService, RateResult } from '@open-mercato/core/modules
 import { convertSumsToBase } from '../../../lib/dealsMetrics'
 import { compareDecimals, decimalToNumber, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import {
@@ -26,6 +27,7 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { fetchStuckDealIds } from '../../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../../lib/dealStatus'
+import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -38,21 +40,20 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
 }
 
+const optionalBooleanParam = z.preprocess((value) => parseBooleanFromUnknown(value) ?? value, z.boolean()).optional()
+
 const querySchema = z.object({
   pipelineId: z.string().uuid().optional(),
   search: z.string().optional(),
   status: z.array(z.string().max(50)).max(20).optional(),
+  dealType: z.array(z.string().max(DEAL_TYPE_MAX_LENGTH)).max(DEAL_TYPE_FILTER_MAX_VALUES).optional()
+    .describe('Repeat for multiple exact deal types. Commas are part of the type.'),
+  dealTypeEmpty: optionalBooleanParam.describe('True selects untyped deals. False selects typed deals.'),
   ownerUserId: z.array(z.string().uuid()).optional(),
   personId: z.array(z.string().uuid()).optional(),
   companyId: z.array(z.string().uuid()).optional(),
-  isStuck: z.preprocess((value) => {
-    const parsed = parseBooleanFromUnknown(value)
-    return parsed === null ? value : parsed
-  }, z.boolean()).optional(),
-  isOverdue: z.preprocess((value) => {
-    const parsed = parseBooleanFromUnknown(value)
-    return parsed === null ? value : parsed
-  }, z.boolean()).optional(),
+  isStuck: optionalBooleanParam,
+  isOverdue: optionalBooleanParam,
   expectedCloseAtFrom: z.string().optional(),
   expectedCloseAtTo: z.string().optional(),
 })
@@ -76,6 +77,8 @@ function buildDealsAggregateCacheKey(params: {
     organizationIds: normalizeStringSet(params.organizationIds),
     pipelineId: params.query.pipelineId ?? null,
     status: normalizeStringSet(params.query.status),
+    dealType: normalizeStringSet(params.query.dealType),
+    dealTypeEmpty: params.query.dealTypeEmpty ?? null,
     ownerUserId: normalizeStringSet(params.query.ownerUserId),
     personId: normalizeStringSet(params.query.personId),
     companyId: normalizeStringSet(params.query.companyId),
@@ -196,10 +199,18 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url)
   const params = url.searchParams
+  const dealTypes = parseDealTypeFilterValues(params.getAll('dealType'))
+  if (!dealTypes.ok) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('customers.deals.filters.invalidDealType') }, { status: 400 })
+  }
+  const emptyFlags = params.getAll('dealTypeEmpty')
   const parsed = querySchema.safeParse({
     pipelineId: params.get('pipelineId') ?? undefined,
     search: params.get('search') ?? undefined,
     status: readArrayParam(params, 'status') ?? undefined,
+    dealType: dealTypes.tokens,
+    dealTypeEmpty: emptyFlags.length > 1 ? emptyFlags : emptyFlags[0],
     ownerUserId: readArrayParam(params, 'ownerUserId') ?? undefined,
     personId: readArrayParam(params, 'personId') ?? undefined,
     companyId: readArrayParam(params, 'companyId') ?? undefined,
@@ -209,7 +220,12 @@ export async function GET(req: Request) {
     expectedCloseAtTo: params.get('expectedCloseAtTo') ?? undefined,
   })
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid query parameters' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('customers.errors.invalid_query', 'Invalid query parameters') }, { status: 400 })
+  }
+  if (parsed.data.dealTypeEmpty === true && dealTypes.tokens.length > 0) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('customers.deals.filters.dealTypeEmptyWithTokens') }, { status: 400 })
   }
 
   const container = await createRequestContainer()
@@ -337,6 +353,13 @@ export async function GET(req: Request) {
     const placeholders = expandedStatuses.map(() => '?').join(',')
     where.push(`status IN (${placeholders})`)
     values.push(...expandedStatuses)
+  }
+  if (dealTypes.tokens.length > 0) {
+    const placeholders = dealTypes.tokens.map(() => '?').join(',')
+    where.push(`deal_type IN (${placeholders})`)
+    values.push(...dealTypes.tokens)
+  } else if (parsed.data.dealTypeEmpty !== undefined) {
+    where.push(parsed.data.dealTypeEmpty ? 'deal_type IS NULL' : 'deal_type IS NOT NULL')
   }
   if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
     const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')

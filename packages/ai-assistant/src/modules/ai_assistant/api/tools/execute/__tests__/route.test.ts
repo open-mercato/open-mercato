@@ -312,8 +312,6 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
     )
   })
 
-<<<<<<< HEAD
-=======
   it('defaults to approval across environments when OM_MCP_MUTATION_MODE is unset and honors explicit direct override', async () => {
     delete process.env.OM_MCP_MUTATION_MODE
     getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
@@ -347,7 +345,6 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
     )
   })
 
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
   it('passes the API key owner as requester instead of the api_key subject', async () => {
     authMock.mockResolvedValue({
       sub: 'api_key:key-1',

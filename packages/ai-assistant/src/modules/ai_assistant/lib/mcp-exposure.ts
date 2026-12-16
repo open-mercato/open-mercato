@@ -66,8 +66,6 @@ function parseMutationMode(raw: unknown): McpMutationMode | undefined {
   return isMcpMutationMode(normalized) ? normalized : 'deny'
 }
 
-<<<<<<< HEAD
-=======
 export type BroadMcpListCallerCheck = {
   isBroad: boolean
   isSuperAdmin: boolean
@@ -80,7 +78,6 @@ export function inspectMcpListCallerBreadth(caller: McpExposureCaller): BroadMcp
   return { isBroad: isSuperAdmin || hasWildcard, isSuperAdmin, hasWildcard }
 }
 
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
 export function findMcpExposureConfigError(
   env: McpExposureEnv,
   cliArgs: Record<string, unknown> = {},
@@ -141,20 +138,12 @@ export function resolveMcpExposureConfig(
     [...DEFAULT_MCP_EXPOSURE_CONFIG.deny]
   const mutationMode =
     parseMutationMode(readCliValue(cliArgs, ['mutation-mode', 'mutationMode'])) ??
-<<<<<<< HEAD
     parseMutationMode(env.OM_MCP_MUTATION_MODE) ??
     DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode
   return {
     allow,
     deny,
     mutationMode,
-=======
-    parseMutationMode(env.OM_MCP_MUTATION_MODE)
-  return {
-    allow,
-    deny,
-    mutationMode: configuredMode ?? DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode,
->>>>>>> 7224a86311 (fix(agent_orchestrator,ai_assistant): default tool ACL to intersect, MCP mutations to approval, and warn on broad MCP key (#12234))
     includeAgentTools: resolveIncludeAgentTools(env, cliArgs),
   }
 }
