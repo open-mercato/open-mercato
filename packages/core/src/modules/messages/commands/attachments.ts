@@ -122,6 +122,8 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     if (before.attachmentIds.length > 0) {
       const attachments = await em.find(Attachment, {
         id: { $in: before.attachmentIds },
+        entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+        recordId: messageId,
         tenantId,
         organizationId,
       })
@@ -210,6 +212,8 @@ const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     if (before.attachmentIds.length > 0) {
       const attachments = await em.find(Attachment, {
         id: { $in: before.attachmentIds },
+        entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+        recordId: messageId,
         tenantId,
         organizationId,
       })

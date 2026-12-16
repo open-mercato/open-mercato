@@ -1,6 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { User } from '../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent } from '../events'
@@ -8,7 +12,9 @@ import { getMessageEmailAttachments } from '../lib/attachments'
 import {
   sendMessageEmailToExternal,
   sendMessageEmailToRecipient,
+  type MessageEmailAttachmentAccess,
 } from '../lib/email-sender'
+import { canUseMessageEmailFeature } from '../lib/routeHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('messages').child({ component: 'send-email' })
@@ -76,8 +82,52 @@ async function resolveSender(em: EntityManager, message: Message) {
     { tenantId: message.tenantId, organizationId: message.organizationId ?? null }
   )
   return {
+    exists: Boolean(sender),
     name: sender?.name ?? null,
     email: sender?.email ?? null,
+  }
+}
+
+function resolveOptionalAttachmentAccess(
+  ctx: HandlerContext,
+  message: Message,
+): MessageEmailAttachmentAccess | undefined {
+  try {
+    const service = ctx.resolve<AttachmentService | null>('attachmentService')
+    if (!service || typeof service.readScoped !== 'function') return undefined
+    return {
+      auth: {
+        sub: message.senderUserId,
+        tenantId: message.tenantId,
+        orgId: message.organizationId ?? null,
+      },
+      service,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+async function assertSenderCanSendEmail(
+  ctx: HandlerContext,
+  message: Message,
+  sender: { exists: boolean },
+): Promise<void> {
+  if (
+    !sender.exists
+    || !(await canUseMessageEmailFeature({ container: ctx }, {
+      userId: message.senderUserId,
+      tenantId: message.tenantId,
+      organizationId: message.organizationId ?? null,
+    }))
+  ) {
+    const translations = await resolveTranslations()
+    const translator = translations.t ?? translations.translate
+    const fallback = 'Sending email requires the messages.email permission.'
+    const error = typeof translator === 'function'
+      ? translator('messages.errors.emailFeatureRequired', fallback)
+      : fallback
+    throw new CrudHttpError(403, { error })
   }
 }
 
@@ -193,7 +243,7 @@ export default async function handle(
   const em = (ctx.resolve('em') as EntityManager).fork()
 
   const message = await resolveMessageScope(em, payload)
-  if (!message) {
+  if (!message || message.isDraft) {
     logger.error('Message not found', { messageId: payload.messageId })
     return
   }
@@ -214,12 +264,14 @@ export default async function handle(
     }
 
     try {
+      await assertSenderCanSendEmail(ctx, message, sender)
       await sendMessageEmailToExternal({
         message,
         email: payload.email,
         sender,
         objects,
         attachments,
+        attachmentAccess: resolveOptionalAttachmentAccess(ctx, message),
       })
       await emitEmailDeliveryEvent(ctx, 'messages.message.email_sent', {
         messageId: message.id,
@@ -247,6 +299,7 @@ export default async function handle(
         organizationId: message.organizationId ?? null,
       })
       logger.error('External email send failed', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'messages', code: 'messages.external_email_failed' })
     }
     return
   }
@@ -293,6 +346,7 @@ export default async function handle(
   }
 
   try {
+    await assertSenderCanSendEmail(ctx, message, sender)
     await sendMessageEmailToRecipient({
       em,
       message,
@@ -301,6 +355,7 @@ export default async function handle(
       sender,
       objects,
       attachments,
+      attachmentAccess: resolveOptionalAttachmentAccess(ctx, message),
     })
     await emitEmailDeliveryEvent(ctx, 'messages.message.email_sent', {
       messageId: message.id,
@@ -328,5 +383,6 @@ export default async function handle(
       organizationId: message.organizationId ?? null,
     })
     logger.error('Recipient email send failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'messages', code: 'messages.recipient_email_failed' })
   }
 }

@@ -1230,6 +1230,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
           forwardThreadSlice.map((item) => item.id),
           newMessage.id,
           input.tenantId,
+          resolveAttachmentLinkAccess(ctx),
         )
       }
       newMessageId = newMessage.id
