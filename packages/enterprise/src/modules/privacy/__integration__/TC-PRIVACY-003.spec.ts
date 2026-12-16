@@ -10,6 +10,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/shared/lib/scope/cookies'
 import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget'
 import { cleanupRun } from '../../data_exit/__integration__/helpers/dataExit'
 
@@ -258,6 +259,15 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     ))
     expect(recordedScope.rows).toEqual([{ organization_id: selectedOrgId }])
     await page.screenshot({ path: testInfo.outputPath('privacy-selected-inbox.png'), fullPage: true })
+    await actor.openSession(page, { selectedOrgId: actor.homeOrgId })
+    await page.evaluate(({ organizationId, tenantId }) => {
+      window.dispatchEvent(new CustomEvent('om:organization-scope-changed', {
+        detail: { organizationId, tenantId },
+      }))
+    }, { organizationId: actor.homeOrgId, tenantId: actor.tenantId })
+    await expect(page.getByText(home.receipt, { exact: true })).toBeVisible()
+    await expect(page.getByText(selected.receipt, { exact: true })).toHaveCount(0)
+    await expect(page.getByText(recorded.receipt, { exact: true })).toHaveCount(0)
     const cost = readRequestCost(selectedList)
     expect(cost).not.toBeNull()
     await testInfo.attach('privacy-list-request-cost', {
@@ -271,6 +281,25 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
       name: `Privacy forbidden ${randomUUID()}`, tenantId: actor.tenantId,
     })
     expect((await list(forbiddenOrgId, selected.receipt)).status()).toBe(403)
+    const explicit = (organizationId: string) => apiRequest(
+      request, 'GET', `/api/privacy/requests?organizationId=${organizationId}&receipt=${selected.receipt}`, {
+        token: actor.token, headers: { Cookie: `om_selected_org=${actor.homeOrgId}` },
+      },
+    )
+    expect(await readJsonSafe(await explicit(selectedOrgId))).toMatchObject({ items: [{ id: selected.id }], total: 1 })
+    expect((await explicit(forbiddenOrgId)).status()).toBe(403)
+    const forbiddenCase = await createCase(request, token, { organizationId: forbiddenOrgId })
+    ids.push(forbiddenCase.id)
+    expect(await readJsonSafe(await list(ALL_ORGANIZATIONS_COOKIE_VALUE, forbiddenCase.receipt))).toMatchObject({ items: [], total: 0 })
+    const allOrganizations = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, selected.receipt)
+    expect(allOrganizations.status()).toBe(200)
+    expect(await readJsonSafe(allOrganizations)).toMatchObject({ items: [{ id: selected.id }], total: 1 })
+    expect(await readJsonSafe(await list(ALL_ORGANIZATIONS_COOKIE_VALUE, home.receipt))).toMatchObject({ items: [{ id: home.id }], total: 1 })
+    const allOrganizationsCost = readRequestCost(allOrganizations)
+    expect(allOrganizationsCost).not.toBeNull()
+    await testInfo.attach('privacy-all-organizations-list-request-cost', {
+      body: JSON.stringify(allOrganizationsCost), contentType: 'application/json',
+    })
     const deniedIntake = await apiRequest(request, 'POST', '/api/privacy/requests', {
       token: actor.token,
       headers: { Cookie: `om_selected_org=${forbiddenOrgId}`, 'Idempotency-Key': randomUUID() },
@@ -291,6 +320,7 @@ test('TC-PRIVACY-003: selected organization controls intake, list rows and count
     ))
     expect(await readJsonSafe(await list(actor.homeOrgId, crossTenant.receipt))).toMatchObject({ items: [], total: 0 })
     expect(await readJsonSafe(await list(selectedOrgId, crossTenant.receipt))).toMatchObject({ items: [], total: 0 })
+    expect(await readJsonSafe(await list(ALL_ORGANIZATIONS_COOKIE_VALUE, crossTenant.receipt))).toMatchObject({ items: [], total: 0 })
   } finally {
     await clearCases(request, token, ids)
     await deleteOrganizationIfExists(request, token, forbiddenOrgId)

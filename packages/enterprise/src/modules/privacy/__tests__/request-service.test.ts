@@ -387,6 +387,21 @@ describe('PrivacyRequestService', () => {
       expect(await denied.json()).toMatchObject({ code: 'scope_forbidden' })
     })
 
+    it('limits all-organizations mode to the staff ACL and tenant on initial render and refresh', async () => {
+      setup({ sub: staffUserId, tenantId, orgId }, [orgId])
+      selectOrganization(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      const page = await PrivacyRequestsInboxPage()
+      expect(page.props.initialTotal).toBe(2)
+      expect(page.props.initialItems).toMatchObject([{ receipt: first }, { receipt: second }])
+      const response = await list(ALL_ORGANIZATIONS_COOKIE_VALUE)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ total: 2, items: [{ receipt: first }, { receipt: second }] })
+      const foreign = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `receipt=${otherTenantReceipt}`)
+      expect(await foreign.json()).toMatchObject({ total: 0, items: [] })
+      const denied = await list(ALL_ORGANIZATIONS_COOKIE_VALUE, `organizationId=${otherOrgId}`)
+      expect(denied.status).toBe(403)
+    })
+
     it('does not query beyond a superadmin session without a tenant', async () => {
       setup({ sub: staffUserId, tenantId: null, orgId: null, isSuperAdmin: true })
       const page = await PrivacyRequestsInboxPage()
