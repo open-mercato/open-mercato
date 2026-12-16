@@ -37,7 +37,7 @@ async function createMultiOrgAdmin(request: APIRequestContext, input: { features
       token, userId, homeOrgId, otherOrgId, cleanup,
       openSession: async (page: Page, options: { selectedOrgId: string; locale: string }) => {
         const baseUrl = process.env.BASE_URL?.trim() || 'http://localhost:3000'
-        const response = await page.request.post(`${baseUrl}/api/auth/login`, { data: { email, password } })
+        const response = await page.request.post(`${baseUrl}/api/auth/login`, { form: { email, password } })
         expect(response.ok()).toBe(true)
         await page.context().addCookies([
           { name: 'om_selected_org', value: options.selectedOrgId, url: baseUrl },
