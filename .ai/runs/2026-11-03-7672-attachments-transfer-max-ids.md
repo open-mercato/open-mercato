@@ -1,8 +1,9 @@
 # Execution plan — cap `POST /api/attachments/transfer` at the shared `ATTACHMENT_TRANSFER_MAX_IDS` (adopted from PR #7692)
 
 **Origin:** adopted — reconstructed by `om-auto-continue-pr` on 2026-11-03 because PR #7692 carried no execution plan.
-**PR:** #7692 · **Branch:** `fix/7672-attachments-transfer-max-ids` · **Base:** `main`
-**Author:** @pgaluszk — this plan interprets their intent; correct it by editing this file or commenting on the PR.
+**Original PR:** #7692 by @pgaluszk
+
+**Current PR:** #12768 targeting `main`
 
 ## 🎯 Goal
 
@@ -12,7 +13,7 @@ Merge the 100-id cap on `POST /api/attachments/transfer` now that its prerequisi
 
 - `packages/core/src/modules/attachments/api/transfer/route.ts`, `api/openapi.ts`: use `ATTACHMENT_TRANSFER_MAX_IDS` instead of the literal `100`.
 - `api/__tests__/transfer.route.test.ts`, `__integration__/TC-ATT-013.spec.ts`: derive the boundary from the constant.
-- `.ai/specs/2026-10-21-attachments-transfer-max-ids.md`, `UPGRADE_NOTES.md`, `apps/docs/docs/api/attachments.mdx`: point at #8571 and the current client helper result.
+- The spec, API docs, unreleased upgrade note, and security-exception record point clients to the batching helper from #8571.
 
 ## Non-goals
 
@@ -28,7 +29,7 @@ Merge the 100-id cap on `POST /api/attachments/transfer` now that its prerequisi
 | The prerequisite landed | #8571 merged to `main` 2026-11-03 (carries #7728); `attachments/lib/transferLimits.ts` exports `ATTACHMENT_TRANSFER_MAX_IDS = 100` | high |
 | The literal must become the constant | Spec § Proposed Solution 1–2 and § Implementation Plan step 2 | high |
 | Docs and tests must follow | Spec § Implementation Plan step 5 | high |
-| The security label and waiver are still open | Review by @haxiorz 2026-10-20 (blocker); spec § Final Compliance Report | high |
+| The named core-team waiver is pending | Review by @haxiorz 2026-10-20 and the dated exception record | high |
 
 ## Assumptions
 
@@ -37,8 +38,8 @@ Merge the 100-id cap on `POST /api/attachments/transfer` now that its prerequisi
 
 ## Risks
 
-- Required CI from the fork still needs maintainer approval; local gate is the only evidence until then.
-- The `security` label and a named maintainer waiver remain merge blockers outside this run.
+- Required CI and an independent approval must apply to the current head of #12768.
+- A named core-team waiver is required before merging the change to the request contract.
 
 ## Progress
 

@@ -87,8 +87,8 @@ Ships in the next release after #8571. No feature flag, no environment variable 
 
 ## Testing Strategy and Acceptance Criteria
 
-- Unit (`attachments/api/__tests__/transfer.route.test.ts`): 100 ids accepted; 101 ids answer `400` and `em.find` is never called; the OpenAPI schema rejects 101 ids.
-- Integration (`TC-ATT-013`): a 101-id request answers `400` and the attachments stay on the source record.
+- Unit (`attachments/api/__tests__/transfer.route.test.ts`): 100 IDs transfer successfully. A request with 101 IDs returns `400` before a transaction or attachment lookup starts. The OpenAPI schema applies the same limit.
+- Integration (`TC-ATT-013`): a request with 101 IDs returns `400`, and 100 unknown IDs reach the lookup and return `404`. A separate request transfers a real attachment and updates its assignment.
 - Consumer coverage already on `main` from #8571: `transferClient.test.ts` (101 ids → two requests of 100 and 1, failed chunk reported), `mediaTransfer.test.ts`, the variant create `page.mediaTransfer.test.tsx`, `TC-CAT-042`.
 - Acceptance: the full validation gate in `.ai/agentic.config.json` passes on the PR head.
 
