@@ -98,6 +98,11 @@ export const dealListQuerySchema = z
   })
   .passthrough()
 
+const ownerListQuerySchema = dealListQuerySchema.extend({
+  exactOrganizationId: z.string().uuid().optional(),
+  exactTenantId: z.string().uuid().optional(),
+})
+
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
   POST: { requireAuth: true, requireFeatures: ['customers.deals.manage'] },
@@ -681,7 +686,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   },
   enrichers: { entityId: 'customers.deal' },
   list: {
-    schema: dealListQuerySchema,
+    schema: ownerListQuerySchema,
     entityId: E.customers.customer_deal,
     fields: [
       'id',
@@ -717,7 +722,11 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
     },
-    buildFilters: buildDealListFilters,
+    buildFilters: async (query, ctx) => ({
+      ...await buildDealListFilters(query, ctx),
+      ...(query.exactOrganizationId ? { organization_id: { $eq: query.exactOrganizationId } } : {}),
+      ...(query.exactTenantId ? { tenant_id: { $eq: query.exactTenantId } } : {}),
+    }),
   },
   actions: {
     create: {
@@ -946,7 +955,7 @@ const dealCreateResponseSchema = z.object({
 
 const dealsCrudOpenApi = createCustomersCrudOpenApi({
   resourceName: 'Deal',
-  querySchema: dealListQuerySchema,
+  querySchema: ownerListQuerySchema,
   listResponseSchema: createPagedListResponseSchema(dealListItemSchema),
   create: {
     schema: dealCreateSchema,
