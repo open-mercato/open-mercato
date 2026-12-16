@@ -3,6 +3,11 @@ import handle from '../low-stock-notification'
 const createForFeatureMock = jest.fn(async () => {})
 const resolveNotificationServiceMock = jest.fn(() => ({ createForFeature: createForFeatureMock }))
 const buildFeatureNotificationFromTypeMock = jest.fn(() => ({ type: 'wms.inventory.low_stock' }))
+const reportErrorMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
+}))
 
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
   resolveNotificationService: (...args: unknown[]) => resolveNotificationServiceMock(...args),
@@ -84,6 +89,25 @@ describe('wms low-stock-notification subscriber', () => {
         }),
       }),
     )
+  })
+
+  it('reports a notification failure to the error reporter without rethrowing', async () => {
+    const failure = new Error('notification service down')
+    createForFeatureMock.mockRejectedValueOnce(failure)
+
+    await expect(handle(basePayload, ctx)).resolves.toBeUndefined()
+
+    expect(reportErrorMock).toHaveBeenCalledWith(failure, {
+      module: 'wms',
+      code: 'wms.low_stock_notification_failed',
+      attributes: { subscriber: 'wms:low-stock-notification' },
+    })
+  })
+
+  it('does not report anything when the notification is created', async () => {
+    await handle(basePayload, ctx)
+
+    expect(reportErrorMock).not.toHaveBeenCalled()
   })
 
   it('groups notifications by variant and state so repeated events refresh in place instead of piling up', async () => {

@@ -6,6 +6,7 @@ import { resolveNotificationService } from '@open-mercato/core/modules/notificat
 import { buildFeatureNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('wms')
 
@@ -98,5 +99,10 @@ export default async function handle(payload: ShortfallPayload, ctx: ResolverCon
     })
   } catch (error) {
     logger.error('Failed to create notification', { subscriber: 'reservation-shortfall-notification', err: error })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'wms',
+      code: 'wms.reservation_shortfall_notification_failed',
+      attributes: { subscriber: metadata.id },
+    })
   }
 }
