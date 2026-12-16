@@ -19,13 +19,14 @@ export function isPaymentOperationKeyViolation(err: unknown): boolean {
 export async function findPaymentOperationKey(
   em: EntityManager,
   lookup: PaymentOperationKeyScope & { orderId: string; operationKey: string },
+  options: { disableIdentityMap?: boolean } = {},
 ): Promise<SalesPaymentOperationKey | null> {
   return findOneWithDecryption(em, SalesPaymentOperationKey, {
     tenantId: lookup.tenantId,
     organizationId: lookup.organizationId,
     orderId: lookup.orderId,
     operationKey: lookup.operationKey,
-  }, {}, lookup)
+  }, options, lookup)
 }
 
 /**

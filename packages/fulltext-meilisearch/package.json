@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/fulltext-meilisearch",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Meilisearch full-text provider for Open Mercato",
   "license": "MIT",
   "type": "module",

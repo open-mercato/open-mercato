@@ -1,0 +1,114 @@
+<!--meta
+{
+  "id": "s20", "order": 20, "label": "20 Bank — brak dopasowania",
+  "title": "Uzgodnienie banku",
+  "task": "Dla opłaty bankowej bez żadnego zapisu w księdze księgowa tworzy nowy zapis kosztowy bezpośrednio z panelu uzgodnienia i od razu go uzgadnia.",
+  "nav": "bank", "crumb": "Uzgodnienie banku", "url": "/backend/finance/bank/WB-09-2026",
+  "refs": ["SPEC-024 §Bank Reconciliation", "Figma 14:35237"],
+  "notes": [
+    "Stan po potwierdzeniu dopasowania TechNova (ekran 04): została jedna operacja bez zapisu, KPI \"Do uzgodnienia\" pokazuje pozostałą różnicę sald.",
+    "Formularz nowego zapisu jest wstępnie wypełniony kontem z reguł opłat bankowych; podgląd Winien/Ma i salda po zapisie aktualizuje się przy zmianie konta.",
+    "\"Zaksięguj i uzgodnij\" otwiera potwierdzenie (20a), a po nim komunikat o uzgodnionym wyciągu (20b)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="s04-bank fin-stack">
+  <div class="fin-head">
+    <div class="fin-head-text"><div><h1>Uzgodnienie banku</h1><p>WB/09/2026, 1 operacja do uzgodnienia</p></div></div>
+    <div class="fin-head-actions">
+      <button class="btn btn-outline" type="button" data-goto="s20-wyciagi">Wróć do wyciągów</button>
+    </div>
+  </div>
+
+  <div class="s04-fields">
+    <div class="fin-field">
+      <label>Rachunek bankowy</label>
+      <button class="fin-select" type="button"><span>Rachunek operacyjny PLN</span><svg><use href="#ic-chevron-down"/></svg></button>
+    </div>
+    <div class="fin-field"><span class="label">Wyciąg</span><div class="static">WB/09/2026</div></div>
+    <div class="fin-field"><span class="label">Zakres operacji</span><div class="static">23-25 września 2026</div></div>
+  </div>
+
+  <div class="fin-grid-3">
+    <div class="fin-kpi"><div class="h"><span>Saldo banku</span><svg><use href="#ic-landmark"/></svg></div><div class="v num">824 180,00 PLN</div><div class="s">Saldo z wyciągu bankowego</div></div>
+    <div class="fin-kpi"><div class="h"><span>Saldo księgi</span><svg><use href="#ic-file-text"/></svg></div><div class="v num">824 222,00 PLN</div><div class="s">Saldo przed uzgodnieniem</div></div>
+    <div class="fin-kpi"><div class="h"><span>Do uzgodnienia</span><svg><use href="#ic-clock"/></svg></div><div class="v num">42,00 PLN</div><div class="s">Pozostała różnica sald</div></div>
+  </div>
+
+  <div class="fin-grid-main-aside">
+    <section class="fin-section s04-ops">
+      <div class="fin-section-head">
+        <h2 class="fin-section-title plain">Operacje na wyciągu</h2>
+        <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>1 do uzgodnienia</span>
+      </div>
+      <div class="fin-toolbar">
+        <div class="fin-search"><span>Szukaj opisu lub referencji</span></div>
+        <button class="fin-select" type="button"><span>Wszystkie (3)</span><svg><use href="#ic-chevron-down"/></svg></button>
+      </div>
+      <table class="fin-table">
+        <thead>
+          <tr>
+            <th><span class="sort">Data <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+            <th><span class="sort">Operacja <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+            <th class="right"><span class="sort">Kwota (PLN) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+            <th><span class="sort">Status <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="selected">
+            <td class="w-0 muted">24 wrz</td>
+            <td><b>Opłata bankowa</b><span class="sub">Ref. 292630102</span></td>
+            <td class="right amt num accent">−42,00</td>
+            <td><span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Brak zapisu</span></td>
+          </tr>
+          <tr>
+            <td class="w-0 muted">25 wrz</td>
+            <td><b>TechNova sp. z o.o.</b><span class="sub">Ref. 292630143</span></td>
+            <td class="right amt num">−12 300,00</td>
+            <td><span class="fin-pill ok"><svg><use href="#ic-circle-check"/></svg>Uzgodniono</span></td>
+          </tr>
+          <tr>
+            <td class="w-0 muted">23 wrz</td>
+            <td><b>Acme Polska</b><span class="sub">Ref. 292630087</span></td>
+            <td class="right amt num">+8 400,00</td>
+            <td><span class="fin-pill ok"><svg><use href="#ic-circle-check"/></svg>Uzgodniono</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="fin-table-foot">
+        <span>2 z 3 operacji uzgodnione</span>
+        <a class="link" href="#s20" data-goto="s20">Pozostała opłata 42,00 PLN</a>
+      </div>
+    </section>
+
+    <aside class="fin-section s04-match">
+      <div class="fin-section-head">
+        <h2 class="fin-section-title plain">Opłata bankowa</h2>
+        <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Brak zapisu</span>
+      </div>
+      <div>
+        <div class="s04-amount"><span class="big num">−42,00 PLN</span><small>24 września 2026</small></div>
+        <div class="fin-note">Referencja 292630102</div>
+      </div>
+      <button class="btn btn-outline btn-block" type="button" data-goto="s04-znajdz">Znajdź istniejący zapis</button>
+      <h3 class="s04-sub">Nowy zapis opłaty</h3>
+      <div class="fin-form-grid c2">
+        <div class="fin-field">
+          <label>Konto kosztowe *</label>
+          <button class="fin-select" type="button"><span>Opłaty bankowe</span><svg><use href="#ic-chevron-down"/></svg></button>
+        </div>
+        <div class="fin-field">
+          <label>Data księgowania *</label>
+          <button class="fin-select" type="button"><span>24 wrz 2026</span><svg><use href="#ic-chevron-down"/></svg></button>
+        </div>
+      </div>
+      <div class="fin-kv s04-kv">
+        <div><span>Winien: opłaty bankowe</span><span class="num">42,00 PLN</span></div>
+        <div><span>Ma: rachunek operacyjny</span><span class="num">42,00 PLN</span></div>
+        <div class="total"><span>Saldo księgi po zapisie</span><span class="num">824 180,00 PLN</span></div>
+      </div>
+      <button class="btn btn-primary btn-block" type="button" data-goto="s20-zaksieguj">Zaksięguj i uzgodnij</button>
+    </aside>
+  </div>
+</div>

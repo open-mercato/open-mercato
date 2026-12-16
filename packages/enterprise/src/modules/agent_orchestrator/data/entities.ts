@@ -38,6 +38,16 @@ export type AgentToolCallStatus = 'ok' | 'error'
 @Index({ name: 'agent_runs_workflow_instance_idx', properties: ['organizationId', 'workflowInstanceId'] })
 @Index({ name: 'agent_runs_org_status_created_idx', properties: ['organizationId', 'status', 'createdAt'] })
 @Index({
+  name: 'agent_runs_org_source_created_idx',
+  expression:
+    `create index "agent_runs_org_source_created_idx" on "agent_runs" ("organization_id", "source", "created_at") where "deleted_at" is null`,
+})
+@Index({
+  name: 'agent_runs_parent_run_idx',
+  expression:
+    `create index "agent_runs_parent_run_idx" on "agent_runs" ("parent_run_id", "organization_id") where "parent_run_id" is not null`,
+})
+@Index({
   name: 'agent_runs_eval_failed_idx',
   expression:
     `create index "agent_runs_eval_failed_idx" on "agent_runs" ("organization_id", "created_at") where "eval_passed" = false`,
@@ -517,6 +527,7 @@ export type CorrectionAction = 'edit' | 'reject' | 'override' | 'answer'
 @Index({ name: 'agent_corrections_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'agent_corrections_run_idx', properties: ['agentRunId'] })
 @Index({ name: 'agent_corrections_proposal_idx', properties: ['proposalId'] })
+@Index({ name: 'agent_corrections_org_workflow_instance_idx', properties: ['organizationId', 'workflowInstanceId'] })
 export class AgentCorrection {
   [OptionalProps]?: 'workflowInstanceId' | 'stepId' | 'agentRunId' | 'correctedValue' | 'evalCaseId' | 'createdAt'
 
@@ -1288,6 +1299,11 @@ export type AgentProposalSource = 'runtime' | 'eval'
 @Index({ name: 'agent_proposals_run_idx', properties: ['organizationId', 'runId'] })
 @Index({ name: 'agent_proposals_workflow_instance_idx', properties: ['organizationId', 'workflowInstanceId'] })
 @Index({ name: 'agent_proposals_org_disposition_created_idx', properties: ['organizationId', 'disposition', 'createdAt'] })
+@Index({
+  name: 'agent_proposals_org_agent_source_created_idx',
+  expression:
+    `create index "agent_proposals_org_agent_source_created_idx" on "agent_proposals" ("organization_id", "agent_id", "source", "created_at") where "deleted_at" is null`,
+})
 @Index({
   name: 'agent_proposals_org_source_disposition_created_idx',
   properties: ['organizationId', 'source', 'disposition', 'createdAt'],
