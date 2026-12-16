@@ -179,7 +179,11 @@ describe('scopedActorFixtures', () => {
     const page = { context: () => ({ addCookies }) } as unknown as Page;
     await actor.openSession(page, { locale: 'en' });
 
-    expect(mockedSetAuthSessionCookies).toHaveBeenCalledWith(page, 'actor-token', { locale: 'en' });
+    expect(mockedSetAuthSessionCookies).toHaveBeenCalledWith(
+      page,
+      'actor-token',
+      expect.objectContaining({ baseUrl: expect.any(String), locale: 'en' }),
+    );
     expect(addCookies).toHaveBeenCalledWith([
       expect.objectContaining({
         name: 'om_selected_org',
@@ -242,5 +246,35 @@ describe('scopedActorFixtures', () => {
     expect(mockedDeleteUserIfExists).toHaveBeenCalledWith(request, 'superadmin-token', null);
     expect(mockedDeleteRoleIfExists).toHaveBeenCalledWith(request, 'superadmin-token', 'role-1');
     expect(mockedDeleteOrganizationIfExists).toHaveBeenCalledWith(request, 'superadmin-token', 'other-org-2');
+  });
+
+  it('uses fallback sentinel when a prefix wildcard matches the default sentinel feature', async () => {
+    await createMinimalRoleUser(request, {
+      features: ['directory.organizations.*'],
+      label: 'dir-wildcard',
+    });
+
+    expect(mockedApiRequest).toHaveBeenCalledWith(
+      request,
+      'POST',
+      '/api/auth/feature-check',
+      expect.objectContaining({
+        data: { features: ['__scoped_actor_sentinel__.forbidden'] },
+      }),
+    );
+  });
+
+  it('rejects global wildcard "*" before creating any fixtures', async () => {
+    await expect(
+      createMultiOrgAdmin(request, {
+        features: ['*'],
+        label: 'global-wildcard',
+      }),
+    ).rejects.toThrow('cannot grant global wildcard "*"');
+
+    expect(mockedGetAuthToken).not.toHaveBeenCalled();
+    expect(mockedCreateOrganizationFixture).not.toHaveBeenCalled();
+    expect(mockedCreateRoleFixture).not.toHaveBeenCalled();
+    expect(mockedCreateUserFixture).not.toHaveBeenCalled();
   });
 });

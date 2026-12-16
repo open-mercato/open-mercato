@@ -1,4 +1,5 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch';
 import { apiRequest, getAuthToken } from './api';
 import { setAuthSessionCookies } from './auth';
 import {
@@ -55,7 +56,10 @@ function createUniqueSuffix(): string {
 }
 
 function pickSentinelFeature(features: string[]): string {
-  if (!features.includes(DEFAULT_SENTINEL_FEATURE) && !features.includes('*') && !features.includes('directory.*')) {
+  if (features.some((granted) => matchFeature(FALLBACK_SENTINEL_FEATURE, granted))) {
+    throw new Error('createMinimalRoleUser requires explicit scoped features and cannot grant global wildcard "*"');
+  }
+  if (!features.some((granted) => matchFeature(DEFAULT_SENTINEL_FEATURE, granted))) {
     return DEFAULT_SENTINEL_FEATURE;
   }
   return FALLBACK_SENTINEL_FEATURE;
@@ -73,6 +77,7 @@ export async function createMinimalRoleUser(
   request: APIRequestContext,
   input: CreateMinimalRoleUserInput,
 ): Promise<ScopedActor> {
+  const sentinelFeature = pickSentinelFeature(input.features);
   const organizationsMode = input.organizations ?? 'home';
   const safeLabel = sanitizeLabel(input.label);
   const suffix = createUniqueSuffix();
@@ -145,7 +150,6 @@ export async function createMinimalRoleUser(
       expect(actorClaims.organizationId, 'Actor JWT orgId should differ from otherOrgId').not.toBe(otherOrgId);
     }
 
-    const sentinelFeature = pickSentinelFeature(input.features);
     const featureCheckResponse = await apiRequest(request, 'POST', '/api/auth/feature-check', {
       token,
       headers: selectedOrgHeaders,
@@ -159,13 +163,14 @@ export async function createMinimalRoleUser(
       page: Page,
       opts?: { selectedOrgId?: string; locale?: string },
     ): Promise<void> => {
-      await setAuthSessionCookies(page, token, { locale: opts?.locale });
+      const cookieBaseUrl = resolveCookieBaseUrl();
+      await setAuthSessionCookies(page, token, { baseUrl: cookieBaseUrl, locale: opts?.locale });
       const targetOrgId = opts?.selectedOrgId ?? selectedOrgId;
       await page.context().addCookies([
         {
           name: 'om_selected_org',
           value: targetOrgId,
-          url: resolveCookieBaseUrl(),
+          url: cookieBaseUrl,
           sameSite: 'Lax',
         },
       ]);
