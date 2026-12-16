@@ -18,6 +18,7 @@ const SECRET_COLUMN_PATTERN = /(password|secret|token|hash|private_key|credentia
 
 const EXPECTED_PROJECTED_ENTITIES = [
   'scheduler:scheduled_job',
+  'scheduler:scheduled_job_execution',
   'scheduler:scheduled_job_occurrence',
 ]
 
@@ -93,14 +94,14 @@ describe('scheduler data-exit GDPR return declaration', () => {
     expect(schedulerPrivacy.dataClasses).toEqual([
       expect.objectContaining({
         id: 'scheduler.staff_attribution',
-        tables: ['scheduled_jobs'],
+        tables: ['scheduled_jobs', 'scheduled_job_occurrences', 'scheduled_job_executions'],
       }),
     ])
     expect(Object.keys(schedulerPrivacy.exemptTables ?? {}).sort()).toEqual([
-      'scheduled_job_occurrences',
       'scheduler_trigger_heartbeats',
     ])
     expect(schedulerDatabase.tables?.map((entry) => entry.table).sort()).toEqual([
+      'scheduled_job_executions',
       'scheduled_job_occurrences',
       'scheduled_jobs',
       'scheduler_trigger_heartbeats',
@@ -110,7 +111,7 @@ describe('scheduler data-exit GDPR return declaration', () => {
   it('classifies 100% of scheduler ORM entities and snapshot tables with strict tenant/org scoping and safe scalar columns', () => {
     const { entities, snapshotTables } = loadSchedulerOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(3)
+    expect(entities).toHaveLength(4)
 
     const declaredEntities = schedulerDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = schedulerDataExit.exclude ?? {}

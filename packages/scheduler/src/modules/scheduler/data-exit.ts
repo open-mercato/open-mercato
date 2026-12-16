@@ -50,6 +50,21 @@ export const dataExit: DataExitModuleDeclaration = {
   },
   gdprReturn: {
     entities: {
+      'scheduler:scheduled_job_execution': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'scheduled_job_id',
+          'run_id',
+          'scope_type',
+          'trigger_source',
+          'triggered_by_user_id',
+          'started_at',
+          'finished_at',
+          'attempts_made',
+          'outcome',
+        ],
+      },
       'scheduler:scheduled_job': {
         allowFields: [
           'id',

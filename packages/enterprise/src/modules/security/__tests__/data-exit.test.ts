@@ -25,8 +25,12 @@ const EXPECTED_EXCLUDED_ENTITIES = [
 ]
 
 const EXPECTED_PROJECTED_ENTITIES = [
+  'security:known_device',
   'security:mfa_enforcement_policy',
   'security:mfa_verification_state',
+  'security:sign_in_attempt',
+  'security:sign_in_mfa_receipt',
+  'security:sign_in_notification_intent',
   'security:sudo_challenge_config',
 ]
 
@@ -115,7 +119,7 @@ describe('security data-exit GDPR return declaration', () => {
   it('covers 100% of security ORM entities and snapshot tables with disjoint policies and safe columns', () => {
     const { entities, snapshotTables } = loadSecurityOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(7)
+    expect(entities).toHaveLength(11)
 
     const declaredEntities = securityDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = securityDataExit.exclude ?? {}
@@ -296,7 +300,10 @@ describe('security data-exit GDPR return declaration', () => {
       'security:sudo_session:credential_table',
       'security:user_mfa_method:credential_table',
     ])
-    expect(tenantGdprPlan.omittedColumns).toEqual({
+    expect(tenantGdprPlan.omittedColumns).toMatchObject({
+      'security:known_device': expect.arrayContaining(['device_key']),
+      'security:sign_in_attempt': expect.arrayContaining(['email_hash', 'ip_hash', 'device_key']),
+      'security:sign_in_mfa_receipt': expect.arrayContaining(['challenge_id']),
       'security:mfa_enforcement_policy': ['tenant_id'],
       'security:mfa_verification_state': ['tenant_id'],
       'security:sudo_challenge_config': ['is_developer_default', 'tenant_id'],
@@ -311,14 +318,18 @@ describe('security data-exit GDPR return declaration', () => {
     expect(orgGdprPlan.unresolvedSources).toEqual([])
     expect(orgGdprPlan.items.map((item) => item.kind === 'table' && item.entityId).sort()).toEqual([
       'security:mfa_enforcement_policy',
+      'security:sign_in_attempt',
+      'security:sign_in_notification_intent',
       'security:sudo_challenge_config',
     ])
     expect(
       orgGdprPlan.policyExemptions.map((entry) => `${entry.entityId}:${entry.reason}`).sort(),
     ).toEqual([
+      'security:known_device:tenant_only_in_organization_scope',
       'security:mfa_challenge:credential_table',
       'security:mfa_recovery_code:credential_table',
       'security:mfa_verification_state:tenant_only_in_organization_scope',
+      'security:sign_in_mfa_receipt:tenant_only_in_organization_scope',
       'security:sudo_session:credential_table',
       'security:user_mfa_method:credential_table',
     ])

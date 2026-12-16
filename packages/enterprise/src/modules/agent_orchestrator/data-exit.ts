@@ -46,6 +46,85 @@ import {
 export const dataExit: DataExitModuleDeclaration = {
   gdprReturn: {
     entities: {
+      'agent_orchestrator:agent_run_review': {
+        allowFields: ['id', 'organization_id', 'agent_run_id', 'disposition', 'reviewed_by', 'reviewed_at', 'created_at'],
+      },
+      'agent_orchestrator:agent_eval_set_snapshot': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'agent_definition_id',
+          'version',
+          'label',
+          'source',
+          'case_count',
+          'assertion_count',
+          'created_at',
+        ],
+      },
+      'agent_orchestrator:agent_model_price_schedule': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'provider',
+          'model',
+          'source',
+          'effective_from',
+          'currency',
+          'context_window',
+          'created_by',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
+      'agent_orchestrator:agent_pricing_discrepancy_review': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'discrepancy_id',
+          'status',
+          'resolved_by',
+          'resolved_at',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'agent_orchestrator:agent_pricing_watched_model': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'provider',
+          'model',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'agent_orchestrator:agent_trace_content_retention_cursor': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'source',
+          'cursor_created_at',
+          'cursor_row_id',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'agent_orchestrator:agent_trace_export': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'agent_run_id',
+          'destination_id',
+          'status',
+          'attempts',
+          'exported_at',
+          'created_at',
+          'updated_at',
+        ],
+      },
       'agent_orchestrator:agent_run': {
         allowFields: [
           'id',

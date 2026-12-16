@@ -42,6 +42,43 @@ export const dataExit: DataExitModuleDeclaration = {
   },
   gdprReturn: {
     entities: {
+      'security:known_device': {
+        allowFields: ['id', 'user_id', 'first_seen_at', 'last_seen_at'],
+      },
+      'security:sign_in_mfa_receipt': {
+        allowFields: ['id', 'user_id', 'source_attempt_id', 'verified_at', 'created_at'],
+      },
+      'security:sign_in_attempt': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'source_attempt_id',
+          'user_id',
+          'email',
+          'result',
+          'reason',
+          'ip_address',
+          'browser_name',
+          'browser_major',
+          'os_name',
+          'device_type',
+          'mfa_status',
+          'occurred_at',
+          'created_at',
+        ],
+      },
+      'security:sign_in_notification_intent': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'user_id',
+          'source_attempt_id',
+          'known_device_id',
+          'status',
+          'created_at',
+          'delivered_at',
+        ],
+      },
       'security:mfa_enforcement_policy': {
         allowFields: [
           'id',
