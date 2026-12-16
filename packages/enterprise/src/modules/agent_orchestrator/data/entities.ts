@@ -1493,10 +1493,8 @@ export class ProcessDefinition {
     | 'description'
     | 'inputDefaults'
     | 'inputSchema'
-    | 'outcomeSchema'
     | 'triggers'
     | 'milestones'
-    | 'uiMetadata'
     | 'enabled'
     | 'createdBy'
     | 'createdAt'
@@ -1535,15 +1533,6 @@ export class ProcessDefinition {
   inputSchema?: unknown | null
 
   /**
-   * Optional JSON-Schema describing the BUSINESS outcome a completed execution
-   * produces. Documentation and validation of `ProcessInstance.outcome_*`, not a
-   * completion requirement: a research or monitoring process produces nothing and
-   * completes perfectly validly.
-   */
-  @Property({ name: 'outcome_schema', type: 'jsonb', nullable: true })
-  outcomeSchema?: unknown | null
-
-  /**
    * The declared entry points (`ProcessTrigger[]`, `.max(20)`): `schedule`,
    * `event` and `manual` — which makes hand-starting a declared capability rather
    * than an undocumented one. A definition with no `manual` trigger 403s on the
@@ -1575,10 +1564,6 @@ export class ProcessDefinition {
   /** How the business value of one case is derived (`ProcessValueModel`); null = no value tracking. */
   @Property({ name: 'value_model', type: 'jsonb', nullable: true })
   valueModel?: Record<string, unknown> | null
-
-  /** Optional presentation hints (icon, accent, column preferences). Display only. */
-  @Property({ name: 'ui_metadata', type: 'jsonb', nullable: true })
-  uiMetadata?: unknown | null
 
   @Property({ name: 'enabled', type: 'boolean', default: true })
   enabled: boolean = true

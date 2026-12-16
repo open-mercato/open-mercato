@@ -2171,8 +2171,6 @@ const processDefinitionShape = {
   inputDefaults: z.record(z.string(), z.unknown()).nullable().optional(),
   /** JSON-Schema restricted to the OUTCOME-compatible subset; compiled lazily at start time. */
   inputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** JSON-Schema describing the business outcome a completed execution produces. */
-  outcomeSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   /**
    * The least-privilege features the bound workflow executes with. Writable ONLY
    * for a workflow this definition generated — a hand-authored workflow owns its
@@ -2184,7 +2182,6 @@ const processDefinitionShape = {
   goal: z.string().trim().max(2000).nullable().optional(),
   kpis: processKpisSchema.optional(),
   valueModel: processValueModelSchema.nullable().optional(),
-  uiMetadata: z.record(z.string(), z.unknown()).nullable().optional(),
   enabled: z.boolean().optional(),
 }
 
