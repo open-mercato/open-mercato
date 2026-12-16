@@ -424,7 +424,9 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
 // Requires an Enterprise license, @open-mercato/enterprise-channel-google-calendar,
 // and OM_ENABLE_ENTERPRISE_MODULES=true.
 // if (enterpriseModulesEnabled) {
-//   enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
+//   enabledModules.push(
+// { id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' },
+//   )
 // }`,
   },
   // template-sync didn't know the ledger module was deliberately kept

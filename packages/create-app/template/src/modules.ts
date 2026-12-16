@@ -369,5 +369,7 @@ if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_EN
 // Requires an Enterprise license, @open-mercato/enterprise-channel-google-calendar,
 // and OM_ENABLE_ENTERPRISE_MODULES=true.
 // if (enterpriseModulesEnabled) {
-//   enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
+//   enabledModules.push(
+// { id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' },
+//   )
 // }

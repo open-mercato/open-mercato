@@ -8,6 +8,7 @@
     "dist",
     "src",
     "!src/**/__tests__",
+    "AGENTS.md",
     "LICENSE.md"
   ],
   "type": "module",
