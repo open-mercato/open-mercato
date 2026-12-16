@@ -1311,7 +1311,7 @@ jobs:
               const current = new Set(tasks.filter(({ command }) => command && command !== "<NONEXISTENT>").map(({ hash }) => hash));
               if (!current.size) throw new Error("Typecheck task graph is empty");
               for (const entry of readdirSync(directory, { withFileTypes: true })) {
-                const hash = /^([a-f0-9]{16})(?:-meta\.json|\.tar(?:\.zst)?)$/.exec(entry.name)?.[1];
+                const hash = /^([a-f0-9]{16})(?:-(?:meta|manifest)\.json|\.tar(?:\.zst)?)$/.exec(entry.name)?.[1];
                 if (entry.isFile() && hash && !current.has(hash)) unlinkSync(`${directory}/${entry.name}`);
               }
             '
