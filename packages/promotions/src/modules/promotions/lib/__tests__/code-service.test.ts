@@ -692,6 +692,32 @@ describe('PromotionCodeService.extendReservation', () => {
 })
 
 describe('PromotionCodeService.useCode', () => {
+  it.each(['unknown', 'missing-parent', 'deleted-parent', 'different-parent', 'static-collision'])('rejects invalid dynamic resolver identity (%s) before replay or mutation', async (scenario) => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const voucher = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const inputCodeId = scenario === 'different-parent' ? 'other-parent' : String(code.id)
+    if (scenario === 'different-parent') seedCode(tables, { id: inputCodeId, type: 'dynamic', code: null })
+    if (scenario === 'missing-parent') tables.set(Code, [])
+    if (scenario === 'deleted-parent') code.deletedAt = new Date()
+    if (scenario === 'static-collision') seedCode(tables, { code: 'VOUCHER1' })
+    seedCodeUsage(tables, { codeId: inputCodeId, generatedCodeId: String(voucher.id), cartId: 'cart-1', orderId: 'order-1' })
+    const reads = jest.spyOn(em, 'findOne')
+    const service = new PromotionCodeService(fakeContainer())
+
+    await expectCrudError(service.useCode(
+      em as unknown as import('@mikro-orm/postgresql').EntityManager,
+      { codeId: inputCodeId, codeString: scenario === 'unknown' ? 'UNKNOWN' : ' voucher1 ', cartId: 'cart-1', orderId: 'order-1', customerId: null, type: 'dynamic' },
+      SCOPE,
+    ), 422, CODE_INVALID_REASON)
+
+    expect(reads.mock.calls.some(([entity]) => entity === CodeUsage)).toBe(false)
+    expect(em.flushCalls).toBe(0)
+    expect(voucher.active).toBe(true)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
   it.each([undefined, 'order-1'])('consumes both vouchers from one batch on the same cart (order %s), and replays each once', async (orderId) => {
     const { em, tables } = createFakeEm()
     const code = seedCode(tables, { type: 'dynamic', code: null })
@@ -724,7 +750,7 @@ describe('PromotionCodeService.useCode', () => {
     const originalFindOne = em.findOne.bind(em)
     let committed = false
     em.findOne = async (entity, where, options) => {
-      if (entity === Code && !committed) {
+      if (entity === Code && options && !committed) {
         committed = true
         first.active = false
         seedCodeUsage(tables, { codeId: String(code.id), generatedCodeId: String(first.id), cartId: 'cart-1', orderId: 'order-1' })

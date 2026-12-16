@@ -432,16 +432,15 @@ export class PromotionCodeService {
    * ledger and the counter untouched.
    */
   async useCode(em: EntityManager, input: UseCodeInput, scope: PromotionsCodeScope): Promise<CodeUseResult> {
-    const voucher = input.type === 'dynamic'
-      ? await em.findOne(GeneratedCode, {
-        codeId: input.codeId,
-        code: input.codeString.trim().toUpperCase(),
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-      })
+    const resolvedVoucher = input.type === 'dynamic'
+      ? await resolveCodeByString(em, input.codeString, scope)
       : null
-    if (input.type === 'dynamic' && !voucher) throw codeInvalidError()
-    const generatedCodeId = voucher?.id ?? null
+    if (input.type === 'dynamic' && (
+      resolvedVoucher?.type !== 'dynamic'
+      || resolvedVoucher.code.id !== input.codeId
+      || !resolvedVoucher.generatedCode
+    )) throw codeInvalidError()
+    const generatedCodeId = resolvedVoucher?.generatedCode?.id ?? null
     const priorUsage = await em.findOne(CodeUsage, {
       generatedCodeId,
       codeId: input.codeId,
