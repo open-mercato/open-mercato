@@ -37,6 +37,7 @@ import { readAttachmentMetadata, type AttachmentAssignment } from './metadata'
 import { resolveDefaultPartitionCode } from './partitions'
 import {
   listAttachmentStorageReferences,
+  lockAttachmentStorageForRemoval,
   lockAttachmentStorageReferences,
   removeAttachmentRecord,
   resolveAttachmentStorageRelease,
@@ -991,10 +992,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
-      const referenceIds = deferredOutsideTransaction
-        ? await listAttachmentStorageReferences(em, attachment)
-        : await lockAttachmentStorageReferences(em, attachment)
-      const removal = resolveAttachmentStorageRelease(referenceIds, attachment.id)
+      const removal = deferredOutsideTransaction
+        ? resolveAttachmentStorageRelease(await listAttachmentStorageReferences(em, attachment), attachment.id)
+        : await lockAttachmentStorageForRemoval(em, attachment)
       if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
       const purge = await purgeDocumentStructure(
         em,
@@ -1178,8 +1178,7 @@ export class DefaultAttachmentService implements AttachmentService {
         const row = rowsById.get(id)
         if (row) {
           const retained = await this.em.fork().transactional(async (tx) => {
-            const referenceIds = await lockAttachmentStorageReferences(tx, row)
-            const removal = resolveAttachmentStorageRelease(referenceIds, id)
+            const removal = await lockAttachmentStorageForRemoval(tx, row)
             if (!removal.removed) return false
             const locked = await findOneWithDecryption<Attachment>(
               tx, Attachment, { ...scopeWhere, id }, { refresh: true }, decryptScope,
