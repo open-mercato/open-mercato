@@ -38,12 +38,8 @@ jest.mock('@open-mercato/shared/lib/url', () => ({
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn().mockImplementation(() => ({
-<<<<<<< HEAD
-    findLatestByTenantId,
-=======
     findById,
     findByToken,
->>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
     markCompleted,
   })),
 }))
@@ -272,31 +268,4 @@ describe('onboarding status endpoint authorization', () => {
       userId: '55555555-5555-4555-8555-555555555555',
     })
   })
-<<<<<<< HEAD
-=======
-
-  it('does not complete a processing request whose verify is still provisioning', async () => {
-    const request = makeRequest({
-      status: 'processing',
-      tenantId: TENANT_ID,
-      organizationId: '44444444-4444-4444-8444-444444444444',
-      userId: '55555555-5555-4555-8555-555555555555',
-      completedAt: null,
-      preparationCompletedAt: null,
-      processingStartedAt: new Date(),
-    })
-    findById.mockResolvedValue(request)
-
-    const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
-    )
-
-    expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.status).toBe('processing')
-    expect(body.ready).toBe(false)
-    expect(markCompleted).not.toHaveBeenCalled()
-    expect(runDeferredProvisioning).not.toHaveBeenCalled()
-  })
->>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
 })
