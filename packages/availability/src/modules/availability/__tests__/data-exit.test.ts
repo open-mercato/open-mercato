@@ -94,17 +94,21 @@ describe('availability data-exit GDPR return declaration', () => {
     expect(declarationSrc).not.toMatch(/from\s+['"]\.\./)
 
     expect(availabilityPrivacy.dataClasses).toEqual([])
-    expect(Object.keys(availabilityPrivacy.exemptTables ?? {})).toEqual(['availability_policies'])
+    expect(Object.keys(availabilityPrivacy.exemptTables ?? {}).sort()).toEqual([
+      'availability_policies',
+      'availability_reservations',
+    ])
   })
 
   it('covers 100% of availability ORM entities and snapshot tables with strict tenant+org scoping and safe columns', () => {
     const { entities, snapshotTables } = loadAvailabilityOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(1)
+    expect(entities).toHaveLength(2)
 
     expect(findMissingOwnedEntitySources(entities, availabilityDataExit)).toEqual([])
-    expect(findMissingOwnedEntitySources(entities, { gdprReturn: { entities: {} } })).toEqual([
+    expect(findMissingOwnedEntitySources(entities, { gdprReturn: { entities: {} } }).sort()).toEqual([
       'availability:availability_policy',
+      'availability:availability_reservation',
     ])
 
     expect(() =>
@@ -123,28 +127,37 @@ describe('availability data-exit GDPR return declaration', () => {
     ).toThrow(/must be prefixed with its module id/)
 
     const declaredEntities = availabilityDataExit.gdprReturn?.entities ?? {}
-    expect(Object.keys(declaredEntities)).toEqual(['availability:availability_policy'])
+    expect(Object.keys(declaredEntities).sort()).toEqual([
+      'availability:availability_policy',
+      'availability:availability_reservation',
+    ])
 
-    const [entry] = entities
-    const physicalColumns = new Set(Object.keys(entry.table.columns))
-    expect(physicalColumns.has('tenant_id')).toBe(true)
-    expect(entry.table.columns.tenant_id.nullable).not.toBe(true)
-    expect(physicalColumns.has('organization_id')).toBe(true)
-    expect(entry.table.columns.organization_id.nullable).not.toBe(true)
+    for (const entry of entities) {
+      const physicalColumns = new Set(Object.keys(entry.table.columns))
+      expect(physicalColumns.has('tenant_id')).toBe(true)
+      expect(entry.table.columns.tenant_id.nullable).not.toBe(true)
+      expect(physicalColumns.has('organization_id')).toBe(true)
+      expect(entry.table.columns.organization_id.nullable).not.toBe(true)
 
-    const policy = declaredEntities[entry.entityId]
-    expect(policy.allowNestedPaths).toBeUndefined()
-    for (const field of policy.allowFields) {
-      expect(physicalColumns.has(field)).toBe(true)
-      expect(field).not.toBe('tenant_id')
-      expect(SECRET_COLUMN_PATTERN.test(field)).toBe(false)
-      expect(entry.table.columns[field].type).not.toBe('bytea')
-      expect(/^jsonb?$/.test(entry.table.columns[field].type)).toBe(false)
+      const policy = declaredEntities[entry.entityId]
+      expect(policy).toBeDefined()
+      expect(policy.allowNestedPaths).toBeUndefined()
+      for (const field of policy.allowFields) {
+        expect(physicalColumns.has(field)).toBe(true)
+        expect(field).not.toBe('tenant_id')
+        expect(SECRET_COLUMN_PATTERN.test(field)).toBe(false)
+        expect(entry.table.columns[field].type).not.toBe('bytea')
+        expect(/^jsonb?$/.test(entry.table.columns[field].type)).toBe(false)
+      }
     }
 
-    // 18 allowlisted + 1 explicitly omitted (tenant_id) = 19 columns.
-    expect(policy.allowFields.length).toBe(18)
-    expect(physicalColumns.size).toBe(19)
+    const policyEntry = entities.find((e) => e.entityId === 'availability:availability_policy')!
+    expect(declaredEntities['availability:availability_policy'].allowFields.length).toBe(18)
+    expect(Object.keys(policyEntry.table.columns).length).toBe(19)
+
+    const reservationEntry = entities.find((e) => e.entityId === 'availability:availability_reservation')!
+    expect(declaredEntities['availability:availability_reservation'].allowFields.length).toBe(10)
+    expect(Object.keys(reservationEntry.table.columns).length).toBe(16)
   })
 
   it('projects availability_policy rows (both specific and inheriting defaults) while omitting tenant_id and undeclared extras', () => {

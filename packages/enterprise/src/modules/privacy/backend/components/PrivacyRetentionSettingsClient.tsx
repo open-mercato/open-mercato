@@ -5,7 +5,6 @@ import { RefreshCw } from 'lucide-react'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { CrudForm, type CrudField, type CrudFormGroup, type CrudFormSubmitContext } from '@open-mercato/ui/backend/CrudForm'
-import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -280,11 +279,7 @@ export function PrivacyRetentionSettingsClient({
 
   if (loading && !settings) {
     return (
-      <Page>
-        <PageBody>
-          <LoadingMessage label={t('privacy.retention.loading', 'Loading retention settings…')} />
-        </PageBody>
-      </Page>
+      <LoadingMessage label={t('privacy.retention.loading', 'Loading retention settings…')} />
     )
   }
 
@@ -300,42 +295,32 @@ export function PrivacyRetentionSettingsClient({
             'You do not have permission to manage tenant data retention settings.',
           )
     return (
-      <Page>
-        <PageBody>
-          <div className="space-y-4">
-            <h1 className="text-2xl font-bold tracking-tight">
-              {t('privacy.retention.title', 'Data retention')}
-            </h1>
-            <Alert status="warning" data-testid="privacy-retention-unauthorized">
-              <AlertDescription>{denialMessage}</AlertDescription>
-            </Alert>
-          </div>
-        </PageBody>
-      </Page>
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold tracking-tight">
+          {t('privacy.retention.title', 'Data retention')}
+        </h1>
+        <Alert status="warning" data-testid="privacy-retention-unauthorized">
+          <AlertDescription>{denialMessage}</AlertDescription>
+        </Alert>
+      </div>
     )
   }
 
   if (loadError) {
     return (
-      <Page>
-        <PageBody>
-          <ErrorMessage
-            label={loadError}
-            action={
-              <Button type="button" variant="outline" onClick={() => void refreshSettings()}>
-                {t('privacy.retention.actions.refresh', 'Refresh')}
-              </Button>
-            }
-          />
-        </PageBody>
-      </Page>
+      <ErrorMessage
+        label={loadError}
+        action={
+          <Button type="button" variant="outline" onClick={() => void refreshSettings()}>
+            {t('privacy.retention.actions.refresh', 'Refresh')}
+          </Button>
+        }
+      />
     )
   }
 
   return (
-    <Page>
-      <PageBody>
-        <div className="space-y-6">
+    <div className="space-y-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -410,7 +395,5 @@ export function PrivacyRetentionSettingsClient({
             />
           )}
         </div>
-      </PageBody>
-    </Page>
   )
 }

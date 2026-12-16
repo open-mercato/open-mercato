@@ -27,17 +27,22 @@ function normalizePath(value: string): string {
 }
 
 function runCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): string {
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    FORCE_COLOR: '0',
+    NODE_NO_WARNINGS: '1',
+    // Keep the test hermetic: agentic:init runs scripts/install-skills.sh,
+    // whose external step (`npx skills add`) needs the network. Local tier
+    // symlinks are still installed.
+    OM_SKIP_EXTERNAL_SKILLS: '1',
+  }
+  // Do not inherit Enterprise mode from CI integration runners when testing OSS fixtures.
+  delete childEnv.OM_ENABLE_ENTERPRISE_MODULES
   return execFileSync(command, args, {
     cwd,
     encoding: 'utf8',
     env: {
-      ...process.env,
-      FORCE_COLOR: '0',
-      NODE_NO_WARNINGS: '1',
-      // Keep the test hermetic: agentic:init runs scripts/install-skills.sh,
-      // whose external step (`npx skills add`) needs the network. Local tier
-      // symlinks are still installed.
-      OM_SKIP_EXTERNAL_SKILLS: '1',
+      ...childEnv,
       ...env,
     },
   })

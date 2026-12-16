@@ -10,7 +10,7 @@ import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -47,15 +47,16 @@ async function resolveVerifyUrl(
   em: EntityManager,
 ): Promise<string> {
   const encodedToken = encodeURIComponent(token)
+  const verifyQuery = `token=${encodedToken}&mode=email-change`
   try {
     const portalRoot = await resolveCustomerPortalRoot(organizationId, { container, allowRelative: true })
     if (portalRoot) {
       if (portalRoot.startsWith('http://') || portalRoot.startsWith('https://')) {
-        return `${portalRoot}/verify?token=${encodedToken}`
+        return `${portalRoot}/verify?${verifyQuery}`
       }
       try {
         const baseUrl = getSecurityEmailBaseUrl(req)
-        return `${baseUrl}${portalRoot}/verify?token=${encodedToken}`
+        return `${baseUrl}${portalRoot}/verify?${verifyQuery}`
       } catch {
         // Fall through to urlForCustomerOrg
       }
@@ -64,12 +65,12 @@ async function resolveVerifyUrl(
     // Fall through to urlForCustomerOrg
   }
   try {
-    return await urlForCustomerOrg(organizationId, `/verify?token=${encodedToken}`, { container })
+    return await urlForCustomerOrg(organizationId, `/verify?${verifyQuery}`, { container })
   } catch {
     const baseUrl = getSecurityEmailBaseUrl(req)
     const org = await findOrganizationInTenant(em, organizationId, tenantId)
     const route = org?.slug ? `${baseUrl}/${org.slug}/portal/verify` : `${baseUrl}/portal/verify`
-    return `${route}?token=${encodedToken}`
+    return `${route}?${verifyQuery}`
   }
 }
 
@@ -188,7 +189,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   try {
-    enforceCommandOptimisticLock({
+    await enforceCommandOptimisticLockWithGuards(container, {
       resourceKind: USER_RESOURCE_KIND,
       resourceId: existing.id,
       current: existing.updatedAt ?? null,

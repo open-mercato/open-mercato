@@ -47,6 +47,20 @@ export const dataExit: DataExitModuleDeclaration = {
           'deleted_at',
         ],
       },
+      'availability:availability_reservation': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'source_type',
+          'source_id',
+          'status',
+          'expires_at',
+          'order_id',
+          'status_reason',
+          'created_at',
+          'updated_at',
+        ],
+      },
     },
   },
 }

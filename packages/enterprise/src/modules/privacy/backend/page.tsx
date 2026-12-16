@@ -1,4 +1,5 @@
 import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { resolvePrivacyRetentionAccess } from '../lib/access'
 import { PRIVACY_RETENTION_SETTINGS_SERVICE_DI_KEY } from '../lib/constants'
 import type {
@@ -36,11 +37,15 @@ export default async function PrivacyRetentionSettingsPage() {
   }
 
   return (
-    <PrivacyRetentionSettingsClient
-      initialSettings={initialSettings}
-      initialAuthorized={initialAuthorized}
-      initialErrorCode={initialErrorCode}
-      tenantId={tenantId}
-    />
+    <Page>
+      <PageBody>
+        <PrivacyRetentionSettingsClient
+          initialSettings={initialSettings}
+          initialAuthorized={initialAuthorized}
+          initialErrorCode={initialErrorCode}
+          tenantId={tenantId}
+        />
+      </PageBody>
+    </Page>
   )
 }

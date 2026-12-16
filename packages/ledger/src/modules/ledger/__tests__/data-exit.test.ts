@@ -35,6 +35,8 @@ const EXPECTED_ENTITIES = [
   'ledger:ledger_account',
   'ledger:ledger_account_group',
   'ledger:ledger_account_type',
+  'ledger:ledger_idempotency_receipt',
+  'ledger:ledger_scope_state',
 ]
 
 type SnapshotTable = {
@@ -103,13 +105,15 @@ describe('ledger data-exit GDPR return declaration', () => {
       'ledger_account_groups',
       'ledger_account_types',
       'ledger_accounts',
+      'ledger_idempotency_receipts',
+      'ledger_scope_states',
     ])
   })
 
   it('covers 100% of ledger ORM entities and migration snapshot tables with strict scoping, safe allowlists, and encryption parity', () => {
     const { entities, snapshotTables } = loadLedgerOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(7)
+    expect(entities).toHaveLength(9)
 
     const declaredEntities = ledgerDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual(EXPECTED_ENTITIES)

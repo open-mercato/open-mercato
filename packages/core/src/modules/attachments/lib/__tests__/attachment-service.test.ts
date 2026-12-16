@@ -168,12 +168,23 @@ function createHarness(options: {
   const storageReferenceIds = options.storageReferenceIds
     ?? (selectedAttachment ? [selectedAttachment.id] : [])
   const lockedStorageReferences = jest.fn(async () => storageReferenceIds.map((id) => ({ id })))
+  let whereFilters: Record<string, unknown> = {}
   const query: Record<string, unknown> = {
-    where: () => query,
+    where: (col: unknown, _op?: unknown, val?: unknown) => {
+      if (typeof col === 'string') whereFilters[col] = val
+      return query
+    },
     orderBy: () => query,
     forUpdate: jest.fn(() => query),
-    executeTakeFirst: async () => ({ total_size: options.usage ?? 0 }),
-    execute: lockedStorageReferences,
+    executeTakeFirst: async () => {
+      whereFilters = {}
+      return { total_size: options.usage ?? 0 }
+    },
+    execute: (...args: unknown[]) => {
+      const filters = whereFilters
+      whereFilters = {}
+      return (lockedStorageReferences as (...fnArgs: unknown[]) => unknown)(filters, ...args)
+    },
   }
   const db = {
     selectFrom: jest.fn(() => ({ select: () => query })),
@@ -1858,14 +1869,14 @@ describe('DefaultAttachmentService privacy deletion retries', () => {
     const rows = [ownedRow, foreignRow, crossOrgRow, sharedRow]
     const { service, em, driver, lockedStorageReferences } = createHarness({ attachments: rows })
     const pending = new Map<string, AttachmentPrivacyCleanup>()
-    lockedStorageReferences.mockImplementation(async () => rows.map((entry) => ({ id: entry.id })))
-    // Second call for ownedRow cleanup sees 0 remaining references for owned.pdf
-    lockedStorageReferences
-      .mockResolvedValueOnce([{ id: ownedRow.id }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: foreignRow.id }])
-      .mockResolvedValueOnce([{ id: crossOrgRow.id }])
-      .mockResolvedValueOnce([{ id: sharedRow.id }])
+    lockedStorageReferences.mockImplementation(async (filters?: { partition_code?: string; storage_path?: string }) =>
+      rows
+        .filter((entry) =>
+          (!filters?.partition_code || entry.partitionCode === filters.partition_code)
+          && (!filters?.storage_path || entry.storagePath === filters.storage_path),
+        )
+        .map((entry) => ({ id: entry.id })),
+    )
     em.find.mockImplementation(async (entity: unknown, where: { id?: { $in?: string[] } }) => {
       if (entity === Attachment && where.id?.$in) {
         return rows.filter((entry) => where.id!.$in!.includes(entry.id))
@@ -1978,14 +1989,14 @@ describe('DefaultAttachmentService privacy deletion retries', () => {
     const rows = [aiDraftRow, aiDraftSharedRow, dealCrossOrgRow, retryRow]
     const { service, em, driver, lockedStorageReferences } = createHarness({ attachments: rows })
     const pending = new Map<string, AttachmentPrivacyCleanup>()
-    lockedStorageReferences
-      .mockResolvedValueOnce([{ id: aiDraftRow.id }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: aiDraftSharedRow.id }])
-      .mockResolvedValueOnce([{ id: dealCrossOrgRow.id }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: retryRow.id }])
-      .mockResolvedValueOnce([])
+    lockedStorageReferences.mockImplementation(async (filters?: { partition_code?: string; storage_path?: string }) =>
+      rows
+        .filter((entry) =>
+          (!filters?.partition_code || entry.partitionCode === filters.partition_code)
+          && (!filters?.storage_path || entry.storagePath === filters.storage_path),
+        )
+        .map((entry) => ({ id: entry.id })),
+    )
     em.find.mockImplementation(async (entity: unknown, where: { id?: { $in?: string[] } }) => {
       if (entity === Attachment && where.id?.$in) {
         return rows.filter((entry) => where.id!.$in!.includes(entry.id))

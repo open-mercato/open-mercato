@@ -141,5 +141,5 @@ test('staff-initiated email change verification preserves existing password hash
   expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
   expect(mockEmit).toHaveBeenCalledWith('customer_accounts.email.verified', expect.objectContaining({
     userId: identity.userId, tenantId: identity.tenantId, organizationId,
-  }))
+  }), { tenantId: identity.tenantId, organizationId })
 })

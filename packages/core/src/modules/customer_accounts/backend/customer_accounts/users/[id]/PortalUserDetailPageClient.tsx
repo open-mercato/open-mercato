@@ -57,15 +57,25 @@ function ResetPasswordDialog({
   onOpenChange,
   userId,
   onRunMutation,
+  triggerRef,
 }: {
   open: boolean
   onOpenChange: (next: boolean) => void
   userId: string
   onRunMutation: <T>(operation: () => Promise<T>) => Promise<T>
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const t = useT()
   const [newPassword, setNewPassword] = React.useState('')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
 
   const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
     event.preventDefault()
@@ -110,7 +120,15 @@ function ResetPasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setNewPassword(''); onOpenChange(next) }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('customer_accounts.admin.detail.resetPassword.title', 'Reset Password')}</DialogTitle>
         </DialogHeader>
@@ -153,6 +171,7 @@ function ChangeEmailDialog({
   updatedAt,
   onRunMutation,
   onSuccess,
+  triggerRef,
 }: {
   open: boolean
   onOpenChange: (next: boolean) => void
@@ -161,11 +180,20 @@ function ChangeEmailDialog({
   updatedAt: string | null
   onRunMutation: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
   onSuccess: (next: { email: string; updatedAt: string | null }) => void
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const t = useT()
   const [newEmail, setNewEmail] = React.useState('')
   const [formError, setFormError] = React.useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
 
   const handleClose = React.useCallback((next: boolean) => {
     if (!next) {
@@ -253,7 +281,15 @@ function ChangeEmailDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('customer_accounts.admin.detail.changeEmail.title', 'Change sign-in email')}</DialogTitle>
         </DialogHeader>
@@ -337,6 +373,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   const [selectedRoleIds, setSelectedRoleIds] = React.useState<string[]>([])
   const [resetPasswordOpen, setResetPasswordOpen] = React.useState(false)
   const [changeEmailOpen, setChangeEmailOpen] = React.useState(false)
+  const changeEmailTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const resetPasswordTriggerRef = React.useRef<HTMLButtonElement | null>(null)
   const [isVerifying, setIsVerifying] = React.useState(false)
   const [editPersonEntityId, setEditPersonEntityId] = React.useState<string | null>(null)
   const [editCustomerEntityId, setEditCustomerEntityId] = React.useState<string | null>(null)
@@ -940,10 +978,10 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
             <h2 className="text-sm font-semibold">{t('customer_accounts.admin.detail.sections.security', 'Security')}</h2>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => setChangeEmailOpen(true)}>
+            <Button ref={changeEmailTriggerRef} type="button" variant="outline" onClick={() => setChangeEmailOpen(true)}>
               {t('customer_accounts.admin.detail.changeEmail.actions.open', 'Change sign-in email')}
             </Button>
-            <Button type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
+            <Button ref={resetPasswordTriggerRef} type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
               {t('customer_accounts.admin.detail.resetPassword.actions.open', 'Reset Password')}
             </Button>
             <Button
@@ -1035,6 +1073,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
             onOpenChange={setResetPasswordOpen}
             userId={id!}
             onRunMutation={runMutationWithContext}
+            triggerRef={resetPasswordTriggerRef}
           />
           <ChangeEmailDialog
             open={changeEmailOpen}
@@ -1043,6 +1082,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
             currentEmail={data.email}
             updatedAt={data.updatedAt}
             onRunMutation={runMutationWithContext}
+            triggerRef={changeEmailTriggerRef}
             onSuccess={({ email, updatedAt }) => {
               setData((prev) => prev ? {
                 ...prev,

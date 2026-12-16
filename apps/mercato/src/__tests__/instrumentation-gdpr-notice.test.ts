@@ -57,6 +57,18 @@ jest.mock('@/.mercato/generated/event-transport-providers.generated', () => ({
   eventTransportProviders: [],
 }))
 
+jest.mock('@/.mercato/generated/vector-providers.generated', () => ({
+  vectorProviders: [],
+}))
+
+jest.mock('@/.mercato/generated/fulltext-providers.generated', () => ({
+  fulltextProviders: [],
+}))
+
+jest.mock('@/.mercato/generated/rate-limit-admission-providers.generated', () => ({
+  rateLimitAdmissionProviders: [],
+}))
+
 jest.mock('@/.mercato/generated/enabled-module-ids.generated', () => ({
   enabledModuleIds: [],
 }))

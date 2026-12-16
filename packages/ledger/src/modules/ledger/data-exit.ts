@@ -26,14 +26,18 @@ const LEDGER_CONTRACTOR_SNAPSHOT_ALLOWED_PATHS = [
  * Preserves standard Data Exit table-json behavior (no custom strategies,
  * exclusions, denyFields, or tenant-shared opt-in).
  *
- * Table classification (all 7 owned tables):
+ * Table classification (all 9 owned tables):
  * - Accounting configuration & chart of accounts: `fiscal_periods`,
- *   `ledger_account_groups`, `ledger_account_types`, `ledger_accounts`.
+ *   `ledger_account_groups`, `ledger_account_types`, `ledger_accounts`,
+ *   `ledger_scope_states`.
  * - Statutory append-only general-ledger journal & numbering:
  *   `journal_entries`, `journal_entry_lines`, `journal_entry_sequences`.
+ * - Operational idempotency deduplication: `ledger_idempotency_receipts`.
  *
  * Explicit GDPR return omissions:
- * - `tenant_id`: omitted across all 7 entities as the scope root.
+ * - `tenant_id`: omitted across all 9 entities as the scope root.
+ * - `ledger:ledger_idempotency_receipt.{key_hash,request_digest,response_body}`:
+ *   internal request hashes/digests and opaque cached HTTP response payload.
  * - `ledger:journal_entry_line.contractor_snapshot.*` outside
  *   `LEDGER_CONTRACTOR_SNAPSHOT_ALLOWED_PATHS`: any unreviewed keys (e.g. raw
  *   unmasked bank account details or arbitrary metadata) are omitted.
@@ -140,6 +144,38 @@ export const dataExit: DataExitModuleDeclaration = {
           'organization_id',
           'next_value',
           'created_at',
+        ],
+      },
+      'ledger:ledger_scope_state': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'idempotency_epoch',
+          'report_revision',
+          'idempotency_key_required',
+          'key_required_since',
+          'posting_base_currency_id',
+          'base_currency_attested_at',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'ledger:ledger_idempotency_receipt': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'actor_id',
+          'operation',
+          'key_epoch',
+          'key_issue_date',
+          'status',
+          'attempt_id',
+          'attempt_started_at',
+          'response_status',
+          'outcome_ref',
+          'reserved_at',
+          'completed_at',
+          'response_purged_at',
         ],
       },
     },

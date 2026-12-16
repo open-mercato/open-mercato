@@ -92,8 +92,8 @@ export class WebhookEntity {
 @Index({ properties: ['eventType', 'organizationId'] })
 @Index({
   name: 'webhook_deliveries_terminal_updated_at_idx',
-  expression:
-    'create index "webhook_deliveries_terminal_updated_at_idx" on "webhook_deliveries" ("updated_at") where "status" in (\'delivered\', \'failed\', \'expired\')',
+  expression: (columns, table, indexName) =>
+    quote`create index ${indexName} on ${table} (${columns.updatedAt}) where ${columns.status} in ('delivered', 'failed', 'expired')`,
 })
 export class WebhookDeliveryEntity {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -220,8 +220,8 @@ export class WebhookInboundReceiptEntity {
 @Index({ properties: ['externalMessageId'] })
 @Index({
   name: 'webhook_ingestions_terminal_updated_at_idx',
-  expression:
-    'create index "webhook_ingestions_terminal_updated_at_idx" on "webhook_ingestions" ("updated_at") where "status" in (\'processed\', \'failed\', \'duplicate\')',
+  expression: (columns, table, indexName) =>
+    quote`create index ${indexName} on ${table} (${columns.updatedAt}) where ${columns.status} in ('processed', 'failed', 'duplicate')`,
 })
 export class WebhookIngestionEntity {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })

@@ -667,6 +667,7 @@ test.describe('TC-CUSTOMER-ACCOUNTS-RET-001: customer_accounts operational reten
             expect(verifiedEmailChangeA).toEqual({
               userId: tenantA.emailChangedUserId,
               tenantId: tenantA.tenantId,
+              organizationId: tenantA.organizationId,
             })
 
             const verifiedResetB = await tokenService.verifyPasswordResetToken(

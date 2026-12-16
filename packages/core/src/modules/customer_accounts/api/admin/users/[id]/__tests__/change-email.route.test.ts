@@ -153,7 +153,7 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     mockActionLog.mockResolvedValue(null)
     mockEmit.mockResolvedValue(undefined)
     mockResolveCustomerPortalRoot.mockResolvedValue('/acme/portal')
-    mockUrlForCustomerOrg.mockResolvedValue('http://localhost:3000/acme/portal/verify?token=raw-verify-token-123')
+    mockUrlForCustomerOrg.mockResolvedValue('http://localhost:3000/acme/portal/verify?token=raw-verify-token-123&mode=email-change')
     mockSendEmail.mockResolvedValue(undefined)
   })
 
@@ -322,7 +322,7 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     expect(verifyCall.tenantId).toBe(tenantId)
     expect(verifyCall.organizationId).toBe(orgId)
     const verifyLinks = collectLinks(verifyCall.react)
-    expect(verifyLinks).toEqual(['http://localhost:3000/acme/portal/verify?token=raw-verify-token-123'])
+    expect(verifyLinks).toEqual(['http://localhost:3000/acme/portal/verify?token=raw-verify-token-123&mode=email-change'])
 
     const noticeCall = mockSendEmail.mock.calls[1][0]
     expect(noticeCall.to).toBe('old@example.com')
@@ -340,7 +340,7 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
     expect(res.status).toBe(200)
     const verifyLinks = collectLinks(mockSendEmail.mock.calls[0][0].react)
-    expect(verifyLinks).toEqual(['https://portal.customer.example/verify?token=raw-verify-token-123'])
+    expect(verifyLinks).toEqual(['https://portal.customer.example/verify?token=raw-verify-token-123&mode=email-change'])
   })
 
   it('preserves 200 and reports telemetry without leaking email addresses when post-commit email/event/audit fail', async () => {

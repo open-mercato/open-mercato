@@ -99,3 +99,22 @@ it.each(['customer_accounts.manage', 'customer_accounts.*', '*'])('retains secur
   expectNoSecurityControls()
   expect(screen.getByRole('heading', { name: user.displayName })).toBeInTheDocument()
 })
+
+it('returns keyboard focus to the Change sign-in email trigger when ChangeEmailDialog is dismissed via Cancel or Escape', async () => {
+  mockChrome = { isReady: true, payload: { grantedFeatures: ['customer_accounts.manage'] } }
+  render(<PortalUserDetailPageClient params={{ id: user.id }} portalOrigin="https://portal.example.com" />, renderOptions)
+  const trigger = await screen.findByRole('button', { name: 'Change sign-in email' })
+
+  trigger.focus()
+  fireEvent.click(trigger)
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(document.activeElement).toBe(trigger)
+
+  fireEvent.click(trigger)
+  const input = screen.getByLabelText('New email address')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(document.activeElement).toBe(trigger)
+})
