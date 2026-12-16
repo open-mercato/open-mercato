@@ -664,7 +664,11 @@ test('prefer-business-block avoids polynomial backtracking on pathological compo
   ]
   const longPath = `${'.'.repeat(50_000)}.ts`
   const startPath = performance.now()
-  assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: longPath }), [])
+  assert.deepEqual(linter.verify('export function X() { return 1 }', config, { filename: longPath }), [])
   assert.ok(performance.now() - startPath < 500)
   assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: '/repo/.tsx' }), [])
+  const longTsxPath = `${'.'.repeat(50_000)}.tsx`
+  const startTsx = performance.now()
+  assert.deepEqual(linter.verify('export function X() { return <div /> }', config, { filename: longTsxPath }), [])
+  assert.ok(performance.now() - startTsx < 500)
 })
