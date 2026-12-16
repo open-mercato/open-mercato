@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import {
@@ -54,17 +54,18 @@ export function formatExternalAddressees(detail: Pick<MessageDetail, 'externalPa
 
 export function MessageHeader(props: MessageHeaderProps) {
   const t = useT()
+  const locale = useLocale()
   const showSubject = props.showSubject !== false
   const canReply = props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowReply
   const senderLabel = getMessageParticipantLabel(props.detail)
   const unknownDate = t('messages.unknownDate', 'Unknown date')
   const dateLabel = props.detail.status === 'scheduled' && props.detail.scheduledAt
-    ? t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDateTime(props.detail.scheduledAt, unknownDate) })
+    ? t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDateTime(props.detail.scheduledAt, unknownDate, locale) })
     : props.detail.status === 'releasing'
       ? t('messages.status.releasing', 'Sending…')
       : props.detail.isDraft
       ? t('messages.status.draft', 'Draft')
-      : formatDateTime(props.detail.sentAt, unknownDate)
+      : formatDateTime(props.detail.sentAt, unknownDate, locale)
   const toLabel = formatExternalAddressees(props.detail)
   const actionItems = React.useMemo(() => {
     const items: ActionItem[] = []

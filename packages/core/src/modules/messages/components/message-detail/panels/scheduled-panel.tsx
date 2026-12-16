@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -11,6 +11,7 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import type { MessageDetail } from '../types'
 import { toErrorMessage } from '../utils'
 
@@ -28,6 +29,7 @@ export function MessageDetailScheduledAlert({
   onChanged: () => unknown
 }) {
   const t = useT()
+  const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: 'messages-detail-scheduled-send',
@@ -123,7 +125,7 @@ export function MessageDetailScheduledAlert({
       ) : undefined}
     >
       <AlertTitle>
-        {t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: scheduledAt ? scheduledAt.toLocaleString() : '—' })}
+        {t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDisplayDateTime(scheduledAt, locale) ?? '—' })}
       </AlertTitle>
       <AlertDescription>
         {t('messages.compose.scheduleDescription', 'The message is sent automatically at the chosen time. You can edit or cancel it until then.')}

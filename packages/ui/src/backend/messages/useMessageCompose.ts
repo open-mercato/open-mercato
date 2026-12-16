@@ -6,6 +6,7 @@ import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'
 import { surfaceRecordConflict } from '../conflicts'
+import { formatDisplayDateTime } from '../../primitives/date-format'
 import type {
   AttachmentListResponse,
   MessageComposerProps,
@@ -795,7 +796,7 @@ export function useMessageCompose({
             flash(t('messages.flash.deliveryUnconfirmed', 'Message saved. Delivery could not be confirmed.'), 'warning')
           } else {
             flash(scheduledAt
-              ? t('messages.flash.scheduledInFolder', 'Message scheduled for {date}. You will find it in Messages → Scheduled.', { date: new Date(scheduledAt).toLocaleString() })
+              ? t('messages.flash.scheduledInFolder', 'Message scheduled for {date}. You will find it in Messages → Scheduled.', { date: formatDisplayDateTime(scheduledAt) ?? scheduledAt })
               : operation.successMessage, 'success')
           }
           keepSubmitLock = true

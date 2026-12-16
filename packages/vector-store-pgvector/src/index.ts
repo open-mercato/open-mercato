@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import packageMetadata from '../package.json' with { type: 'json' }
 import {
   PGVECTOR_EXTENSION_MISSING_CODES,
@@ -162,7 +163,7 @@ async function createStandaloneAdapter(
       throw new Error('[vector.pgvector] DATABASE_URL is not configured')
     }
     const { Pool } = await import('pg')
-    pool = new Pool({ connectionString }) as unknown as PgVectorPoolLike
+    pool = new Pool({ connectionString, ...getPgSessionConfig(env) }) as unknown as PgVectorPoolLike
     ownsPool = true
   }
 

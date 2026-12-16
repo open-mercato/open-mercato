@@ -377,6 +377,28 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(summary?.[2]).toMatchObject({ externalEmailError: expect.stringContaining('550') })
   })
 
+  it('settles every participant as failed, not pending, when email delivery is disabled', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, OM_DISABLE_EMAIL_DELIVERY: 'yes' })
+    try {
+      const link: Record<string, unknown> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: { subject: 'Hi' } }
+      const { ctx, em, adapter } = makeCtx({ status: 'sent', externalMessageId: 'never' })
+      primeFinds(link, participants)
+
+      const result = await deliverOutboundMessageCommand.execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, ctx)
+
+      expect(result).toMatchObject({ status: 'failed', error: 'email_delivery_disabled', transient: false, participantDelivery: { nextAttemptAt: null } })
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+      expect(link.deliveryStatus).toBe('failed')
+      const updates = participantUpdates(em)
+      expect(updates.map(([, , data]) => data.deliveryStatus)).toEqual(['failed', 'failed', 'failed', 'failed'])
+      expect(updates.some(([, , data]) => data.deliveryStatus === 'pending')).toBe(false)
+      const summary = em.nativeUpdate.mock.calls.find(([entity]) => entity === Message)
+      expect(summary?.[2]).toMatchObject({ externalEmailError: expect.stringContaining('email_delivery_disabled') })
+    } finally {
+      env.restore()
+    }
+  })
+
   it('uses the retry time the provider asked for', async () => {
     const retryAt = new Date(Date.now() + 3_600_000)
     const link: Record<string, unknown> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: { subject: 'Hi' } }

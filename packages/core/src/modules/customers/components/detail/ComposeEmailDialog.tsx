@@ -18,6 +18,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ScheduleSendDialog, useComposeScheduling } from '@open-mercato/ui/backend/messages'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 export interface ComposeEmailChannel {
   id: string
@@ -64,7 +65,7 @@ type Translate = ReturnType<typeof useT>
 
 /** Flash copy for an email scheduled through this dialog; scheduled emails are managed in Messages → Scheduled. */
 export function scheduledEmailFlashMessage(t: Translate, scheduledAt: string): string {
-  const date = new Date(scheduledAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const date = formatDisplayDateTime(scheduledAt) ?? scheduledAt
   return t(
     'customers.email.compose.scheduledFor',
     'Email scheduled for {date}. Find it in Messages → Scheduled.',

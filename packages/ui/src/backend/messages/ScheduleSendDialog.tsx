@@ -2,9 +2,11 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { resolveBrowserTimezone, wallTimeToInstant } from '@open-mercato/shared/lib/time/wall-time'
+import { isValidTimezone, resolveBrowserTimezone, wallTimeToInstant } from '@open-mercato/shared/lib/time/wall-time'
 import { Button } from '../../primitives/button'
 import { DatePicker } from '../../primitives/date-picker'
+import { toZonedWallClock } from '../../primitives/date-format'
+import { resolveDisplayTimeZone, useDateLocaleSettings } from '../../primitives/date-locale-settings'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../primitives/dialog'
 import { useDialogKeyHandler } from '../../hooks/useDialogKeyHandler'
 
@@ -34,7 +36,7 @@ export function defaultScheduleTime(now: Date = new Date()): Date {
   return next.getTime() < earliest.getTime() ? new Date(next.getTime() + HALF_HOUR_MS) : next
 }
 
-/** Converts the picked local wall time to a UTC instant in the browser time zone; `null` for a DST-gap time. */
+/** Converts the picked wall time to a UTC instant in `timezone` (the user's display time zone); `null` for a DST-gap time. */
 export function scheduledInstantFromPicker(value: Date, timezone: string): Date | null {
   const date = `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
   const time = `${pad(value.getHours())}:${pad(value.getMinutes())}`
@@ -43,19 +45,25 @@ export function scheduledInstantFromPicker(value: Date, timezone: string): Date 
 
 export function ScheduleSendDialog({ open, onOpenChange, maxDays, initialValue, submitting, onConfirm }: ScheduleSendDialogProps) {
   const t = useT()
-  const timezone = React.useMemo(() => resolveBrowserTimezone(), [])
+  const dateLocaleSettings = useDateLocaleSettings()
+  const timezone = React.useMemo(() => {
+    const display = resolveDisplayTimeZone(dateLocaleSettings)
+    return isValidTimezone(display) ? display : resolveBrowserTimezone()
+  }, [dateLocaleSettings])
   const [value, setValue] = React.useState<Date | null>(null)
   const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     if (!open) return
-    setValue(initialValue && initialValue.getTime() > Date.now() ? initialValue : defaultScheduleTime())
+    setValue(initialValue && initialValue.getTime() > Date.now()
+      ? toZonedWallClock(initialValue, timezone)
+      : defaultScheduleTime(toZonedWallClock(new Date(), timezone)))
     setError(null)
-  }, [initialValue, open])
+  }, [initialValue, open, timezone])
 
   const now = Date.now()
-  const minDate = new Date(now + 60_000)
-  const maxDate = new Date(now + maxDays * 86_400_000)
+  const minDate = toZonedWallClock(new Date(now + 60_000), timezone)
+  const maxDate = toZonedWallClock(new Date(now + maxDays * 86_400_000), timezone)
 
   const confirm = React.useCallback(() => {
     if (!value || submitting) return
