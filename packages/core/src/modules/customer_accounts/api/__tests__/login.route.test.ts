@@ -9,6 +9,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/login'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import {
@@ -512,5 +513,34 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     expect(await res.json()).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' })
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
     expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test.each(['deadline', 'transient_db'] as const)(
+    'returns 503 with Retry-After: 1 when session issuance fails with %s',
+    async (reason) => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      mockTranslate.mockImplementation((key: string) => `translated:${key}`)
+
+      const res = await POST(makeRequest(baseBody()))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('1')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s from session issuance', async (error) => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(POST(makeRequest(baseBody()))).rejects.toBe(error)
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 })

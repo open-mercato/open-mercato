@@ -181,6 +181,36 @@ describe('PortalInvitePage', () => {
     }))
   })
 
+  it('renders the translated server message when session issuance is temporarily unavailable (HTTP 503)', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      result: { ok: false, error: 'Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.' },
+    })
+
+    const { getByLabelText, getByRole, findByText, queryByText } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText)
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Accept Invitation' }))
+    })
+
+    await findByText('Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.')
+    expect(queryByText(/invitation acceptance failed/i)).toBeNull()
+    expect(navigateWithPageReloadMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the generic invitation error on HTTP 503 without a server message', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 503, result: { ok: false } })
+
+    const { getByLabelText, getByRole, findByText } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText)
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Accept Invitation' }))
+    })
+
+    await findByText(/invitation acceptance failed/i)
+  })
+
   it('renders the localized generic message instead of the raw English server text on other failures', async () => {
     apiCallMock.mockResolvedValueOnce({ ok: false, status: 500, result: { ok: false, error: 'Internal Server Error' } })
 
