@@ -145,8 +145,9 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       loginHint: body.loginHint,
     })
   } catch (err) {
-    const stateErrorResponse = oauthStateErrorResponse(err)
-    if (stateErrorResponse) return stateErrorResponse
+    if (err instanceof OAuthStateError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 500 })
+    }
     return toRouteErrorResponse(err, {
       request: req,
       module: 'communication_channels',
