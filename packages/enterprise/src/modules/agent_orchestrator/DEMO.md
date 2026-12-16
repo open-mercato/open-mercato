@@ -137,7 +137,7 @@ In **Backend → Workflows → Definitions**, open *Deal Health Check (Agent)* a
   }
 }
 ```
-*Expect:* `assess` auto-approves (`disposition_by = 'rule:threshold'`), no park, `apply` sets the deal's pipeline stage, instance **COMPLETED**.
+*Expect:* `assess` auto-approves (`disposition_rule = 'threshold'`), no park, `apply` sets the deal's pipeline stage, instance **COMPLETED**.
 
 **Human-review run** (at-risk → parks for an operator):
 ```json

@@ -249,7 +249,7 @@ describe('MfaService', () => {
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({
       userId: 'user-1',
       methodType: 'totp',
-    }))
+    }), { tenantId: 'tenant-1', organizationId: 'org-1' })
   })
 
   test('confirms an encrypted pending secret using its lookup hash', async () => {
@@ -744,7 +744,7 @@ describe('MfaService', () => {
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({
         userId: 'customer-1',
         principalType: 'customer_user',
-      }))
+      }), { tenantId: 'tenant-1', organizationId: 'org-1' })
     })
 
     test('confirmMethod keeps the legacy advisory lock key for user principals', async () => {

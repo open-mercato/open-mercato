@@ -8,7 +8,6 @@ import {
   describeQueueRouting,
   getExternalQueueStatus,
   isExternalQueueSelected,
-  redriveExternalQueue,
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
@@ -26,6 +25,7 @@ import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
@@ -50,6 +50,7 @@ import {
   resolveLazyRestart,
 } from './lib/auto-spawn-workers'
 import { startLazyWorkerSupervisor } from './lib/queue-worker-supervisor'
+import { runQueueRedrive } from './lib/queue-redrive'
 import { applyEventsSingleDeliveryGuard } from './lib/events-single-delivery'
 import { createPerJobWorkerHandler } from './lib/worker-job-handler'
 import {
@@ -409,7 +410,7 @@ async function ensureDatabaseExists(dbUrl: string, options: { create?: boolean }
   maintenanceUrl.pathname = '/postgres'
 
   const { Client } = await import('pg')
-  const adminClient = new Client({ connectionString: maintenanceUrl.toString(), ssl: getSslConfig() })
+  const adminClient = new Client({ connectionString: maintenanceUrl.toString(), ssl: getSslConfig(), ...getPgSessionConfig() })
 
   try {
     await adminClient.connect()
@@ -1041,7 +1042,9 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getKmsDriverManifestPaths },
     { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
+    { getStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
+    { getFulltextProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
     { getRateLimitAdmissionProviderManifestPaths },
     { getRateLimitProviderManifestPaths },
@@ -1059,7 +1062,9 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/kms-drivers'),
     import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/storage-providers'),
     import('./lib/generators/search-token-providers'),
+    import('./lib/generators/fulltext-providers'),
     import('./lib/generators/scheduler-providers'),
     import('./lib/generators/rate-limit-admission-providers'),
     import('./lib/generators/rate-limit-providers'),
@@ -1114,7 +1119,9 @@ async function createGenerateWatchRuntime(quiet = false) {
       ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      storageProviderInputs: getStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
+      fulltextProviderInputs: getFulltextProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
       rateLimitAdmissionProviderInputs: getRateLimitAdmissionProviderManifestPaths(resolver.getAppDir()),
       rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
@@ -1261,7 +1268,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       if (ephemeralDatabaseGuard) {
         assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, process.env.DATABASE_URL)
         const { Client } = await import('pg')
-        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
         try {
           await verificationClient.connect()
           await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, verificationClient)
@@ -1494,7 +1501,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1507,7 +1514,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
+      await generateFulltextProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
       await generateRateLimitAdmissionProviders({ resolver, quiet: true })
       await generateRateLimitProviders({ resolver, quiet: true })
@@ -2431,19 +2440,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       },
       {
         command: 'redrive',
-        run: async (args: string[]) => {
-          const [queueName, limitText = '10'] = args
-          const limit = Number(limitText)
-          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
-            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
-          }
-          try {
-            const moved = await redriveExternalQueue(queueName, limit)
-            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
-          } finally {
-            await closeQueueProviders()
-          }
-        },
+        run: runQueueRedrive,
       },
     ],
   } as any)

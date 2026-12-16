@@ -505,6 +505,7 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.0.0",
+    "@date-fns/tz": "^1.4.1",
     "@dnd-kit/core": "^6.3.1",
     "@json-render/core": "0.21.4",
     "@json-render/react": "0.21.4",

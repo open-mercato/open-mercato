@@ -24,6 +24,7 @@ import type { WidgetDataRequest, WidgetDataResponse } from '@open-mercato/core/m
 import { fillTimeSeriesGaps } from '@open-mercato/core/modules/dashboards/lib/seriesGaps'
 import { createCurrencyFormatters } from '@open-mercato/ui/backend/dashboard/currencyFormatters'
 import { UnlabelledAmountNotice } from '@open-mercato/ui/backend/dashboard/UnlabelledAmountNotice'
+import { formatDateBucketLabel } from '@open-mercato/core/modules/dashboards/lib/formatters'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'revenue-trend' })
@@ -46,31 +47,6 @@ function buildRevenueTrendRequest(
       ? { field: 'placedAt', from: context.dateRange.from, to: context.dateRange.to }
       : { field: 'placedAt', preset: settings.dateRange },
   } as WidgetDataRequest
-}
-
-function formatDate(dateStr: string | null, granularity: DateGranularity, locale?: string): string {
-  if (!dateStr) return '--'
-  try {
-    const date = new Date(dateStr)
-    const localeStr = locale ?? undefined
-    switch (granularity) {
-      case 'day':
-      case 'week':
-        return date.toLocaleDateString(localeStr, { month: 'short', day: 'numeric' })
-      case 'month':
-        return date.toLocaleDateString(localeStr, { month: 'short', year: 'numeric' })
-      case 'quarter': {
-        const quarter = Math.floor(date.getMonth() / 3) + 1
-        return `Q${quarter} ${date.getFullYear()}`
-      }
-      case 'year':
-        return date.toLocaleDateString(localeStr, { year: 'numeric' })
-      default:
-        return date.toLocaleDateString(localeStr, { month: 'short', day: 'numeric' })
-    }
-  } catch {
-    return String(dateStr)
-  }
 }
 
 const GRANULARITY_OPTIONS: { value: DateGranularity; labelKey: string }[] = [
@@ -139,7 +115,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
         return aTime - bTime
       })
       const chartData = sortedData.map((item) => ({
-        date: formatDate(item.groupKey as string | null, hydrated.granularity, locale),
+        date: formatDateBucketLabel(item.groupKey as string | null, hydrated.granularity, locale),
         Revenue: item.value ?? 0,
       }))
       setData(chartData)

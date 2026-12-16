@@ -5,6 +5,7 @@ import {
 } from '../email-sender'
 
 const sendEmailMock = jest.fn(async () => {})
+const createRequestContainerMock = jest.fn()
 const loadDictionaryMock = jest.fn(async () => ({}))
 const createFallbackTranslatorMock = jest.fn(() => (
   (_key: string, fallback?: string) => fallback ?? 'fallback'
@@ -13,6 +14,10 @@ const messageEmailMock = jest.fn((props: Record<string, unknown>) => ({ props })
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: (...args: unknown[]) => sendEmailMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -138,6 +143,91 @@ describe('messages email sender', () => {
       expect.objectContaining({
         senderName: 'sender@example.com',
         viewUrl: null,
+      }),
+    )
+  })
+
+  it('reads email attachments via resolveForAttachmentRecord across remote storage providers', async () => {
+    const em = createEm()
+    const read = jest.fn(async () => ({ buffer: Buffer.from('cloud-pdf-bytes') }))
+    const resolveForAttachmentRecord = jest.fn(async () => ({ key: 'cloudflare-r2', read }))
+    const resolveForPartition = jest.fn()
+
+    await sendMessageEmailToRecipient({
+      em: em as never,
+      message: {
+        ...baseMessage,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      } as never,
+      recipientUserId: 'user-2',
+      recipientEmail: 'user2@example.com',
+      sender: { name: 'Alice', email: 'alice@example.com' },
+      objects: [],
+      attachments: [
+        {
+          fileName: 'cloud-invoice.pdf',
+          fileSize: 15,
+          mimeType: 'application/pdf',
+          partitionCode: 'private',
+          storagePath: 'private/org_org-1/tenant_tenant-1/cloud-invoice.pdf',
+          storageDriver: 'cloudflare-r2',
+        },
+      ],
+      storageDriverFactory: {
+        resolveForAttachmentRecord,
+        resolveForPartition,
+      } as never,
+    })
+
+    expect(resolveForAttachmentRecord).toHaveBeenCalledWith(
+      { partitionCode: 'private', storageDriver: 'cloudflare-r2' },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(resolveForPartition).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledWith('private', 'private/org_org-1/tenant_tenant-1/cloud-invoice.pdf')
+    expect(sendEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [
+          {
+            filename: 'cloud-invoice.pdf',
+            content: Buffer.from('cloud-pdf-bytes').toString('base64'),
+            contentType: 'application/pdf',
+          },
+        ],
+      }),
+    )
+  })
+
+  it('disposes the temporary request container and fails closed without local fs fallback for remote attachments', async () => {
+    const dispose = jest.fn(async () => {})
+    createRequestContainerMock.mockResolvedValueOnce({
+      resolve: () => null,
+      dispose,
+    })
+
+    await sendMessageEmailToExternal({
+      message: baseMessage,
+      email: 'external@example.com',
+      sender: { name: 'Alice', email: 'alice@example.com' },
+      objects: [],
+      attachments: [
+        {
+          fileName: 'remote.pdf',
+          fileSize: 10,
+          mimeType: 'application/pdf',
+          partitionCode: 'private',
+          storagePath: 'org_shared/tenant_shared/remote.pdf',
+          storageDriver: 'cloudflare-r2',
+        },
+      ],
+    })
+
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(sendEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'external@example.com',
+        attachments: [],
       }),
     )
   })

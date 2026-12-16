@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import {
   emitCreatedEnvNotice,
@@ -154,12 +157,14 @@ function mockDevServerEnvironment() {
     generateOcrProviders: jest.fn().mockResolvedValue(undefined),
     generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1151,12 +1156,14 @@ describe('init command failure output', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1209,12 +1216,14 @@ describe('init command failure output', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1278,12 +1287,14 @@ describe('init command failure output', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1402,12 +1413,14 @@ describe('init command failure output', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1493,12 +1506,14 @@ describe('init command failure output', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2013,12 +2028,14 @@ describe('init on an already initialized database', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2166,12 +2183,14 @@ describe('init on a database that does not exist yet (#8974)', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2406,12 +2425,14 @@ describe('generate post-step structural invalidation', () => {
       generateOcrProviders,
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2460,12 +2481,14 @@ describe('generate post-step structural invalidation', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateQueueProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateBackupStorageProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateStorageProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateSearchTokenProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateSchedulerProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateRateLimitProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateEventTransportProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateVectorProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateFulltextProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2524,12 +2547,14 @@ describe('generate post-step structural invalidation', () => {
       generateOcrProviders,
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2573,12 +2598,14 @@ describe('generate post-step structural invalidation', () => {
       generateOcrProviders: generate,
       generateQueueProviders: generate,
       generateBackupStorageProviders: generate,
+      generateStorageProviders: generate,
       generateSearchTokenProviders: generate,
       generateSchedulerProviders: generate,
       generateRateLimitAdmissionProviders: generate,
       generateRateLimitProviders: generate,
       generateEventTransportProviders: generate,
       generateVectorProviders: generate,
+      generateFulltextProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2690,12 +2717,14 @@ describe('server dev managed process exits', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2748,12 +2777,14 @@ describe('server dev managed process exits', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3130,12 +3161,14 @@ describe('server dev managed process exits', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3296,12 +3329,14 @@ describe('server dev managed process exits', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3491,6 +3526,54 @@ describe('server start managed process exits', () => {
     expect(mercato.getServerStartDiscovery()).toBe('full')
   })
 
+  it('starts in production with the lock on a writable mount outside the app directory', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mercato-production-start-'))
+    const appDir = path.join(tempDir, 'app')
+    const appRuntimeDir = path.join(appDir, '.mercato')
+    const lockPath = path.join(tempDir, 'runtime', 'mercato.lock')
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      AUTO_SPAWN_WORKERS: 'false',
+      OM_SERVER_START_LOCK_PATH: lockPath,
+    })
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+
+    try {
+      fs.mkdirSync(appDir)
+      mockServerFileSystem({
+        mkdirSync: (directory: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+          if (directory === appRuntimeDir) {
+            throw Object.assign(new Error('Read-only file system'), { code: 'EROFS' })
+          }
+          return fs.mkdirSync(directory, options)
+        },
+      })
+      jest.doMock('../lib/resolver', () => ({
+        resolveEnvironment: () => ({ appDir, rootDir: appDir }),
+      }))
+      jest.doMock('child_process', () =>
+        buildMockChildProcessModule((args) => {
+          if (pathIncludes(args[0] ?? '', 'next/dist/bin/next') && args[1] === 'start') {
+            expect(fs.readdirSync(path.dirname(lockPath))).toEqual(['mercato.lock'])
+            expect(JSON.parse(fs.readFileSync(lockPath, 'utf8'))).toMatchObject({ pid: process.pid })
+            return { code: null, signal: 'SIGTERM' }
+          }
+          return undefined
+        }),
+      )
+
+      const mercato = await import('../mercato')
+
+      expect(await mercato.run(['node', 'mercato', 'server', 'start'])).toBe(0)
+      expect(fs.readdirSync(path.dirname(lockPath))).toEqual([])
+      expect(fs.existsSync(appRuntimeDir)).toBe(false)
+    } finally {
+      env.restore()
+      fs.rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
   it('skips scheduler auto-start when the module is not enabled', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
@@ -3627,12 +3710,14 @@ describe('server start managed process exits', () => {
       generateOcrProviders: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitAdmissionProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     generateVectorProviders: jest.fn().mockResolvedValue(undefined),
+    generateFulltextProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({

@@ -37,6 +37,13 @@
       "resolvedPath": "src/providers/kms.ts"
     },
     {
+      "topicId": "guides/infrastructure-providers:src/providers/fulltext.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/fulltext.ts",
+      "resolvedPath": "src/providers/fulltext.ts"
+    },
+    {
       "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",
       "owner": ".ai/guides/infrastructure-providers.md",
       "requirement": "source-required",
@@ -56,6 +63,13 @@
       "requirement": "source-required",
       "href": "../../src/providers/scheduler.ts",
       "resolvedPath": "src/providers/scheduler.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/storage.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/storage.ts",
+      "resolvedPath": "src/providers/storage.ts"
     },
     {
       "topicId": "guides/infrastructure-providers:src/providers/event-transport.ts",
