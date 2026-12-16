@@ -113,16 +113,19 @@ function coerceStatusBadgeVariant(tone: ReturnType<typeof mapDictionaryColorToTo
   return tone && STATUS_BADGE_VARIANTS.has(tone as StatusBadgeVariant) ? (tone as StatusBadgeVariant) : 'neutral'
 }
 
-function buildInitialFormValues(task: TodoLinkSummary | null): Record<string, unknown> | undefined {
+function buildInitialFormValues(
+  task: TodoLinkSummary | null,
+  useCanonicalStatus: boolean,
+): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
     title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
-    status: task.status ?? 'planned',
     description: task.description ?? '',
     priority: task.priority ?? '',
     scheduledAt: task.dueAt ?? '',
   }
+  if (useCanonicalStatus) values.status = task.status ?? 'planned'
   if (task.customValues) {
     for (const [key, value] of Object.entries(task.customValues)) {
       if (RESERVED_TASK_CUSTOM_KEYS.has(key)) continue
@@ -262,6 +265,12 @@ export function TasksSection({
   const [dialogMode, setDialogMode] = React.useState<'create' | 'edit'>('create')
   const [editingTask, setEditingTask] = React.useState<TodoLinkSummary | null>(null)
   const sentinelRef = React.useRef<HTMLDivElement | null>(null)
+  const dialogUsesCanonicalStatus = useCanonicalInteractions || Boolean(
+    editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
+    && editingTask.status
+    && editingTask.status !== 'planned'
+    && editingTask.status !== 'done'
+  )
 
   const dialogContextMessage = React.useMemo(() => {
     if (!dialogContextKey || !entityName) return undefined
@@ -673,16 +682,11 @@ export function TasksSection({
               if (!next) closeDialog()
               else setDialogOpen(true)
             }}
-            initialValues={buildInitialFormValues(editingTask)}
+            initialValues={buildInitialFormValues(editingTask, dialogUsesCanonicalStatus)}
             onSubmit={handleDialogSubmit}
             isSubmitting={isMutating}
             contextMessage={dialogContextMessage}
-            useCanonicalInteractions={useCanonicalInteractions || Boolean(
-              editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
-              && editingTask.status
-              && editingTask.status !== 'planned'
-              && editingTask.status !== 'done'
-            )}
+            useCanonicalInteractions={dialogUsesCanonicalStatus}
           />
           {ConfirmDialogElement}
         </>

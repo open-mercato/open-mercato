@@ -30,7 +30,12 @@ export function useCostStats(params: {
     const search = new URLSearchParams({ window, groupBy })
     if (agentId) search.set('agentId', agentId)
     if (processDefinitionId) search.set('processDefinitionId', processDefinitionId)
-    setState((current) => ({ ...current, loading: true, error: false }))
+    setState((current) => ({
+      scopeVersion,
+      data: current.scopeVersion === scopeVersion ? current.data : null,
+      loading: true,
+      error: false,
+    }))
     apiCall<CostStats>(`${COST_STATS_URL}?${search.toString()}`)
       .then((call) => {
         if (cancelled) return
