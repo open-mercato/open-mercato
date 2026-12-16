@@ -106,6 +106,7 @@ import { resolveEffectiveToolAcl } from '../identity/resolveEffectiveToolAcl'
 import { resolvePrincipalToolAclRecord } from '../identity/principalDeniedTools'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { extractFileInput } from './fileInput'
+import { resolveNativeRunTimeoutMs } from './runTimeouts'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'native-agent-runner' })
 
@@ -1212,20 +1213,6 @@ function buildAttemptedTools(toolCalls: readonly IntegrityToolCall[]): Attempted
     attempted.push(isMutation === undefined ? { name } : { name, isMutation })
   }
   return attempted
-}
-
-/**
- * Wall-clock deadline for one native agent run. Mirrors the OpenCode
- * runner's `OM_OPENCODE_RUN_TIMEOUT_MS` semantics (default 5 minutes); read
- * lazily per run so deployments and tests can vary the env without a restart.
- */
-const DEFAULT_NATIVE_RUN_TIMEOUT_MS = 5 * 60_000
-function resolveNativeRunTimeoutMs(overrideMs?: number): number {
-  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
-    return overrideMs
-  }
-  const raw = Number.parseInt(process.env.OM_AGENT_RUN_TIMEOUT_MS ?? '', 10)
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_NATIVE_RUN_TIMEOUT_MS
 }
 
 type RunAbortControl = {
