@@ -7,6 +7,7 @@
  * returns — plus the two safety invariants: writes never publish, and a foreign
  * definition is invisible rather than merely forbidden.
  */
+import type { AiToolLoadBeforeSingleRecord } from '@open-mercato/shared/lib/ai/tool-types'
 import workflowsAiTools from '../../ai-tools'
 import features from '../../acl'
 import {
@@ -18,6 +19,7 @@ import { collectValidationIssues } from '../../lib/collect-validation-issues'
 import { definitionToGraph, validateWorkflowGraph } from '../../lib/graph-utils'
 import { workflowDefinitionDataSchema } from '../../data/validators'
 import { collectActivityConfigWarnings } from '../../data/activity-config-warnings'
+import type { WorkflowsAiToolDefinition } from '../../ai-tools/types'
 
 const knownFeatureIds = new Set(features.map((entry) => entry.id))
 
@@ -33,11 +35,12 @@ const ALL_FEATURES = [
 function findTool(name: string) {
   const tool = workflowsAiTools.find((entry) => entry.name === name)
   if (!tool) throw new Error(`tool ${name} missing`)
-  return tool as unknown as {
-    name: string
-    requiredFeatures?: string[]
-    isMutation?: boolean
-    handler: (input: unknown, ctx: unknown) => Promise<Record<string, unknown>>
+  return tool as unknown as Pick<WorkflowsAiToolDefinition, 'name' | 'requiredFeatures' | 'isMutation'> & {
+    handler: (input: unknown, ctx: ReturnType<typeof makeCtx>) => Promise<Record<string, unknown>>
+    loadBeforeRecord?: (
+      input: unknown,
+      ctx: ReturnType<typeof makeCtx>,
+    ) => Promise<AiToolLoadBeforeSingleRecord | null>
   }
 }
 
@@ -339,6 +342,49 @@ describe('workflows.create_definition', () => {
     definition: validDefinition,
   }
 
+  it('previews the proposed disabled workflow using only safe metadata', async () => {
+    const ctx = makeCtx()
+    const preview = await tool.loadBeforeRecord!({
+      ...input,
+      description: 'Private process notes',
+      definition: {
+        ...validDefinition,
+        steps: [
+          { ...validDefinition.steps[0], config: { note: 'Private step settings' } },
+          validDefinition.steps[1],
+        ],
+      },
+      metadata: { editor: { note: 'Private editor notes' } },
+    }, ctx)
+
+    expect(preview).toEqual({
+      recordId: 'new:agent.authored',
+      entityType: 'workflows:workflow_definition',
+      recordVersion: null,
+      before: {},
+      after: {
+        workflowId: 'agent.authored',
+        workflowName: 'Agent authored',
+        version: 1,
+        enabled: false,
+        stepCount: 2,
+        stepSequence: [{ step: 1, type: 'START' }, { step: 2, type: 'END' }],
+        transitionCount: 1,
+        connections: [{ from: 1, to: 2, conditional: false }],
+        conditionalTransitionCount: 0,
+        activityCount: 0,
+        triggerCount: 0,
+      },
+    })
+    expect(ctx.container.resolve).not.toHaveBeenCalled()
+  })
+
+  it('omits the create preview without the required scope, feature or valid definition', async () => {
+    await expect(tool.loadBeforeRecord!(input, makeCtx({ organizationId: null }))).resolves.toBeNull()
+    await expect(tool.loadBeforeRecord!(input, makeCtx({ userFeatures: [] }))).resolves.toBeNull()
+    await expect(tool.loadBeforeRecord!({ ...input, definition: { steps: [] } }, makeCtx())).resolves.toBeNull()
+  })
+
   it('creates the definition DISABLED — an agent write never publishes', async () => {
     const ctx = makeCtx()
     const result = await tool.handler(input, ctx)
@@ -390,6 +436,9 @@ describe('workflows.update_definition', () => {
   const definitionUpdatedAt = new Date('2026-01-01T00:00:00.000Z')
   const definitionRow = {
     id: '11111111-1111-4111-8111-111111111111',
+    workflowId: 'agent.authored',
+    workflowName: 'Agent authored',
+    version: 1,
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     deletedAt: null,
@@ -401,6 +450,88 @@ describe('workflows.update_definition', () => {
     definitionId: definitionRow.id,
     definition: validDefinition,
   }
+
+  it('previews structural and configuration changes to the draft without copying their values', async () => {
+    const before = workflowDefinitionDataSchema.parse(validDefinition)
+    const draft = {
+      id: 'draft-1',
+      definitionId: definitionRow.id,
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      definition: {
+        ...before,
+        steps: [{ ...before.steps[0], config: { note: 'Previous draft notes' } }, before.steps[1]],
+      },
+      metadata: { editor: { note: 'Previous editor notes' } },
+    }
+    const ctx = makeCtx({ em: makeEm({ definitions: [definitionRow], drafts: [draft] }) })
+    const preview = await tool.loadBeforeRecord!({
+      ...input,
+      definition: {
+        ...before,
+        steps: [{ ...before.steps[0], config: { note: 'Proposed draft notes' } }, before.steps[1]],
+        transitions: [{ ...before.transitions[0], preConditions: [{ ruleId: 'office_hours' }] }],
+      },
+      metadata: { editor: { note: 'Proposed editor notes' } },
+    }, ctx)
+
+    expect(preview).toMatchObject({
+      recordId: definitionRow.id,
+      before: { stepCount: 2, conditionalTransitionCount: 0 },
+      after: {
+        workflowId: 'agent.authored',
+        workflowName: 'Agent authored',
+        version: 1,
+        stepCount: 2,
+        connections: [{ from: 1, to: 2, conditional: true }],
+        conditionalTransitionCount: 1,
+        published: false,
+        replacesDraft: true,
+        definitionSectionsChanged: ['steps', 'transitions'],
+        metadataChanged: true,
+      },
+    })
+    expect(JSON.stringify(preview)).not.toMatch(/draft notes|editor notes|office_hours/)
+    expect(ctx.em.persist).not.toHaveBeenCalled()
+    expect(ctx.em.flush).not.toHaveBeenCalled()
+  })
+
+  it('compares with the saved definition when a draft belongs to another user or organization', async () => {
+    const matchingDraft = {
+      definitionId: definitionRow.id,
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      definition: { steps: [], transitions: [] },
+    }
+    const drafts = [
+      { ...matchingDraft, userId: 'user-2' },
+      { ...matchingDraft, organizationId: 'org-2' },
+    ]
+    const ctx = makeCtx({ em: makeEm({ definitions: [definitionRow], drafts }) })
+
+    await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toMatchObject({
+      before: { stepCount: 2 },
+      after: { replacesDraft: false },
+    })
+  })
+
+  it.each([{ tenantId: 'tenant-2' }, { organizationId: 'org-2' }, { deletedAt: new Date() }])(
+    'omits the update preview for an inaccessible target %p',
+    async (overrides) => {
+      const ctx = makeCtx({ em: makeEm({ definitions: [{ ...definitionRow, ...overrides }] }) })
+      await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toBeNull()
+    },
+  )
+
+  it('omits the update preview without the edit feature or a user', async () => {
+    for (const overrides of [{ userFeatures: [] }, { userId: null }]) {
+      const ctx = makeCtx(overrides)
+      await expect(tool.loadBeforeRecord!(input, ctx)).resolves.toBeNull()
+      expect(ctx.container.resolve).not.toHaveBeenCalled()
+    }
+  })
 
   it('writes a per-user DRAFT and never touches the definition or its lock', async () => {
     const ctx = makeCtx({ em: makeEm({ definitions: [definitionRow] }) })
@@ -473,6 +604,7 @@ describe('workflows.start_test_run', () => {
   const definitionRow = {
     id: 'def-1',
     workflowId: 'agent.authored',
+    workflowName: 'Agent authored',
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     deletedAt: null,
@@ -481,6 +613,44 @@ describe('workflows.start_test_run', () => {
     version: 1,
     definition: validDefinition,
   }
+
+  it('previews the resolved dry-run target without exposing context or running the workflow', async () => {
+    const ctx = makeCtx({ em: makeEm({ definitions: [
+      definitionRow, { ...definitionRow, id: 'def-2', version: 2 },
+    ] }) })
+    const preview = await tool.loadBeforeRecord!({
+      workflowId: 'agent.authored',
+      version: 2,
+      initialContext: { privateNote: 'Test fixture value' },
+      correlationKey: 'Private correlation value',
+    }, ctx)
+
+    expect(preview).toEqual({
+      recordId: 'def-2',
+      entityType: 'workflows:workflow_definition',
+      recordVersion: null,
+      before: {},
+      after: {
+        workflowId: 'agent.authored',
+        workflowName: 'Agent authored',
+        version: 2,
+        isDryRun: true,
+        initialContextFieldCount: 1,
+        hasCorrelationKey: true,
+      },
+    })
+    expect(ctx.workflowExecutor.startWorkflow).not.toHaveBeenCalled()
+    expect(ctx.workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    expect(ctx.em.persist).not.toHaveBeenCalled()
+  })
+
+  it('omits the dry-run preview for an out-of-scope target or missing feature', async () => {
+    const input = { workflowId: definitionRow.workflowId }
+    const em = makeEm({ definitions: [definitionRow] })
+    await expect(tool.loadBeforeRecord!(input, makeCtx({ em, organizationId: 'org-2' }))).resolves.toBeNull()
+    await expect(tool.loadBeforeRecord!(input, makeCtx({ em, tenantId: 'tenant-2' }))).resolves.toBeNull()
+    await expect(tool.loadBeforeRecord!(input, makeCtx({ em, userFeatures: [] }))).resolves.toBeNull()
+  })
 
   it('ALWAYS forces isDryRun — there is no way to make the run real', async () => {
     const ctx = makeCtx({ em: makeEm({ definitions: [definitionRow] }) })
