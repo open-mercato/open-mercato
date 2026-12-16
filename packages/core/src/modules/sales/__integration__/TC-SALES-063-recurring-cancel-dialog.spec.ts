@@ -31,10 +31,12 @@ test.describe('TC-SALES-063: cancel recurring order dialog', () => {
       const openButton = page.getByTestId('sales-recurrence-cancel')
       await expect(openButton).toBeVisible({ timeout: 60_000 })
 
+      const firstPreview = page.waitForRequest((candidate) => candidate.url().endsWith('/recurrence/cancel/preview'))
       await openButton.click()
       const dialog = page.getByTestId('sales-recurrence-cancel-dialog')
       await expect(dialog).toBeVisible()
-      await expect(page.getByTestId('sales-recurrence-cancel-effective-on')).toHaveValue(isoDayFromToday(0))
+      const previewBody = JSON.parse((await firstPreview).postData() ?? '{}') as { effectiveOn?: string }
+      expect(previewBody.effectiveOn, 'the effective date defaults to today').toBe(isoDayFromToday(0))
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
       expect((await readLedger(orderId))[0].credit_memo_id, 'Escape writes nothing').toBeNull()
@@ -44,7 +46,6 @@ test.describe('TC-SALES-063: cancel recurring order dialog', () => {
       await page.getByTestId('sales-recurrence-cancel-settlement-prorate').click()
       const preview = page.getByTestId('sales-recurrence-cancel-preview')
       await expect(preview).toContainText('Credit', { timeout: 30_000 })
-      await page.getByTestId('sales-recurrence-cancel-effective-on').focus()
       await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
       await expect(dialog).toBeHidden({ timeout: 30_000 })
 
