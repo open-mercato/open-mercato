@@ -18,7 +18,7 @@
 | 2 | 2.1 | Make delivery_method and delivery_discount authorable in the write path and tree builder | inline | done | e7e9add515 |
 | 3 | 3.1 | TC-PROM-094 delivery promotion tree-builder round trip | inline | done | d8856a865c |
 | 3 | 3.2 | TC-PROM-095 evaluate rejects delivery context | inline | done | d7597b3147 |
-| 4 | 4.1 | Docs, SPEC-055 RL-23 amendment and changelog row, upgrade-notes fragment | inline | done | pending |
+| 4 | 4.1 | Docs, SPEC-055 RL-23 amendment and changelog row, upgrade-notes fragment | inline | done | ff6f812b71 |
 
 `Exec` is `inline` throughout: the run is five Steps, each depends on the main session's reading of the spec, the reference and RL-23.
 
