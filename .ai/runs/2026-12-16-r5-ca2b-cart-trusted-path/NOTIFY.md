@@ -15,3 +15,9 @@
 - Cart unit suite and typecheck green; real-PG suites skipped locally (no `OM_PG_INTEGRATION`).
 - Decision: override checks also refuse an unknown basis and a negative amount (400); re-price keeps the stored tax rate when the catalog resolves none; a plain add/bulkAdd merging into an override line keeps the override (PLAN "Implementation decisions").
 - Environment: the shared session scratchpad was wiped by a parallel run mid-session; logs moved to the worktree's ignored `.ai/tmp/ca2b/`.
+
+## 2026-12-16T13:39:12Z — final gate and review
+- Final gate: `validation.commands` green except `yarn test`, whose 4 failing tasks are host noise in packages this PR does not change (load-bound timing in cli/core/promotions, Polish locale in core, bwrap in create-mercato-app); `build:app` passes at CI's 12 GB heap and runs out of heap at the 8 GB local default. Comment 7772174735.
+- Review (`om-auto-review-pr --autofix`, independent reviewer subagent): changes requested — M1 override lines stored one unit side only, so promotions read the other as `0`; m2 override privilege not scoped to the cart's tenant/org. Fixed in Step 3.1-review-fix; re-review approved.
+- Decision: `cart.merge` dropping an override (review m1) is deferred to CH3 — refusing non-storefront merge sources vs carrying the override over is a merge-contract choice outside this slice; recorded in the spec changelog rev 10.12.
+- Subagent delegation: one independent code reviewer (review + delta re-review).
