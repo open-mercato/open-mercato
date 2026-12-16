@@ -17,3 +17,7 @@
 - Every Tasks row done; final gate recorded in final-gate-checks.md.
 - Pre-existing / environmental: module-facts bc-guard CPU cap fails equally on main (130.0 s vs 130.8 s, cap 90 s); build:app needs a 16 GB heap on this loaded machine; TC-WMS-026 move timed out (path untouched).
 - New TC-WMS-CHECKOUT-SOURCE-001 passed against a fresh ephemeral app.
+
+## 2026-12-16T12:38:14Z — run complete
+- om-auto-review-pr: approve (comment), nits only, no autofix. QA instructions posted.
+- PR #12744 flipped to ready; lock released after this commit.
