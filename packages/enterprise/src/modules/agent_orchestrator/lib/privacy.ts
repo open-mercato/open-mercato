@@ -1,6 +1,9 @@
 import type { FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   PrivacyCountResult,
   PrivacyEraseBlocker,
@@ -318,8 +321,36 @@ export function createAgentOrchestratorPrivacyHandler(
     workflowPrivacyService?: WorkflowTerminalDeleter | null
     artifactStorage?: ArtifactStorageRemover | null
     traceArtifactStorage?: TraceArtifactStorageRemover | null
+    cache?: CacheStrategy | null
   },
 ): PrivacyHandler {
+  const invalidateProcessExecutionCache = async (
+    scope: PrivacyScope,
+    processes: readonly ProcessInstance[],
+    reason: string,
+  ): Promise<void> => {
+    const cache = deps?.cache ?? null
+    if (!cache || processes.length === 0) return
+    for (const proc of processes) {
+      await invalidateCrudCache(
+        { resolve: () => cache } as never,
+        'process.instance',
+        {
+          id: proc.id,
+          organizationId: proc.organizationId ?? scope.organizationId ?? null,
+          tenantId: scope.tenantId,
+        },
+        scope.tenantId,
+        reason,
+        ['agent_orchestrator.process_instance', 'agent_orchestrator.execution'],
+      ).catch((error: unknown) => {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'agent_orchestrator',
+          code: 'agent_orchestrator.privacy_cache_invalidation_failed',
+        })
+      })
+    }
+  }
   const findProcessesForSubject = async (request: PrivacyRequest): Promise<ProcessInstance[]> => {
     if (!request.subject || request.subject.kind !== 'customers:person' || !request.scope.tenantId) {
       return []
@@ -554,7 +585,11 @@ export function createAgentOrchestratorPrivacyHandler(
         if (!prepared.pending) return prepared
         await erasePlannedStorageObjects(storagePlan, deps)
       }
-      return withReceipt ? withReceipt('erase', mutate) : em.fork().transactional(mutate)
+      const result = withReceipt ? await withReceipt('erase', mutate) : await em.fork().transactional(mutate)
+      if (!result.blockers?.length) {
+        await invalidateProcessExecutionCache(request.scope, tree.processes, 'privacy_erase')
+      }
+      return result
     },
 
     async pruneExpired(scope, olderThan, opts) {
@@ -600,6 +635,7 @@ export function createAgentOrchestratorPrivacyHandler(
         await em.fork().transactional(async (tx) => {
           await deleteProcessTree(tx, scope, tree, deps)
         })
+        await invalidateProcessExecutionCache(scope, tree.processes, 'privacy_prune')
       }
       return {
         deleted: count,
