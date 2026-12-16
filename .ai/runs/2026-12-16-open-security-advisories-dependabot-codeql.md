@@ -60,6 +60,8 @@ Resolve all open GitHub Dependabot alerts (#625, #626, #627, #629), open CodeQL 
 
 ## Progress
 
+PR: #12769
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Dependabot and CodeQL remediation
@@ -84,4 +86,4 @@ Resolve all open GitHub Dependabot alerts (#625, #626, #627, #629), open CodeQL 
 
 ### Phase 5: Validation, code review autofix, and browser QA
 
-- [ ] 5.1 Run full validation gate, om-auto-review-pr --autofix, and om-auto-qa-pr
+- [x] 5.1 Run full validation gate, om-auto-review-pr --autofix, and om-auto-qa-pr — 37ec1bf121, 0374b8e45e (om-auto-qa-pr PASS: https://github.com/open-mercato/open-mercato/pull/12769#issuecomment-7773570262)
