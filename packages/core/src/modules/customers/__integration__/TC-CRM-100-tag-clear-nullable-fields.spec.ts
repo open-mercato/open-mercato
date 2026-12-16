@@ -3,8 +3,8 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
- * TC-CRM-100: a customer tag's nullable `color` and `description` accept `null` on update,
- * clearing the stored value, and a tag read from GET can be written back unchanged.
+ * TC-CRM-100: a customer tag's nullable `color` and `description` accept `null` on create and
+ * on update, clearing the stored value, and a tag read from GET can be written back unchanged.
  */
 type TagRow = {
   id?: string
@@ -63,6 +63,36 @@ test.describe('TC-CRM-100: customer tag nullable fields accept null', () => {
         data: cleared,
       })
       expect(roundTripResponse.status()).toBe(200)
+      const roundTripped = await readTag(request, token, label, tagId)
+      expect(roundTripped?.color).toBeNull()
+      expect(roundTripped?.description).toBeNull()
+    } finally {
+      if (token && tagId) {
+        await apiRequest(request, 'DELETE', `/api/customers/tags?id=${encodeURIComponent(tagId)}`, { token }).catch(() => undefined)
+      }
+    }
+  })
+
+  test('creates a tag with null color and description', async ({ request }) => {
+    let token: string | null = null
+    let tagId: string | null = null
+    const stamp = Date.now()
+    const label = `QA TC-CRM-100 null ${stamp}`
+
+    try {
+      token = await getAuthToken(request)
+
+      const createResponse = await apiRequest(request, 'POST', '/api/customers/tags', {
+        token,
+        data: { slug: `qa-tc-crm-100-null-${stamp}`, label, color: null, description: null },
+      })
+      expect(createResponse.status()).toBe(201)
+      tagId = expectId((await readJsonSafe<{ id?: unknown }>(createResponse))?.id, 'Expected created tag id')
+
+      const created = await readTag(request, token, label, tagId)
+      expect(created).toBeDefined()
+      expect(created?.color).toBeNull()
+      expect(created?.description).toBeNull()
     } finally {
       if (token && tagId) {
         await apiRequest(request, 'DELETE', `/api/customers/tags?id=${encodeURIComponent(tagId)}`, { token }).catch(() => undefined)
