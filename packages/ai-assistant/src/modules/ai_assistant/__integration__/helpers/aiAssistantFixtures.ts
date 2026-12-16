@@ -83,6 +83,7 @@ export interface SeedPendingActionInput {
   normalizedInput?: Record<string, unknown>;
   fieldDiff?: Array<{ field: string; before?: unknown; after?: unknown }>;
   targetRecordId?: string;
+  recordVersion?: string;
   executionResult?: Record<string, unknown> | null;
   idempotencyKey?: string;
   /** Attachment ids the action carries into its confirmation recheck. Defaults to none. */
@@ -116,11 +117,11 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
       `insert into ai_pending_actions
          (id, tenant_id, organization_id, agent_id, tool_name, normalized_input,
           field_diff, attachment_ids, idempotency_key, created_by_user_id, status,
-          queue_mode, execution_result, created_at, expires_at, channel, api_key_id, target_record_id)
+          queue_mode, execution_result, created_at, expires_at, channel, api_key_id, target_record_id, record_version)
        values
          (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb,
           $13::jsonb, $15::jsonb, $6, $7, $8,
-          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12, $14)
+          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12, $14, $16)
        returning id`,
       [
         input.tenantId,
@@ -138,6 +139,7 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
         JSON.stringify(input.fieldDiff ?? []),
         input.targetRecordId ?? null,
         JSON.stringify(input.attachmentIds ?? []),
+        input.recordVersion ?? null,
       ],
     );
     return { id: result.rows[0].id, idempotencyKey };
@@ -158,6 +160,18 @@ export async function readPendingActionStateInDb(id: string): Promise<PendingAct
     );
     const row = result.rows[0];
     return row ? { status: row.status, resolvedByUserId: row.resolved_by_user_id } : null;
+  });
+}
+
+export async function readProductApprovalSnapshot(productId: string, tenantId: string, organizationId: string | null | undefined) {
+  return withClient(async (client) => {
+    const result = await client.query<{ title: string; updated_at: Date }>(
+      'select title, updated_at from catalog_products where id = $1 and tenant_id = $2 and organization_id = $3',
+      [productId, tenantId, organizationId],
+    );
+    const product = result.rows[0];
+    if (!product) throw new Error('[internal] Missing product approval fixture');
+    return { title: product.title, recordVersion: product.updated_at.toISOString() };
   });
 }
 

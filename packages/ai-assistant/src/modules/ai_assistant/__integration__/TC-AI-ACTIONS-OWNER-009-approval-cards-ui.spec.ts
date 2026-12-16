@@ -16,6 +16,7 @@ import {
   deletePendingActionInDb,
   readPendingActionStateInDb,
   readCatalogProductTitleInDb,
+  readProductApprovalSnapshot,
 } from './helpers/aiAssistantFixtures';
 
 export const integrationMeta = { dependsOnModules: ['catalog'] };
@@ -120,6 +121,7 @@ test.describe('TC-AI-ACTIONS-OWNER-009: approval cards honour owner scope and th
       const originalTitle = await readCatalogProductTitleInDb(productId);
       const row = await seedPendingActionInDb({
         tenantId, organizationId, createdByUserId: userId, agentId: AGENT_ID, toolName: TOOL_NAME,
+        recordVersion: (await readProductApprovalSnapshot(productId, tenantId, organizationId)).recordVersion,
         targetRecordId: productId, normalizedInput: { productId, title: 'Current schema value' },
         fieldDiff: [{ field: 'title', before: originalTitle, after: 'Obsolete preview value' }],
       });
