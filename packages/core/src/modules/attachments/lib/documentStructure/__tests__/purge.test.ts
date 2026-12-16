@@ -167,6 +167,9 @@ describe('purgeDocumentStructure', () => {
       recordId: sectionId,
       tenantId: TENANT_A,
       organizationId: ORG_A,
+    }, {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
     })
     expect(searchRecords.size).toBe(0)
     await runDocumentSectionSearchSync(jobs[1], deps)

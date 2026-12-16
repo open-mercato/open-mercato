@@ -1,3 +1,4 @@
+import { databaseTenantInferred } from '@open-mercato/shared/lib/events/organization-scope'
 import handle from '../search-reindex-deleted'
 
 const emitEventMock = jest.fn(async () => undefined)
@@ -81,6 +82,21 @@ describe('customer_accounts search reindex deleted subscriber', () => {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     }, failureCtx)).resolves.toBeUndefined()
+
+    expect(emitEventMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['mismatched tenant', { eventScope: { tenantId: 'tenant-2', organizationId: 'org-1' } }],
+    ['mismatched organization', { eventScope: { tenantId: 'tenant-1', organizationId: 'org-2' } }],
+    ['allowAllTenants', { eventScope: { tenantId: null, organizationId: null, allowAllTenants: true } }],
+    ['databaseTenantInferred', { eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' }, ...databaseTenantInferred }],
+  ])('refuses to forward trusted delete scope when ctx has %s', async (_label, extraCtx) => {
+    await handle({
+      id: 'user-123',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }, { ...ctx, ...extraCtx } as never)
 
     expect(emitEventMock).not.toHaveBeenCalled()
   })

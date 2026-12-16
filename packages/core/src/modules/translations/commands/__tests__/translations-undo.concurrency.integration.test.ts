@@ -13,7 +13,7 @@ import {
 } from 'kysely'
 import { randomUUID } from 'node:crypto'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
-import { EntityTranslation } from '../../data/entities'
+import { EntityTranslation, EntityTranslationReindexOutbox } from '../../data/entities'
 import { deletedTranslationHooks } from '../../lib/deleted-translations'
 import { translationEditorVersion } from '../../lib/editor-version'
 import { Pool } from 'pg'
@@ -238,6 +238,29 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
         coalesce(tenant_id, '00000000-0000-0000-0000-000000000000')
       )
     `.execute(db())
+    await sql`
+      create table entity_translation_reindex_outbox (
+        id uuid not null default gen_random_uuid() primary key,
+        entity_type text not null,
+        entity_id text not null,
+        organization_id uuid null,
+        tenant_id uuid null,
+        event_id text not null,
+        attempts int not null default 0,
+        last_error text null,
+        next_attempt_at timestamptz not null default now(),
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )
+    `.execute(db())
+    await sql`
+      create unique index entity_translation_reindex_outbox_scope_uq on entity_translation_reindex_outbox (
+        entity_type,
+        entity_id,
+        coalesce(organization_id, '00000000-0000-0000-0000-000000000000'::uuid),
+        coalesce(tenant_id, '00000000-0000-0000-0000-000000000000'::uuid)
+      )
+    `.execute(db())
     jest.isolateModules(() => {
       require('../translations')
     })
@@ -255,12 +278,13 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
   })
 
   beforeEach(async () => {
+    await sql`delete from entity_translation_reindex_outbox`.execute(db())
     await sql`delete from entity_translations`.execute(db())
   })
 
   it('restores a deletion snapshot in one statement while preserving replacement translations', async () => {
     const orm = await MikroORM.init({
-      driver: PostgreSqlDriver, entities: [EntityTranslation], host: postgres!.getHost(),
+      driver: PostgreSqlDriver, entities: [EntityTranslation, EntityTranslationReindexOutbox], host: postgres!.getHost(),
       port: postgres!.getMappedPort(5432), dbName: 'translations_test',
       user: 'translations_test', password: 'translations_test',
     })
