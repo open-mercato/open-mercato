@@ -99,6 +99,7 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
   }
 
   function startAppProcess(): KmsService {
+    actualKms.resetKmsServiceForTests()
     const kms = actualKms.createKmsService()
     harness().setKms(kms)
     return kms
@@ -188,7 +189,7 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     } as never
   }
 
-  /** The default runtime: `bootstrap()` per request builds a new `KmsService` and a new encryption service. */
+  /** The default runtime: `bootstrap()` per request calls `createKmsService()` (the process KMS since #11821) and builds a new encryption service. */
   async function perRequestKmsContainer() {
     const requestEm = fork()
     const requestService = new TenantDataEncryptionService(requestEm, {
@@ -290,7 +291,7 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
       .resolves.toEqual({ apiUrl: 'https://other.example', apiKey: 'retyped-secret' })
   }, CASE_TIMEOUT_MS)
 
-  it('saves during a Vault outage with the Vault key the process already holds, with a new KmsService per request (D55)', async () => {
+  it('saves during a Vault outage with the Vault key the process already holds, with createKmsService() per request (D55)', async () => {
     startAppProcess()
     mockCreateRequestContainer.mockImplementation(perRequestKmsContainer)
     try {
@@ -313,7 +314,7 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
       .resolves.toEqual({ apiUrl: 'https://outage.example', apiKey: 'outage-secret' })
   }, CASE_TIMEOUT_MS)
 
-  it('merges a masked PUT during an outage for a Vault-sealed row whose key the process holds, with a new KmsService per request (sibling note 3)', async () => {
+  it('merges a masked PUT during an outage for a Vault-sealed row whose key the process holds, with createKmsService() per request (sibling note 3)', async () => {
     startAppProcess()
     mockCreateRequestContainer.mockImplementation(perRequestKmsContainer)
     try {

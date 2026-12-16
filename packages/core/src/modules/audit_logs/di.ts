@@ -1,5 +1,5 @@
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
-import { asClass, asValue } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
   databaseUsageRetentionProviderKey,
@@ -10,6 +10,7 @@ import {
   AccessLogService,
   resolveAccessLogRetentionConfig,
 } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
+import { createAuditLogsPrivacyHandler } from '@open-mercato/core/modules/audit_logs/lib/privacy'
 
 export function createAuditLogsRetentionProvider(
   env: Record<string, string | undefined> = process.env,
@@ -87,6 +88,9 @@ export function register(container: AppContainer) {
 
   container.register({
     accessLogService: asClass(AccessLogService).scoped(),
+    auditLogsPrivacyHandler: asFunction(
+      ({ actionLogService }: { actionLogService: ActionLogService }) => createAuditLogsPrivacyHandler(actionLogService),
+    ).scoped().proxy(),
     [databaseUsageRetentionProviderKey('audit_logs')]: asValue(createAuditLogsRetentionProvider()),
   })
 }

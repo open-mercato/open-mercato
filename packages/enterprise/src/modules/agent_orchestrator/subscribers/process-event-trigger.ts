@@ -1,3 +1,5 @@
+import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
@@ -9,6 +11,7 @@ import {
   matchesEventPattern,
 } from '../lib/tasks/eventTriggerMatch'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { readStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 
 const logger = createLogger('agent_orchestrator').child({ subscriber: 'process-event-trigger' })
 
@@ -41,9 +44,6 @@ const EXCLUDED_EVENT_PREFIXES = [
   'agent_orchestrator.',
 ]
 
-/** How many recent executions the debounce window inspects before giving up on a match. */
-const DEBOUNCE_SCAN_LIMIT = 20
-
 type DefinitionIdRow = { id: string }
 
 /**
@@ -74,13 +74,14 @@ export default async function handle(
   payload: unknown,
   ctx: {
     resolve: <T = unknown>(name: string) => T
+    container?: ScopedResolveContainer
     eventName?: string
     tenantId?: string | null
     organizationId?: string | null
   },
 ): Promise<void> {
   const eventName = ctx.eventName
-  if (!eventName) return
+  if (!eventName || readStaffSignInAttemptId(eventName, payload)) return
   if (EXCLUDED_EVENT_PREFIXES.some((prefix) => eventName.startsWith(prefix))) return
 
   // Only trust scope attached by the emitter via event-bus options.
@@ -134,26 +135,27 @@ export default async function handle(
     )
     .sort((left, right) => right.trigger.priority - left.trigger.priority)
 
+  if (matches.length === 0) return
+
   const now = Date.now()
   for (const { definition, trigger } of matches) {
     const config = trigger.config ?? {}
     if (!evaluateFilterConditions(config.filterConditions, eventPayload)) continue
 
     if (config.debounceMs && config.debounceMs > 0) {
-      const recent = await em.find(
+      const recent = await em.findOne(
         ProcessInstance,
         {
-          processDefinitionId: definition.id,
+          tenantId,
           organizationId,
+          processDefinitionId: definition.id,
+          triggeredByKind: 'event',
+          triggeredByRef: trigger.eventPattern,
           createdAt: { $gte: new Date(now - config.debounceMs) },
         },
-        { limit: DEBOUNCE_SCAN_LIMIT, orderBy: { createdAt: 'desc' } },
+        { fields: ['id'] },
       )
-      const debounced = recent.some((execution) => {
-        const source = execution.triggeredBy
-        return !!source && source.kind === 'event' && source.ref === trigger.eventPattern
-      })
-      if (debounced) continue
+      if (recent) continue
     }
 
     if (config.maxConcurrentInstances && config.maxConcurrentInstances > 0) {
@@ -165,11 +167,19 @@ export default async function handle(
       if (runningCount >= config.maxConcurrentInstances) continue
     }
 
+    const commandContainer = ctx.container as CommandRuntimeContext['container'] | undefined
+    if (!commandContainer || typeof commandContainer.hasRegistration !== 'function') {
+      const error = new Error('[internal] Process event trigger requires its backing DI container')
+      reportTelemetryError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.event_trigger_container_unavailable',
+        attributes: { eventName, tenantId, organizationId },
+      })
+      throw error
+    }
+
     const commandCtx: CommandRuntimeContext = {
-      container: {
-        resolve: ctx.resolve,
-        cradle: new Proxy({}, { get: (_target, prop: string) => ctx.resolve(prop) }),
-      } as unknown as CommandRuntimeContext['container'],
+      container: commandContainer,
       auth: null,
       tenantId,
       organizationScope: null,
@@ -188,6 +198,11 @@ export default async function handle(
         ctx: commandCtx,
       })
     } catch (error) {
+      reportTelemetryError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.event_trigger_start_failed',
+        attributes: { eventName, tenantId, organizationId, processDefinitionId: definition.id },
+      })
       logger.error('event-triggered process start failed', {
         processDefinitionId: definition.id,
         eventPattern: trigger.eventPattern,

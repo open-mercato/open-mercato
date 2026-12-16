@@ -11,6 +11,7 @@ import { bootstrap, bootstrapProcessRoot, finalizeProcessRoot } from '../bootstr
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: jest.fn() }))
 jest.mock('@open-mercato/events/index', () => jest.requireActual('../../../events/src/index'), { virtual: true })
 jest.mock('@open-mercato/cache', () => ({ createCacheService: () => ({ close: jest.fn().mockResolvedValue(undefined) }) }))
 jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
@@ -19,10 +20,13 @@ jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
     destroy() { return Promise.resolve() }
   },
 }))
-jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
-  createKmsService: jest.fn(() => ({ isHealthy: () => true })),
-  writeKmsBootBanner: jest.fn(),
-}))
+jest.mock('@open-mercato/shared/lib/encryption/kms', () => {
+  const processKms = { isHealthy: () => true }
+  return {
+    createKmsService: jest.fn(() => processKms),
+    writeKmsBootBanner: jest.fn(),
+  }
+})
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: class {
     constructor(readonly em: unknown, readonly options: unknown) {}
@@ -99,6 +103,33 @@ it('closes the KMS driver and preserves default termination or an existing shutd
     if (onExit) process.removeListener('beforeExit', onExit[1])
     delete (globalThis as Record<symbol, unknown>)[Symbol.for('@open-mercato/core/kms-driver-shutdown')]
     jest.restoreAllMocks()
+  }
+})
+
+it('probes the deployment KMS binding once per process and refuses a fenced database without a selected driver', async () => {
+  const { getOrm } = jest.requireMock('@open-mercato/shared/lib/db/mikro') as { getOrm: jest.Mock }
+  const execute = jest.fn(async () => [{ status: 'fenced', maintenance_fence_reason: 'rewrap-in-progress' }])
+  getOrm.mockResolvedValue({ em: { getConnection: () => ({ execute }) } })
+  const previousUrl = process.env.DATABASE_URL
+  const previousSelector = process.env.OM_KMS_DRIVER
+  process.env.DATABASE_URL = 'postgres://kms-binding-probe.invalid/app'
+  delete process.env.OM_KMS_DRIVER
+  await kmsDriver.resetKmsDriverStateForTests()
+  try {
+    await expect(bootstrapProcessRoot(createContainer())).rejects.toMatchObject({ code: 'maintenance_fenced' })
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(String(execute.mock.calls[0]?.[0])).toContain('enterprise_kms_bindings')
+    expect(String(execute.mock.calls[1]?.[0])).toContain("to_regclass('module_configs')")
+
+    execute.mockResolvedValue([])
+    await prepareProcessRoot(createContainer())
+    await prepareProcessRoot(createContainer())
+    expect(execute).toHaveBeenCalledTimes(4)
+  } finally {
+    if (previousUrl === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = previousUrl
+    if (previousSelector !== undefined) process.env.OM_KMS_DRIVER = previousSelector
+    await kmsDriver.resetKmsDriverStateForTests()
   }
 })
 

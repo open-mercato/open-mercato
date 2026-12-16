@@ -51,6 +51,14 @@ jest.mock('../../events', () => ({
   emitStaffEvent: (...args: unknown[]) => mockEmitStaffEvent(...args),
 }))
 
+const mockProjectAccess = jest.fn(async (): Promise<{ canManageAll: boolean; projectIds: string[]; staffMemberId: string | null }> =>
+  ({ canManageAll: true, projectIds: [], staffMemberId: null }),
+)
+
+jest.mock('../../lib/time-tracking/listProjectAccess', () => ({
+  resolveStaffProjectAccess: (...args: []) => mockProjectAccess(...args),
+}))
+
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const CUSTOMER_ID = '33333333-3333-4333-8333-333333333333'
@@ -265,6 +273,19 @@ function broadcastPayload(eventId: string): Record<string, unknown> | undefined 
 }
 
 describe('staff.timesheets.reports.create', () => {
+  it('requires access to every requested project before creating the report', async () => {
+    const { commands } = await load()
+    const { em, persisted } = makeEm(new Map())
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: null })
+    await expect(commands['staff.timesheets.reports.create'].execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, customerId: CUSTOMER_ID,
+      title: 'Customer report', periodKind: 'month', periodFrom: '2026-06-01', periodTo: '2026-06-30',
+      timeProjectIds: [PROJECT_ID, OTHER_PROJECT_ID],
+    }, createCtx(em))).rejects.toMatchObject({ status: 404 })
+    expect(persisted).toHaveLength(0)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
   it('allocates the first RAP number of the year and snapshots the customer', async () => {
     const { commands, entities } = await load()
     const rows: Rows = new Map([
@@ -406,6 +427,59 @@ describe('staff.timesheets.reports.create', () => {
   })
 })
 
+describe('Staff report update and delete project boundaries', () => {
+  it('updates project links without recreating a retained link', async () => {
+    const { commands, entities } = await load()
+    const addedProjectId = '44444444-4444-4444-8444-444444444446'
+    const linkScope = { reportId: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+    const retainedLink = { ...linkScope, timeProjectId: PROJECT_ID }
+    const removedLink = { ...linkScope, timeProjectId: OTHER_PROJECT_ID }
+    const { em, persisted, removed } = makeEm(new Map([
+      [entities.StaffTimeReport, [report()]],
+      [entities.StaffTimeReportProject, [retainedLink, removedLink]],
+      [entities.StaffTimeProject, [project(), project({ id: addedProjectId })]],
+    ]))
+
+    await expect(commands['staff.timesheets.reports.update'].execute(
+      { id: REPORT_ID, timeProjectIds: [PROJECT_ID, addedProjectId] }, createCtx(em),
+    )).resolves.toEqual({ reportId: REPORT_ID })
+
+    expect(removed).toEqual([removedLink])
+    expect(persisted.map(({ row }) => row)).toEqual([
+      expect.objectContaining({ ...linkScope, timeProjectId: addedProjectId }),
+    ])
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['update', 'delete'])('requires all current projects before %s changes a report', async (operation) => {
+    const { commands, entities } = await load()
+    const row = report()
+    const links = [PROJECT_ID, OTHER_PROJECT_ID].map((timeProjectId) => ({
+      reportId: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId,
+    }))
+    const { em } = makeEm(new Map([[entities.StaffTimeReport, [row]], [entities.StaffTimeReportProject, links]]))
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: null })
+    await expect(commands[`staff.timesheets.reports.${operation}`].execute(
+      operation === 'update' ? { id: REPORT_ID, title: 'replacement', timeProjectIds: [PROJECT_ID] } : { id: REPORT_ID }, createCtx(em),
+    )).rejects.toMatchObject({ status: 404 })
+    expect(row).toMatchObject({ title: 'Nordvik · June', deletedAt: null })
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires the replacement projects as well as those already linked', async () => {
+    const { commands, entities } = await load()
+    const row = report()
+    const links = [{ reportId: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: PROJECT_ID }]
+    const { em, removed } = makeEm(new Map([[entities.StaffTimeReport, [row]], [entities.StaffTimeReportProject, links]]))
+    const access = { canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: null }
+    mockProjectAccess.mockResolvedValueOnce(access).mockResolvedValueOnce(access)
+    await expect(commands['staff.timesheets.reports.update'].execute(
+      { id: REPORT_ID, timeProjectIds: [OTHER_PROJECT_ID] }, createCtx(em),
+    )).rejects.toMatchObject({ status: 404 })
+    expect(removed).toHaveLength(0)
+  })
+})
+
 describe('staff.timesheets.reports.close (US-G3)', () => {
   function closeFixture(entries: Array<Record<string, unknown>>, reportOverrides: Record<string, unknown> = {}) {
     return async () => {
@@ -423,6 +497,35 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
       return { commands, entities, reportRow, rows, ...fake }
     }
   }
+
+  it('refuses closing a report outside the actor’s project access before freezing entries', async () => {
+    const { commands, reportRow, em, persisted } = await closeFixture([entry({ id: 'e1' })])()
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: null })
+
+    await expect(commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em)))
+      .rejects.toMatchObject({ status: 404 })
+    expect(reportRow.status).toBe('draft')
+    expect(persisted).toHaveLength(0)
+  })
+
+  it('reads entry values under row locks before writing the freeze', async () => {
+    const changed = entry({ durationMinutes: 45, roundedMinutes: 45 })
+    const { commands, entities, em, persisted } = await closeFixture([changed])()
+    const originalFind = em.find.getMockImplementation()
+    em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>, options?: unknown) => {
+      if (entity === entities.StaffTimeEntry && where.date) {
+        expect(options).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true })
+        changed.durationMinutes = 60
+        changed.roundedMinutes = 60
+      }
+      return originalFind?.(entity, where, options)
+    })
+
+    await commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em))
+    expect(persisted.map(({ row }) => row)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ frozenRawMinutes: 60, frozenRoundedMinutes: 60 }),
+    ]))
+  })
 
   it('freezes one snapshot per entry at the D-7 amount, locks them, and totals exactly', async () => {
     const { commands, entities, reportRow, em, persisted } = await closeFixture([
@@ -886,13 +989,23 @@ describe('staff.timesheets.reports.unlock — an hour another closed report re-i
     expect(entryLock?.order).toBeLessThan(otherReportsRead?.order ?? 0)
   })
 
+  it('refuses to unlock a report outside the actor’s projects without changing existing entry locks', async () => {
+    const fixture = await sharedFixture()
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: null })
+
+    await expect(unlock(fixture)).rejects.toMatchObject({ status: 404 })
+    expect(fixture.entries[0].lockedReportId).toBe(REPORT_ID)
+    expect(fixture.removed).toHaveLength(0)
+  })
+
   it('refuses when the report stopped being closed before the transaction took its lock', async () => {
     const fixture = await sharedFixture()
     const originalFind = fixture.em.find.getMockImplementation()
     fixture.em.find.mockImplementation(async (cls: unknown, where: Record<string, unknown>, findOptions?: unknown) => {
-      // A concurrent unlock of the same report committed between the status check and the lock.
-      if (cls === fixture.entities.StaffTimeReport && where.id === REPORT_ID && where.status === 'closed') return []
-      return originalFind?.(cls, where, findOptions)
+      const rows = await originalFind?.(cls, where, findOptions)
+      if (cls !== fixture.entities.StaffTimeReport || where.id !== REPORT_ID) return rows
+      expect(findOptions).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      return rows?.map((row: Record<string, unknown>) => ({ ...row, status: 'draft' }))
     })
 
     await expect(unlock(fixture)).rejects.toMatchObject({

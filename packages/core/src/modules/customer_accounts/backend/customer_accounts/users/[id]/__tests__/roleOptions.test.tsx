@@ -91,7 +91,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (_key: string, fallback?: string) => fallback ?? ''
-  return { useT: () => translate }
+  return { useLocale: () => 'en', useT: () => translate }
 })
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -124,7 +124,7 @@ describe('PortalUserDetailPageClient role options', () => {
   })
 
   it("loads role options from the edited user's organization, not the staff user's home organization", async () => {
-    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
 
     expect(await screen.findByText('Child buyer')).toBeInTheDocument()
     const roleUrls = apiCallMock.mock.calls
@@ -148,7 +148,7 @@ describe('PortalUserDetailPageClient role options', () => {
       return Promise.resolve({ ok: true, status: 200, result: {} })
     })
 
-    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
 
     expect(await screen.findByText('Failed to load roles.')).toBeInTheDocument()
     expect(screen.queryByText('No roles available')).not.toBeInTheDocument()
@@ -166,7 +166,7 @@ describe('PortalUserDetailPageClient role options', () => {
       return Promise.resolve({ ok: true, status: 200, result: {} })
     })
 
-    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
 
     expect(await screen.findByText('Failed to load roles.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
@@ -180,10 +180,25 @@ describe('PortalUserDetailPageClient role options', () => {
       return Promise.resolve({ ok: true, status: 200, result: {} })
     })
 
-    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
 
     expect(await screen.findByText('No roles available')).toBeInTheDocument()
     expect(screen.queryByText('Failed to load roles.')).not.toBeInTheDocument()
+  })
+
+  it('shows assigned roles without requesting role options or a loading state for a view-only actor', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({
+      ...userDetail,
+      roles: [{ id: 'role-child', name: 'Child buyer', slug: 'child-buyer' }],
+    })
+
+    render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage={false} />)
+
+    expect(await screen.findByText('Child buyer')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Child buyer' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading roles...')).not.toBeInTheDocument()
+    expect(screen.queryByText('No roles available')).not.toBeInTheDocument()
+    expect(apiCallMock.mock.calls.some(([url]) => url.startsWith('/api/customer_accounts/admin/roles'))).toBe(false)
   })
 
   it('does not offer the previous organization roles after switching to a user of another organization', async () => {
@@ -203,10 +218,10 @@ describe('PortalUserDetailPageClient role options', () => {
       return Promise.resolve({ ok: true, status: 200, result: {} })
     })
 
-    const { rerender } = render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" />)
+    const { rerender } = render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage />)
     expect(await screen.findByText('Child buyer')).toBeInTheDocument()
 
-    rerender(<PortalUserDetailPageClient params={{ id: 'user-2' }} portalOrigin="http://localhost:3000" />)
+    rerender(<PortalUserDetailPageClient params={{ id: 'user-2' }} portalOrigin="http://localhost:3000" canManage />)
 
     expect(await screen.findByText('Loading roles...')).toBeInTheDocument()
     expect(screen.queryByText('Child buyer')).not.toBeInTheDocument()

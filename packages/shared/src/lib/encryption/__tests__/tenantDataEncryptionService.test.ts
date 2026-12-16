@@ -1,4 +1,5 @@
-import { getDefaultEncryptionMaps } from '../../../modules/registry'
+import { getDefaultEncryptionMaps, type Module } from '../../../modules/registry'
+import { registerModules, tryGetModules } from '../../modules/registry'
 import {
   TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
@@ -11,7 +12,8 @@ import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
 } from '../tenantDataEncryptionService'
-import { forgetEncryptionPolicyMemo, getEncryptionPolicyMemo } from '../policyMemo'
+import { forgetEncryptionPolicyMemo, getEncryptionPolicyMemo, resolveRequestPolicyMemoMaxAgeMs } from '../policyMemo'
+import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from '../toggles'
 import { TenantEncryptionSubscriber } from '../subscriber'
 import { runInOwnedRequestScope } from '../../di/request-scope'
 import { createEncryptionMapsExecutor, parseEncryptionMapRead, selectEncryptionMapRows } from './fixtures/encryptionMapsTable'
@@ -710,6 +712,34 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
       expect((await service.getEncryptedFieldNamesBatch(['test:system'], null, null, { ignoreRuntimeHealth: true })).size).toBe(0)
       expect(execute).not.toHaveBeenCalled()
     } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
+  })
+
+  it('loads keyScope=system defaultEncryptionMaps from registered modules when opts.defaultEncryptionMaps is omitted (#11995)', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    const previousModules = tryGetModules()
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerModules([
+      {
+        id: 'onboarding_test',
+        defaultEncryptionMaps: [
+          { entityId: 'onboarding:onboarding_request', keyScope: 'system', fields: [{ field: 'email' }, { field: 'first_name' }] },
+        ],
+      } as Module,
+    ])
+    try {
+      const execute = jest.fn(async () => [])
+      const service = new TenantDataEncryptionService({ execute } as never, {
+        kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+      })
+      const fields = await service.getEncryptedFieldNames('onboarding:onboarding_request', null, null, {
+        ignoreRuntimeHealth: true,
+      })
+      expect(fields).toEqual(['email', 'first_name'])
+    } finally {
+      registerModules(previousModules ?? [])
       if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = previous
     }
@@ -1706,5 +1736,144 @@ describe('TenantEncryptionSubscriber flush hook keeps policies a flush cannot ch
       await expect(read()).resolves.toEqual(['secret', 'added'])
     })
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('decrypt hot-path field lookup and request-scoped env reads (#11486)', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const originalDebug = process.env.TENANT_DATA_ENCRYPTION_DEBUG
+  const originalMemoAge = process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    delete process.env.TENANT_DATA_ENCRYPTION_DEBUG
+    delete process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+    if (originalDebug === undefined) delete process.env.TENANT_DATA_ENCRYPTION_DEBUG
+    else process.env.TENANT_DATA_ENCRYPTION_DEBUG = originalDebug
+    if (originalMemoAge === undefined) delete process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+    else process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = originalMemoAge
+  })
+
+  it('resolves exact, snake_case, and camelCase field candidates consistently across repeated decrypts', async () => {
+    const entityId = 'test:field_candidate_cache'
+    const tenantId = 'tenant-candidates'
+    const table: PolicyRow[] = [{
+      entity_id: entityId,
+      tenant_id: tenantId,
+      organization_id: null,
+      fields_json: [{ field: 'display_name' }, { field: 'primaryEmail' }, { field: 'title' }],
+    }]
+    const { execute } = makePolicyEm(() => table)
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+      },
+    })
+    const cipherName = encryptWithAesGcm('Alice', fixedKey).value!
+    const cipherEmail = encryptWithAesGcm('alice@example.com', fixedKey).value!
+    const cipherTitle = encryptWithAesGcm('VP', fixedKey).value!
+
+    const rows = [
+      { display_name: cipherName, primary_email: cipherEmail, title: cipherTitle },
+      { displayName: cipherName, primaryEmail: cipherEmail },
+      { display_name: cipherName },
+    ]
+    const decrypted = await Promise.all(rows.map((row) => {
+      const status: { readKeyAvailable?: boolean } = {}
+      return service.decryptEntityPayload(entityId, row, tenantId, null, { status }).then((res) => ({ res, status }))
+    }))
+
+    expect(decrypted[0]).toEqual({
+      res: { display_name: 'Alice', primary_email: 'alice@example.com', title: 'VP' },
+      status: { readKeyAvailable: true },
+    })
+    expect(decrypted[1]).toEqual({
+      res: { displayName: 'Alice', primaryEmail: 'alice@example.com' },
+      status: { readKeyAvailable: true },
+    })
+    expect(decrypted[2]).toEqual({
+      res: { display_name: 'Alice' },
+      status: { readKeyAvailable: true },
+    })
+  })
+
+  it('reads encryption env toggles and policy memo max age once per request across many decrypted rows', async () => {
+    const entityId = 'test:env_read_once_per_request'
+    const tenantId = 'tenant-env-reads'
+    const table: PolicyRow[] = [{
+      entity_id: entityId,
+      tenant_id: tenantId,
+      organization_id: null,
+      fields_json: [{ field: 'display_name' }, { field: 'primary_email' }],
+    }]
+    const { execute } = makePolicyEm(() => table)
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+      },
+    })
+    const cipher = encryptWithAesGcm('Alice', fixedKey).value!
+
+    const counts: Record<string, number> = {
+      TENANT_DATA_ENCRYPTION: 0,
+      TENANT_DATA_ENCRYPTION_DEBUG: 0,
+      OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS: 0,
+    }
+    const realEnv = process.env
+    const backing: Record<string, string | undefined> = { ...realEnv }
+    process.env = new Proxy(backing, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(counts, prop)) {
+          counts[prop] += 1
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as NodeJS.ProcessEnv
+
+    try {
+      await runInOwnedRequestScope(async () => {
+        for (let i = 0; i < 50; i += 1) {
+          const out = await service.decryptEntityPayload(entityId, { id: String(i), display_name: cipher }, tenantId, null)
+          expect(out.display_name).toBe('Alice')
+        }
+      })
+    } finally {
+      process.env = realEnv
+    }
+
+    expect(counts.TENANT_DATA_ENCRYPTION).toBe(1)
+    expect(counts.TENANT_DATA_ENCRYPTION_DEBUG).toBe(1)
+    expect(counts.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS).toBe(1)
+  })
+
+  it('picks up env changes immediately outside a request scope and on subsequent request scopes', async () => {
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'false'
+    expect(isEncryptionDebugEnabled()).toBe(false)
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'true'
+    expect(isEncryptionDebugEnabled()).toBe(true)
+
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    expect(isTenantDataEncryptionEnabled()).toBe(false)
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    expect(isTenantDataEncryptionEnabled()).toBe(true)
+
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '0'
+    expect(resolveRequestPolicyMemoMaxAgeMs()).toBe(0)
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '2500'
+    expect(resolveRequestPolicyMemoMaxAgeMs()).toBe(2500)
+
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'false'
+    expect(await runInOwnedRequestScope(() => isEncryptionDebugEnabled())).toBe(false)
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'true'
+    expect(await runInOwnedRequestScope(() => isEncryptionDebugEnabled())).toBe(true)
   })
 })

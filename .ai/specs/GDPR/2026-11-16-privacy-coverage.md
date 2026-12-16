@@ -278,6 +278,8 @@ Each module adds `privacy.ts` and registers its handler in `di.ts` under `<modul
 
 ## Implementation Plan
 
+These phases are required rollout work under the [Data Exit implementation plan](../enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md#-implementation-plan). Give each enabled module an owner-tested declaration for every stored or derived data class, with a reasoned exemption where no subject operation applies. The table inventory and runtime coverage must account for classes outside this initial matrix. Each owner implements its own export projection and erasure policy. Use the Enterprise caller for operator execution and the shared contract for module-level tests. The program closes after all supported module groups have landed and the coverage and residue checks pass.
+
 ### Phase 1 — User-delete cascade fix
 1. Add `readAuthUserDeletedPayload` with unit tests (`id`, legacy `userId`, both, neither, missing tenant).
 2. `communication_channels/subscribers/user-deleted-cascade.ts`: use the parser; keep the disconnect; correct the false retention-sweep comments there and in `commands/disconnect-channel.ts`. Rebuild its unit test from `userCrudEvents.buildPayload`.
@@ -350,6 +352,10 @@ Phase 1 tests are Playwright tests in the owning module's `__integration__` fold
 Verdict: ready for implementation; Phase 1 can ship before the contract.
 
 ## Changelog
+
+### 2026-12-09
+
+- Linked required module waves and Enterprise Data Exit driver ownership.
 
 ### 2026-11-20
 - Rewritten to minimal GDPR scope; replaces the four domain coverage specs.

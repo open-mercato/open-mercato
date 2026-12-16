@@ -2,6 +2,7 @@ import { SearchService } from '../service'
 import { VectorSearchStrategy } from '../strategies/vector.strategy'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 
 /**
  * Regression coverage for issue #2935: the search purge chain ignored
@@ -99,6 +100,14 @@ describe('FullTextSearchStrategy.purge organization scoping (issue #2935)', () =
 })
 
 describe('TokenSearchStrategy.purge organization scoping (issue #2935)', () => {
+  beforeEach(() => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
+  })
+
   function createMockDb() {
     const wheres: Array<[string, string, unknown]> = []
     const builder: Record<string, unknown> = {

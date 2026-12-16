@@ -16,15 +16,18 @@ import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@ope
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { buildPortalUrlPattern } from '../../../../lib/portalUrl'
 
 type UserDetail = {
   id: string
-  organizationId: string | null
+  tenantId?: string
+  organizationId?: string | null
   displayName: string
   email: string
   emailVerifiedAt: string | null
@@ -45,11 +48,8 @@ type UserDetail = {
   }>
 }
 
-function formatDate(value: string | null | undefined, fallback: string): string {
-  if (!value) return fallback
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return fallback
-  return date.toLocaleString()
+function formatDate(value: string | null | undefined, fallback: string, locale: string): string {
+  return formatDisplayDateTime(value, locale) ?? fallback
 }
 
 function ResetPasswordDialog({
@@ -148,6 +148,7 @@ function ResetPasswordDialog({
 export type PortalUserDetailPageClientProps = {
   params?: { id?: string }
   portalOrigin: string
+  canManage?: boolean
 }
 
 type RoleOptionsState = {
@@ -156,12 +157,17 @@ type RoleOptionsState = {
   items: Array<{ id: string; name: string }>
 }
 
-export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserDetailPageClientProps) {
+export function PortalUserDetailPageClient({ params, portalOrigin, canManage: serverCanManage }: PortalUserDetailPageClientProps) {
   const id = params?.id
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
-  const canManage = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'customer_accounts.manage')
+  const chromeHasGrants = backendChromeReady && Array.isArray(backendChromePayload?.grantedFeatures)
+  const hasChromeManageGrant = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customer_accounts.manage')
+  const canManage = serverCanManage === undefined
+    ? hasChromeManageGrant
+    : serverCanManage && (!chromeHasGrants || hasChromeManageGrant)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [data, setData] = React.useState<UserDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -248,7 +254,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
   const userOrganizationId = data?.organizationId ?? null
 
   React.useEffect(() => {
-    if (!userOrganizationId) return
+    if (!canManage || !userOrganizationId) return
     let cancelled = false
     // Key the options to the organization they were loaded for, so options of a
     // previously opened organization are never offered for another one.
@@ -276,7 +282,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     }
     loadRoles()
     return () => { cancelled = true }
-  }, [userOrganizationId, roleOptionsReloadKey])
+  }, [canManage, userOrganizationId, roleOptionsReloadKey])
 
   const roleOptionsStatus: RoleOptionsState['status'] =
     roleOptionsState.organizationId === userOrganizationId ? roleOptionsState.status : 'loading'
@@ -536,6 +542,9 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     )
   }
 
+  const visibleRoles = canManage ? availableRoles : data.roles
+  const visibleRolesStatus: RoleOptionsState['status'] = canManage ? roleOptionsStatus : 'ready'
+
   return (
     <>
       <FormHeader
@@ -544,7 +553,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
         backLabel={t('customer_accounts.admin.detail.actions.backToList', 'Back to list')}
         title={data.displayName}
         subtitle={data.email}
-        onDelete={() => { void handleDelete() }}
+        onDelete={canManage ? () => { void handleDelete() } : undefined}
         deleteLabel={t('customer_accounts.admin.detail.actions.delete', 'Delete')}
       />
 
@@ -586,7 +595,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                     ? t('customer_accounts.admin.verified', 'Yes')
                     : t('customer_accounts.admin.unverified', 'No')}
                 </span>
-                {!data.emailVerifiedAt && (
+                {canManage && !data.emailVerifiedAt && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -602,11 +611,11 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
             </div>
             <div className="flex justify-between">
               <dt className="text-muted-foreground">{t('customer_accounts.admin.detail.fields.lastLogin', 'Last Login')}</dt>
-              <dd>{formatDate(data.lastLoginAt, '-')}</dd>
+              <dd>{formatDate(data.lastLoginAt, '-', locale)}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-muted-foreground">{t('customer_accounts.admin.detail.fields.createdAt', 'Created')}</dt>
-              <dd>{formatDate(data.createdAt, '-')}</dd>
+              <dd>{formatDate(data.createdAt, '-', locale)}</dd>
             </div>
           </dl>
         </div>
@@ -621,10 +630,14 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   <Link href={`/backend/customers/people/${editPersonEntityId}`} className="text-primary hover:underline">
                     {personName || editPersonEntityId}
                   </Link>
-                  <Button type="button" variant="outline" size="sm" onClick={() => { setEditPersonEntityId(null); setPersonName(null) }}>
-                    {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
-                  </Button>
+                  {canManage && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => { setEditPersonEntityId(null); setPersonName(null) }}>
+                      {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
+                    </Button>
+                  )}
                 </div>
+              ) : !canManage ? (
+                <p>-</p>
               ) : (
                 <div className="space-y-1">
                   <div className="relative">
@@ -664,10 +677,14 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   <Link href={`/backend/customers/companies/${editCustomerEntityId}`} className="text-primary hover:underline">
                     {companyName || editCustomerEntityId}
                   </Link>
-                  <Button type="button" variant="outline" size="sm" onClick={() => { setEditCustomerEntityId(null); setCompanyName(null) }}>
-                    {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
-                  </Button>
+                  {canManage && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => { setEditCustomerEntityId(null); setCompanyName(null) }}>
+                      {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
+                    </Button>
+                  )}
                 </div>
+              ) : !canManage ? (
+                <p>-</p>
               ) : (
                 <div className="space-y-1">
                   <div className="relative">
@@ -700,9 +717,11 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                 </div>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              {t('customer_accounts.admin.detail.crmLinks.hint', 'Changes to CRM links are saved when you click Save Changes below.')}
-            </p>
+            {canManage && (
+              <p className="text-xs text-muted-foreground">
+                {t('customer_accounts.admin.detail.crmLinks.hint', 'Changes to CRM links are saved when you click Save Changes below.')}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -719,6 +738,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                 id="user-display-name"
                 type="text"
                 value={editDisplayName}
+                readOnly={!canManage}
                 onChange={(event) => setEditDisplayName(event.target.value)}
               />
             </div>
@@ -727,6 +747,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
               id="user-active-toggle"
               label={t('customer_accounts.admin.detail.fields.isActive', 'Active')}
               checked={editActive ?? data.isActive}
+              disabled={!canManage}
               onCheckedChange={(next) => setEditActive(next)}
             />
           </div>
@@ -734,7 +755,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           <div className="space-y-2">
             <p className="text-sm font-medium">{t('customer_accounts.admin.detail.fields.roles', 'Roles')}</p>
             <div className="flex flex-wrap gap-2">
-              {availableRoles.map((role) => {
+              {visibleRoles.map((role) => {
+                if (!canManage) return <span key={role.id} className="text-sm">{role.name}</span>
                 const isSelected = selectedRoleIds.includes(role.id)
                 return (
                   <Button
@@ -753,12 +775,12 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   </Button>
                 )
               })}
-              {roleOptionsStatus === 'loading' && (
+              {visibleRolesStatus === 'loading' && (
                 <span className="text-sm text-muted-foreground">
                   {t('customer_accounts.admin.detail.rolesLoading', 'Loading roles...')}
                 </span>
               )}
-              {roleOptionsStatus === 'error' && (
+              {visibleRolesStatus === 'error' && (
                 <span className="flex items-center gap-2 text-sm text-destructive" role="alert">
                   {t('customer_accounts.admin.detail.rolesLoadError', 'Failed to load roles.')}
                   <Button
@@ -771,7 +793,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   </Button>
                 </span>
               )}
-              {roleOptionsStatus === 'ready' && availableRoles.length === 0 && (
+              {visibleRolesStatus === 'ready' && visibleRoles.length === 0 && (
                 <span className="text-sm text-muted-foreground">
                   {t('customer_accounts.admin.detail.noRolesAvailable', 'No roles available')}
                 </span>
@@ -779,13 +801,15 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
             </div>
           </div>
         </div>
-        <div className="pt-2">
-          <Button onClick={() => { void handleSave() }} disabled={isSaving}>
-            {isSaving
-              ? t('customer_accounts.admin.detail.actions.saving', 'Saving...')
-              : t('customer_accounts.admin.detail.actions.save', 'Save Changes')}
-          </Button>
-        </div>
+        {canManage && (
+          <div className="pt-2">
+            <Button onClick={() => { void handleSave() }} disabled={isSaving}>
+              {isSaving
+                ? t('customer_accounts.admin.detail.actions.saving', 'Saving...')
+                : t('customer_accounts.admin.detail.actions.save', 'Save Changes')}
+            </Button>
+          </div>
+        )}
       </div>
 
       {canManage && (
@@ -860,7 +884,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                     {session.userAgent || t('customer_accounts.admin.detail.unknownDevice', 'Unknown device')}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-')}
+                    {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-', locale)}
                   </p>
                 </div>
                 {canManage && (
@@ -887,7 +911,15 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           onRunMutation={runMutationWithContext}
         />
       )}
-      {ConfirmDialogElement}
+      <InjectionSpot
+        spotId="customer_accounts.portal-user.detail:sections"
+        context={{
+          customerUserId: data.id,
+          tenantId: data.tenantId ?? null,
+          organizationId: data.organizationId ?? null,
+        }}
+      />
+      {canManage && ConfirmDialogElement}
     </>
   )
 }

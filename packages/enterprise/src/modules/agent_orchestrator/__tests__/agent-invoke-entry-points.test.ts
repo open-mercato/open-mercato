@@ -348,7 +348,11 @@ describe('non-HTTP entry points', () => {
       },
     ])
     expect(outcome.ctx.userId).toBe(USER)
-    expect(outcome.ctx.runAs).toEqual({ agentUserId: AGENT_PRINCIPAL_USER, onBehalfOfUserId: USER })
+    expect(outcome.ctx.runAs).toEqual({
+      agentPrincipalId: 'principal-1',
+      agentUserId: AGENT_PRINCIPAL_USER,
+      onBehalfOfUserId: USER,
+    })
     expect(outcome.ctx.invoker).toEqual({ kind: 'user', userId: USER })
   })
 })

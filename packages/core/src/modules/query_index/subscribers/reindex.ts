@@ -10,6 +10,7 @@ import { resolveQueryIndexReindexScope } from '../lib/subscriber-scope'
 
 /** Operator-facing text for a sweep that deliberately did no work. */
 const REINDEX_REFUSAL_MESSAGES: Record<ReindexRefusalReason, string> = {
+  'configured-entity-exclusion': 'the entity type is excluded by OM_QUERY_INDEX_ENTITY_BLOCKLIST.',
   'no-tenant-column':
     'the source table has no tenant_id column and the entity type is not declared tenant-global. ' +
     'Declare it with registerTenantGlobalEntityTypes() if it is a global catalogue.',

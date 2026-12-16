@@ -357,7 +357,10 @@ export type SessionSecretOptions = {
    */
   encryptionService?: WriteKeyService
     & Partial<Pick<TenantDataEncryptionService, 'getHeldCurrentDek'>>
-  /** Retry recovery through the default KMS when the supplied provider cannot open a session. */
+  /**
+   * Retry recovery through `createKmsService()` when the supplied provider cannot open a session.
+   * Since #11821 that is the process KMS, so there is no retry when `kms` is that same instance.
+   */
   retryWithFreshKms?: boolean
 }
 
@@ -540,15 +543,19 @@ export type SessionApiKeyLookup =
   | { status: 'unavailable'; reason: SessionApiKeyUnavailableReason }
 
 /**
- * The KMS a session-secret read uses: `kms` (or a fresh one) that also counts the current key the
- * process holds in the encryption service's process-wide key maps, because the DI `kmsService` lives
- * one request under default settings (D55).
+ * The KMS a session-secret read uses: `kms` (or the process KMS) that also counts the current key the
+ * process holds in the encryption service's process-wide key maps, which can outlive the KMS key
+ * cache (for example a caller-supplied `kms`, or a key cached before the KMS was rebuilt).
  */
 function sessionSecretReadKms(em: EntityManager, options: SessionSecretOptions, kms?: KmsService): KmsService {
   const source = options.encryptionService?.getHeldCurrentDek
     ? options.encryptionService
     : resolveTenantEncryptionService(em)
   return withHeldCurrentDek(kms ?? createKmsService(), source)
+}
+
+function shouldRetryWithDefaultKms(options: SessionSecretOptions): boolean {
+  return Boolean(options.kms && options.retryWithFreshKms && createKmsService() !== options.kms)
 }
 
 async function lookupWithoutStoredSecret(
@@ -559,7 +566,7 @@ async function lookupWithoutStoredSecret(
   const tenantId = record.tenantId ?? null
   if (!tenantId) return { status: 'rejected' }
   let unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options, options.kms))
-  if (unavailable && options.kms && options.retryWithFreshKms) {
+  if (unavailable && shouldRetryWithDefaultKms(options)) {
     unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options))
   }
   if (!unavailable) return { status: 'rejected' }
@@ -607,7 +614,7 @@ async function resolveSessionApiKeySecret(
 
   // Decrypt the secret
   let recovery = await decryptSessionSecret(storedSecret, tenantId, sessionSecretReadKms(em, options, options.kms))
-  if (recovery.secret === null && options.kms && options.retryWithFreshKms) {
+  if (recovery.secret === null && shouldRetryWithDefaultKms(options)) {
     recovery = await decryptSessionSecret(storedSecret, tenantId, sessionSecretReadKms(em, options))
   }
   if (!recovery.secret) {

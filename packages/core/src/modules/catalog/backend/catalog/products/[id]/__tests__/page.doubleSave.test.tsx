@@ -12,6 +12,10 @@ let latestCrudFormProps: Record<string, unknown> | null = null
 
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ loading: false, error: null }),
+}))
+
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: Record<string, unknown>) => {
     latestCrudFormProps = props

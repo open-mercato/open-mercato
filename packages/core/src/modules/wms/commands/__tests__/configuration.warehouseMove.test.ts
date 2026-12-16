@@ -70,6 +70,9 @@ function createHarness(stored: ScopedRecord[], codes: CodeOwner[] = []) {
     }),
     find: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
   }
   const dataEngine = { setCustomFields: jest.fn(async () => undefined), markOrmEntityChange: jest.fn() }
   const ctx = {

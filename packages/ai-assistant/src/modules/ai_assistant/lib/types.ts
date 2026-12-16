@@ -15,6 +15,8 @@ export type {
   AiToolDefinition,
   AiToolMcpOptions,
   AiToolAgentRef,
+  AiToolExternalOptions,
+  AiToolExternalScope,
 } from '@open-mercato/shared/lib/ai/tool-types'
 
 /**
@@ -98,6 +100,9 @@ export interface ToolExecutionResult {
     | 'AGENT_POLICY_DENIED'
     | 'RATE_LIMITED'
     | 'RATE_LIMIT_UNAVAILABLE'
+    | 'NOT_EXPOSED'
+    | 'MUTATION_NOT_ALLOWED'
+    | 'SUBJECT_MISMATCH'
   pendingApproval?: { pendingActionId: string; expiresAt: string }
   /** Set with `errorCode: 'RATE_LIMITED'`: seconds until the caller's agent-tool bucket refills. */
   retryAfterSeconds?: number

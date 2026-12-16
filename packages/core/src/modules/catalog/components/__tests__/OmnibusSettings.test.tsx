@@ -5,6 +5,11 @@ import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OmnibusSettings } from '../OmnibusSettings'
 
+let mockChannelsPath: string | undefined
+jest.mock('../useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ channelsPath: mockChannelsPath }),
+}))
+
 if (typeof window !== 'undefined') {
   if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
   if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = () => undefined
@@ -103,8 +108,21 @@ async function renderLoaded() {
 describe('OmnibusSettings', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockChannelsPath = '/api/sales/channels'
     mockGrantedFeatures = ['catalog.settings.view', 'catalog.settings.manage']
     mockScope = { version: 1, tenantId: null }
+  })
+
+  it('names the member-state select triggers and associates their descriptions', async () => {
+    mockLoad()
+    await renderLoaded()
+
+    const perishable = screen.getByRole('combobox', { name: 'Perishable goods' })
+    const newArrival = screen.getByRole('combobox', { name: 'New arrivals' })
+    expect(perishable).toHaveAccessibleDescription('Art. 6a(3). Applies to products and variants marked as perishable.')
+    expect(newArrival).toHaveAccessibleDescription('Art. 6a(4). Products on the market for less than the lookback window.')
+    expect(screen.getByText('Perishable goods', { selector: 'label' })).toHaveAttribute('for', perishable.id)
+    expect(screen.getByText('New arrivals', { selector: 'label' })).toHaveAttribute('for', newArrival.id)
   })
 
   it('keeps unsaved edits when the organization scope resolves and the stored config is unchanged', async () => {
@@ -178,6 +196,52 @@ describe('OmnibusSettings', () => {
     expect(JSON.parse(String(init?.body))).toEqual(mutation.mutationPayload)
   })
 
+  it('round-trips the member-state derogation rules of a channel', async () => {
+    mockLoad({
+      ...STORED_CONFIG,
+      channels: {
+        [CHANNEL_ID]: {
+          presentedPriceKindId: PRICE_KIND_ID,
+          countryCode: 'PL',
+          perishableGoodsRule: 'last_price',
+          newArrivalRule: 'shorter_window',
+          newArrivalsLookbackDays: 14,
+        },
+      },
+    })
+    await renderLoaded()
+    expect(screen.getByLabelText('New-arrival window (days)')).toHaveValue(14)
+    expect(screen.queryByLabelText('Longest pause between reductions (days)')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Progressive reductions keep the first reference price' }))
+    fireEvent.change(screen.getByLabelText('Longest pause between reductions (days)'), { target: { value: '5' } })
+    fireEvent.click(screen.getByTestId('catalog-omnibus-save'))
+
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Omnibus settings saved.', 'success'))
+    const mutation = mockRunMutation.mock.calls[0][0] as unknown as { mutationPayload: { channels: Record<string, unknown> } }
+    expect(mutation.mutationPayload.channels[CHANNEL_ID]).toEqual({
+      presentedPriceKindId: PRICE_KIND_ID,
+      countryCode: 'PL',
+      progressiveReductionRule: true,
+      progressiveMaxGapDays: 5,
+      perishableGoodsRule: 'last_price',
+      newArrivalRule: 'shorter_window',
+      newArrivalsLookbackDays: 14,
+    })
+  })
+
+  it('rejects an out-of-range derogation window before saving', async () => {
+    mockLoad({
+      ...STORED_CONFIG,
+      channels: { [CHANNEL_ID]: { presentedPriceKindId: PRICE_KIND_ID, countryCode: 'PL', newArrivalRule: 'shorter_window' } },
+    })
+    await renderLoaded()
+    fireEvent.change(screen.getByLabelText('New-arrival window (days)'), { target: { value: '400' } })
+    fireEvent.click(screen.getByTestId('catalog-omnibus-save'))
+    expect(await screen.findByText('Enter a whole number of days between 1 and 365.')).toBeInTheDocument()
+    expect(patchCalls()).toHaveLength(0)
+  })
+
   it('submits with Cmd/Ctrl+Enter and resets unsaved changes on Escape', async () => {
     mockLoad()
     await renderLoaded()
@@ -245,7 +309,7 @@ describe('OmnibusSettings', () => {
       return { ok: true, status: 200, result: STORED_CONFIG }
     })
     await renderLoaded()
-    fireEvent.click(screen.getByRole('switch'))
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Omnibus reference prices' }))
     fireEvent.click(screen.getByTestId('catalog-omnibus-save'))
 
     const alert = await screen.findByTestId('catalog-omnibus-backfill-required')
@@ -289,6 +353,18 @@ describe('OmnibusSettings', () => {
     expect(lookups).toHaveLength(1)
   })
 
+  it('retains a saved channel reference without requesting an absent integration', async () => {
+    mockChannelsPath = undefined
+    mockLoad({
+      ...STORED_CONFIG,
+      backfillCoverage: { [CHANNEL_ID]: { completedAt: '2026-06-01T00:00:00.000Z', lookbackDays: 30 } },
+    })
+    await renderLoaded()
+    fireEvent.change(screen.getByTestId('catalog-omnibus-lookback'), { target: { value: '60' } })
+    expect(screen.getByTestId('catalog-omnibus-backfill-stale')).toHaveTextContent(CHANNEL_ID)
+    expect(mockApiCall.mock.calls.some(([url]) => url.includes('/channels'))).toBe(false)
+  })
+
   it('renders read-only without catalog.settings.manage', async () => {
     mockGrantedFeatures = ['catalog.settings.view']
     mockLoad()
@@ -297,7 +373,7 @@ describe('OmnibusSettings', () => {
     expect(screen.getByText('You can view these settings but not change them.')).toBeInTheDocument()
     expect(screen.queryByTestId('catalog-omnibus-save')).not.toBeInTheDocument()
     expect(screen.queryByText('Add channel')).not.toBeInTheDocument()
-    expect(screen.getByRole('switch')).toBeDisabled()
+    expect(screen.getByRole('switch', { name: 'Enable Omnibus reference prices' })).toBeDisabled()
     expect(screen.getByTestId('catalog-omnibus-lookback')).toBeDisabled()
     expect(screen.getByTestId('channel-select')).toBeDisabled()
 

@@ -25,7 +25,7 @@ Writes, events, cache invalidation and role resolution use the user's own tenant
 
 No entity changes.
 
-- `GET /api/customer_accounts/admin/users/[id]` response gains an additive `organizationId` field. The OpenAPI schema declares it optional, so existing generated clients keep validating.
+- `GET /api/customer_accounts/admin/users/[id]` response gains an additive `organizationId` field. The OpenAPI schema declares it optional, so existing generated clients keep validating. Since #12695, `main` also returns `tenantId` and `organizationId` in this response; this change keeps a single `organizationId` field and its optional schema entry.
 - List and detail responses return the creation timestamp as `updatedAt` when a record was never updated (previously `null`), so the first edit can send an optimistic-lock version.
 - New error outcomes on write routes: 403 for a rejected organization selection and for a missing `customer_accounts.manage` grant in the target organization. Read routes answer 403 for a missing `customer_accounts.view` grant in the target organization. Out-of-scope users keep answering 404.
 - Route URLs, methods, request bodies and success payloads are unchanged.
@@ -42,7 +42,7 @@ No entity changes.
 
 1. `lib/adminCustomerUserLookup.ts` – shared scoped lookup, rejected-selection guard, target-organization feature re-check.
 2. Detail, update, delete, verify-email, send-reset-link, reset-password and session-revoke routes use the helper; writes pass `mutation: true`.
-3. `PortalUserDetailPageClient.tsx` – role options from the target organization with loading/empty/error states and retry.
+3. `PortalUserDetailPageClient.tsx` – role options from the target organization with loading/empty/error states and retry. Role options are requested only when the server-side `canManage` from #12695 allows management; a view-only actor sees the assigned roles without a loading state.
 4. Unit coverage: route tests for out-of-scope 404, selected/All-organizations access, missing view/manage grants (403, no writes), rejected selection (403 before lookup, no writes; reads keep the fallback); component tests for role failure, thrown request, successful-empty and organization change.
 5. Integration coverage:
    - `TC-CACC-ORGSCOPE-002` – detail follows the switcher.
@@ -50,7 +50,9 @@ No entity changes.
    - `TC-CACC-ORGSCOPE-004` – a user of another tenant stays invisible and unchanged under "All organizations" and with a forged selection.
    - `TC-CACC-ORGSCOPE-UI-001` – browser: All organizations → list → detail, target-organization roles, stale first save refused with 409 twice preserving the typed value, invalid-role save refused with 400 leaving the record unchanged.
 
-Out of scope: hiding write controls for view-only roles on the detail page (pre-existing on the base; tracked in #10528).
+Out of scope: hiding write controls for view-only roles on the detail page (tracked in #10528 and delivered on `main` by #12695; this change keeps that behavior).
+
+Organization scope helpers: `lib/adminOrganizationScope.ts` (`resolveAdminTargetOrganization`, `resolveAdminRoleScope` from #12426) resolves a single organization, either the write target or the role scope. The scoped lookup must accept the same organization set as `GET /admin/users` (`filterIds`: the selected organization with its descendants, or every accessible organization), so it keeps using `resolveOrganizationScopeForRequest()` directly. Narrowing it to one organization would reintroduce #5577. The role picker calls `GET /admin/roles?organizationId=…`, which resolves through `resolveAdminRoleScope()`.
 
 ## Risks & Impact Review
 
@@ -66,3 +68,4 @@ Focused `customer_accounts` change; no schema migration, dependency, DI registra
 ## Changelog
 
 - 2026-11-24: Documented scope resolution, rejected-selection guard, additive `organizationId`, `updatedAt` fallback, role-loader states, compatibility notes and regression coverage after the PR #9089 re-review.
+- 2026-12-16: Merged `main` with #11876, #12426 and #12695. Role options are gated by the server-side `canManage`; the detail response keeps one `organizationId`; recorded why the lookup does not use `lib/adminOrganizationScope.ts`.

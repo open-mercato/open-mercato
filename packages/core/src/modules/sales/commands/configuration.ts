@@ -25,7 +25,7 @@ import {
   SalesShippingMethod,
   SalesTaxRate,
 } from '../data/entities'
-import { resolveDictionaryEntryValue } from '../lib/dictionaries'
+import { resolveSalesStatusValue } from '../lib/dictionaries'
 import {
   channelCreateSchema,
   channelUpdateSchema,
@@ -630,7 +630,7 @@ const createChannelCommand: CommandHandler<ChannelCreateInput, { channelId: stri
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const statusValue = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId })
+    const statusValue = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
     const record = em.create(SalesChannel, {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -792,8 +792,8 @@ const updateChannelCommand: CommandHandler<ChannelUpdateInput, { channelId: stri
     if (parsed.code !== undefined) record.code = parsed.code ?? null
     if (parsed.description !== undefined) record.description = parsed.description ?? null
     if (parsed.statusEntryId !== undefined) {
+      record.status = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, scope)
       record.statusEntryId = parsed.statusEntryId ?? null
-      record.status = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: scope.tenantId })
     }
     if (parsed.websiteUrl !== undefined) record.websiteUrl = parsed.websiteUrl ?? null
     if (parsed.contactEmail !== undefined) record.contactEmail = parsed.contactEmail ?? null

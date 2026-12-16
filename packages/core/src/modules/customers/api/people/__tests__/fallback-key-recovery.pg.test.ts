@@ -7,12 +7,13 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createDerivedKeyKmsService, createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, createKmsService, type KmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
@@ -87,7 +88,7 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel, Tenant, Organization],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'fallback_test',
@@ -98,6 +99,8 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
     processes.push(schemaOrm)
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Encryption test organization' })
     for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
       em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
     }
@@ -120,6 +123,7 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
   })
 
   async function startAppProcess(options: { kms?: KmsService } = {}) {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = options.kms ?? createKmsService()
@@ -145,6 +149,8 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
             case 'featureTogglesService': return null
             case 'cache': return null
             case 'commandBus': return commandBus
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },
@@ -260,11 +266,16 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
       firstName: 'Delta', lastName: 'Legacy', displayName: 'Delta Legacy', primaryEmail: 'delta@example.com', cf_protected: 'legacy secret',
     })
     const controlId = await createPerson({
-      firstName: 'Echo', lastName: 'Control', displayName: 'Echo Control', primaryEmail: 'echo@example.com',
+      firstName: 'Echo', lastName: 'Control', displayName: 'Echo Control', primaryEmail: 'echo@example.com', cf_protected: 'control secret',
     })
     await startAppProcess()
     expect(await readPersonDetail(controlId)).toMatchObject({ displayName: 'Echo Control' })
-    await PUT(request('PUT', { id: controlId, displayName: 'Echo Control Vault' }))
+    await PUT(request('PUT', {
+      id: controlId,
+      displayName: 'Echo Control Vault',
+      firstName: 'Echo Vault',
+      cf_protected: 'control secret vault',
+    }))
 
     vault?.setMode('hang')
     const duringOutage = await startAppProcess()
@@ -280,6 +291,13 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
         .rejects.toBeInstanceOf(EncryptionUnavailableError)
     }
     expect((vault?.requestCount() ?? 0) - requestsBeforeReads).toBeLessThanOrEqual(1)
+
+    const rejected = await PUT(request('PUT', { id: controlId, primaryEmail: null, cf_protected: null }))
+    expect(rejected.status).toBe(503)
+    await expect(rejected.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(await storedSealing(duringOutage, controlId)).toEqual({
+      displayName: 'vault', primaryEmail: 'vault', firstName: 'vault', protected: 'vault',
+    })
 
     vault?.setMode('up')
     const afterRecovery = await startAppProcess()
