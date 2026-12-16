@@ -394,6 +394,26 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     }
   })
 
+  it.each(['full', 'incremental'] as const)('preserves %s list filters across pages', async (mode) => {
+    const queries: Record<string, string>[] = []
+    const adapter = createGoogleCalendarProviderAdapter({
+      transport: async (input) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        queries.push(Object.fromEntries(url.searchParams))
+        return Response.json(queries.length === 1 ? { nextPageToken: 'page-2' } : { nextSyncToken: 'next' })
+      },
+    })
+    const horizon = { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2027-01-01T00:00:00Z') }
+    const state = mode === 'full' ? null : { syncToken: 'original' }
+    const first = await adapter.listChanges(makeCtx(), { mode, state, horizon, pageState: null })
+    const last = await adapter.listChanges(makeCtx(), { mode, state, horizon, pageState: first.nextPageState })
+
+    const filters = mode === 'full' ? { timeMin: horizon.from.toISOString() } : { syncToken: 'original' }
+    const query = { singleEvents: 'false', showDeleted: 'true', maxResults: '250', ...filters }
+    expect(queries).toEqual([query, { ...query, pageToken: 'page-2' }])
+    expect(last.nextState).toEqual({ syncToken: 'next' })
+  })
+
   it('halves dense first slice (>=1250), follows sparse pageToken without halving, restarts stale slice token, and rejects malformed state', async () => {
     // 1. Dense first page -> halves sliceMs from 30d to 15d
     const denseItems: GoogleCalendarRawEvent[] = Array.from({ length: 1250 }, (_, i) => ({

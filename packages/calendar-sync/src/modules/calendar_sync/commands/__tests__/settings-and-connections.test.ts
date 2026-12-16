@@ -1,7 +1,8 @@
 import { commandRegistry } from '@open-mercato/shared/lib/commands'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { calendarSyncSettingsUpdateSchema } from '../../data/validators'
 import { CalendarConnection, CalendarSyncSettings } from '../../data/entities'
 import '../connection'
@@ -237,6 +238,56 @@ describe('calendar_sync.settings.update command', () => {
       logEntry: { commandPayload: { __redoInput: {}, undo: { before: prepared1?.before } } },
     })
     expect(store.settings?.autoCreateEnabled).toBe(false)
+  })
+
+  it('rejects a second first save without mutating the winning settings', async () => {
+    const store: { settings: CalendarSyncSettings | null } = { settings: null }
+    const em = createEm(store)
+    const expectedUpdatedAt = OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+    const input = { autoCreateEnabled: true, autoCreateExcludedDomains: [], autoCreateMaxAttendees: 20 }
+    await handler.execute(input, makeCtx(em, { expectedUpdatedAt }))
+    await expect(handler.execute({ ...input, autoCreateEnabled: false }, makeCtx(em, { expectedUpdatedAt })))
+      .rejects.toMatchObject({
+        status: 409,
+        body: { code: 'optimistic_lock_conflict', expectedUpdatedAt, currentUpdatedAt: store.settings?.updatedAt.toISOString() },
+      })
+    expect(store.settings).toMatchObject(input)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports the winning version when simultaneous first inserts collide', async () => {
+    const em = createEm({})
+    const expectedUpdatedAt = OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+    const updatedAt = new Date('2026-12-01T10:00:00.000Z')
+    em.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ updatedAt })
+    em.flush.mockRejectedValueOnce({ code: '23505', constraint: 'calendar_sync_settings_scope_uq' })
+    const input = { autoCreateEnabled: true, autoCreateExcludedDomains: [], autoCreateMaxAttendees: 20 }
+    await expect(handler.execute(input, makeCtx(em, { expectedUpdatedAt }))).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', expectedUpdatedAt, currentUpdatedAt: updatedAt.toISOString() },
+    })
+  })
+
+  it('preserves the conflict and reports no raw error when the winning row cannot be read', async () => {
+    const em = createEm({})
+    const expectedUpdatedAt = OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+    em.findOne.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('[internal] sensitive driver context'))
+    em.flush.mockRejectedValueOnce({ code: '23505', constraint: 'calendar_sync_settings_scope_uq' })
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    try {
+      const input = { autoCreateEnabled: true, autoCreateExcludedDomains: [], autoCreateMaxAttendees: 20 }
+      await expect(handler.execute(input, makeCtx(em, { expectedUpdatedAt }))).rejects.toMatchObject({
+        status: 409,
+        body: { code: 'optimistic_lock_conflict', expectedUpdatedAt, currentUpdatedAt: expectedUpdatedAt },
+      })
+      expect(report).toHaveBeenCalledWith(new Error('[internal] Calendar settings conflict lookup failed'), {
+        module: 'calendar_sync',
+        code: 'calendar_sync.settings_conflict_lookup_failed',
+      })
+    } finally {
+      unregister()
+    }
   })
 
   it('rejects stale optimistic lock on update', async () => {

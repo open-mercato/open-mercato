@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CalendarConnection } from '../../data/entities'
@@ -7,6 +8,7 @@ import {
   handleCalendarWebhookRequest,
   sha256Hex,
 } from '../webhook-handler'
+import { createRuntimeEventEmitter } from '../runtime-deps'
 import type { CalendarProviderAdapter } from '../provider/types'
 import connectionFailedSubscriber from '../../subscribers/notification-connection-failed'
 import privacyKeptSubscriber from '../../subscribers/notification-privacy-kept'
@@ -185,6 +187,46 @@ describe('handleCalendarWebhookRequest', () => {
     expect(enqueueInbound).not.toHaveBeenCalled()
     expect(constantTimeTokenMatchesHash(secretToken, sha256Hex(secretToken))).toBe(true)
     expect(constantTimeTokenMatchesHash('nope', sha256Hex(secretToken))).toBe(false)
+  })
+})
+
+describe('best-effort calendar events and notifications', () => {
+  const report = jest.fn()
+  let unregister: () => void
+
+  beforeEach(() => {
+    report.mockClear()
+    unregister = registerTelemetryErrorReporter(report)
+  })
+
+  afterEach(() => unregister())
+
+  it('reports a failed emit without forwarding the exception or payload', async () => {
+    const event = 'calendar_sync.connection.failed'
+    const emit = jest.fn().mockRejectedValue(new Error('private event detail'))
+    const emitter = createRuntimeEventEmitter({ resolve: jest.fn().mockReturnValue({ emit }) })
+    await expect(emitter.emit(event, { title: 'private event detail' })).resolves.toBeUndefined()
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.not.stringContaining('private event detail') }),
+      { module: 'calendar_sync', code: 'calendar_sync.event_emit_failed', attributes: { event } },
+    )
+  })
+
+  it.each([
+    { handle: connectionFailedSubscriber, code: 'calendar_sync.connection_notification_failed' },
+    { handle: privacyKeptSubscriber, code: 'calendar_sync.privacy_notification_failed' },
+  ])('reports $code without propagating or exposing notification errors', async ({ handle, code }) => {
+    const conn = Object.assign(new CalendarConnection(), { id: CONN_ID, tenantId: TENANT_ID, userId: USER_ID })
+    const em = makeEm(null, conn)
+    const create = jest.fn().mockRejectedValue(new Error('private notification detail'))
+    const resolve = jest.fn().mockReturnValueOnce({ create }).mockReturnValueOnce(em)
+    await expect(handle({ tenantId: TENANT_ID, connectionId: CONN_ID }, { resolve })).resolves.toBeUndefined()
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.not.stringContaining('private notification detail') }),
+      { module: 'calendar_sync', code, attributes: { connectionId: CONN_ID } },
+    )
   })
 })
 

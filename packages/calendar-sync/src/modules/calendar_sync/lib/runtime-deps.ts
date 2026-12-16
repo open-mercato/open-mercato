@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { ApplyEventDeps, PersonEmailMatcherService } from './apply-normalized-event'
 import { createAutoCreatePeopleHandler } from './auto-create-people'
@@ -228,8 +229,15 @@ export function createRuntimeEventEmitter(resolver: ResolverLike): HubEventEmitt
       if (!eventBus) return
       try {
         await eventBus.emit(event, payload)
-      } catch (err) {
-        logger.warn('Failed to emit calendar_sync event', { event, err })
+      } catch {
+        const attributes = { event }
+        const message = 'Failed to emit calendar_sync event'
+        logger.warn(message, attributes)
+        reportTelemetryError(new Error(`[internal] ${message}`), {
+          module: 'calendar_sync',
+          code: 'calendar_sync.event_emit_failed',
+          attributes,
+        })
       }
     },
   }

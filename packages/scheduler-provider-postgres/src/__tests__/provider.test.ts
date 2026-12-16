@@ -23,8 +23,6 @@ describe('@open-mercato/scheduler-provider-postgres conformance', () => {
       pollIntervalMs: 100,
     })
     assertSchedulerTriggerProviderContract(provider)
-    expect(postgresSchedulerTriggerProvider.packageVersion).toBe(packageJson.version)
-    expect(provider.packageVersion).toBe(packageJson.version)
     expect(provider.id).toBe(POSTGRES_TRIGGER_PROVIDER_ID)
     expect(postgresSchedulerTriggerProvider.packageVersion).toBe(packageJson.version)
     expect(provider.packageVersion).toBe(packageJson.version)

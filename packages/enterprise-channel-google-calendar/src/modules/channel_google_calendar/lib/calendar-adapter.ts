@@ -168,7 +168,7 @@ export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
         }
       }
       query.syncToken = parsedState.data.syncToken
-    } else if (!query.pageToken) {
+    } else {
       const fromDate = input.horizon.from instanceof Date ? input.horizon.from : new Date(input.horizon.from)
       query.timeMin = fromDate.toISOString()
     }

@@ -8,7 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildUpsertOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
@@ -107,7 +107,7 @@ export function CalendarSyncOrgSettings() {
         mutationPayload,
         operation: async () => {
           const { result: saved } = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(settings.updatedAt),
+            buildUpsertOptimisticLockHeader(settings.updatedAt),
             () => apiCallOrThrow<OrgSettingsPayload>('/api/calendar_sync/settings', {
               method: 'PUT',
               headers: { 'content-type': 'application/json' },

@@ -19,8 +19,6 @@ describe('@open-mercato/scheduler-provider-local conformance', () => {
   it('satisfies the v1 scheduler trigger provider contract', async () => {
     const provider = createLocalSchedulerTriggerProvider({ pollIntervalMs: 500 })
     assertSchedulerTriggerProviderContract(provider)
-    expect(schedulerTriggerProvider.packageVersion).toBe(packageJson.version)
-    expect(provider.packageVersion).toBe(packageJson.version)
     expect(provider.id).toBe(LOCAL_TRIGGER_PROVIDER_ID)
     expect(schedulerTriggerProvider.packageVersion).toBe(packageJson.version)
     expect(provider.packageVersion).toBe(packageJson.version)

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { CalendarSyncOrgSettings } from '../CalendarSyncOrgSettings'
 import { ExternalEventDetails } from '../ExternalEventDetails'
@@ -56,12 +57,12 @@ beforeEach(() => {
   mockTrigger.mockReset().mockResolvedValue({ ok: true }).mockResolvedValueOnce({ ok: false })
 })
 
-it('blocks settings writes and preserves the original revision on retry', async () => {
+it.each([null, '2026-12-15T10:00:00.000Z'])('preserves settings revision %s on retry and advances it after saving', async updatedAt => {
   const settings = {
     autoCreateEnabled: false,
     autoCreateExcludedDomains: [],
     autoCreateMaxAttendees: 15,
-    updatedAt: '2026-12-15T10:00:00.000Z',
+    updatedAt,
   }
   mockSettings.mockResolvedValue(settings)
   mockWrite.mockResolvedValue({ result: { ...settings, updatedAt: '2026-12-15T11:00:00.000Z' } })
@@ -73,7 +74,7 @@ it('blocks settings writes and preserves the original revision on retry', async 
   expect(context).toMatchObject({ resourceKind: 'calendar_sync.settings', resourceId: 'org-1' })
   await act(async () => { expect(await context.retryLastMutation()).toBe(true) })
   expect(mockWrite).toHaveBeenCalledTimes(1)
-  expect(mockScopedHeaders).toHaveBeenCalledWith(buildOptimisticLockHeader(settings.updatedAt))
+  expect(mockScopedHeaders).toHaveBeenCalledWith(buildOptimisticLockHeader(updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION))
   fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
   await waitFor(() => expect(mockScopedHeaders).toHaveBeenLastCalledWith(buildOptimisticLockHeader('2026-12-15T11:00:00.000Z')))
 })

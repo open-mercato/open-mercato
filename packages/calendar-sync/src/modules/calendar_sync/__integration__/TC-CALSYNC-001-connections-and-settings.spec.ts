@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 export const integrationMeta = {
   dependsOnModules: ['calendar_sync', 'communication_channels'],
@@ -16,6 +18,51 @@ type SettingsResponse = {
 }
 
 test.describe('TC-CALSYNC-001 connections, setups, and org settings APIs', () => {
+  test('protects the first settings save when two admins loaded an empty organization', async ({ request }) => {
+    const secondAdmin = await getAuthToken(request, 'superadmin')
+    const firstAdmin = await createMultiOrgAdmin(request, {
+      label: 'calendar-first-save',
+      features: ['calendar_sync.configure'],
+    })
+    const path = '/api/calendar_sync/settings'
+    const readSettings = async (token: string) => {
+      const response = await apiRequest(request, 'GET', path, { token, headers: firstAdmin.selectedOrgHeaders })
+      expect(response.status()).toBe(200)
+      return readJsonSafe<SettingsResponse>(response)
+    }
+    try {
+      expect((await readSettings(firstAdmin.token))?.updatedAt).toBeNull()
+      expect((await readSettings(secondAdmin))?.updatedAt).toBeNull()
+      const headers = {
+        ...firstAdmin.selectedOrgHeaders,
+        [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      }
+      const data = { autoCreateEnabled: true, autoCreateExcludedDomains: ['internal.example.test'], autoCreateMaxAttendees: 20 }
+      const saved = await apiRequest(request, 'PUT', path, { token: firstAdmin.token, headers, data })
+      expect(saved.status()).toBe(200)
+      const currentUpdatedAt = (await readJsonSafe<SettingsResponse>(saved))?.updatedAt
+      expect(currentUpdatedAt).toBeTruthy()
+
+      const stale = await apiRequest(request, 'PUT', path, {
+        token: secondAdmin, headers, data: { ...data, autoCreateEnabled: false, autoCreateMaxAttendees: 10 },
+      })
+      expect(stale.status()).toBe(409)
+      expect(await readJsonSafe(stale)).toMatchObject({
+        code: 'optimistic_lock_conflict', currentUpdatedAt, expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      })
+      expect(await readSettings(secondAdmin)).toMatchObject({ ...data, updatedAt: currentUpdatedAt })
+    } finally {
+      try {
+        await withClient(client => client.query(
+          'delete from calendar_sync_settings where tenant_id = $1 and organization_id = $2',
+          [firstAdmin.tenantId, firstAdmin.otherOrgId],
+        ))
+      } finally {
+        await firstAdmin.cleanup()
+      }
+    }
+  })
+
   test('enforces auth, domain validation, optimistic locking, and 404 guards across hub APIs', async ({
     request,
   }) => {

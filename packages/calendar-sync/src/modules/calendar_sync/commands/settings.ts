@@ -4,7 +4,15 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CalendarSyncSettings } from '../data/entities'
 import {
@@ -33,11 +41,25 @@ type SettingsUndoPayload = {
   after?: SettingsSnapshot
 }
 
-function isUniqueConstraintError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false
-  const code = (err as { code?: unknown; cause?: { code?: unknown } }).code ??
-    (err as { cause?: { code?: unknown } }).cause?.code
-  return code === '23505'
+const SETTINGS_SCOPE_CONSTRAINT = 'calendar_sync_settings_scope_uq'
+
+async function readWinnerUpdatedAt(em: EntityManager, tenantId: string, organizationId: string) {
+  try {
+    const winner = await findOneWithDecryption(
+      em.fork(),
+      CalendarSyncSettings,
+      { tenantId, organizationId, deletedAt: null },
+      { fields: ['updatedAt'] },
+      { tenantId, organizationId },
+    )
+    return winner?.updatedAt
+  } catch {
+    reportTelemetryError(new Error('[internal] Calendar settings conflict lookup failed'), {
+      module: 'calendar_sync',
+      code: 'calendar_sync.settings_conflict_lookup_failed',
+    })
+    return null
+  }
 }
 
 const updateSettingsCommand: CommandHandler<
@@ -89,6 +111,7 @@ const updateSettingsCommand: CommandHandler<
     }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const expected = readOptimisticLockExpected(ctx.request)
     try {
       return await runHubReadCommittedTx(em, async (trx) => {
         let row = await trx.findOne(
@@ -103,7 +126,7 @@ const updateSettingsCommand: CommandHandler<
             resourceKind: 'calendar_sync.settings',
             resourceId: row.id,
             current: row.updatedAt,
-            request: ctx.request ?? null,
+            expected,
           })
           row.autoCreateEnabled = parsed.autoCreateEnabled
           row.autoCreateExcludedDomains = parsed.autoCreateExcludedDomains
@@ -131,7 +154,15 @@ const updateSettingsCommand: CommandHandler<
         }
       })
     } catch (err) {
-      if (isUniqueConstraintError(err)) {
+      if (isNotYetSavedVersion(expected) && getUniqueViolationConstraint(err) === SETTINGS_SCOPE_CONSTRAINT) {
+        throw optimisticLockConflictFromUniqueViolation(err, {
+          expected,
+          current: await readWinnerUpdatedAt(em, tenantId, organizationId),
+          constraintName: SETTINGS_SCOPE_CONSTRAINT,
+          resourceKind: 'calendar_sync.settings',
+        }) ?? err
+      }
+      if (isUniqueViolation(err)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(409, {
           error: translate('calendar_sync.errors.settingsConflict', 'Calendar sync settings were modified concurrently'),

@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CalendarConnection } from '../data/entities'
 import type { ResolverLike } from '../lib/runtime-deps'
 
@@ -61,7 +62,14 @@ export default async function handle(
       },
       { tenantId: conn.tenantId, organizationId: conn.organizationId ?? null },
     )
-  } catch (err) {
-    logger.warn('Failed to create privacy_changed_kept notification', { connectionId: conn.id, err })
+  } catch {
+    const attributes = { connectionId: conn.id }
+    const message = 'Failed to create privacy_changed_kept notification'
+    logger.warn(message, attributes)
+    reportTelemetryError(new Error(`[internal] ${message}`), {
+      module: 'calendar_sync',
+      code: 'calendar_sync.privacy_notification_failed',
+      attributes,
+    })
   }
 }

@@ -4,6 +4,7 @@ import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CalendarChannelSetup,
   CalendarConnection,
@@ -843,10 +844,14 @@ export async function reconcileCalendarChannelLifecycle(
   for (const cleanupTarget of postActions.toCleanup) {
     try {
       await runFencedConnectionCleanup(deps, cleanupTarget)
-    } catch (err) {
-      logger.error('Fenced connection cleanup failed (will resume on next tick)', {
-        connectionId: cleanupTarget.connectionId,
-        err,
+    } catch {
+      const attributes = { connectionId: cleanupTarget.connectionId }
+      const message = 'Fenced connection cleanup failed (will resume on next tick)'
+      logger.error(message, attributes)
+      reportTelemetryError(new Error(`[internal] ${message}`), {
+        module: 'calendar_sync',
+        code: 'calendar_sync.fenced_cleanup_failed',
+        attributes,
       })
     }
   }

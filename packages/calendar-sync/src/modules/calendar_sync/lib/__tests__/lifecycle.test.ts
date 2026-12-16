@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -356,6 +357,26 @@ describe('connection revocation and cleanup', () => {
     })
     expect(deps.enqueueInbound).toHaveBeenCalledWith(target)
     expect(deps.enqueueOutboundJob).toHaveBeenCalledWith(expect.objectContaining({ ...target, linkId: deleting.id }))
+  })
+
+  it('reports a sanitized cleanup failure and leaves cleanup eligible for retry', async () => {
+    const { deps, manager, connection, input } = fixture()
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    manager.nativeDelete.mockRejectedValueOnce(new Error('private database detail'))
+    try {
+      await expect(reconcileCalendarChannelLifecycle(deps, input)).resolves.toEqual({ action: 'reconciled' })
+      expect(connection.cleanupEpoch).toBeFalsy()
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.not.stringContaining('private database detail') }),
+        { module: 'calendar_sync', code: 'calendar_sync.fenced_cleanup_failed', attributes: { connectionId: connection.id } },
+      )
+      await reconcileCalendarChannelLifecycle(deps, input)
+      expect(connection.cleanupEpoch).toBe(connection.leaseEpoch)
+      expect(report).toHaveBeenCalledTimes(1)
+    } finally {
+      unregister()
+    }
   })
 
   it('limits meeting locks per transaction and commits the epoch only after all batches', async () => {
