@@ -30,6 +30,8 @@ Indexes/migrations, settings routes, encryption/KPI, docs (sibling PRs B, C, D).
 
 ## Progress
 
+PR: #12803
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix the races
@@ -41,4 +43,4 @@ Indexes/migrations, settings routes, encryption/KPI, docs (sibling PRs B, C, D).
 
 ### Phase 2: Ship
 
-- [ ] 2.1 Upgrade note, validation, PR
+- [x] 2.1 Upgrade note, validation, PR — 9055e0e48f6
