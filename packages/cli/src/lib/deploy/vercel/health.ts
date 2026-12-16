@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 
-type HealthOptions = { url: URL; scope: string; cwd: string; allowProtectionBypass?: boolean }
+type HealthOptions = { url: URL; scope: string; cwd: string; allowProtectionBypass?: boolean; approveProtectionBypass?: (url: URL) => Promise<boolean> }
 type HealthDependencies = {
   run: (command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal) => Promise<string>
   fetch: typeof globalThis.fetch
@@ -51,6 +51,7 @@ async function protectedProbe({ url, scope, cwd }: HealthOptions, run: HealthDep
 
 export async function verifyDeploymentHealth(options: HealthOptions, dependencies: HealthDependencies): Promise<void> {
   const endpoint = `${options.url.origin}/api/healthz`
+  let allowBypass = options.allowProtectionBypass === true
   let protectedRequest = false
   let failure = ''
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
@@ -62,13 +63,19 @@ export async function verifyDeploymentHealth(options: HealthOptions, dependencie
         probe = await publicProbe(options.url, dependencies.fetch, signal)
         protectedRequest = protectionResponse(probe)
       }
-      if (protectedRequest && options.allowProtectionBypass) probe = await protectedProbe(options, dependencies.run, signal)
     } catch {
       failure = `Could not complete the ${protectedRequest ? 'protected ' : ''}request to ${endpoint}.`
       continue
     }
-    if (protectedRequest && !options.allowProtectionBypass) {
+    if (protectedRequest && !allowBypass) allowBypass = await options.approveProtectionBypass?.(options.url) === true
+    if (protectedRequest && !allowBypass) {
       throw new Error(`Access to ${endpoint} is protected. Use --allow-protection-bypass to authorize verification.`)
+    }
+    if (protectedRequest) {
+      try { probe = await protectedProbe(options, dependencies.run, AbortSignal.timeout(10_000)) } catch {
+        failure = `Could not complete the protected request to ${endpoint}.`
+        continue
+      }
     }
     if (!probe || !Number.isInteger(probe.status)) {
       failure = `The protected request to ${endpoint} returned no valid HTTP status.`

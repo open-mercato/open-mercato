@@ -6,7 +6,8 @@ import { z } from 'zod'
 
 const help = `Usage: mercato deploy vercel [--dry-run | --verify <deployment-url> | --promote <preview-url>] [--scope <team>] [--project <name>] [--environment preview]
 
-Deploy a standalone app to a Vercel Preview. A new Vercel project requires a separately approved first Production deployment of an empty static placeholder.
+Deploy a standalone app to a Vercel Preview. First-time setup can publish an empty static 404 to Production before the app is deployed to Preview.
+  --bootstrap-empty-project      Approve the static 404 for an empty project selected with --scope and --project.
   --with-worker                  Include the BullMQ worker image. Repeat on promotion to run one paid Production daemon.
   --dry-run                      Inspect the plan without contacting Vercel or changing files.
   --verify <deployment-url>      Check an existing immutable Preview URL from its linked app.
@@ -52,6 +53,22 @@ async function readProjectLink(cwd: string) {
   }
 }
 
+async function ask(question: string) {
+  const prompt = createInterface({ input: process.stdin, output: process.stdout })
+  try { return (await prompt.question(question)).trim() } finally { prompt.close() }
+}
+
+async function confirm(question: string) {
+  return /^(?:y|yes)$/i.test(await ask(question + ' [y/N] '))
+}
+
+export async function selectVercelTeam(teams: string[], question: (message: string) => Promise<string>) {
+  const choices = teams.map((slug, index) => `${index + 1}. ${slug}`).join('\n')
+  const answer = await question((choices ? choices + '\n' : '') + 'Vercel team number, slug or ID: ')
+  if (/^\d+$/.test(answer) && teams[Number(answer) - 1]) return teams[Number(answer) - 1]
+  return answer
+}
+
 function parseOptions(args: string[]) {
   try {
     return parseArgs({
@@ -59,6 +76,7 @@ function parseOptions(args: string[]) {
       options: {
         help: { type: 'boolean', short: 'h' },
         'dry-run': { type: 'boolean' },
+        'bootstrap-empty-project': { type: 'boolean' },
         'with-worker': { type: 'boolean' },
         verify: { type: 'string' },
         promote: { type: 'string' },
@@ -89,11 +107,15 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     throw new Error('Use a Vercel project name or ID and a team slug or ID.')
   }
 
-  if (options.promote !== undefined && (options.verify !== undefined || options.scope || options.project || options['existing-neon-endpoint'] !== undefined || options['check-production-isolation'] || options.environment || options.env)) {
+  if (options.promote !== undefined && (options['bootstrap-empty-project'] || options.verify !== undefined || options.scope || options.project || options['existing-neon-endpoint'] !== undefined || options['check-production-isolation'] || options.environment || options.env)) {
     throw new Error('--promote accepts a linked Preview URL, --with-worker, --dry-run and --allow-protection-bypass.')
   }
-  if (options.verify !== undefined && (options['with-worker'] || options['check-production-isolation'] || options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
+  if (options.verify !== undefined && (options['bootstrap-empty-project'] || options['with-worker'] || options['check-production-isolation'] || options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
     throw new Error('--verify uses the local project link. Omit --with-worker, --dry-run, --existing-neon-endpoint, --scope and --project.')
+  }
+
+  if (options['bootstrap-empty-project'] && (!options.scope || !options.project)) {
+    throw new Error('--bootstrap-empty-project requires an explicit --scope and --project.')
   }
 
   const manifest = manifestSchema.safeParse(await readJsonFile(join(cwd, 'package.json')))
@@ -145,19 +167,32 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
   if (!options['dry-run']) {
     let scope = options.scope ?? link?.orgId
     let project = options.project ?? link?.projectName ?? link?.projectId
-    if ((!scope || !project) && process.stdin.isTTY && process.stdout.isTTY) {
-      const prompt = createInterface({ input: process.stdin, output: process.stdout })
-      try {
-        scope ??= (await prompt.question('Vercel team slug or ID: ')).trim()
-        project ??= (await prompt.question('Vercel project name or ID: ')).trim()
-      } finally {
-        prompt.close()
+    const interactive = process.stdin.isTTY && process.stdout.isTTY
+    if (interactive && (!scope || !project)) {
+      if (!scope) {
+        const { run } = await import('./live')
+        const rawTeams = await run('vercel', ['teams', 'list', '--json', '--limit', '100'], cwd, undefined, AbortSignal.timeout(30_000))
+        const teams = z.object({ teams: z.array(z.object({ slug: z.string().min(1) })) }).parse(JSON.parse(rawTeams)).teams
+        scope = await selectVercelTeam(teams.map(team => team.slug), ask)
+      }
+      if (!project) {
+        const name = manifest.data.name.replace(/^@[^/]+\//, '').toLowerCase()
+        const defaultName = /^[a-z0-9][a-z0-9-]{0,99}$/.test(name) ? name : undefined
+        project = (await ask(`Vercel project name or ID${defaultName ? ' [' + defaultName + ']' : ''}: `)) || defaultName
       }
     }
     if (!scope || !project) throw new Error('Provide --scope and --project for an unlinked Vercel app.')
     const { runVercelPreview } = await import('./live')
     const result = await runVercelPreview({
       cwd, scope, project, link, expectedNeonEndpointId,
+      ...(interactive ? {
+        requestAdminEmail: () => ask('Email for the first Preview administrator: '),
+        approveProtectionBypass: (url: URL) => confirm(`Allow Vercel CLI to use or create a persistent automation bypass to verify ${url.hostname}?`),
+      } : {}),
+      ...(options['bootstrap-empty-project'] ? { approveFirstProduction: async () => true } : interactive ? {
+        approveFirstProduction: (target: {orgId: string; projectId: string; projectName?: string}) =>
+          confirm(`Publish an empty static 404 as the first Production deployment for ${target.orgId}/${target.projectName ?? target.projectId}? The app will deploy to Preview.`),
+      } : {}),
       ...(options['with-worker'] ? { withWorker: true } : {}),
       ...(options['check-production-isolation'] ? { checkProductionIsolation: true } : {}),
       allowProtectionBypass: options['allow-protection-bypass'] === true,
@@ -176,7 +211,7 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     `  Scope: ${options.scope ?? link?.orgId ?? '(select a Vercel team when linking)'}${scopeNote}`,
     `  Project: ${options.project ?? link?.projectName ?? link?.projectId ?? manifest.data.name}${projectNote}`,
     `  Local link: ${link ? `${link.orgId}/${link.projectId}` : 'unlinked'}`,
-    '  Project prerequisite: a prior Vercel deployment. For an empty project, separately approve and deploy an empty static placeholder to Production first.',
+    '  Project prerequisite: a prior Vercel deployment. For an empty project, approve the empty static placeholder in the terminal or supply --bootstrap-empty-project with an explicit target.',
     '  Web runtime: Next.js on Node.js 24',
     '  Validation: generate modules and run yarn typecheck on the exact revision submitted for the hosted build.',
     '  Build: yarn build with Next.js output in .mercato/next. Verify PDF.js runtime assets are included in function traces.',

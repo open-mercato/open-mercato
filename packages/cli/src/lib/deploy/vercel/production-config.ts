@@ -10,7 +10,7 @@ type Project = { cwd: string; orgId: string; projectId: string }
 type Run = (command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal) => Promise<string>
 type Target = 'preview' | 'production'
 const variable = z.object({
-  key: z.string(), id: z.string().optional(), type: z.string(), target: z.array(z.string()).nullish(),
+  key: z.string(), id: z.string().optional(), type: z.string(), contentHint: z.unknown().optional(), target: z.array(z.string()).nullish(),
   gitBranch: z.string().nullish(), customEnvironmentIds: z.array(z.string()).nullish(),
 })
 type Variable = z.infer<typeof variable>
@@ -37,12 +37,13 @@ async function projectBindings(ctx: Project, run: Run) {
   const result = z.object({ envs: z.array(variable) }).safeParse(await get(path))
   if (!result.success) throw new Error('Unexpected Vercel environment inventory.')
   const inventory = result.data.envs
-  async function readValue(record: Variable, target: Target) {
+  async function readValue(record: Variable, target: Target, expectedStoreId?: string) {
     if (!record.id) throw new Error(`Missing Vercel environment variable ID for ${record.key}.`)
     const data = await get(`/v1/projects/${ctx.projectId}/env/${encodeURIComponent(record.id)}`)
     const env = variable.extend({ value: z.string().min(1), decrypted: z.boolean().optional() }).safeParse(data)
     if (!env.success || env.data.id !== record.id || env.data.key !== record.key || env.data.type !== record.type
       || (env.data.type !== 'plain' && env.data.decrypted !== true)
+      || (expectedStoreId && storeHint.safeParse(env.data.contentHint).data?.storeId !== expectedStoreId)
       || !env.data.target?.includes(target) || env.data.target.length !== record.target?.length
       || env.data.gitBranch || env.data.customEnvironmentIds?.length) {
       throw new Error(`Cannot verify the actual ${target} ${record.key} binding. Check Vercel access and value masking.`)
@@ -50,6 +51,19 @@ async function projectBindings(ctx: Project, run: Run) {
     return env.data.value
   }
   return { inventory, readValue }
+}
+
+const storeHint = z.object({ type: z.literal('integration-store-secret'), storeId: z.string() })
+
+export async function verifyNeonPreviewBindings(ctx: Project, run: Run, storeId: string, expected: Record<string, string>) {
+  const { inventory, readValue } = await projectBindings(ctx, run)
+  for (const [key, url] of Object.entries(expected)) {
+    const record = binding(inventory, 'preview', key)
+    const hint = storeHint.safeParse(record.contentHint)
+    if (!hint.success || hint.data.storeId !== storeId || await readValue(record, 'preview', storeId) !== url) {
+      throw new Error(`The Preview ${key} binding does not match the Neon resource created for this project.`)
+    }
+  }
 }
 
 function requireIndependentQueueHosts(preview: string, production: string) {

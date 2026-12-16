@@ -57,6 +57,24 @@ it.each([401, 403, 302])('requires explicit bypass permission for access protect
   expect(deps.sleep).not.toHaveBeenCalled()
 })
 
+it('asks once on a protected endpoint and uses a fresh timeout after approval', async () => {
+  const deps = setup()
+  deps.fetch.mockResolvedValue(protection())
+  deps.run.mockRejectedValueOnce(new Error('temporary relay failure'))
+  const approveProtectionBypass = jest.fn(async () => true)
+  await verifyDeploymentHealth({ ...options, approveProtectionBypass }, deps)
+  expect(approveProtectionBypass).toHaveBeenCalledTimes(1)
+  expect(approveProtectionBypass).toHaveBeenCalledWith(options.url)
+  expect(deps.fetch.mock.calls[0][1]?.signal).not.toBe(deps.run.mock.calls[0][4])
+})
+
+it('leaves the bypass disabled when the operator declines', async () => {
+  const deps = setup()
+  deps.fetch.mockResolvedValue(protection())
+  await expect(verifyDeploymentHealth({ ...options, approveProtectionBypass: async () => false }, deps)).rejects.toThrow('protected')
+  expect(deps.run).not.toHaveBeenCalled()
+})
+
 it.each([Response.redirect('https://store-123.vercel.app/login', 302), new Response(null, { status: 404 })])('rejects ordinary redirects and missing endpoints', async response => {
   const deps = setup()
   deps.fetch.mockResolvedValue(response)

@@ -11,27 +11,37 @@ From a standalone app directory, select **Vercel (Preview)** in `yarn mercato de
 
 Install Node 24, Corepack, Git and the Vercel CLI. Authenticate with `vercel login` or supply `VERCEL_TOKEN` to your CI runner. The app needs its Yarn lockfile and the standalone build, generation and typecheck scripts. The release runner must be able to connect to the Neon direct endpoint.
 
-Inspect the plan offline:
+### Interactive first deployment
+
+If you just created the app, complete its normal first `yarn install`. This installs the Mercato CLI and resolves the starter lockfile. Deployments use that lockfile unchanged. From the app root, run:
 
 ```bash
-yarn mercato deploy vercel --dry-run --scope my-team --project my-preview
+yarn mercato deploy vercel
 ```
 
-Vercel requires a project’s first deployment to target Production. If the project has no deployments, the CLI links it and stops before configuring Preview secrets or Neon. Obtain separate approval to deploy an empty static placeholder to Production. Link an isolated directory to the same team and project. Publish a static placeholder from that directory using Vercel’s static Build Output API so the project’s Next.js preset does not require the Mercato app. Return to your standalone app directory and rerun the Preview command.
+Choose your Vercel team and enter a project name. Press Enter to use the suggested standalone app name. For an empty project the CLI asks permission to publish a static 404 to its Production target. It builds that page in an isolated directory and confirms the active deployment before continuing. Mercato itself is deployed to Preview.
 
-For a new database, supply these four values from your operator environment or CI secret store:
+Enter the first administrator's email. The CLI generates a password, a tenant encryption key and a lookup pepper for any missing inputs. It prints the location of the private recovery file under `~/.open-mercato/vercel-preview/<team-id>/<project-id>.json`. Use the email and password there to sign in, and back up the credentials in your secret manager. Subsequent runs on the same machine reuse the project-specific settings.
+
+The CLI requests free-plan Neon through the Vercel integration. If your team needs to accept Marketplace terms, follow the link in the error and rerun the command. If the integration created a resource without connecting it, confirm ownership and connect it to Preview before retrying. When Deployment Protection intercepts the health probe, the CLI asks whether it may use or create a persistent Vercel automation bypass. After a successful release it prints the verified Preview URL. Run the same command after changing the app to deploy again.
+
+### Deploy from CI
+
+Inspect the plan offline with `yarn mercato deploy vercel --dry-run`. For unattended first setup, supply these four values from your secret manager:
 
 | Variable | Purpose |
 | --- | --- |
-| `OM_INIT_SUPERADMIN_EMAIL`, `OM_INIT_SUPERADMIN_PASSWORD` | Credentials for the first app account. Use a unique password and retain it for sign-in. |
-| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Stable key used to derive tenant encryption keys. Generate with `openssl rand -hex 32`. |
-| `LOOKUP_HASH_PEPPER` | Stable key used for lookup hashes. Generate independently with `openssl rand -hex 32`. |
+| `OM_INIT_SUPERADMIN_EMAIL`, `OM_INIT_SUPERADMIN_PASSWORD` | First administrator's sign-in credentials. |
+| `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` | Stable tenant encryption key. Generate with `openssl rand -hex 32`. |
+| `LOOKUP_HASH_PEPPER` | Stable lookup pepper. Generate independently with `openssl rand -hex 32`. |
 
-Retain the encryption key and pepper in your secret manager for every release. The provider sends them to Vercel as sensitive Preview variables and generates the web signing secret separately. Before writing those secrets, it saves a SHA-256 fingerprint of the key pair in Preview so retries can verify the operator supplied the original values. An interrupted provisioning run can resume with the same keys. If Vercel reports a Neon resource without a project connection, verify its endpoint and connect it manually to the Preview environment before retrying. Vercel or Neon may require a team representative to accept Marketplace terms.
+For a new project, explicitly approve the static Production placeholder for the selected target:
 
 ```bash
-yarn mercato deploy vercel --scope my-team --project my-preview
+yarn mercato deploy vercel --scope my-team --project my-preview --bootstrap-empty-project
 ```
+
+Add `--allow-protection-bypass` to authorize verification of a protected Preview in CI. The provider sends stable application secrets to Vercel as sensitive Preview variables, generates the JWT signing secret separately, and records a readable SHA-256 fingerprint of the encryption key and pepper to check retries. Keep these keys available to subsequent releases.
 
 Use a dedicated Vercel project with Preview-scoped database bindings. By default the provider stops if the project has Production database bindings. For a project configured for promotion, see the isolation check below. Branch-specific Preview bindings must be unambiguous.
 
@@ -42,7 +52,7 @@ yarn mercato deploy vercel --scope my-team --project my-preview \
   --existing-neon-endpoint ep-example-name-123456
 ```
 
-After the first successful health check, the CLI records the team, project and confirmed endpoint IDs in `.vercel/mercato-preview.json`. In the same checkout, `yarn mercato deploy vercel` can reuse this binding. A different endpoint needs explicit confirmation. CI runners starting from a fresh checkout should pass the target and endpoint flags.
+For newly provisioned Neon, the CLI records the team, project and confirmed endpoint IDs before the database release so an interrupted run can resume. For an explicitly selected existing database, it records a new binding after health verification. These IDs are stored in `.vercel/mercato-preview.json`. In the same checkout, `yarn mercato deploy vercel` can reuse this binding. A different endpoint needs explicit confirmation. CI runners starting from a fresh checkout should pass the target and endpoint flags.
 
 ## What the command does
 

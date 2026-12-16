@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runVercelDeploy } from '..'
+import { runVercelDeploy, selectVercelTeam } from '..'
 import * as live from '../live'
 
 describe('mercato deploy vercel', () => {
@@ -101,6 +101,18 @@ describe('mercato deploy vercel', () => {
     await runVercelDeploy(['--promote', 'https://shop-123.vercel.app', '--dry-run', '--with-worker'], cwd)
     expect(output).toHaveBeenLastCalledWith(expect.stringContaining('one billable BullMQ worker daemon in iad1'))
     expect((await readdir(cwd)).sort()).toEqual(['.vercel', 'package.json'])
+  })
+
+  it('requires an explicit team and project for noninteractive placeholder approval', async () => {
+    await createScaffold()
+    await expect(runVercelDeploy(['--bootstrap-empty-project'], cwd)).rejects.toThrow('explicit --scope and --project')
+    await expect(runVercelDeploy(['--promote', 'https://store.vercel.app', '--bootstrap-empty-project'], cwd)).rejects.toThrow('--promote accepts')
+  })
+
+  it('accepts a numbered team selection or a team ID outside the listing', async () => {
+    const teams = ['first', 'second']
+    expect(await selectVercelTeam(teams, async () => '2')).toBe('second')
+    expect(await selectVercelTeam(teams, async () => 'team_other')).toBe('team_other')
   })
 
   it('allows an explicit team and project in preview', async () => {

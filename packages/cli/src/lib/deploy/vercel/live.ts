@@ -5,14 +5,16 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
-import { resolveInitSuperadminCredentials } from '../../init-secrets'
-import { checkVercelDatabaseIsolation, checkVercelPreviewQueueIsolation } from './production-config'
+import { previewCredentialStore, requireFreshInputs } from './preview-credentials'
+import { checkVercelDatabaseIsolation, checkVercelPreviewQueueIsolation, verifyNeonPreviewBindings } from './production-config'
 import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './queue-worker'
 import { REDIS_CACHE_PROVIDER_ID } from './redis-cache'
 import { fingerprintVercelSource } from './production-stage'
 import { verifyDeploymentHealth } from './health'
+import { neonProvisioning } from './neon-provisioning'
+import { ensureFirstProduction } from './first-production'
 import { prepareVercelBuildProfile } from './build-profile'
-import { runVercelPreviewRelease } from './release'
+import { resolveNeonDatabasePair, runVercelPreviewRelease } from './release'
 
 export type ProjectLink = { orgId: string; projectId: string; projectName?: string }
 type Options = {
@@ -20,10 +22,13 @@ type Options = {
   scope: string
   project: string
   link?: ProjectLink
+  requestAdminEmail?: () => Promise<string>
   expectedNeonEndpointId?: string
+  approveFirstProduction?: (link: ProjectLink) => Promise<boolean>
   withWorker?: boolean
   checkProductionIsolation?: boolean
   allowProtectionBypass?: boolean
+  approveProtectionBypass?: (url: URL) => Promise<boolean>
 }
 
 type Run = (command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal) => Promise<string>
@@ -48,7 +53,9 @@ export const run: Run = (command, args, cwd, input, signal) => new Promise((reso
     : `Could not start ${command}. Install it and check PATH.`)))
   child.once('close', (code) => {
     if (code === 0 && size <= 32 * 1024 * 1024) resolve(Buffer.concat(chunks).toString())
-    else reject(new Error(`${command} ${args[0]} failed. Check the command, credentials and provider dashboard.`))
+    else if (command === 'corepack' && args[1] === 'install' && Buffer.concat(chunks).includes('YN0028')) {
+      reject(new Error('The standalone yarn.lock does not match package.json. Run yarn install in your app and retry the deployment.'))
+    } else reject(new Error(`${command} ${args[0]} failed. Check the command, credentials and provider dashboard.`))
   })
 })
 
@@ -162,7 +169,7 @@ const projectSchema = z.object({ id: z.string().regex(/^prj_[\w-]+$/), name: z.s
 const deploymentSchema = z.object({
   url: z.string(), readyState: z.literal('READY'), target: z.literal('preview').nullable(), environment: z.literal('preview').optional(),
 }).refine(value => value.target === 'preview' || value.environment === 'preview')
-const resourceSchema = z.object({ id: z.string(), name: z.string(), projects: z.array(z.string()).optional() })
+const resourceSchema = z.object({ id: z.string().min(1), name: z.string(), projects: z.array(z.string()).optional() })
 const variablesSchema = z.object({ envs: z.array(z.object({ key: z.string(), type: z.string().optional(), gitBranch: z.string().nullish(), target: z.array(z.string()).optional(), customEnvironmentIds: z.array(z.string()).nullish() })) })
 const databaseKeys = ['DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL', 'POSTGRES_URL_NON_POOLING', 'POSTGRES_PRISMA_URL', 'PGHOST', 'PGHOST_UNPOOLED']
 const stableKeys = ['JWT_SECRET', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'LOOKUP_HASH_PEPPER'] as const
@@ -177,23 +184,6 @@ function verifyKeyFingerprint(recorded: string | undefined, values: Readonly<Rec
   if (recorded !== keyFingerprint(values)) {
     throw new Error('The Preview encryption key or lookup pepper differs from the original provisioning values. Restore them from your secret manager before retrying.')
   }
-}
-
-function requireFreshInputs() {
-  for (const key of ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'LOOKUP_HASH_PEPPER']) {
-    const value = process.env[key]
-    if (!value || value.trim().length < 32 || /[\r\n]/.test(value)) {
-      throw new Error(`Set ${key} to a stable, secret value of at least 32 characters in the operator environment before provisioning.`)
-    }
-  }
-  if (!process.env.OM_INIT_SUPERADMIN_PASSWORD?.trim() || !z.string().email().safeParse(process.env.OM_INIT_SUPERADMIN_EMAIL).success) {
-    throw new Error('Set OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD before provisioning a fresh Preview database.')
-  }
-  resolveInitSuperadminCredentials([], {
-    NODE_ENV: 'production',
-    OM_INIT_SUPERADMIN_EMAIL: process.env.OM_INIT_SUPERADMIN_EMAIL,
-    OM_INIT_SUPERADMIN_PASSWORD: process.env.OM_INIT_SUPERADMIN_PASSWORD,
-  })
 }
 
 function json<S extends z.ZodType>(schema: S, text: string, label: string): z.output<S> {
@@ -279,7 +269,7 @@ export async function runVercelPreview(options: Options, dependencies = {
       if (!project) {
         if (listing.pagination?.next) throw new Error('Project search is ambiguous. Supply the existing Vercel project ID.')
         if (options.expectedNeonEndpointId) throw new Error('The requested project does not exist. Verify the project linked to the existing Neon endpoint.')
-        requireFreshInputs()
+        if (!options.requestAdminEmail) requireFreshInputs(process.env)
         project = json(projectSchema, await vc(['api', `/v11/projects?teamId=${team.id}`, '-X', 'POST', '--input', '-'],
           JSON.stringify({ name: requested, framework: 'nextjs' })), 'created project')
       }
@@ -295,11 +285,7 @@ export async function runVercelPreview(options: Options, dependencies = {
     await saveLink(app, selected)
     await saveLink(control, selected)
 
-    const history = json(z.object({ deployments: z.array(z.object({ uid: z.string().min(1) })) }),
-      await vc(['api', `/v6/deployments?projectId=${encodeURIComponent(project.id)}&teamId=${encodeURIComponent(team.id)}&limit=1`]), 'project deployment history')
-    if (!history.deployments.length) {
-      throw new Error(`Vercel requires the first deployment of ${team.slug}/${project.name} to target Production. Obtain separate approval and deploy an empty static placeholder to Production from an isolated directory containing only the placeholder. Then rerun this Preview command from your app.`)
-    }
+    await ensureFirstProduction(scratch, cwd, selected, team.slug, dependencies.run, options.approveFirstProduction)
 
     const inventory = async (target: string) => json(variablesSchema,
       await vc(['env', 'ls', '--environment', target, '--json']), 'environment inventory').envs
@@ -323,13 +309,16 @@ export async function runVercelPreview(options: Options, dependencies = {
       const bindings = await checkVercelDatabaseIsolation({ cwd: control, ...selected }, dependencies.run)
       if (bindings.previewEndpoint !== confirmedEndpoint) throw new Error('The confirmed Preview endpoint differs from the isolated database binding.')
     }
-    let created = false
+    const store = previewCredentialStore(cwd, selected)
+    const saved = await store.read()
+    const operator: NodeJS.ProcessEnv = { ...saved, ...process.env }
+    const neon = neonProvisioning(cwd, selected)
+    let provisioning = await neon.pending()
+    const listNeon = async () => json(z.object({ resources: z.array(resourceSchema) }),
+      await vc(['integration', 'list', '--all', '--integration', 'neon', '--json']), 'Neon resource listing').resources
     if (!databaseKeys.some((key) => keys.has(key))) {
-      const listNeon = async () => json(z.object({ resources: z.array(resourceSchema) }),
-        await vc(['integration', 'list', '--all', '--integration', 'neon', '--json']), 'Neon resource listing').resources
       const resources = await listNeon()
-      const name = `mercato-preview-${project.id.toLowerCase().replace(/^prj_/, '')}`
-      const matches = resources.filter((resource) => resource.name === name)
+      const matches = resources.filter((resource) => resource.name === neon.name)
       if (matches.length > 1 || resources.some((resource) => resource.projects?.includes(project.name))) {
         throw new Error('A Neon resource already exists for this project without usable Preview bindings. Check its Preview connection before retrying.')
       }
@@ -337,29 +326,33 @@ export async function runVercelPreview(options: Options, dependencies = {
         throw new Error('A matching Neon resource already exists. Verify its ownership and connect it to Preview before retrying.')
       }
       if (confirmedEndpoint) throw new Error('Connect the existing Neon database to Preview before deploying.')
-      requireFreshInputs()
+      if (saved && Object.entries(saved).some(([name, value]) => operator[name] !== value)) {
+        throw new Error('The operator inputs differ from the saved Preview credentials. Restore the original values before retrying provisioning.')
+      }
+      if (keys.has(keyFingerprintVariable) || keys.has('TENANT_DATA_ENCRYPTION_FALLBACK_KEY') || keys.has('LOOKUP_HASH_PEPPER')) {
+        requireFreshInputs(operator)
+      } else {
+        Object.assign(operator, await store.provision(operator, options.requestAdminEmail))
+      }
       if (keys.has(keyFingerprintVariable)) {
-        verifyKeyFingerprint((await pull('preview'))[keyFingerprintVariable], process.env)
+        verifyKeyFingerprint((await pull('preview'))[keyFingerprintVariable], operator)
       } else {
         if (keys.has('TENANT_DATA_ENCRYPTION_FALLBACK_KEY') || keys.has('LOOKUP_HASH_PEPPER')) {
           throw new Error('This unbound project already contains encryption settings without a provisioning fingerprint. Reconcile its keys and connect the intended database manually before retrying.')
         }
-        await vc(['env', 'add', keyFingerprintVariable, '--environment', 'preview', '--yes'], keyFingerprint(process.env))
+        await vc(['env', 'add', keyFingerprintVariable, '--environment', 'preview', '--no-sensitive', '--yes'], keyFingerprint(operator))
         keys.add(keyFingerprintVariable)
       }
       for (const key of stableKeys) {
         if (keys.has(key)) continue
-        const secret = key === 'JWT_SECRET' ? randomBytes(32).toString('hex') : process.env[key]
+        const secret = key === 'JWT_SECRET' ? randomBytes(32).toString('hex') : operator[key]
         await vc(['env', 'add', key, '--environment', 'preview', '--sensitive', '--yes'], secret)
         keys.add(key)
       }
+      if (!provisioning) await neon.begin()
+      provisioning = true
       try {
-        await vc(['integration', 'add', 'neon', '--name', name, '--billing-plan', 'free_v3', '--meta', 'region=iad1', '--meta', 'auth=false', '--environment', 'preview', '--no-env-pull', '--json'])
-        const linked = (await listNeon()).filter(resource => resource.name === name)
-        if (linked.length !== 1 || linked[0].projects?.length !== 1 || linked[0].projects[0] !== project.name) {
-          throw new Error('Neon provisioning did not confirm the requested project connection.')
-        }
-        created = true
+        await vc(['integration', 'add', 'neon', '--name', neon.name, '--billing-plan', 'free_v3', '--meta', 'region=iad1', '--meta', 'auth=false', '--environment', 'preview', '--no-env-pull', '--json'])
       } catch {
         throw new Error('Neon free Preview provisioning did not complete. Check the team’s Neon Marketplace installation, accept any pending terms at https://vercel.com/marketplace/neon, verify the resource and its Preview connection, then retry.')
       }
@@ -402,7 +395,7 @@ export async function runVercelPreview(options: Options, dependencies = {
     const directDatabaseUrl = runtimeEnv.DATABASE_URL_UNPOOLED || runtimeEnv.POSTGRES_URL_NON_POOLING
     const dbEndpoint = endpoint(directDatabaseUrl)
     if (dbEndpoint) console.log(`Preview Neon endpoint: ${dbEndpoint}`)
-    const expected = confirmedEndpoint ?? (created ? dbEndpoint : undefined)
+    const expected = confirmedEndpoint ?? (provisioning ? dbEndpoint : undefined)
     if (!expected || expected !== dbEndpoint || endpoint(databaseUrl) !== expected || !databaseUrl || !directDatabaseUrl) {
       throw new Error('Verify the dedicated Neon Preview endpoint and both connection bindings. Supply its ep- ID with --existing-neon-endpoint for existing databases.')
     }
@@ -414,14 +407,27 @@ export async function runVercelPreview(options: Options, dependencies = {
           delete runtimeEnv[key]
           continue
         }
-        const value = process.env[key]
+        const value = operator[key]
         if (!value) throw new Error(`Set the exact existing masked Preview value for ${key} in the operator environment before release.`)
         runtimeEnv[key] = value
       }
     }
     if (keys.has(keyFingerprintVariable)) verifyKeyFingerprint(runtimeEnv[keyFingerprintVariable], runtimeEnv)
+    if (provisioning) {
+      const linked = (await listNeon()).filter(resource => resource.name === neon.name)
+      if (linked.length !== 1 || linked[0].projects?.length !== 1 || linked[0].projects[0] !== project.name) {
+        throw new Error('Neon provisioning did not confirm the requested project connection.')
+      }
+      const directKey = runtimeEnv.DATABASE_URL_UNPOOLED ? 'DATABASE_URL_UNPOOLED' : 'POSTGRES_URL_NON_POOLING'
+      await verifyNeonPreviewBindings({ cwd: control, ...selected }, dependencies.run, linked[0].id, {
+        DATABASE_URL: databaseUrl, [directKey]: directDatabaseUrl,
+      })
+      resolveNeonDatabasePair(databaseUrl, directDatabaseUrl)
+      await saveVerifiedEndpoint(cwd, selected, expected)
+      await neon.clear()
+    }
     for (const key of ['OM_INIT_SUPERADMIN_PASSWORD', 'OM_INIT_SUPERADMIN_EMAIL']) {
-      if (process.env[key]) runtimeEnv[key] = process.env[key]
+      if (operator[key]) runtimeEnv[key] = operator[key]
     }
     console.log('Initializing or migrating the confirmed Preview database under its release lock…')
     await dependencies.release({ cwd: app, databaseUrl, directDatabaseUrl, runtimeEnv, expectedNeonEndpointId: expected, withWorker: options.withWorker })
@@ -431,7 +437,7 @@ export async function runVercelPreview(options: Options, dependencies = {
     const url = previewUrl(deployed.url)
     console.log(`Checking the deployed Preview health endpoint at ${url.origin}…`)
     try {
-      await verifyDeploymentHealth({ url, scope, cwd: app, allowProtectionBypass: options.allowProtectionBypass === true }, dependencies)
+      await verifyDeploymentHealth({ url, scope, cwd: app, allowProtectionBypass: options.allowProtectionBypass === true, approveProtectionBypass: options.approveProtectionBypass }, dependencies)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Preview health verification failed.'
       const bypass = options.allowProtectionBypass ? ' --allow-protection-bypass' : ''
