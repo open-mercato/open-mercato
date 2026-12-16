@@ -9,3 +9,9 @@
 - Decision: D-CA2b-1 = A (owner, RL-22, 2026-12-16): `MoneyColumns` + basis column; input `{ amount: Money, basis }`.
 - Decision: branch prefix `feat/` (new capability).
 - Environment: the shared disk filled during the first `yarn install` (several wave-4 worktrees installing at once); install re-run once space returned.
+
+## 2026-12-16T10:40:00Z — checkpoint 1 (Steps 1.1–1.5)
+- PR #12746 opened as draft and claimed (lock `refs/om-locks/pr-12746`, comment 7765222316).
+- Cart unit suite and typecheck green; real-PG suites skipped locally (no `OM_PG_INTEGRATION`).
+- Decision: override checks also refuse an unknown basis and a negative amount (400); re-price keeps the stored tax rate when the catalog resolves none; a plain add/bulkAdd merging into an override line keeps the override (PLAN "Implementation decisions").
+- Environment: the shared session scratchpad was wiped by a parallel run mid-session; logs moved to the worktree's ignored `.ai/tmp/ca2b/`.

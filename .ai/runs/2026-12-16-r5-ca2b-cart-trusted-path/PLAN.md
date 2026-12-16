@@ -20,7 +20,7 @@
 | 1 | 1.2 | cart.create trusted path: resolveForBuyer identity, absence and refusal table, pay-link guest fallback, N1, systemActor | inline | done | fd54f0f45a |
 | 1 | 1.3 | CartLine unit_price_override MoneyColumns and basis, migration and snapshot | inline | done | 219e585b30 |
 | 1 | 1.4 | cart.lines.add override pricing, update and undo keep it, bulkAdd refuses it | inline | done | 0557e8173b |
-| 1 | 1.5 | Re-price keeps the override, evaluated at execution time | inline | done | (this commit) |
+| 1 | 1.5 | Re-price keeps the override, evaluated at execution time | inline | done | ecde7f8ce2 |
 | 2 | 2.1 | Real-PostgreSQL TRUST-01…05 suite on the CA0b harness | inline | todo | — |
 | 2 | 2.2 | TRUST-02 HTTP half: public line bodies refuse unitPriceOverride | inline | todo | — |
 | 2 | 2.3 | Upgrade note and spec rev 10.12 | inline | todo | — |
@@ -74,6 +74,18 @@
 | 10 | Override on `cart.lines.add` only, `.bulkAdd` silently has no field | `.bulkAdd` refuses an entry carrying `unitPriceOverride` with `400`; a plain add or bulk entry that merges into an override line keeps its override |
 | 11 | `Number(override.amount)` | The amount reaches `salesCalculationService` as an exact decimal string |
 | 12 | `UPGRADE_NOTES.md` | Fragment `upgrade-notes/unreleased/2026-12-16-cart-trusted-buyer-identity.md` (R9) |
+
+## Implementation decisions
+
+- **Identity fill (1.2).** `resolveForBuyer` gets `storeId` only when the cart has one and the named `customerUserId`/`customerId` only when set; `currencyCode` stays the caller's input; `taxMode` is the resolved one, else the caller's; a returned `assortmentScope` is never applied (`assortmentScopeHash` stays null). Only a marked `StorefrontResolutionError` is mapped; any other error from the service propagates unchanged.
+- **Refusal logging (1.2).** `api`/`agent`/`pos`: a refusal is logged (tenant, organization, channel, code) before the `CrudHttpError` is thrown; no cart exists, so no cart id. `pay_link`: the warning is logged after the flush with the new cart's id, tenant, organization and code; the link id reaches the audit entry through the caller's `reason` (no input field).
+- **N1 (1.2).** The input `tenantId` check applies to every trusted caller, not only a system context: a staff principal naming another tenant is `403` too. A system context takes the tenant from `ctx.tenantId`, else `organizationScope.tenantId` (what `buildTrustedCommandContext` sets).
+- **Override input checks (1.4).** Besides the currency (`400`), an unknown basis and a negative amount are `400` too; the stored amount is `moneyToColumns(money).amount`, with the Money's own currency decimal places.
+- **Tax rate (1.4/1.5).** At add: the resolved row's rate, else the variant's, then the product's `tax_rate`. At re-price: the resolved row's rate, else the line's stored rate (set from variant/product at add); no extra product read per re-price. `cart.lines.update` keeps the stored rate.
+- **Merges (1.4).** An add carrying an override that merges into an existing line replaces that line's price with the override; the merged outcome then carries `beforeUnitPriceOverride` (optional, trusted path only) so `buildLog` writes it into the undo payload and undo restores it (also after command-bus recovery, which re-runs `buildLog` from the stored result). A plain add or `.bulkAdd` entry that merges into an override line keeps the override and prices from it.
+- **View (1.4).** `nextTier` is `null` for an override line and `resolveLinePrice` is not called for it; the override never appears in `CartLineSnapshot` / the §10.1 view.
+- **Re-price (1.5).** The override line is not filtered eagerly: inside the per-line closure it is re-snapshotted from the override (no row, kind, tier), `pricedAt` moves, totals are recomputed with exact strings only (no `Number()` amounts), it is `touched` and yields no `priceChanges` entry.
+- **Migration (1.3).** `yarn db:generate` also emitted pre-existing drift for `forms`, `query_index`, `wms` on main; discarded (AGENTS.md coding-agent exception). The cart migration adds exactly the four columns.
 
 ## Audit findings that concern this step
 
