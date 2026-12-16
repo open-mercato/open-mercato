@@ -49,8 +49,8 @@ Combine the two remaining translation-only open PRs (#6899 and #12263) into a si
 
 ### Phase 1: Consolidate translation changes with author attribution
 
-- [ ] 1.1 Apply PR #6899 Spanish checkout translations merged with origin/main
-- [ ] 1.2 Apply PR #12263 promotions audit action translations, compat mirrors, and unit test
+- [x] 1.1 Apply PR #6899 Spanish checkout translations merged with origin/main — 2ddd48a577
+- [x] 1.2 Apply PR #12263 promotions audit action translations, compat mirrors, and unit test — 8a678c612e
 
 ### Phase 2: Baseline update & validation
 
