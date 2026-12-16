@@ -179,7 +179,6 @@ COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
-COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -190,6 +189,7 @@ COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterpr
 COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
@@ -401,7 +401,6 @@ COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
-COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -412,6 +411,7 @@ COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterpr
 COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
@@ -533,6 +533,7 @@ COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availab
 COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
 COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/ledger/dist /opt/prebuilt/dist/ledger
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
 COPY --from=dev-build /app/packages/event-transport-provider-postgres/dist /opt/prebuilt/dist/event-transport-provider-postgres

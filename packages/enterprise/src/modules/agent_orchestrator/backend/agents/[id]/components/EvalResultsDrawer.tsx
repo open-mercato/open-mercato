@@ -18,6 +18,7 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime, formatDurationMs } from '../../../../components/types'
 import {
   evalCaseRunStatusVariant,
@@ -73,6 +74,7 @@ function VerdictBadge({ passed }: { passed: boolean | null }) {
 export function EvalResultsDrawer({ open, onOpenChange, suiteRunId, agentLabel }: EvalResultsDrawerProps) {
   const t = useT()
   const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
   const [run, setRun] = React.useState<EvalRunDetailView | null>(null)
   const [caseRuns, setCaseRuns] = React.useState<EvalCaseRunRow[]>([])
   const [isLoading, setIsLoading] = React.useState(false)
@@ -85,6 +87,8 @@ export function EvalResultsDrawer({ open, onOpenChange, suiteRunId, agentLabel }
       return
     }
     let cancelled = false
+    setRun(null)
+    setCaseRuns([])
     setIsLoading(true)
     setIsError(false)
     void apiCall<EvalRunDetailResponse>(
@@ -94,6 +98,8 @@ export function EvalResultsDrawer({ open, onOpenChange, suiteRunId, agentLabel }
     ).then((call) => {
       if (cancelled) return
       if (!call.ok || !call.result?.run) {
+        setRun(null)
+        setCaseRuns([])
         setIsError(true)
         setIsLoading(false)
         return
@@ -104,7 +110,7 @@ export function EvalResultsDrawer({ open, onOpenChange, suiteRunId, agentLabel }
       setIsLoading(false)
     })
     return () => { cancelled = true }
-  }, [open, suiteRunId])
+  }, [open, suiteRunId, scopeVersion])
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>

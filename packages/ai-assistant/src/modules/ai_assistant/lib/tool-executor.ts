@@ -15,7 +15,7 @@ import { parseLocalizedToolInput } from './tool-input'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isMutationTool } from './mcp-audit'
 import { isRefusedInApprovalMode, type McpMutationMode } from './mcp-exposure'
-import { AiMutationPreparationError, prepareRawToolMutation } from './prepare-mutation'
+import { AiMutationPreparationError, prepareRawToolMutation, RawToolPreviewRefusal } from './prepare-mutation'
 import { isAgentToolError } from './agent-tool-error'
 import { checkAgentToolRateLimit } from './agent-tool-rate-limit'
 import { isExternalRuntimeExposed, readExternalSubjectArg } from './external-runtime-exposure'
@@ -134,6 +134,9 @@ async function queueMutationForApproval(
       },
     }
   } catch (error) {
+    if (error instanceof RawToolPreviewRefusal) {
+      return { success: false, error: error.message, errorCode: 'EXECUTION_ERROR' }
+    }
     if (error instanceof AiMutationPreparationError && error.code === 'requester_unresolved') {
       return {
         success: false,

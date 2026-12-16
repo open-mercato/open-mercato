@@ -35,6 +35,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { TenantWideReadOnlyNotice, readCanWrite } from '../../../components/TenantWideReadOnlyNotice'
 import { TRACE_CAPTURE_LEVELS, TRACE_CAPTURE_PER_AGENT_MAX } from '../../../data/validators'
 import {
   INHERIT_EVAL_LEVEL,
@@ -119,6 +120,7 @@ export default function TraceCaptureSettingsPage() {
   const [source, setSource] = React.useState<'tenant' | 'default'>('default')
   const [deployment, setDeployment] = React.useState<Deployment | null>(null)
   const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
+  const [canWrite, setCanWrite] = React.useState<boolean | null>(null)
   const [agentOptions, setAgentOptions] = React.useState<AgentOption[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
@@ -130,9 +132,11 @@ export default function TraceCaptureSettingsPage() {
 
   const { payload: chromePayload } = useBackendChrome()
   const granted = chromePayload?.grantedFeatures
-  const canManage =
+  const hasManageFeatures =
     hasFeature(granted, 'agent_orchestrator.agents.manage') &&
     hasFeature(granted, 'agent_orchestrator.trace.view_content')
+  const lacksTenantWideAuthority = hasManageFeatures && canWrite === false
+  const canManage = hasManageFeatures && !lacksTenantWideAuthority
 
   const applyResponse = React.useCallback((value: unknown): boolean => {
     const parsed = parseTraceCaptureSettingsResponse(value)
@@ -143,6 +147,7 @@ export default function TraceCaptureSettingsPage() {
     setSource(parsed.source)
     setDeployment({ deploymentDefault: parsed.deploymentDefault, deploymentCeiling: parsed.deploymentCeiling })
     setUpdatedAt(parsed.updatedAt)
+    setCanWrite(readCanWrite(value))
     setShowErrors(false)
     return true
   }, [])
@@ -285,6 +290,7 @@ export default function TraceCaptureSettingsPage() {
 
       <PageBody>
         <div className="space-y-4">
+          {lacksTenantWideAuthority ? <TenantWideReadOnlyNotice /> : null}
           <Card>
             <CardHeader>
               <CardTitle>{t('agent_orchestrator.settings.traceCapture.deployment', 'Deployment limits')}</CardTitle>
@@ -543,7 +549,7 @@ export default function TraceCaptureSettingsPage() {
                 {t('agent_orchestrator.settings.traceCapture.save', 'Save')}
               </Button>
             </div>
-          ) : (
+          ) : lacksTenantWideAuthority ? null : (
             <p className="text-xs text-muted-foreground">
               {t(
                 'agent_orchestrator.settings.traceCapture.readOnly',

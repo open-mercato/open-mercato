@@ -225,6 +225,7 @@ export type CrudHooks<TCreate, TUpdate, TList> = {
   beforePersist?: (mutation: { operation: 'create' | 'update' | 'delete'; id?: string; input?: TCreate | TUpdate; em: EntityManager }, ctx: CrudCtx) => Promise<void> | void
   beforeList?: (q: TList, ctx: CrudCtx) => Promise<void> | void
   afterList?: (res: any, ctx: CrudCtx & { query: TList }) => Promise<void> | void
+  aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
   beforeCreate?: (input: TCreate, ctx: CrudCtx) => Promise<TCreate | void> | TCreate | void
   afterCreate?: (entity: any, ctx: CrudCtx & { input: TCreate }) => Promise<void> | void
   beforeUpdate?: (input: TUpdate, ctx: CrudCtx) => Promise<TUpdate | void> | TUpdate | void
@@ -2358,12 +2359,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       // Hand them an isolated copy and detect rewrites against a snapshot taken
       // before they run.
       const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      const beforeInterceptors = await applyInterceptorsBefore({
+      const beforeInterceptors = await runOnPrimary(() => applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
         query: cloneInterceptorQuery(validated as Record<string, unknown>),
-      })
+      }))
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
         return beforeInterceptors.errorResponse
@@ -2390,7 +2391,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const parsedIds = parseIdsParam(queryParams.ids)
       const idsParamProvided = isIdsParamProvided(queryParams.ids)
 
-      await opts.hooks?.beforeList?.(validated as any, ctx)
+      if (opts.hooks?.beforeList) {
+        await runOnPrimary(async () => {
+          await opts.hooks!.beforeList!(validated as any, ctx)
+        })
+      }
       profiler.mark('before_list_hook')
 
       const availableFormats = resolveAvailableExportFormats(opts.list)
@@ -2403,7 +2408,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
-      const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
+      const listRowAccess = withContributedAccessTerms(
+        await runOnPrimary(() => resolveListRowAccess(request, ctx)),
+        contributedAccessTerms,
+      )
       const listFieldHook = getRecordAccess(ctx.container).fieldHook
       const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
       const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (
@@ -3343,7 +3351,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
-      if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
+      if (!rawAuth || !requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const createSelectionRejected = await rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
       if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
@@ -3357,6 +3365,15 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
+      const next = () => executeCreate(request, rawAuth, requestCtx, useCommand)
+      return opts.hooks?.aroundCreate ? await opts.hooks.aroundCreate(request, requestCtx, next) : next()
+    } catch (error) {
+      return await handleError(error, request, metricResourceKind)
+    }
+  }
+
+  async function executeCreate(request: Request, rawAuth: AuthContext, requestCtx: CrudCtx, useCommand: boolean) {
+    try {
       const body = await stripUnchangedFieldsForWrite(
         request,
         requestCtx,
@@ -4403,7 +4420,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     rememberCrudRouteSectionSource(route, {
       metadata, orm: ormCfg, actions, resourceKind,
-      hasWriteHooks: Boolean(opts.hooks?.beforePersist || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
+      hasWriteHooks: Boolean(opts.hooks?.beforePersist || opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
         || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
       hasCustomIdentifiers: Boolean(opts.resolveIdentifiers),
       requestContext: withCtx,

@@ -9,7 +9,7 @@ import {
   ProductInventoryProfile,
   Warehouse,
 } from '../data/entities'
-import { evaluateLowStock } from './inventoryPolicy'
+import { evaluateLowStock, isBalanceLocationReservable } from './inventoryPolicy'
 import { addUtcDays, EXPIRING_SOON_DAYS, startOfUtcDay } from './expiry'
 
 const AGING_RESERVATION_DAYS = 7
@@ -297,10 +297,11 @@ export function computeLowStockCounts(
 ): { lowStockCount: number; reorderCriticalCount: number } {
   const availableByVariantWarehouse = new Map<string, number>()
   for (const balance of balances) {
-    const onHand = toOperationalDashboardNumber(balance.quantityOnHand)
-    const reserved = toOperationalDashboardNumber(balance.quantityReserved)
-    const allocated = toOperationalDashboardNumber(balance.quantityAllocated)
-    const available = onHand - reserved - allocated
+    const available = isBalanceLocationReservable(balance)
+      ? toOperationalDashboardNumber(balance.quantityOnHand)
+        - toOperationalDashboardNumber(balance.quantityReserved)
+        - toOperationalDashboardNumber(balance.quantityAllocated)
+      : 0
     const key = `${balance.catalogVariantId}::${balance.warehouse.id}`
     availableByVariantWarehouse.set(key, (availableByVariantWarehouse.get(key) ?? 0) + available)
   }
@@ -308,30 +309,29 @@ export function computeLowStockCounts(
   let lowStockCount = 0
   let reorderCriticalCount = 0
   const seenLowStockKeys = new Set<string>()
+  const warehouseIds = warehouseId
+    ? [warehouseId]
+    : Array.from(new Set(balances.map((balance) => balance.warehouse.id)))
 
   for (const [variantId, profile] of resolveEffectiveProfilesByVariant(profiles, variantIdsByProduct)) {
     const reorderPoint = toOperationalDashboardNumber(profile.reorderPoint)
     const safetyStock = toOperationalDashboardNumber(profile.safetyStock)
     if (reorderPoint <= 0 && safetyStock <= 0) continue
 
-    const warehouseIds = warehouseId
-      ? [warehouseId]
-      : Array.from(new Set(balances.map((balance) => balance.warehouse.id)))
-
     for (const scopedWarehouseId of warehouseIds) {
       const key = `${variantId}::${scopedWarehouseId}`
-      const available = availableByVariantWarehouse.get(key) ?? 0
+      const available = availableByVariantWarehouse.get(key)
+      if (available === undefined) continue
       const evaluation = evaluateLowStock(
         { reorderPoint: profile.reorderPoint, safetyStock: profile.safetyStock },
         available,
       )
-      if (!evaluation) continue
+      const isReorderCritical = safetyStock > 0 && available <= safetyStock
+      if (!evaluation && !isReorderCritical) continue
       if (seenLowStockKeys.has(key)) continue
       seenLowStockKeys.add(key)
-      lowStockCount += 1
-      if (evaluation.state === 'below_safety_stock') {
-        reorderCriticalCount += 1
-      }
+      if (evaluation) lowStockCount += 1
+      if (isReorderCritical) reorderCriticalCount += 1
     }
   }
 
@@ -670,7 +670,7 @@ function deriveExpiryCardLots(
   category: OperationalDashboardExpiryLotRow['category'],
   todayStart: Date,
   expiringCutoff: Date,
-  warehouseId: string | null | undefined,
+  scope: Pick<OperationalDashboardScope, 'tenantId' | 'organizationId' | 'warehouseId'>,
   limit = EXPIRY_CARD_LIMIT,
 ): InventoryLot[] {
   const lotsById = new Map<string, InventoryLot>()
@@ -678,6 +678,7 @@ function deriveExpiryCardLots(
   for (const balance of balances) {
     const lot = balance.lot
     if (!lot) continue
+    if (lot.tenantId !== scope.tenantId || lot.organizationId !== scope.organizationId) continue
     if (!lotsById.has(lot.id)) lotsById.set(lot.id, lot)
     const lotBalances = balancesByLotId.get(lot.id)
     if (lotBalances) lotBalances.push(balance)
@@ -699,7 +700,7 @@ function deriveExpiryCardLots(
   return candidates
     .map((lot) => ({
       lot,
-      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], warehouseId),
+      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], scope.warehouseId),
     }))
     .filter(({ availableQuantity }) => availableQuantity > 0)
     .sort((left, right) => {
@@ -900,9 +901,9 @@ export async function loadOperationalDashboard(
     'expiringSoon',
     todayStart,
     expiringCutoff,
-    scope.warehouseId,
+    scope,
   )
-  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope.warehouseId)
+  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope)
 
   const kpis: OperationalDashboardKpi[] = [
     {

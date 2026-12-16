@@ -20,7 +20,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -469,6 +469,11 @@ async function uploadAttachment(req: Request) {
         partitionFromField = sanitizePartitionCode(cfg.partitionCode)
       }
     } catch {}
+  }
+  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
   }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
