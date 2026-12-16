@@ -20,7 +20,7 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'audit_logs', 'directory'] }
@@ -305,5 +305,45 @@ test('a reopen grant is limited to deals in the editor’s organization', async 
       })
     }
     await deleteOrganizationIfExists(request, token, foreignOrganizationId)
+  }
+})
+
+
+test('closure undo requires scoped reopen access, including wildcard grants', async ({ request }) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId } = getTokenContext(token)
+  const marker = randomUUID()
+  const email = `closure-undo-${marker}@example.test`
+  const password = `Qa1!-${randomUUID()}`
+  let dealId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+  const features = ['customers.deals.view', 'customers.deals.manage', 'audit_logs.undo_self']
+  try {
+    dealId = await createDealFixture(request, token, { title: `Closure undo ${marker}`, status: 'open' })
+    roleId = await createRoleFixture(request, token, { name: `closure-undo-${marker}`, tenantId })
+    await setRoleAclFeatures(request, token, { roleId, features, organizations: [organizationId] })
+    userId = await createUserFixture(request, token, { email, password, organizationId, roles: [roleId] })
+    const editorToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    const closure = await apiRequest(request, 'PUT', dealsPath, {
+      token: editorToken, data: { id: dealId, status: 'lost' },
+    })
+    expect(closure.status()).toBe(200)
+    const operation = expectOperation(closure, 'employee closure')
+    const closed = await readDeal(request, token, dealId)
+    expect((await undoByToken(request, editorToken, operation.undoToken)).status()).toBe(403)
+    const denied = await readDeal(request, token, dealId)
+    expect(denied.status).toBe('lost')
+    expect(denied.updatedAt).toBe(closed.updatedAt)
+    await setRoleAclFeatures(request, token, {
+      roleId, features: [...features, 'sales.*'], organizations: [organizationId],
+    })
+    const authorizedToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    await undoOk(request, authorizedToken, operation.undoToken, 'authorized closure undo')
+    expect((await readDeal(request, token, dealId)).status).toBe('open')
+  } finally {
+    await deleteEntityIfExists(request, token, dealsPath, dealId)
+    await deleteUserIfExists(request, token, userId)
+    await deleteRoleIfExists(request, token, roleId)
   }
 })
