@@ -1834,6 +1834,31 @@ describe('init command failure output', () => {
     consoleLogSpy.mockRestore()
   })
 
+  it.each([false, true])('marks only fallback init credentials as demo (explicit owner %s)', async (explicitOwner) => {
+    const previousEnv = process.env
+    process.env = { ...previousEnv, NODE_ENV: 'test' }
+    delete process.env.OM_INIT_SUPERADMIN_EMAIL
+    delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+
+    try {
+      const { BOOTSTRAP_DEMO_OWNER } = await import('@open-mercato/shared/lib/auth/bootstrapDemoOwner')
+      const { resolveInitSuperadminCredentials } = await import('../lib/init-secrets')
+      const fallback = resolveInitSuperadminCredentials([], {})
+      const mercato = await import('../mercato')
+      const explicitArguments = explicitOwner ? [`--email=${fallback.email}`, `--password=${fallback.password}`] : []
+      expect(await mercato.run(['node', 'mercato', 'init', ...explicitArguments])).toBe(0)
+      expect(authSetup).toHaveBeenCalledTimes(1)
+      const [args] = authSetup.mock.calls[0]
+      expect(Object.getOwnPropertyDescriptor(args, BOOTSTRAP_DEMO_OWNER)?.value).toBe(explicitOwner ? undefined : true)
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
   it('skips --include-demo-users when --no-demo-users is passed', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()

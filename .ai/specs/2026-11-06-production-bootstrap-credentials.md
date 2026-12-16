@@ -44,3 +44,7 @@ Uses shared password-policy helpers, modifies no tenant data access, adds no dep
 ### Production example portal accounts
 
 Production example seeding leaves the portal sample users absent unless the operator supplies `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique strong secret. The development path retains its sample data. Existing production accounts using public sample credentials need a password reset or deactivation, and operators should revoke their outstanding portal sessions. The public sample credentials cannot open a new password-authenticated session after the upgrade. The production admin demo-account endpoint keeps its response shape and returns an empty list.
+
+### Demo staff accounts and self-service setup
+
+The initializer identifies its fallback owner only when it supplies both the default email and password. Explicitly supplied credentials remain operator-owned even when a value matches a fallback. Auth setup disables demo staff accounts by the IDs provisioned during that invocation and limits writes to the setup tenant and organization. The same selection works for encrypted and plaintext email storage. Earlier installations need separate remediation for previously seeded demo accounts.

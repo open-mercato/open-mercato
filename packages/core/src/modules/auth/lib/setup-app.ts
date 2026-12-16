@@ -1,5 +1,6 @@
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -23,6 +24,7 @@ import {
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildPasswordSchema, getPasswordPolicy, isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
@@ -130,6 +132,7 @@ export function resolveDemoUserEmails(): DemoUserEmail[] {
 }
 
 export type SetupInitialTenantOptions = {
+  [BOOTSTRAP_DEMO_OWNER]?: boolean
   orgName: string
   primaryUser: PrimaryUserInput
   roleNames?: string[]
@@ -281,20 +284,11 @@ export async function setupInitialTenant(
 
   const prepareNewTenantUsers = async () => {
     const passwordHash = await resolvePasswordHash(primaryUser)
-    const isDemoPrimary = process.env.OM_INIT_FLOW === 'true'
-      && parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) === true
-      && !shouldKeepDemoSuperadminDuringInit()
-      && primaryUser.email.trim().toLowerCase() === DEMO_SUPERADMIN_EMAIL
-      && passwordHash !== null
-      && await getPasswordHasher().verify(DEMO_BOOTSTRAP_PASSWORD, passwordHash)
     const baseUsers: SetupUserSeed[] = [
-      { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser), isDemo: isDemoPrimary },
+      { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser), isDemo: options[BOOTSTRAP_DEMO_OWNER] === true },
     ]
     if (includeDerivedUsers) {
-      const adminOverride = readEnvValue(DERIVED_EMAIL_ENV.admin)
-      const employeeOverride = readEnvValue(DERIVED_EMAIL_ENV.employee)
-      const adminEmail = adminOverride ?? `admin@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
-      const employeeEmail = employeeOverride ?? `employee@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
+      const [, { email: adminEmail }, { email: employeeEmail }] = resolveDemoUserEmails()
       const envAdminPwd = readEnvValue('OM_INIT_ADMIN_PASSWORD')
       const envEmployeePwd = readEnvValue('OM_INIT_EMPLOYEE_PASSWORD')
       const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
@@ -314,8 +308,8 @@ export async function setupInitialTenant(
       // random one-time password and surface it via `generatedPassword` so the
       // operator can capture it. Production callers without env vars and
       // without the opt-in already threw above.
-      const fallbackAdminPwd = isProduction ? generateDerivedPassword() : DEMO_BOOTSTRAP_PASSWORD
-      const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_BOOTSTRAP_PASSWORD
+      const fallbackAdminPwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
+      const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
       const adminPasswordPlain = envAdminPwd ?? fallbackAdminPwd
       const employeePasswordPlain = envEmployeePwd ?? fallbackEmployeePwd
       const passwordSchema = buildPasswordSchema()
@@ -600,13 +594,13 @@ function addUniqueBaseUser(baseUsers: SetupUserSeed[], entry: SetupUserSeed) {
 }
 
 /**
- * Well-known demo password used by development bootstrap accounts in
+ * Well-known demo password seeded for derived admin@/employee@ accounts in
  * non-production (`NODE_ENV !== 'production'`) when no env override is set.
  * Keeps the documented `yarn dev` / `mercato init` DX predictable. Never used
  * in production: the production branch either consumes env-supplied values or
  * falls back to `generateDerivedPassword()` so credentials remain non-guessable.
  */
-const DEMO_BOOTSTRAP_PASSWORD = 'secret'
+const DEMO_DERIVED_PASSWORD = 'secret'
 
 /**
  * Generate a policy-compliant password with at least 96 bits of entropy for a derived
@@ -900,18 +894,12 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(
   if (!demoUserIds.length) return
   if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) !== true) return
   if (shouldKeepDemoSuperadminDuringInit()) return
-  for (const { role, email } of resolveDemoUserEmails()) {
+  for (const id of demoUserIds) {
     try {
       const user = await findOneWithDecryption(
         em,
         User,
-        {
-          tenantId,
-          organizationId,
-          id: { $in: [...demoUserIds] },
-          deletedAt: null,
-          $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }],
-        },
+        { id, tenantId, organizationId, deletedAt: null },
         {},
         { tenantId, organizationId },
       )
@@ -929,7 +917,8 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(
         await em.persist(user).flush()
       }
     } catch (error) {
-      logger.error('Failed to deactivate demo user', { role, email, err: error })
+      reportTelemetryError(error, { module: 'auth', code: 'auth.demo_user_deactivation_failed' })
+      logger.error('Failed to deactivate demo user', { userId: id, tenantId, organizationId, err: error })
     }
   }
 }

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -196,25 +196,33 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     }
   }, 60_000)
 
-  it('deactivates the encrypted default demo owner created by development init', async () => {
+  it.each([
+    { email: 'superadmin@acme.com', isDemo: false, encryption: 'true' },
+    { email: 'demo-owner@example.test', isDemo: true, encryption: 'true' },
+    { email: 'DemoOwner@Example.test', isDemo: true, encryption: 'false' },
+  ])('deactivates only a marked init owner ($isDemo) with encryption $encryption', async ({ email, isDemo, encryption }) => {
     const previousEnv = process.env
     process.env = {
       ...previousEnv,
       SELF_SERVICE_ONBOARDING_ENABLED: 'true',
       OM_INIT_FLOW: 'true',
       OM_INIT_SUPERADMIN_EMAIL: '',
+      TENANT_DATA_ENCRYPTION: encryption,
     }
     try {
+      const setup = options()
       const { tenantId, organizationId } = await setupInitialTenant(orm!.em.fork(), {
-        ...options(),
-        primaryUser: { email: 'superadmin@acme.com', hashedPassword: await getPasswordHasher().hash('secret') },
+        ...setup,
+        primaryUser: { ...setup.primaryUser, email },
+        [BOOTSTRAP_DEMO_OWNER]: isDemo,
       })
       const [owner] = await orm!.em.getConnection().execute(
         'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
         [tenantId, organizationId],
       )
-      expect(owner.email).not.toBe('superadmin@acme.com')
-      expect(owner).toMatchObject({ password_hash: null, is_confirmed: false })
+      if (encryption === 'false') expect(owner.email).toBe(email)
+      else expect(owner.email).not.toBe(email)
+      expect(owner).toMatchObject({ password_hash: isDemo ? null : expect.any(String), is_confirmed: !isDemo })
     } finally {
       process.env = previousEnv
     }

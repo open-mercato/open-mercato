@@ -78,7 +78,8 @@ export function resolveInitDerivedSecrets(options: {
 
 export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.ProcessEnv = process.env) {
   const argValue = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) || undefined
-  const email = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
+  const suppliedEmail = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL')
+  const email = suppliedEmail ?? DEFAULT_SUPERADMIN_EMAIL
   const suppliedPassword = argValue('--password') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD')
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
   const skipPolicyArg = args.find((arg) =>
@@ -98,7 +99,8 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
       throw new Error(t('cli.init.errors.superadminPasswordPolicy'))
     }
   }
-  return { email, password: suppliedPassword ?? DEFAULT_SUPERADMIN_PASSWORD, skipPasswordPolicy }
+  const isDemoOwner = !isProduction && suppliedEmail === undefined && suppliedPassword === undefined
+  return { email, password: suppliedPassword ?? DEFAULT_SUPERADMIN_PASSWORD, skipPasswordPolicy, isDemoOwner }
 }
 
 export function resolveStandaloneDevSuperadminWarning(

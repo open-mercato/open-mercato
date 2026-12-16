@@ -168,7 +168,7 @@ describe('production bootstrap superadmin credentials', () => {
   it('prefers command arguments over environment overrides', () => {
     expect(resolveInitSuperadminCredentials(['--email=owner@example.test', '--password=Unique-Owner-937!'], {
       NODE_ENV: ' Production ', OM_INIT_SUPERADMIN_PASSWORD: 'password', OM_INIT_SUPERADMIN_EMAIL: 'other@example.test',
-    })).toEqual({ email: 'owner@example.test', password: 'Unique-Owner-937!', skipPasswordPolicy: false })
+    })).toEqual({ email: 'owner@example.test', password: 'Unique-Owner-937!', skipPasswordPolicy: false, isDemoOwner: false })
   })
 
   it('uses the CLI locale for operator-facing production diagnostics', () => {
@@ -186,10 +186,18 @@ describe('production bootstrap superadmin credentials', () => {
 
   it.each([undefined, 'development', 'test', 'staging'])('preserves non-production defaults for %s', (nodeEnv) => {
     expect(resolveInitSuperadminCredentials([], { NODE_ENV: nodeEnv })).toEqual({
-      email: 'superadmin@acme.com', password: 'secret', skipPasswordPolicy: true,
+      email: 'superadmin@acme.com', password: 'secret', skipPasswordPolicy: true, isDemoOwner: true,
     })
     expect(resolveInitSuperadminCredentials([], { NODE_ENV: nodeEnv, OM_INIT_SUPERADMIN_PASSWORD: 'password' }).password).toBe('password')
     expect(resolveInitSuperadminCredentials(['--skip-password-policy=false'], { NODE_ENV: nodeEnv }).skipPasswordPolicy).toBe(false)
+  })
+
+  it('preserves explicit init owners even when the supplied credential matches a default', () => {
+    const defaults = resolveInitSuperadminCredentials([], {})
+    expect(resolveInitSuperadminCredentials([`--email=${defaults.email}`], {}).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials([`--password=${defaults.password}`], {}).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_EMAIL: defaults.email }).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_PASSWORD: defaults.password }).isDemoOwner).toBe(false)
   })
 })
 
