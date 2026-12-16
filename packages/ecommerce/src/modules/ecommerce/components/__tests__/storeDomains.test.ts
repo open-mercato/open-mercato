@@ -27,6 +27,11 @@ describe('describeDomainFailureReason', () => {
       'ecommerce.backend.store.domains.failure.apexNotEnabled',
       { actual: '1.2.3.4' },
     ],
+    [
+      'ownership_unverified',
+      'ecommerce.backend.store.domains.failure.ownershipUnverified',
+      {},
+    ],
   ])('maps %s to a translation key', (reason, key, params) => {
     expect(describeDomainFailureReason(reason)).toEqual(expect.objectContaining({ key, params }))
   })

@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import { runWithRequestScopeContainer } from '../di/request-scope'
 import type { OrganizationScope } from '../auth/principal-service'
 import {
   bridgeLegacyGuard,
@@ -138,20 +139,22 @@ export async function runRouteMutationGuards(params: {
 
   const userFeatures = await resolveRouteUserFeatures(container, auth)
 
-  const guardResult = await runMutationGuards(
-    allGuards,
-    {
-      tenantId: auth.tenantId,
-      organizationId: auth.organizationId ?? null,
-      userId: auth.userId,
-      resourceKind: input.resourceKind,
-      resourceId: input.resourceId ?? null,
-      operation,
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input.mutationPayload ?? null,
-    },
-    { userFeatures },
+  const guardResult = await runWithRequestScopeContainer(container, () =>
+    runMutationGuards(
+      allGuards,
+      {
+        tenantId: auth.tenantId,
+        organizationId: auth.organizationId ?? null,
+        userId: auth.userId,
+        resourceKind: input.resourceKind,
+        resourceId: input.resourceId ?? null,
+        operation,
+        requestMethod: req.method,
+        requestHeaders: req.headers,
+        mutationPayload: input.mutationPayload ?? null,
+      },
+      { userFeatures },
+    ),
   )
 
   if (!guardResult.ok) {
@@ -171,17 +174,19 @@ export async function runRouteMutationGuards(params: {
     runAfterSuccess: async (resourceId = input.resourceId ?? '', legacyResourceId) => {
       for (const { guard, metadata } of guardResult.afterSuccessCallbacks) {
         try {
-          await guard.afterSuccess!({
-            tenantId: auth.tenantId,
-            organizationId: auth.organizationId ?? null,
-            userId: auth.userId,
-            resourceKind: input.resourceKind,
-            resourceId: guard === legacyGuard ? legacyResourceId ?? resourceId : resourceId,
-            operation,
-            requestMethod: req.method,
-            requestHeaders: req.headers,
-            metadata,
-          })
+          await runWithRequestScopeContainer(container, () =>
+            guard.afterSuccess!({
+              tenantId: auth.tenantId,
+              organizationId: auth.organizationId ?? null,
+              userId: auth.userId,
+              resourceKind: input.resourceKind,
+              resourceId: guard === legacyGuard ? legacyResourceId ?? resourceId : resourceId,
+              operation,
+              requestMethod: req.method,
+              requestHeaders: req.headers,
+              metadata,
+            }),
+          )
         } catch (error) {
           try {
             getTelemetryRuntime()?.reportError(error, {
