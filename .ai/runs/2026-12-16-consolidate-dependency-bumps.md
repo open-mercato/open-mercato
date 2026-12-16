@@ -51,13 +51,13 @@ Consolidate the three remaining dependency/package-bump open PRs that still appl
 
 ### Phase 1: Apply dependency updates with author attribution
 
-- [ ] 1.1 Apply #11824 firebase-admin ^14.5.1 upgrade in packages/channel-fcm
-- [ ] 1.2 Apply #12497 runtime dependencies in packages/shared and packages/ui
-- [ ] 1.3 Apply #12713 semver ^7.8.6 bump, resolutions, template mirror, and security test
+- [x] 1.1 Apply #11824 firebase-admin ^14.5.1 upgrade in packages/channel-fcm — fac25d178d
+- [x] 1.2 Apply #12497 runtime dependencies in packages/shared and packages/ui — c1ff405939
+- [x] 1.3 Apply #12713 semver ^7.8.6 bump, resolutions, template mirror, and security test — 8e9b3c2d04
 
 ### Phase 2: Lockfile refresh & validation
 
-- [ ] 2.1 Regenerate yarn.lock and run targeted FCM, semver security, and template checks
+- [x] 2.1 Regenerate yarn.lock and run targeted FCM, semver security, and template checks — 81b300550e
 - [ ] 2.2 Run configured validation gate
 
 ### Phase 3: PR lifecycle, review & QA
