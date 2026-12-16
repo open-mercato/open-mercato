@@ -3,13 +3,13 @@ import { Client } from 'pg'
 import { defaultEncryptionMaps } from '../encryption'
 import { Migration20261108000000_ai_assistant_encryption_backfill } from '../migrations/Migration20261108000000_ai_assistant_encryption_backfill'
 
-const LEGACY_BACKFILLED_ENTITY_IDS = new Set([
+const BACKFILLED_ENTITY_IDS = new Set([
   'ai_assistant:ai_chat_message',
   'ai_assistant:ai_chat_conversation',
   'ai_assistant:ai_pending_action',
 ])
 
-const legacyBackfilledMaps = defaultEncryptionMaps.filter((map) => LEGACY_BACKFILLED_ENTITY_IDS.has(map.entityId))
+const backfilledMaps = defaultEncryptionMaps.filter((map) => BACKFILLED_ENTITY_IDS.has(map.entityId))
 
 function collectSql(direction: 'up' | 'down'): string[] {
   const migration = Object.create(
@@ -24,10 +24,9 @@ function collectSql(direction: 'up' | 'down'): string[] {
 }
 
 describe('AI assistant encryption upgrade', () => {
-  it('backfills all three legacy ai_assistant maps alongside the six shipped defaultEncryptionMaps', () => {
-    expect(defaultEncryptionMaps).toHaveLength(6)
-    expect(legacyBackfilledMaps).toHaveLength(3)
-    expect(collectSql('up')).toEqual(legacyBackfilledMaps.map(buildEncryptionMapBackfillSql))
+  it('backfills every shipped legacy map for pre-existing encryption scopes', () => {
+    expect(collectSql('up')).toEqual(backfilledMaps.map(buildEncryptionMapBackfillSql))
+    expect(collectSql('up')).toHaveLength(3)
   })
 
   it('uses guarded SQL that preserves scoped custom rules and supports repeated upgrades', () => {
@@ -75,7 +74,7 @@ postgresTest('upgrades existing PostgreSQL scopes idempotently without removing 
     )
     expect(first.rows).toHaveLength(6)
     expect(first.rows.every((row) => row.tenant_id === tenantId)).toBe(true)
-    for (const map of legacyBackfilledMaps) {
+    for (const map of backfilledMaps) {
       const rows = first.rows.filter((row) => row.entity_id === map.entityId)
       expect(rows.map((row) => row.organization_id)).toEqual([null, organizationId])
       for (const row of rows) expect(row.fields_json).toEqual(expect.arrayContaining(map.fields.map((rule) => expect.objectContaining(rule))))

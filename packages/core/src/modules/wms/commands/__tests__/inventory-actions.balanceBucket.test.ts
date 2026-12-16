@@ -138,7 +138,7 @@ function mockLookups(calls: string[], balanceLookups: Array<BalanceRow | null>) 
   findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
     if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
     if (entity === WarehouseLocation) {
-      return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+      return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
     }
     if (entity === InventoryBalance) {
       calls.push(`find-balance:${String(where.location)}`)
@@ -313,7 +313,7 @@ describe('wms inventory balance bucket creation', () => {
     findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
       if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
-        return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+        return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
       }
       if (entity === InventoryBalance) {
         calls.push(`find-balance:${String(where.location)}:${String(where.serialNumber)}`)
@@ -382,7 +382,7 @@ describe('wms inventory balance bucket creation', () => {
       findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
-          return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+          return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
         if (entity === InventoryBalance) {
           calls.push(`find-balance:${String(where.location)}`)
