@@ -44,6 +44,7 @@ const PORTAL_FEATURES = [
   { id: 'portal.users.manage', labelKey: 'customer_accounts.admin.portalFeatures.users.manage', fallback: 'Manage team members', descriptionKey: 'customer_accounts.admin.portalFeatures.users.manage.description', descriptionFallback: 'Allows editing roles and removing team members' },
   { id: 'portal.tasks.view', labelKey: 'customer_accounts.admin.portalFeatures.tasks.view', fallback: 'View tasks', descriptionKey: 'customer_accounts.admin.portalFeatures.tasks.view.description', descriptionFallback: 'Allows viewing workflow tasks assigned to this customer' },
   { id: 'portal.tasks.complete', labelKey: 'customer_accounts.admin.portalFeatures.tasks.complete', fallback: 'Complete tasks', descriptionKey: 'customer_accounts.admin.portalFeatures.tasks.complete.description', descriptionFallback: 'Allows submitting and completing assigned workflow tasks' },
+  { id: 'portal.security.mfa.manage', labelKey: 'customer_accounts.admin.portalFeatures.security.mfa.manage', fallback: 'Manage two-step verification', descriptionKey: 'customer_accounts.admin.portalFeatures.security.mfa.manage.description', descriptionFallback: 'Allows setting up and removing two-step verification methods on the portal Security page' },
 ]
 
 const FEATURE_GROUPS: Array<{ id: string; labelKey: string; fallback: string; features: string[] }> = (() => {

@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -34,9 +35,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(health)
   } catch (error) {
     logger.error('AI Health — Error', { err: error })
-    return NextResponse.json(
-      { error: 'Failed to check health', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'ai_assistant',
+      code: 'ai_assistant.health_failed',
+      body: (message) => ({ error: 'Failed to check health', message }),
+    })
   }
 }

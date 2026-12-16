@@ -158,6 +158,29 @@ describe('defineAgentTool', () => {
     )
   })
 
+  it('passes the key principal of the calling context to the nested agent run', async () => {
+    seedAgent()
+    await buildTool().handler(
+      { input: 'Review product 42' },
+      buildContext({ principalApiKeyId: 'key-1', apiKeyUserId: 'user-9' }),
+    )
+
+    expect(runAiAgentObjectMock.mock.calls[0][0].authContext).toMatchObject({
+      userId: 'user-1',
+      principalApiKeyId: 'key-1',
+      apiKeyUserId: 'user-9',
+    })
+  })
+
+  it('passes no key principal to the nested agent run for a caller without one', async () => {
+    seedAgent()
+    await buildTool().handler({ input: 'Review product 42' }, buildContext({ apiKeyUserId: 'user-9' }))
+
+    const authContext = runAiAgentObjectMock.mock.calls[0][0].authContext
+    expect(authContext).not.toHaveProperty('principalApiKeyId')
+    expect(authContext).not.toHaveProperty('apiKeyUserId')
+  })
+
   it('maps the in-process agent channel to the chat run channel and uses toPrompt', async () => {
     seedAgent()
     const tool = defineAgentTool({
@@ -183,6 +206,15 @@ describe('defineAgentTool', () => {
     expect(error).toBeInstanceOf(AgentToolError)
     expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'agent_features_denied' })
     expect(error.message).not.toContain('catalog.products.view')
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses to start a nested agent run on the external-runtime channel', async () => {
+    seedAgent()
+    const error = await buildTool()
+      .handler({ input: 'x' }, buildContext({ channel: 'external-runtime' }))
+      .catch((caught) => caught)
+    expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'execution_mode_not_supported' })
     expect(runAiAgentObjectMock).not.toHaveBeenCalled()
   })
 
@@ -299,6 +331,47 @@ describe('defineAgentTool', () => {
     })
     const tool = buildTool({ timeoutMs: 5 })
     await expect(tool.handler({ input: 'x' }, buildContext({}, dispatcher))).rejects.toThrow(/timed out/)
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('aborts a dispatcher run when the caller signal aborts', async () => {
+    let capturedSignal: AbortSignal | undefined
+    const dispatcher = buildDispatcher()
+    dispatcher.runObject.mockImplementation(({ signal }: { signal: AbortSignal }) => {
+      capturedSignal = signal
+      return new Promise(() => undefined)
+    })
+    const caller = new AbortController()
+    const pending = buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }, dispatcher))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(capturedSignal?.aborted).toBe(false)
+    caller.abort()
+    await expect(pending).rejects.toThrow(/cancelled by the caller/)
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('does not start a dispatcher run when the caller signal is already aborted', async () => {
+    const dispatcher = buildDispatcher()
+    const caller = new AbortController()
+    caller.abort()
+    await expect(
+      buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }, dispatcher)),
+    ).rejects.toThrow(/cancelled by the caller/)
+    expect(dispatcher.runObject).not.toHaveBeenCalled()
+  })
+
+  it('aborts a local run when the caller signal aborts', async () => {
+    seedAgent()
+    let capturedSignal: AbortSignal | undefined
+    runAiAgentObjectMock.mockImplementation(({ abortSignal }: { abortSignal: AbortSignal }) => {
+      capturedSignal = abortSignal
+      return new Promise(() => undefined)
+    })
+    const caller = new AbortController()
+    const pending = buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }))
+    await new Promise((resolve) => setImmediate(resolve))
+    caller.abort()
+    await expect(pending).rejects.toThrow(/cancelled by the caller/)
     expect(capturedSignal?.aborted).toBe(true)
   })
 

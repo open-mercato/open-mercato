@@ -9,6 +9,7 @@ import type { TraceIngest, TraceSpanIngest } from '../../data/validators'
 import { ingestTrace, SUMMARY_CHAR_LIMIT } from '../trace/traceIngestionService'
 import { createArtifactResultOffloader } from '../trace/artifactStore'
 import { evaluateRun } from '../eval/evalRuntimeService'
+import { enqueueSampledLiveJudge } from '../eval/enqueueLiveJudge'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { invalidateAgentRunCache } from '../crudCache'
 import { withRuntimeAuditWrite } from '../identity/agentWriteScope'
@@ -20,14 +21,18 @@ import {
   GEN_AI_OUTPUT_TYPES,
   IGNORABLE_CALL_SETTINGS,
   type IgnorableCallSetting,
-  LEGACY_LLM_ATTRIBUTES,
+  buildLlmUsageAttributes,
   OM_LLM_ATTRIBUTES,
   STOP_SEQUENCES_MAX_COUNT,
   STOP_SEQUENCE_MAX_CHARS,
 } from '../trace/genAiAttributes'
-import { computeCostMicros } from './modelPricing'
+import { computeCost } from '../pricing/costCalculator'
+import { resolveStaticPriceSchedule } from '../pricing/priceResolver'
+import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
+import type { NormalizedUsage, PriceSchedule } from '../pricing/types'
 import type { NativeModelCallRecord } from './nativeModelCallRecorder'
 import { offloadModelCallContent, withoutContent } from './nativeContentOffload'
+import { createCostCurrencyResolver } from '../pricing/costMoney'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'native-trace-capture' })
 
@@ -53,18 +58,23 @@ const logger = createLogger('agent_orchestrator').child({ component: 'native-tra
 
 export type NativeStepToolCall = Pick<ExtractedToolCall, 'toolName' | 'args' | 'result' | 'error'> & {
   durationMs: number
+  toolCallId?: string | null
 }
 
 export type NativeStepRecord = {
   modelId: string
   finishReason: string
   usage: { inputTokens: number; outputTokens: number }
+  /** Provider-agnostic usage of this model request (cache / reasoning split), when the SDK reported it. */
+  usageDetail?: NormalizedUsage | null
   toolCalls: NativeStepToolCall[]
   /** Wall-clock ms when the step's onStepFinish fired. */
   endedAtMs: number
   call?: NativeModelCallRecord
   /** Requested settings the provider dropped for this step (`unsupported` warnings). */
   ignoredSettings?: IgnorableCallSetting[]
+  /** Optional runner-assigned step role (e.g. `structured_output_repair`). */
+  stepKind?: string
 }
 
 export type NativeTraceInput = {
@@ -84,10 +94,12 @@ export type NativeTraceInput = {
   fallbackIgnoredSettings?: IgnorableCallSetting[]
   /** Run manifest facts; when present the payload carries one `run.manifest` system span. */
   manifest?: RunManifestInput | null
-  /** Per-step metadata level; `off` keeps the legacy llm span attributes only. Defaults to `metadata`. */
+  /** Per-step metadata level; `off` keeps the `gen_ai` usage attributes only. Defaults to `metadata`. */
   captureLevel?: RunManifestCaptureLevel
   /** At `full`, also mask personal data in the offloaded request/response content. */
   redactPii?: boolean
+  /** The price schedule the run's cost was computed with; spans price their call with the same version. */
+  priceSchedule?: PriceSchedule | null
 }
 
 /**
@@ -104,16 +116,19 @@ export function buildNativeStepRecord(
   const raw = (event && typeof event === 'object' ? event : {}) as RawStepEvent
   const meta = extractStepMeta(raw)
   const ignoredSettings = extractIgnoredCallSettings((raw as { warnings?: unknown }).warnings)
+  const usageDetail = normalizeAiSdkUsage((raw as { usage?: unknown }).usage)
   return {
     modelId: meta.modelId,
     finishReason: meta.finishReason,
     usage: { inputTokens: meta.usage.inputTokens, outputTokens: meta.usage.outputTokens },
+    ...(usageDetail ? { usageDetail } : {}),
     toolCalls: extractStepToolCalls(raw).map((toolCall) => ({
       toolName: toolCall.toolName,
       args: toolCall.args,
       result: toolCall.result,
       ...(toolCall.error ? { error: toolCall.error } : {}),
       durationMs: toolCall.durationMs ?? 0,
+      ...(toolCall.toolCallId ? { toolCallId: toolCall.toolCallId } : {}),
     })),
     endedAtMs,
     ...(ignoredSettings.length > 0 ? { ignoredSettings } : {}),
@@ -207,6 +222,7 @@ function buildCallMetadataAttributes(
   captureLevel: RunManifestCaptureLevel,
   fallbackUsage: { inputTokens?: number; outputTokens?: number } | null | undefined,
   ignoredSettings: readonly IgnorableCallSetting[],
+  priceSchedule: PriceSchedule | null = null,
 ): SpanAttributes {
   const attributes: SpanAttributes = {
     [GEN_AI_ATTRIBUTES.operationName]: GEN_AI_OPERATIONS.chat,
@@ -225,11 +241,19 @@ function buildCallMetadataAttributes(
   assignNumber(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens, call.usage.reasoningTokens)
   if (call.finishReason) attributes[GEN_AI_ATTRIBUTES.responseFinishReasons] = [call.finishReason]
   assignNumber(attributes, OM_LLM_ATTRIBUTES.latencyMs, call.latencyMs)
-  const cost = computeCostMicros(call.responseModel ?? call.requestModel, { inputTokens, outputTokens })
+  const schedule =
+    priceSchedule ?? resolveStaticPriceSchedule({ model: call.responseModel ?? call.requestModel, provider: call.provider })
+  const callUsage = normalizeAiSdkUsage({
+    inputTokens,
+    outputTokens,
+    cachedInputTokens: call.usage.cachedInputTokens,
+    reasoningTokens: call.usage.reasoningTokens,
+  })
+  const cost = schedule && callUsage ? computeCost(callUsage, schedule) : null
   if (cost) {
-    attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.micros
+    attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.totalMicros
     attributes[OM_LLM_ATTRIBUTES.costCurrency] = cost.currency
-    attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.pricingSource
+    attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.source
   } else {
     attributes[OM_LLM_ATTRIBUTES.costPricingSource] = 'unknown'
   }
@@ -273,7 +297,7 @@ function pickContentReferences(attributes: SpanAttributes): SpanAttributes {
 }
 
 /**
- * Llm span attributes for one model call: the legacy keys always, plus the
+ * Llm span attributes for one model call: the `gen_ai` usage keys always, plus the
  * gen_ai / om metadata keys when a call record exists and the capture level is
  * not `off`. The result fits the ingest attribute cap — stop sequences are
  * dropped first, then the content redaction counts, then the metadata keys.
@@ -281,22 +305,30 @@ function pickContentReferences(attributes: SpanAttributes): SpanAttributes {
  * cannot lose its pointer to stored content.
  */
 function buildLlmSpanAttributes(
-  legacy: SpanAttributes | null,
+  usage: SpanAttributes | null,
   call: NativeModelCallRecord | null | undefined,
   captureLevel: RunManifestCaptureLevel,
   fallbackUsage?: { inputTokens?: number; outputTokens?: number } | null,
   ignoredSettings: readonly IgnorableCallSetting[] = [],
+  priceSchedule: PriceSchedule | null = null,
+  stepKind?: string,
 ): SpanAttributes | null {
-  if (captureLevel === 'off' || !call) return legacy
-  const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings)
-  const combined = { ...(legacy ?? {}), ...metadata }
+  if (captureLevel === 'off') return usage
+  const stepKindAttr: SpanAttributes = stepKind ? { [OM_LLM_ATTRIBUTES.stepKind]: stepKind } : {}
+  if (!call) {
+    return stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
+  }
+  const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings, priceSchedule)
+  const combined = { ...(usage ?? {}), ...metadata, ...stepKindAttr }
   if (fitsSpanAttributeCap(combined)) return combined
   const withoutStopSequences = withoutKey(combined, GEN_AI_ATTRIBUTES.requestStopSequences)
   if (fitsSpanAttributeCap(withoutStopSequences)) return withoutStopSequences
   const withoutRedactions = withoutKey(withoutStopSequences, OM_LLM_ATTRIBUTES.contentRedactions)
   if (fitsSpanAttributeCap(withoutRedactions)) return withoutRedactions
-  if (!contentOutcomeFor(call, captureLevel)) return legacy
-  return { ...(legacy ?? {}), ...pickContentReferences(withoutRedactions) }
+  if (!contentOutcomeFor(call, captureLevel)) {
+    return stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
+  }
+  return { ...(usage ?? {}), ...stepKindAttr, ...pickContentReferences(withoutRedactions) }
 }
 
 /**
@@ -323,15 +355,13 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
       durationMs: Math.max(0, step.endedAtMs - stepStartMs),
       status: 'ok',
       attributes: buildLlmSpanAttributes(
-        {
-          [LEGACY_LLM_ATTRIBUTES.inputTokens]: step.usage.inputTokens,
-          [LEGACY_LLM_ATTRIBUTES.outputTokens]: step.usage.outputTokens,
-          [LEGACY_LLM_ATTRIBUTES.finishReason]: step.finishReason,
-        },
+        buildLlmUsageAttributes(step.usage, step.finishReason),
         step.call,
         captureLevel,
         step.usage,
         step.ignoredSettings,
+        input.priceSchedule ?? null,
+        step.stepKind,
       ),
     })
     for (let toolIndex = 0; toolIndex < step.toolCalls.length; toolIndex += 1) {
@@ -348,6 +378,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
         endedAt: isoAt(toolEndMs),
         durationMs: toolDurationMs,
         status: toolCall.error ? 'error' : 'ok',
+        ...(toolCall.toolCallId ? { attributes: { [GEN_AI_ATTRIBUTES.toolCallId]: toolCall.toolCallId } } : {}),
         toolCalls: [
           {
             toolName: toolCall.toolName,
@@ -366,15 +397,16 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
   if (spans.length === 0) {
     const syntheticAttributes = buildLlmSpanAttributes(
       input.fallbackUsage
-        ? {
-            [LEGACY_LLM_ATTRIBUTES.inputTokens]: input.fallbackUsage.inputTokens ?? 0,
-            [LEGACY_LLM_ATTRIBUTES.outputTokens]: input.fallbackUsage.outputTokens ?? 0,
-          }
+        ? buildLlmUsageAttributes({
+            inputTokens: input.fallbackUsage.inputTokens ?? 0,
+            outputTokens: input.fallbackUsage.outputTokens ?? 0,
+          })
         : null,
       input.fallbackCall,
       captureLevel,
       input.fallbackUsage,
       input.fallbackIgnoredSettings,
+      input.priceSchedule ?? null,
     )
     spans.push({
       externalSpanId: `${input.runId}:0`,
@@ -479,6 +511,7 @@ export async function captureNativeRunTrace(
     const result = await withRuntimeAuditWrite(() =>
       ingestTrace(em, scope, buildNativeTracePayload(prepared), {
         offloadArtifactResult: createArtifactResultOffloader(container, scope),
+        resolveCostCurrency: createCostCurrencyResolver(container),
         trustSpanContentKeys: true,
       }),
     )
@@ -489,10 +522,11 @@ export async function captureNativeRunTrace(
     )
     // Parity with the `trace.ingest` command (used by the OpenCode/HMAC path):
     // score the run online (deterministic assertions + the golden-match plane) on
-    // the same EM. Without this, native runs never get an eval verdict or a golden
-    // comparison — only OpenCode runs did. The async llm_judge tier stays on the
-    // command path. Best-effort: wrapped by the outer try so it never fails the run.
+    // the same EM, then enqueue the sampled async `llm_judge` tier when enabled
+    // (eval replays are skipped inside the helper). Best-effort: wrapped by the
+    // outer try (and inside the helper) so neither evaluation nor enqueue can fail the run.
     await withRuntimeAuditWrite(() => evaluateRun(em, scope, result.runId))
+    await enqueueSampledLiveJudge(em, scope, result.runId, input.agentId)
   } catch (err) {
     logger.warn('native trace capture failed for run', {
       runId: input.runId,

@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -12,7 +13,7 @@ import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/
 import { AgentEvalSuiteRun } from '../../data/entities'
 import { evalRunCreateSchema, evalRunListQuerySchema } from '../../data/validators'
 import { replaySuiteRun } from '../../lib/eval/evalReplayService'
-import { readEvalSetPointer } from '../../lib/eval/manifest'
+import { SUITE_RUN_PLAIN_FIELDS } from '../../lib/eval/suiteRunFields'
 import { AGENT_ORCHESTRATOR_EVAL_SUITE_QUEUE, getAgentOrchestratorQueue } from '../../lib/queue'
 import type {
   CompleteEvalRunCommandInput,
@@ -41,14 +42,10 @@ const MAX_SYNCHRONOUS_CASE_RUNS = 5
 
 const errorSchema = z.object({ error: z.string() })
 
-function toScope(auth: { tenantId?: string | null; orgId?: string | null }) {
-  return { tenantId: auth.tenantId as string, organizationId: auth.orgId as string }
-}
-
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  if (!auth.tenantId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
 
   const url = new URL(req.url)
   const parsed = evalRunListQuerySchema.safeParse(Object.fromEntries(url.searchParams))
@@ -56,9 +53,11 @@ export async function GET(req: Request) {
   const query = parsed.data
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   const em = (container.resolve('em') as EntityManager).fork()
 
-  const scope = toScope(auth)
+  const scope = { tenantId: auth.tenantId, organizationId }
   const where: Record<string, unknown> = { ...scope }
   if (query.agentDefinitionId) where.agentDefinitionId = query.agentDefinitionId
   if (query.status) where.status = query.status
@@ -68,6 +67,7 @@ export async function GET(req: Request) {
     AgentEvalSuiteRun,
     where,
     {
+      fields: [...SUITE_RUN_PLAIN_FIELDS],
       orderBy: { createdAt: 'DESC' },
       limit: query.pageSize,
       offset: (query.page - 1) * query.pageSize,
@@ -89,11 +89,14 @@ export async function GET(req: Request) {
       repeat_count: run.repeatCount,
       judge_may_gate: run.judgeMayGate,
       eval_set_version: run.evalSetVersion ?? null,
-      manifest_hash: readEvalSetPointer(run.summary)?.version ?? null,
+      eval_set_snapshot_id: run.evalSetSnapshotId ?? null,
+      manifest_hash: run.manifestHash ?? null,
+      agent_version: run.agentVersion ?? null,
       triggered_by: run.triggeredBy ?? null,
       started_at: run.startedAt?.toISOString() ?? null,
       finished_at: run.finishedAt?.toISOString() ?? null,
       created_at: run.createdAt.toISOString(),
+      updated_at: run.updatedAt?.toISOString() ?? null,
     })),
     total,
     page: query.page,
@@ -104,7 +107,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId || !auth.sub) {
+  if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -118,14 +121,18 @@ export async function POST(req: Request) {
   const requested = input.evalCaseIds ? input.evalCaseIds.length * input.repeatCount : null
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
   const commandBus = container.resolve('commandBus') as CommandBus
-  const scope = toScope(auth)
+  const scope = { tenantId: auth.tenantId, organizationId }
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth: { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId } as CommandRuntimeContext['auth'],
+    auth: { sub: auth.sub, tenantId: auth.tenantId, orgId: organizationId } as CommandRuntimeContext['auth'],
     organizationScope: null,
-    selectedOrganizationId: auth.orgId,
-    organizationIds: [auth.orgId],
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
     request: req,
   }
 
@@ -189,7 +196,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Paginated history of evaluation runs for the organization',
       description:
-        'Suite-run history, newest first. Filterable by agentDefinitionId and status. pageSize is capped at 100. Each item carries eval_set_version (the pin column) and manifest_hash (the frozen eval-set manifest hash from the summary pointer, null for runs that predate manifests). Gated by agent_orchestrator.eval.manage.',
+        'Suite-run history, newest first. Filterable by agentDefinitionId and status. pageSize is capped at 100. Each item carries eval_set_version (the pin column), eval_set_snapshot_id and manifest_hash (the frozen eval-set snapshot and its content hash, null for runs that predate snapshots) and agent_version (stamped when the suite completes). The list reads plain columns only; the encrypted summary is never loaded. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'Paged suite runs' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
@@ -200,7 +207,7 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Run an evaluation of an agent against selected approved eval cases or a frozen snapshot',
       requestBody: { contentType: 'application/json', schema: evalRunCreateSchema },
       description:
-        'Replays each selected case through the real agent runtime (FRESH inference under the agent\'s own principal, propose-only: no proposal is ever disposed) and scores the resulting run against the effective assertion set. Only approved cases are accepted. Optional `snapshot` pins a frozen eval-set manifest: "latest" freezes the current approved cases and assertions, "sha256:<hex>" replays a previously frozen manifest; either way the suite run\'s evalSetVersion becomes the manifest hash, evalCaseIds becomes optional (it narrows the manifest\'s cases when given) and baselines compare only against runs of the identical dataset. Without `snapshot` the run is unpinned as before, though the manifest is still frozen and reported. Optional `callSettings` (temperature, topP, topK, maxOutputTokens, seed, stopSequences, presencePenalty, frequencyPenalty; capped, providerOptions rejected) override the agent\'s modelSettings key by key for every case run and are recorded on the suite run summary as __evalRun. Selections of 5 case runs or fewer execute inline and return 200 with the finished summary; larger ones are queued and return 202 with status "queued" — follow them via the eval_case_run.* SSE events. Gated by agent_orchestrator.eval.run.',
+        'Replays each selected case through the real agent runtime (FRESH inference under the agent\'s own principal, propose-only: no proposal is ever disposed) and scores the resulting run against the effective assertion set. Only approved cases are accepted. Optional `snapshot` pins a frozen eval-set manifest: "latest" freezes the current approved cases and assertions, "sha256:<hex>" replays a previously frozen manifest; either way the suite run\'s evalSetVersion becomes the manifest hash, evalCaseIds becomes optional (it narrows the manifest\'s cases when given) and baselines compare only against runs of the identical dataset. Without `snapshot` the run is unpinned as before, though the manifest is still frozen and reported. Optional `callSettings` (temperature, topP, topK, maxOutputTokens, seed, stopSequences, presencePenalty, frequencyPenalty; capped, providerOptions rejected) override the agent\'s modelSettings key by key for every case run and are recorded on the suite run as call_settings. Selections of 5 case runs or fewer execute inline and return 200 with the finished summary; larger ones are queued and return 202 with status "queued" — follow them via the eval_case_run.* SSE events. Gated by agent_orchestrator.eval.run.',
       responses: [
         { status: 200, description: 'The completed suite run summary (executed inline)' },
         { status: 202, description: 'The suite run was queued for the eval worker' },

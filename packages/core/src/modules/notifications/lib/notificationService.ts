@@ -1,3 +1,5 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -42,6 +44,7 @@ import {
 import { inAppVisibleFilter, inAppVisibleSql, isInAppVisible } from './notificationVisibility'
 
 const logger = createLogger('notifications').child({ component: 'service' })
+const FEATURE_AUTHORIZATION_BATCH_SIZE = 200
 
 function debug(message: string, ...details: unknown[]): void {
   logger.debug(message, details.length ? { details } : undefined)
@@ -192,14 +195,20 @@ async function findScopedNotificationOrThrow(
   return notification
 }
 
+// Recipient-targeted browser events without an organization use the SSE bridge's legacy
+// audience (tenant plus recipients). Their wildcard subscribers still receive no routing scope.
+function notificationSseScope(source: NotificationTenantContext) {
+  return source.organizationId == null ? undefined : organizationEventScope(source)
+}
+
 async function emitNotificationSseEvents(
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> },
   notifications: Notification[],
   ctx: NotificationServiceContext,
 ): Promise<void> {
   // Live bell updates only for notifications actually delivered to the in-app channel; the others
   // exist as records but must not bump anyone's badge/inbox.
-  const visible = notifications.filter((notification) => isInAppVisible(notification.channels))
+  const visible = notifications.filter((notification) => isInAppVisible(notification.channels, notification.expiresAt))
   if (visible.length === 0) return
 
   const visibleRecipientUserIds = Array.from(new Set(visible.map((n) => n.recipientUserId)))
@@ -208,7 +217,7 @@ async function emitNotificationSseEvents(
     organizationId: normalizeOrgScope(ctx.organizationId),
     recipientUserIds: visibleRecipientUserIds,
     count: visible.length,
-  })
+  }, notificationSseScope(ctx))
 
   for (const notification of visible) {
     await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
@@ -216,7 +225,7 @@ async function emitNotificationSseEvents(
       organizationId: notification.organizationId ?? null,
       recipientUserId: notification.recipientUserId,
       notification: toNotificationDto(notification),
-    })
+    }, notificationSseScope(notification))
   }
 }
 
@@ -266,6 +275,12 @@ export interface NotificationServiceContext {
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
   restrictRecipientsToOrganization?: boolean
+  /**
+   * Features a recipient must hold besides `requiredFeature` (wildcard-aware RBAC).
+   * Checked by the organization-restricted fan-out, so it requires
+   * `restrictRecipientsToOrganization: true`; without it the fan-out is skipped.
+   */
+  additionalRequiredFeatures?: string[]
 }
 
 export type CreateBatchNotificationOptions = {
@@ -298,11 +313,16 @@ export interface NotificationService {
     sourceEntityId: string,
     ctx: NotificationServiceContext
   ): Promise<number>
+  deleteByGroupKey?(
+    type: string,
+    groupKey: string,
+    ctx: NotificationServiceContext
+  ): Promise<number>
 }
 
 export interface NotificationServiceDeps {
   em: EntityManager
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> }
+  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
   commandBus?: {
     execute: (
       commandId: string,
@@ -428,13 +448,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       // Always emit the domain event (drives the deliver subscriber → push/email/…). Only bump the
       // live in-app bell when this notification is actually visible in-app.
       await emitNotificationCreated(eventBus, notification, ctx)
-      if (isInAppVisible(notification.channels)) {
+      if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
-        })
+        }, notificationSseScope(notification))
       }
 
       return notification
@@ -485,7 +505,20 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const em = rootEm.fork()
 
       const db = getDb(em)
-      const recipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      const roleRecipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      let recipientUserIds = roleRecipientUserIds
+      const organizationId = ctx.organizationId
+      if (organizationId && roleRecipientUserIds.length > 0) {
+        if (container) {
+          const rbac = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationAccess'>
+          recipientUserIds = await rbac.filterUsersByOrganizationAccess(roleRecipientUserIds, {
+            tenantId: ctx.tenantId,
+            organizationId,
+          })
+        } else {
+          recipientUserIds = await getScopedNotificationRecipientUserIds(db, ctx.tenantId, organizationId, roleRecipientUserIds)
+        }
+      }
       if (recipientUserIds.length === 0) {
         return []
       }
@@ -521,24 +554,22 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return []
       }
 
+      const additionalRequiredFeatures = input.additionalRequiredFeatures ?? []
+      if (additionalRequiredFeatures.length > 0 && !input.restrictRecipientsToOrganization) {
+        logger.warn('Feature fan-out with additional required features skipped because it is not organization-restricted', {
+          tenantId: ctx.tenantId,
+          requiredFeature: input.requiredFeature,
+        })
+        return []
+      }
+
       let authorizedRecipientUserIds = recipientUserIds
-      if (input.restrictRecipientsToOrganization) {
+      if (input.restrictRecipientsToOrganization ?? Boolean(ctx.organizationId)) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
         if (!ctx.organizationId) {
           logger.warn('Organization-restricted feature fan-out skipped because organization scope is missing', {
             tenantId: ctx.tenantId,
             requiredFeature: input.requiredFeature,
-          })
-          return []
-        }
-
-        if (uniqueCandidateUserIds.length > 200) {
-          logger.warn('Organization-restricted feature fan-out skipped because the candidate cap was exceeded', {
-            tenantId: ctx.tenantId,
-            organizationId: ctx.organizationId,
-            requiredFeature: input.requiredFeature,
-            candidateCount: uniqueCandidateUserIds.length,
-            candidateCap: 200,
           })
           return []
         }
@@ -553,27 +584,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         }
 
         try {
-          const rbacService = container.resolve('rbacService') as {
-            userHasAllFeatures: (
-              userId: string,
-              features: string[],
-              scope: { tenantId: string | null; organizationId: string | null },
-            ) => Promise<boolean>
-          }
+          const rbacService = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationFeatures'>
           const allowedRecipientUserIds: string[] = []
-          for (let offset = 0; offset < uniqueCandidateUserIds.length; offset += 10) {
-            const candidates = uniqueCandidateUserIds.slice(offset, offset + 10)
-            const results = await Promise.all(candidates.map(async (recipientUserId) => ({
-              recipientUserId,
-              allowed: await rbacService.userHasAllFeatures(
-                recipientUserId,
-                [input.requiredFeature],
-                { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
-              ),
-            })))
-            for (const result of results) {
-              if (result.allowed) allowedRecipientUserIds.push(result.recipientUserId)
-            }
+          const requiredFeatures = [input.requiredFeature, ...additionalRequiredFeatures]
+          const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+          for (let offset = 0; offset < uniqueCandidateUserIds.length; offset += FEATURE_AUTHORIZATION_BATCH_SIZE) {
+            const candidates = uniqueCandidateUserIds.slice(offset, offset + FEATURE_AUTHORIZATION_BATCH_SIZE)
+            const allowed = await rbacService.filterUsersByOrganizationFeatures(candidates, scope, requiredFeatures)
+            allowedRecipientUserIds.push(...allowed)
           }
           authorizedRecipientUserIds = allowedRecipientUserIds
         } catch (err) {
@@ -582,6 +600,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
             organizationId: ctx.organizationId,
             requiredFeature: input.requiredFeature,
             err,
+          })
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'notifications',
+            code: 'notifications.feature_fanout_authorization_failed',
           })
           return []
         }
@@ -597,6 +619,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const {
         requiredFeature: _requiredFeature,
         restrictRecipientsToOrganization: _restrictRecipientsToOrganization,
+        additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
       const notifications: Notification[] = []
@@ -633,7 +656,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
-        })
+        }, organizationEventScope(notification))
       }
 
       return notification
@@ -676,14 +699,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
-        })
+        }, organizationEventScope(notification))
 
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
-        })
+        }, notificationSseScope(notification))
       }
 
       return updatedRows.length
@@ -702,7 +725,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         notificationId: notification.id,
         userId: ctx.userId,
         tenantId: ctx.tenantId,
-      })
+      }, organizationEventScope(notification))
 
       return notification
     },
@@ -735,7 +758,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         userId: ctx.userId,
         tenantId: ctx.tenantId,
         status: targetStatus,
-      })
+      }, organizationEventScope(notification))
 
       return notification
     },
@@ -785,6 +808,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
+        .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
@@ -877,7 +901,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         actionId: input.actionId,
         userId: ctx.userId,
         tenantId: ctx.tenantId,
-      })
+      }, organizationEventScope(notification))
 
       return { notification, result }
     },
@@ -907,7 +931,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       if (since) {
-        filters.createdAt = { $gt: new Date(since) }
+        // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+        // `createdAt` (millisecond precision, not unique). Callers that re-poll with the
+        // newest `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+        filters.createdAt = { $gte: new Date(since) }
       }
 
       const [notifications, unreadCount] = await Promise.all([
@@ -927,7 +954,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       ])
 
       const recent = notifications.map(toNotificationDto)
-      const hasNew = since ? recent.length > 0 : false
+      // The inclusive bound above re-returns the exact last-seen notification on every poll
+      // that has nothing newer, so `hasNew` must require a `createdAt` strictly after `since`
+      // rather than just a non-empty result.
+      const sinceMs = since ? new Date(since).getTime() : null
+      const hasNew = sinceMs != null
+        ? notifications.some((notification) => notification.createdAt.getTime() > sinceMs)
+        : false
 
       return {
         unreadCount,
@@ -992,6 +1025,40 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
       return deletedCount
     },
+
+    async deleteByGroupKey(type, groupKey, ctx) {
+      if (!type.trim() || !groupKey.trim()) return 0
+      // Fork isolates the bulk delete from any caller-scoped identity map.
+      const em = rootEm.fork()
+      type NotificationGroupDeleteDb = {
+        notifications: {
+          type: string
+          group_key: string | null
+          tenant_id: string
+          organization_id: string | null
+        }
+      }
+      const db = em.getKysely<NotificationGroupDeleteDb>()
+      const orgScope = normalizeOrgScope(ctx.organizationId)
+
+      let query = db
+        .deleteFrom('notifications')
+        .where('type', '=', type)
+        .where('group_key', '=', groupKey)
+        .where('tenant_id', '=', ctx.tenantId)
+
+      query = orgScope
+        ? query.where('organization_id', '=', orgScope)
+        : query.where('organization_id', 'is', null)
+
+      const deleteResult = await query.executeTakeFirst()
+      const deletedCount = Number(deleteResult?.numDeletedRows ?? 0)
+      if (deletedCount > 0) {
+        await invalidateNotificationCache(container, ctx, 'deleted')
+      }
+
+      return deletedCount
+    },
   }
 }
 
@@ -1003,7 +1070,7 @@ export function resolveNotificationService(container: {
   resolve: (name: string) => unknown
 }): NotificationService {
   const em = container.resolve('em') as EntityManager
-  const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown) => Promise<void> }
+  const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
 
   // commandBus may not be registered in all contexts, so resolve it safely
   let commandBus: NotificationServiceDeps['commandBus']

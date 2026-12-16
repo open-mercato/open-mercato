@@ -52,3 +52,10 @@ export function createFallbackTranslator(dict: Dict): TranslateWithFallbackFn {
   const t = createTranslator(dict)
   return (key, fallback, params) => translateWithFallback(t, key, fallback, params)
 }
+
+export function getZodIssueTranslation(issue: { message: string; params?: Record<string, unknown> }) {
+  const key = issue.params?.i18nKey
+  if (typeof key !== 'string' || !key) return null
+  const fallback = issue.params?.i18nFallback
+  return { key, fallback: typeof fallback === 'string' ? fallback : issue.message }
+}

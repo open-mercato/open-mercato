@@ -530,21 +530,28 @@ test('a declared module fact index allows only its sibling section files', async
   assert.ok(!allowlist.includes('.ai/guides/modules/sales/*.md'))
 })
 
-test('live timeout policy gives slow default runners measured floors without overriding operator timeouts', async () => {
+test('live timeout policy gives slow default runners matrix-declared floors without overriding operator timeouts', async () => {
   const evaluator = await import(pathToFileURL(sourceEvaluator).href) as {
     resolveLiveCaseTimeout: (
       options: { timeout: number; timeoutExplicit: boolean; runner: string; reasoningEffort?: string },
       model: string,
       caseTimeout?: number,
+      timeoutFloors?: Array<{ runner: string; modelPattern?: string; reasoningEffort?: string; timeoutMs: number }>,
     ) => number
   }
+  const floors = (JSON.parse(fs.readFileSync(path.join(sourceHarness, 'release-matrix.json'), 'utf8')) as {
+    routing: { timeoutFloors: Array<{ runner: string; modelPattern?: string; reasoningEffort?: string; timeoutMs: number }> }
+  }).routing.timeoutFloors
   const defaultOptions = { timeout: 300_000, timeoutExplicit: false, runner: 'codex', reasoningEffort: 'high' }
-  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.4-mini'), 900_000)
-  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, timeoutExplicit: true }, 'gpt-5.4-mini'), 300_000)
-  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, reasoningEffort: 'medium' }, 'gpt-5.4-mini'), 300_000)
-  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, runner: 'claude', reasoningEffort: undefined }, 'sonnet'), 600_000)
-  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, runner: 'claude', reasoningEffort: undefined, timeoutExplicit: true }, 'sonnet'), 300_000)
-  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.4-mini', 1_000_000), 1_000_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.4-mini', 0, floors), 900_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.6-mini-2026-05-01', 0, floors), 900_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, timeoutExplicit: true }, 'gpt-5.4-mini', 0, floors), 300_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, reasoningEffort: 'medium' }, 'gpt-5.4-mini', 0, floors), 300_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.4-turbo', 0, floors), 300_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, runner: 'claude', reasoningEffort: undefined }, 'sonnet', 0, floors), 600_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout({ ...defaultOptions, runner: 'claude', reasoningEffort: undefined, timeoutExplicit: true }, 'sonnet', 0, floors), 300_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.4-mini', 1_000_000, floors), 1_000_000)
+  assert.equal(evaluator.resolveLiveCaseTimeout(defaultOptions, 'gpt-5.4-mini'), 300_000)
 })
 
 test('trace-start recovery recognizes only bounded unavailable-read startup reports', async () => {
@@ -726,12 +733,12 @@ test('deterministic evaluation rejects module-fact context absent from an emitte
   }
 })
 
-test('deterministic evaluation enforces the case schema through OMH-243', () => {
+test('deterministic evaluation enforces the case schema through OMH-256', () => {
   const root = stageApp()
   try {
     const casesPath = path.join(root, '.ai', 'harness', 'cases.json')
     const cases = JSON.parse(fs.readFileSync(casesPath, 'utf8')) as HarnessCase[]
-    assert.equal(cases.at(-1)?.id, 'OMH-243')
+    assert.equal(cases.at(-1)?.id, 'OMH-256')
     cases[0].title = 'x'.repeat(181)
     fs.writeFileSync(casesPath, `${JSON.stringify(cases, null, 2)}\n`)
 
@@ -1148,6 +1155,7 @@ test('live Codex adapter starts one ephemeral host-contained process and stores 
   const root = stageApp()
   const bin = path.join(root, 'fake-bin')
   fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"commonjs"}\n')
   const fake = path.join(bin, 'codex')
   fs.writeFileSync(fake, `#!/usr/bin/env node
 const fs = require('node:fs')
@@ -1239,6 +1247,7 @@ test('live Claude adapter exposes only the discovery tool, allowlists the harnes
   const root = stageApp()
   const bin = path.join(root, 'fake-bin')
   fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"commonjs"}\n')
   const fake = path.join(bin, 'claude')
   fs.writeFileSync(fake, `#!/usr/bin/env node
 const args = process.argv.slice(2)
@@ -1792,6 +1801,56 @@ if (!semanticCorrection || traceCorrection) {
     const [stored] = storedResults(root)
     assert.equal(stored.attempts, 3)
     assert.equal(stored.corrections, 2)
+    assert.deepEqual(stored.violations, [])
+    assert.deepEqual(stored.selectedRouter, ['architecture'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('live Codex stores a result when a structured-output retry composes with both corrections', { skip: !targetSandboxAvailable }, () => {
+  const root = stageApp()
+  const bin = installFakeRunner(root, 'codex', `
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (args[0] === '--version') { console.log('codex-fake 1.0'); process.exit(0) }
+if (args[0] === 'features' && args[1] === 'list') process.exit(0)
+const prompt = fs.readFileSync(0, 'utf8')
+const invalidRetry = prompt.includes('not valid structured output')
+const traceCorrection = prompt.includes('Correction kind: trace-start')
+const semanticCorrection = prompt.includes('Correction kind: semantic-routing')
+const outPath = args[args.indexOf('-o') + 1]
+if (!invalidRetry && !traceCorrection && !semanticCorrection) {
+  fs.writeFileSync(outPath, JSON.stringify({ selectedRouter: 'architecture' }))
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'composed-attempt-1' }))
+  process.exit(0)
+}
+fs.writeFileSync(outPath, JSON.stringify({
+  selectedRouter: traceCorrection ? ['testing'] : ['architecture'],
+  selectedSkills: [],
+  selectedContext: ['AGENTS.md', '.ai/guides/architecture.md'],
+  decisions: ['standalone-boundary', 'facts-first'],
+  violations: []
+}))
+if (invalidRetry) {
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'composed-attempt-2' }))
+} else {
+  for (const file of ['AGENTS.md', '.ai/guides/architecture.md']) {
+    console.log(JSON.stringify({ type: 'item.completed', item: {
+      type: 'mcp_tool_call', server: 'harness', tool: 'read', arguments: { path: file }, status: 'completed'
+    }}))
+  }
+}
+`)
+  try {
+    const result = runEvaluator(root, ['--runner', 'codex', '--case', 'OMH-001'], {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+    })
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}\n${JSON.stringify(storedResults(root), null, 2)}`)
+    const [stored] = storedResults(root)
+    assert.equal(stored.attempts, 4)
+    assert.equal(stored.corrections, 3)
     assert.deepEqual(stored.violations, [])
     assert.deepEqual(stored.selectedRouter, ['architecture'])
   } finally {
@@ -3633,6 +3692,7 @@ test('writable mode rejects a disposable marker prepared for another case', { sk
   const target = stageWritableTarget(root)
   const bin = path.join(root, 'fake-bin')
   fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"commonjs"}\n')
   const fake = path.join(bin, 'codex')
   fs.writeFileSync(fake, `#!/usr/bin/env node
 if (process.argv[2] === '--version') { console.log('codex-fake 1.0'); process.exit(0) }
@@ -3980,7 +4040,7 @@ const shippedSpecRoutingDecisions: ReadonlyArray<readonly [string, string]> = [
 test('the spec routing oracle is inert for every shipped case that declares no contract', async () => {
   const evaluator = await loadSpecRoutingEvaluator()
   const cases = JSON.parse(fs.readFileSync(path.join(sourceHarness, 'cases.json'), 'utf8')) as HarnessCase[]
-  assert.equal(cases.length, 243)
+  assert.equal(cases.length, 256)
   const declaring = new Set(shippedSpecRoutingDecisions.map(([id]) => id))
   const inert = cases.filter((record) => !declaring.has(record.id))
   assert.equal(inert.length, cases.length - declaring.size)
@@ -5020,5 +5080,61 @@ test('catalog validation binds each semantic oracle to its own fixed runner', ()
     assert.match(result.stderr, /oracle validator oracle\.module\.entity must include the fixed oracle writable-ast-oracles\.mjs/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('catalog validation rejects missing, empty, or malformed routing timeoutFloors', () => {
+  const cases: Array<{ label: string; mutate: (routing: Record<string, unknown>) => void; expected: RegExp }> = [
+    {
+      label: 'missing timeoutFloors',
+      mutate: (routing) => { delete routing.timeoutFloors },
+      expected: /routing matrix must declare runner timeout floors/,
+    },
+    {
+      label: 'empty timeoutFloors',
+      mutate: (routing) => { routing.timeoutFloors = [] },
+      expected: /routing matrix must declare runner timeout floors/,
+    },
+    {
+      label: 'unknown runner',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'gemini', timeoutMs: 600_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'timeout below minimum',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'claude', timeoutMs: 30_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'invalid reasoningEffort',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'codex', reasoningEffort: 'ultra', timeoutMs: 600_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'invalid modelPattern',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'codex', modelPattern: 'bad pattern', timeoutMs: 600_000 }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+    {
+      label: 'unexpected floor property',
+      mutate: (routing) => { routing.timeoutFloors = [{ runner: 'claude', timeoutMs: 600_000, extra: true }] },
+      expected: /invalid routing timeout floor entry/,
+    },
+  ]
+
+  for (const scenario of cases) {
+    const root = stageApp()
+    try {
+      const matrixPath = path.join(root, '.ai', 'harness', 'release-matrix.json')
+      const matrix = JSON.parse(fs.readFileSync(matrixPath, 'utf8')) as { routing: Record<string, unknown> }
+      scenario.mutate(matrix.routing)
+      fs.writeFileSync(matrixPath, `${JSON.stringify(matrix, null, 2)}\n`)
+
+      const result = runEvaluator(root, ['--all'])
+      assert.equal(result.status, 1, `${scenario.label}: ${result.stdout}\n${result.stderr}`)
+      assert.match(result.stderr, scenario.expected, scenario.label)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   }
 })

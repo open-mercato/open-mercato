@@ -1,13 +1,18 @@
 import { z } from 'zod'
+import { buildPasswordSchema, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { normalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 
 const emailField = z.string().email().max(255)
-const passwordField = z.string().min(8).max(128)
+const passwordPolicy = getPasswordPolicy()
+const passwordField = buildPasswordSchema({
+  policy: { ...passwordPolicy, minLength: Math.max(8, passwordPolicy.minLength) },
+  maxLength: 128,
+})
 const displayNameField = z.string().min(1).max(255)
 
 export const signupSchema = z.object({
   email: emailField,
-  password: passwordField,
+  password: passwordField.optional(),
   displayName: displayNameField,
   tenantId: z.string().uuid().optional(),
   organizationId: z.string().uuid().optional(),
@@ -22,6 +27,7 @@ export const loginSchema = z.object({
 
 export const emailVerifySchema = z.object({
   token: z.string().min(1).max(512),
+  password: passwordField.optional(),
 })
 
 export const passwordResetRequestSchema = z.object({
@@ -68,7 +74,7 @@ export const createRoleSchema = z.object({
 
 export const updateRoleSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  description: z.string().max(1000).optional(),
+  description: z.string().max(1000).nullable().optional(),
   isDefault: z.boolean().optional(),
   customerAssignable: z.boolean().optional(),
 })
@@ -161,3 +167,18 @@ export const registerDomainSchema = z.object({
 })
 
 export type RegisterDomainInput = z.infer<typeof registerDomainSchema>
+
+export const mfaRequiredResponseSchema = z.object({
+  ok: z.literal(true),
+  mfa_required: z.literal(true),
+  mfa_step: z.enum(['challenge', 'enroll']),
+  challenge_id: z.string(),
+  available_methods: z.array(z.object({
+    type: z.string(),
+    label: z.string(),
+    icon: z.string().optional(),
+  })),
+  redirect: z.string(),
+})
+
+export type MfaRequiredResponse = z.infer<typeof mfaRequiredResponseSchema>

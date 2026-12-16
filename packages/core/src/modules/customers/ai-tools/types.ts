@@ -11,6 +11,7 @@
  */
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiCitationCandidateCollector } from '@open-mercato/shared/lib/ai/citations'
 
 export interface CustomersToolContext {
   tenantId: string | null
@@ -19,8 +20,10 @@ export interface CustomersToolContext {
   container: AwilixContainer
   userFeatures: string[]
   isSuperAdmin: boolean
+  apiKeyId?: string | null
   apiKeySecret?: string
   sessionId?: string
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 /**

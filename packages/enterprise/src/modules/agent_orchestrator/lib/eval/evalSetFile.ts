@@ -152,6 +152,7 @@ export const evalSetFileCaseMocksSchema = z
 export const evalSetFileCaseSchema = z
   .object({
     key: z.string().min(1).max(200),
+    updatedAt: z.string().datetime().optional(),
     name: z.string().max(500).nullable().optional(),
     input: jsonSchema,
     expected: jsonSchema.nullable().optional(),
@@ -275,7 +276,7 @@ function assertionIssues(agentId: string, assertion: EvalSetFileAssertion, index
       message: 'llm_judge assertions must use severity "warn"',
     })
   }
-  const parsed = parseScorerConfig(assertion.scorerKey, assertion.config ?? {}, 'write')
+  const parsed = parseScorerConfig(assertion.scorerKey, assertion.config ?? {})
   if (!parsed.ok) {
     for (const issue of parsed.issues) {
       issues.push({ code: EVAL_SET_FILE_ISSUE.invalidScorerConfig, path: `${path}.config`, message: issue })
@@ -330,7 +331,7 @@ function caseRefIssues(
       return
     }
     const merged = { ...(assertion.config ?? {}), ...ref.configOverride }
-    const parsed = parseScorerConfig(assertion.scorerKey, merged, 'write')
+    const parsed = parseScorerConfig(assertion.scorerKey, merged)
     if (!parsed.ok) {
       for (const issue of parsed.issues) {
         issues.push({ code: EVAL_SET_FILE_ISSUE.invalidScorerConfig, path: `${path}.configOverride`, message: issue })

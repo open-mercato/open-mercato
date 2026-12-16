@@ -9,7 +9,8 @@ export const metadata: ModuleInfo = {
     'Quoting, ordering, fulfillment, and billing capabilities built on modular pricing and tax pipelines.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['catalog', 'customers', 'dictionaries'],
+  requires: ['catalog', 'dictionaries'],
+  optionalRequires: ['customers', 'feature_toggles', 'inbox_ops', 'messages', 'payment_gateways'],
   ejectable: true,
 }
 

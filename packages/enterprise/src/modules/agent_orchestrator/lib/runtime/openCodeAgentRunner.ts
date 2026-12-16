@@ -1,6 +1,8 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   generateSessionToken,
   createSessionApiKey,
@@ -26,29 +28,38 @@ import {
 } from '../guardrails/integrity/pipeline'
 import { isAgentIntegrityEnforced, resolveIntegritySet } from '../guardrails/integrity/integritySets'
 import type { IntegrityToolCall } from '../guardrails/integrity/types'
-import { emitRunReviewRequested, resolveInteractiveInvokerUserId } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import {
+  emitRunFailureDetected,
+  emitRunReviewRequested,
+  resolveInteractiveInvokerUserId,
+} from '../guardrails/integrity/reviewRequestedEvent'
+import { integrityOutcomeFromChecks, readCheckRuleId, type IntegrityOutcome } from '../guardrails/integrity/summary'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import { AgentGuardrailBlockedError } from './errors'
 import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   withRunAuditCorrelation,
   createRun,
   completeRun,
   failRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
 } from './persistence'
+import { deriveRunConfidence } from './runConfidence'
 import type { AgentRunSessionStore } from './agentRunSessionStore'
 import type { AgentWorkspaceLease, AgentWorkspaceManager } from './agentWorkspaceManager'
 import { collectArtifacts } from './artifactCollector'
 import { extractFileInput } from './fileInput'
 import { stageAttachments, type StagedInput } from './attachmentStager'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import type { IngestTraceCommandInput } from '../../commands/trace'
+import { withTraceIngestAuthority } from '../trace/ingestAuthority'
 import type { IngestTraceResult } from '../trace/traceIngestionService'
 import type { TraceLlmRequestIngest, TraceSpanIngest } from '../../data/validators'
 import {
@@ -231,6 +242,8 @@ export class OpenCodeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 
@@ -255,13 +268,15 @@ export class OpenCodeAgentRunner {
     const em = this.container.resolve<EntityManager>('em')
     const userRoleIds = await this.getUserRoleIds(em, ctx.userId, ctx.tenantId)
     const sessionToken = generateSessionToken()
-    await createSessionApiKey(em, {
+    const sessionKey = await createSessionApiKey(em, {
       sessionToken,
       userId: ctx.userId,
       userRoles: userRoleIds,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
       ttlMinutes: SESSION_TTL_MINUTES,
+    }, {
+      encryptionService: tryResolve<TenantDataEncryptionService>(this.container, 'tenantEncryptionService'),
     })
 
     // Correlation key = the per-run session token. The MCP server exposes it as
@@ -275,6 +290,7 @@ export class OpenCodeAgentRunner {
       runId,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
+      ttlMs: SESSION_TTL_MINUTES * 60_000,
     })
 
     // Tool/skill calls observed on the SSE stream during this run. Collected here
@@ -327,14 +343,13 @@ export class OpenCodeAgentRunner {
     // leaving the debugger with no duration, no spans and no tool calls — the
     // exact evidence needed to see WHERE it broke.
     let startedAtMs: number | null = null
-    let integrityRawOutputKey: string | null = null
     let reconstructedRequest: TraceLlmRequestIngest | null = null
 
     try {
       if (filesEnabled) {
         try {
           const workspaceManager = this.container.resolve<AgentWorkspaceManager>('agentWorkspaceManager')
-          workspace = await workspaceManager.acquire(sessionToken)
+          workspace = await workspaceManager.acquire({ tenantId: ctx.tenantId })
         } catch (err) {
           logger.warn('failed to acquire agent workspace; continuing without file plane', {
             agentId,
@@ -357,10 +372,24 @@ export class OpenCodeAgentRunner {
             inDir: workspace.inDir,
             tenantId: ctx.tenantId,
             organizationId: ctx.organizationId,
+            userId: ctx.userId,
           })
         } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err)
+          if (isAttachmentStorageConfigurationError(err)) {
+            await failRun(this.commandBus, commandCtx, { runId, errorMessage: `${err.code}: ${err.reason}` })
+            throw err
+          }
+          logger.warn('attachment staging failed', { agentId, runId, error: err instanceof Error ? err.message : String(err) })
+          const detail = 'attachment input unavailable'
           await failRun(this.commandBus, commandCtx, { runId, errorMessage: `attachment staging failed: ${detail}` })
+          try {
+            getTelemetryRuntime()?.reportError(err, {
+              module: 'agent_orchestrator', code: 'agent_orchestrator.attachment_staging_failed',
+              attributes: { agentId, runId },
+            })
+          } catch {
+            logger.warn('attachment staging error reporting failed', { agentId, runId })
+          }
           throw new OpenCodeRunFailedError(agentId, `attachment staging failed: ${detail}`)
         }
       }
@@ -392,9 +421,20 @@ export class OpenCodeAgentRunner {
       }
 
       const integrity = entry.integrity?.length
-        ? await this.runIntegrityPipeline({ entry, ctx, commandCtx, runId, businessInput, capturedOutcome, capturedToolCalls })
+        ? await this.runIntegrityPipeline({
+            entry,
+            ctx,
+            commandCtx,
+            runId,
+            businessInput,
+            capturedOutcome,
+            capturedToolCalls,
+            sessionKeyId: sessionKey.keyId,
+          })
         : null
-      integrityRawOutputKey = integrity?.rawOutputKey ?? null
+      const integrityStamp: RunIntegrityStamp = integrity
+        ? { integrityOutcome: integrity.integrityOutcome, rawOutputKey: integrity.rawOutputKey }
+        : {}
       const outputGuardResults =
         integrity?.guardResults ?? (await this.runOutputGuardrails({ entry, ctx, commandCtx, runId, capturedOutcome }))
 
@@ -403,19 +443,25 @@ export class OpenCodeAgentRunner {
       const parsed = entry.schema.safeParse(integrity ? integrity.finalOutput : capturedOutcome)
       if (!parsed.success) {
         const detail = parsed.error.message
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
         throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       }
 
-      const result = shapeResult(entry.resultKind, parsed.data, agentId)
+      let result: AgentResult
+      try {
+        result = shapeResult(entry.resultKind, parsed.data, agentId)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
+        throw new OpenCodeRunFailedError(agentId, detail)
+      }
 
       await completeRun(this.commandBus, commandCtx, {
         runId,
         output: result,
         resultKind: entry.resultKind,
-        // Proposal runs surface the proposal's confidence on the run row;
-        // researcher runs have no confidence semantics → null (renders `—`).
-        confidence: result.kind === 'proposal' ? deriveEnvelopeConfidence(result.proposal) : null,
+        confidence: deriveRunConfidence(result),
+        ...integrityStamp,
       })
 
       if (result.kind === 'proposal') {
@@ -434,15 +480,16 @@ export class OpenCodeAgentRunner {
       }
 
       if (integrity) {
-        await emitRunReviewRequested({
+        const runEventBase = {
           agentRunId: runId,
           agentId,
           workflowInstanceId: ctx.workflowInstanceId ?? null,
           tenantId: ctx.tenantId,
           organizationId: ctx.organizationId,
           invokedByUserId: resolveInteractiveInvokerUserId(ctx),
-          reviewRequest: integrity.reviewRequest,
-        })
+        }
+        await emitRunReviewRequested({ ...runEventBase, reviewRequest: integrity.reviewRequest })
+        await emitRunFailureDetected({ ...runEventBase, failureReport: integrity.failureReport })
       }
 
       // File plane (#12): scan the sandbox `out/` and capture agent-authored files
@@ -490,16 +537,15 @@ export class OpenCodeAgentRunner {
           ? this.buildManifestSpan(
               runId,
               entry,
-              ctx,
               traceparent,
               startedAtMs,
               runCapture,
-              integrityRawOutputKey,
               observedMessages,
               toolObservations,
             )
           : null
         await this.ingestSessionTrace(commandCtx, {
+          runId,
           tenantId: ctx.tenantId,
           organizationId: ctx.organizationId,
           agentId,
@@ -622,11 +668,14 @@ export class OpenCodeAgentRunner {
     businessInput: unknown
     capturedOutcome: unknown
     capturedToolCalls: readonly CapturedToolCall[]
+    sessionKeyId: string
   }): Promise<{
     finalOutput: unknown
     guardResults: GuardResults
     rawOutputKey: string | null
+    integrityOutcome: IntegrityOutcome | null
     reviewRequest: OutputPipelineResult['reviewRequest']
+    failureReport: OutputPipelineResult['failureReport']
   }> {
     const { entry, ctx, commandCtx, runId } = args
     const agentId = entry.id
@@ -646,7 +695,11 @@ export class OpenCodeAgentRunner {
         allowedTools,
         attemptedTools: [],
         guardrailSetVersion: integritySet?.version ?? GUARDRAIL_SET_VERSION,
-        scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+        scope: {
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+          principal: { userId: ctx.userId || null, apiKeyId: args.sessionKeyId },
+        },
         container: this.container,
         shadow: !isAgentIntegrityEnforced(),
       })
@@ -673,11 +726,13 @@ export class OpenCodeAgentRunner {
       proposalId: null,
     })
 
+    const rawOutputKey = rawOutputPointer?.key ?? null
+    const integrityOutcome = integrityOutcomeFromChecks(verdict.checks)
     if (verdict.result === 'block') {
       const blocked = verdict.blockedReason
       const parsed = entry.schema.safeParse(outcome.finalOutput)
       const detail = parsed.success ? 'guardrail block' : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, integrityOutcome, rawOutputKey })
       if (!blocked) throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       const blockingCheck = verdict.checks.find((check) => check.result === 'block')
       throw new AgentGuardrailBlockedError(agentId, detail, {
@@ -691,30 +746,28 @@ export class OpenCodeAgentRunner {
     return {
       finalOutput: outcome.finalOutput,
       guardResults,
-      rawOutputKey: rawOutputPointer?.key ?? null,
+      rawOutputKey,
+      integrityOutcome,
       reviewRequest: outcome.reviewRequest,
+      failureReport: outcome.failureReport,
     }
   }
 
   private buildManifestSpan(
     runId: string,
     entry: AgentRegistryEntry,
-    ctx: AgentRunCtx,
     traceparent: string | null,
     startedAtMs: number,
     capture: RunManifestCapture | null,
-    integrityRawOutputKey: string | null,
     observedMessages: readonly OpenCodeAssistantMessage[] = [],
     toolObservations: readonly ToolObservationRecord[] = [],
   ): TraceSpanIngest | null {
     try {
       const manifest = buildAgentRunManifestInput({
         entry,
-        ctx,
         runtime: 'opencode',
         traceparent,
         capture,
-        integrityRawOutputKey,
         observation: toolObservations.length > 0 ? mergeToolObservationKnowledge(toolObservations) : null,
       })
       const observedModel = resolveObservedModel(observedMessages)
@@ -753,6 +806,7 @@ export class OpenCodeAgentRunner {
   private async ingestSessionTrace(
     commandCtx: ReturnType<typeof buildCommandContext>,
     args: {
+      runId: string
       tenantId: string
       organizationId: string
       agentId: string
@@ -838,7 +892,9 @@ export class OpenCodeAgentRunner {
                 ...(args.latencyMs != null ? { latencyMs: args.latencyMs } : {}),
               },
             },
-            ctx: commandCtx,
+            ctx: withTraceIngestAuthority(commandCtx, {
+              source: 'opencode', runId: args.runId, tenantId: args.tenantId, organizationId: args.organizationId,
+            }),
           },
         ),
       )

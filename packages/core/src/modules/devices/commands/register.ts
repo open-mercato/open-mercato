@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -12,6 +13,7 @@ import { UserDevice } from '../data/entities'
 import { registerDeviceCommandSchema, type RegisterDeviceCommandInput } from '../data/validators'
 import { emitDevicesEvent } from '../events'
 import {
+  authorizeDeviceReplay,
   applySnapshot,
   deviceEvents,
   deviceIndexer,
@@ -24,6 +26,7 @@ import {
 
 const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: string; deviceId: string; revived: boolean }> = {
   id: 'devices.user_devices.register',
+  authorizeReplay: (params) => authorizeDeviceReplay('register', params),
   async prepare(rawInput, ctx) {
     const parsed = registerDeviceCommandSchema.parse(rawInput)
     // Enforce tenant scope before any DB access so prepare() can't probe across tenants.
@@ -135,7 +138,7 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
         platform: device.platform,
         revived,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(device) },
     )
 
     return { id: device.id, deviceId: device.deviceId, revived }

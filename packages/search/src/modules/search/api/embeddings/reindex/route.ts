@@ -3,6 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { SearchIndexer } from '../../../../../indexer/search-indexer'
 import type { EmbeddingService } from '../../../../../vector'
+import type { VectorStoreResolver } from '../../../../../vector/provider'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -43,6 +44,34 @@ export async function POST(req: Request) {
   const purgeFirst = payload?.purgeFirst === true
 
   const container = await createRequestContainer()
+  const disposeContainer = async () => {
+    const disposable = container as unknown as { dispose?: () => Promise<void> }
+    if (typeof disposable.dispose === 'function') {
+      await disposable.dispose()
+    }
+  }
+
+  // Validate active vector store readiness and required capabilities BEFORE acquiring
+  // any lock or queueing background work.
+  const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
+  if (vectorStoreResolver) {
+    if (purgeFirst && !vectorStoreResolver.hasCapability('purge')) {
+      await disposeContainer()
+      return NextResponse.json(
+        { error: t('search.api.errors.vectorPurgeUnsupported', 'The active vector store does not support purging index entries.') },
+        { status: 409 },
+      )
+    }
+    const storeDescriptor = await vectorStoreResolver.getActiveStoreDescriptor()
+    if (storeDescriptor.status === 'unavailable') {
+      await disposeContainer()
+      return NextResponse.json(
+        { error: t('search.api.errors.vectorStoreUnavailable', 'The active vector store is currently unavailable.') },
+        { status: 503 },
+      )
+    }
+  }
+
   const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()

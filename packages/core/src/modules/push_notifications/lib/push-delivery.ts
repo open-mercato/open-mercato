@@ -1,10 +1,11 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { raw, type EntityName } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { ChannelAdapter, SendMessageResult } from '@open-mercato/core/modules/communication_channels/lib/adapter'
-import { DEVICE_UNREGISTERED } from '@open-mercato/core/modules/communication_channels/lib/push-adapter'
+import { DEVICE_UNREGISTERED, supportsReceiptChecking } from '@open-mercato/core/modules/communication_channels/lib/push-adapter'
 import { refreshCredentialsIfNeeded } from '@open-mercato/core/modules/communication_channels/lib/credential-refresh'
 import type { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import type { PushOptions } from '@open-mercato/core/modules/communication_channels/lib/push-envelope'
@@ -123,7 +124,7 @@ async function finalize(
       provider: delivery.provider,
       status: finalStatus,
     },
-    { persistent: true },
+    { persistent: true, ...organizationEventScope(delivery) },
   )
   return { status: finalStatus, deliveryId: delivery.id }
 }
@@ -192,7 +193,7 @@ async function handleRetryableFailure(
             provider: delivery.provider,
             status: 'failed',
           },
-          { persistent: true },
+          { persistent: true, ...organizationEventScope(delivery) },
         )
       }
       return { status: 'failed', deliveryId: delivery.id }
@@ -212,7 +213,7 @@ async function handleRetryableFailure(
         status: 'retrying',
         willRetry: true,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(delivery) },
     )
     return { status: 'pending', deliveryId: delivery.id }
   }
@@ -245,6 +246,7 @@ export async function softDeleteUnregisteredDevice(
       ctx: {
         container: { resolve } as never,
         auth: null,
+        tenantId: input.tenantId,
         organizationScope: null,
         selectedOrganizationId: input.organizationId,
         organizationIds: input.organizationId ? [input.organizationId] : null,
@@ -433,11 +435,22 @@ export async function processPushDeliveryJob(
     )
 
     if (result.status === 'sent' || result.status === 'queued') {
+      let providerResponse = result.metadata ?? { externalMessageId: result.externalMessageId }
+      if (supportsReceiptChecking(adapter) && result.externalMessageId && sentToken && sentTokenUpdatedAt) {
+        providerResponse = {
+          ...providerResponse,
+          externalMessageId: result.externalMessageId,
+          sentTokenGeneration: {
+            hash: createHash('sha256').update(sentToken).digest('hex'),
+            updatedAt: sentTokenUpdatedAt.toISOString(),
+          },
+        }
+      }
       return finalize(em, delivery, lease, 'push_notifications.delivery.sent', {
         status: 'sent',
         sentAt: new Date(),
         lastError: null,
-        providerResponse: result.metadata ?? { externalMessageId: result.externalMessageId },
+        providerResponse,
       })
     }
 

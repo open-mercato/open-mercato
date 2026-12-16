@@ -1,6 +1,27 @@
 export {}
 
 const registerCommand = jest.fn()
+const mockExternalQueue = jest.fn(() => false)
+const mockReserveOccurrence = jest.fn()
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/queue/driver-runtime', () => ({
+  ...jest.requireActual('@open-mercato/queue/driver-runtime'),
+  isExternalQueueSelected: mockExternalQueue,
+}))
+
+jest.mock('../../../../trigger-provider/runtime', () => ({
+  resolveSchedulerTriggerProviderForOperations: async () => ({ capabilities: { executionTransport: 'routed-queue' } }),
+}))
+
+jest.mock('../../lib/postgresTriggerStore', () => ({
+  reserveManualOccurrenceInEm: mockReserveOccurrence,
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: mockReportError,
+}))
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand,
@@ -299,6 +320,24 @@ describe('scheduler.jobs.trigger', () => {
 
     expect(result.outcome).toBe('enqueued')
     expect(userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['routing', 'Failed to resolve scheduler execution queue routing', 'scheduler.execution_routing_failed'],
+    ['reservation', 'Manual trigger occurrence reservation failed', 'scheduler.manual_occurrence_reservation_failed'],
+  ])('reports a sanitized %s failure without enqueueing', async (stage, message, code) => {
+    const failure = new Error('private connection details')
+    if (stage === 'routing') {
+      mockExternalQueue.mockImplementationOnce(() => { throw failure })
+    } else {
+      mockExternalQueue.mockReturnValueOnce(true)
+      mockReserveOccurrence.mockRejectedValueOnce(failure)
+    }
+    const trigger = loadTriggerCommand()
+    const result = await trigger.execute({ id: SCHEDULE_ID }, makeCtx(tenantActor, makeEm(makeSchedule())))
+    expect(result).toMatchObject({ outcome: 'failed', queueJobId: null })
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(new Error(message), { module: 'scheduler', code })
   })
 
   it('returns strategy_unsupported when the queue strategy is not async', async () => {

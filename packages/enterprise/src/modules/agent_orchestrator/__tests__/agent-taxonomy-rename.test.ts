@@ -1,7 +1,7 @@
 import { describe, test, expect } from '@jest/globals'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readSquashMigrationSql } from './helpers/squashMigration'
+import { readMigrationsSql } from './helpers/migrations'
 
 /**
  * The `informative` → `researcher` rename (spec
@@ -38,6 +38,11 @@ const EXEMPT_SEGMENTS = ['/migrations/', '/i18n/', '/dist/', '/node_modules/']
  */
 const EXEMPT_FILES = ['agent-taxonomy-rename.test.ts', 'agent-taxonomy.test.ts']
 
+function isExemptPath(file: string): boolean {
+  const normalized = file.replace(/\\/g, '/')
+  return EXEMPT_SEGMENTS.some((segment) => normalized.includes(segment))
+}
+
 function walk(dir: string, found: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
@@ -47,7 +52,7 @@ function walk(dir: string, found: string[] = []): string[] {
       continue
     }
     if (!SCANNED_EXTENSIONS.has(path.extname(entry.name))) continue
-    if (EXEMPT_SEGMENTS.some((segment) => full.includes(segment))) continue
+    if (isExemptPath(full)) continue
     if (EXEMPT_FILES.includes(entry.name)) continue
     found.push(full)
   }
@@ -66,6 +71,11 @@ function offendingLines(dir: string): string[] {
 }
 
 describe('no retired wire value survives the rename', () => {
+  test('exempts migration paths on Windows', () => {
+    expect(isExemptPath(path.win32.join('C:\\repo', 'migrations', 'Migration.ts'))).toBe(true)
+    expect(isExemptPath(path.win32.join('C:\\repo', 'migrations_backup', 'Migration.ts'))).toBe(false)
+  })
+
   test('agent_orchestrator speaks only researcher/proposal', () => {
     expect(offendingLines(MODULE_DIR)).toEqual([])
   })
@@ -86,8 +96,8 @@ describe('no retired wire value survives the rename', () => {
 // `workflow_definition_drafts` belong to another module and are not created
 // here, so the rewrite is carried into the squash verbatim and is still asserted
 // below, unchanged.
-describe('the graph-edge migration (carried into the squash)', () => {
-  const sql = readSquashMigrationSql()
+describe('the graph-edge migration', () => {
+  const sql = readMigrationsSql('up')
 
   test('declares the nullable agent_type column on agent_runs', () => {
     expect(sql).toContain('"agent_type" varchar(20) null')
@@ -111,11 +121,12 @@ describe('the graph-edge migration (carried into the squash)', () => {
   })
 
   test('guards its reach into core tables with to_regclass', () => {
-    expect(sql).toContain(`to_regclass('public.\${table}')`)
+    expect(sql).toContain(`to_regclass('public.workflow_definitions')`)
+    expect(sql).toContain(`to_regclass('public.workflow_definition_drafts')`)
   })
 
   test('reverses the core-table rewrite on down()', () => {
-    const down = sql.slice(sql.indexOf('override down()'))
+    const down = readMigrationsSql('down')
     expect(down).toContain(`'"outcomeKind": "informative"'`)
     expect(down).toContain(`'"outcome:informative"'`)
     // The module tables are dropped wholesale, so their value rewrites need no

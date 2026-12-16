@@ -2,7 +2,7 @@
 jest.setTimeout(15000)
 
 // Regression coverage for the `legacyInjectionSpotId` bridge added for issue #6017 /
-// PR #6063 (see BACKWARD_COMPATIBILITY.md "Customers Quick-Create Injection Spot
+// PR #6063 (see UPGRADE_NOTES.md "Customers Quick-Create Injection Spot
 // Bridge"). When a caller renames/narrows its declared `injectionSpotId`, passing
 // the prior id as `legacyInjectionSpotId` must keep every widget still targeting
 // that prior id rendering — header, body/group/stack, and `:fields` — without
