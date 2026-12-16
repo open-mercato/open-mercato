@@ -48,8 +48,6 @@ async function readConsentEvents(request: APIRequestContext, token: string, user
 }
 
 test.describe('TC-AUTH-12644: staff user erasure erases the consent log', () => {
-  test.describe.configure({ timeout: 120_000 })
-
   test.beforeAll(async () => {
     await withConsentLogService(async () => undefined)
   })

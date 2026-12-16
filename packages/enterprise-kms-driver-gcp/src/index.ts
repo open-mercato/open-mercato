@@ -56,12 +56,13 @@ export function parseGcpCryptoKeyVersionName(value: string): {
 
 const CANONICAL_GCP_KMS_HOSTS = new Set([
   'cloudkms.googleapis.com',
+  'cloudkms.mtls.googleapis.com',
   'private.googleapis.com',
   'restricted.googleapis.com',
 ])
-const REGIONAL_GCP_KMS_HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-cloudkms\.googleapis\.com$/
-const REP_GCP_KMS_HOST_PATTERN = /^cloudkms\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.rep\.googleapis\.com$/
-const PSC_GCP_KMS_HOST_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-)?cloudkms\.p\.googleapis\.com$/
+const REGIONAL_GCP_KMS_HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-cloudkms(?:\.mtls)?\.googleapis\.com$/
+const REP_GCP_KMS_HOST_PATTERN = /^cloudkms\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:mtls\.)?rep\.googleapis\.com$/
+const PSC_GCP_KMS_HOST_PATTERN = /^cloudkms(?:-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?\.p\.googleapis\.com$/
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 export function parseAllowedGcpApiEndpoint(

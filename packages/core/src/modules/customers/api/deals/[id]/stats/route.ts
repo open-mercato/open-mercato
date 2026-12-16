@@ -148,6 +148,39 @@ export async function GET(request: Request, context: { params?: Record<string, u
     return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
   }
 
+  const rawReadFields = {
+    id: deal.id,
+    value_amount: deal.valueAmount ?? null,
+    value_currency: deal.valueCurrency ?? null,
+    pipeline_id: deal.pipelineId ?? null,
+    loss_reason_id: deal.lossReasonId ?? null,
+    closure_outcome: deal.closureOutcome ?? null,
+  }
+  const projectedReadFields: Record<string, unknown> = recordAccess.isActive
+    ? await recordAccess.projectRecord(E.customers.customer_deal, rawReadFields)
+    : rawReadFields
+  const accessFields = (projectedReadFields[RECORD_ACCESS_META_KEY] as RecordAccessMeta | undefined)?.fields
+  const isFieldReadable = (key: keyof typeof rawReadFields): boolean => {
+    if (!recordAccess.isActive) return true
+    const level = accessFields?.[key]
+    if (level === 'hidden' || level === 'masked') return false
+    if (!Object.prototype.hasOwnProperty.call(projectedReadFields, key)) return false
+    const projectedValue = projectedReadFields[key]
+    if (projectedValue === undefined) return false
+    if (projectedValue !== rawReadFields[key]) return false
+    const mask = recordAccess.access.fieldHook?.maskValue?.(E.customers.customer_deal, key)
+    if (mask !== undefined && projectedValue === mask) return false
+    return true
+  }
+
+  const canReadClosureOutcome = isFieldReadable('closure_outcome')
+  if (!canReadClosureOutcome) {
+    return NextResponse.json(
+      { error: translate('api.errors.forbidden', 'Forbidden') },
+      { status: 403 },
+    )
+  }
+
   if (!deal.closureOutcome) {
     return badRequest(translate('customers.errors.deal_not_closed', 'Deal is not closed'), 'DEAL_NOT_CLOSED')
   }
@@ -190,51 +223,23 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  const rawReadFields = {
-    id: deal.id,
-    value_amount: deal.valueAmount ?? null,
-    value_currency: deal.valueCurrency ?? null,
-    pipeline_id: deal.pipelineId ?? null,
-    loss_reason_id: deal.lossReasonId ?? null,
-    closure_outcome: deal.closureOutcome ?? null,
-  }
-  const projectedReadFields: Record<string, unknown> = recordAccess.isActive
-    ? await recordAccess.projectRecord(E.customers.customer_deal, rawReadFields)
-    : rawReadFields
-  const accessFields = (projectedReadFields[RECORD_ACCESS_META_KEY] as RecordAccessMeta | undefined)?.fields
-  const isFieldReadable = (key: keyof typeof rawReadFields): boolean => {
-    if (!recordAccess.isActive) return true
-    const level = accessFields?.[key]
-    if (level === 'hidden' || level === 'masked') return false
-    if (!Object.prototype.hasOwnProperty.call(projectedReadFields, key)) return false
-    const projectedValue = projectedReadFields[key]
-    if (projectedValue === undefined) return false
-    if (projectedValue !== rawReadFields[key]) return false
-    const mask = recordAccess.access.fieldHook?.maskValue?.(E.customers.customer_deal, key)
-    if (mask !== undefined && projectedValue === mask) return false
-    return true
-  }
-
   const canReadValueAmount = isFieldReadable('value_amount') && (await canQueryDealValueAmount(recordAccess))
   const canReadValueCurrency = isFieldReadable('value_currency')
   const canReadPipelineId = isFieldReadable('pipeline_id')
   const canReadLossReasonId = isFieldReadable('loss_reason_id')
-  const canReadClosureOutcome = isFieldReadable('closure_outcome')
 
   const dealAccessScope = await recordAccess.ormScope(E.customers.customer_deal, em, CustomerDeal)
 
-  const dealsClosedThisPeriod = canReadClosureOutcome
-    ? await countReadableDeals(em, recordAccess, dealAccessScope, {
-      organizationId: deal.organizationId,
-      tenantId: deal.tenantId,
-      closureOutcome: deal.closureOutcome,
-      deletedAt: null,
-      updatedAt: { $gte: weekStart },
-    })
-    : 0
+  const dealsClosedThisPeriod = await countReadableDeals(em, recordAccess, dealAccessScope, {
+    organizationId: deal.organizationId,
+    tenantId: deal.tenantId,
+    closureOutcome: deal.closureOutcome,
+    deletedAt: null,
+    updatedAt: { $gte: weekStart },
+  })
 
   let dealRankInQuarter: number | null = null
-  if (canReadClosureOutcome && canReadValueAmount && deal.closureOutcome === 'won' && deal.valueAmount !== null) {
+  if (canReadValueAmount && deal.closureOutcome === 'won' && deal.valueAmount !== null) {
     const higherValueDeals = await countReadableDeals(em, recordAccess, dealAccessScope, {
       organizationId: deal.organizationId,
       tenantId: deal.tenantId,
@@ -285,7 +290,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     dealValue: dealValue ? decimalToNumber(dealValue) : null,
     dealValueExact: dealValue ? decimalToString(dealValue) : null,
     dealCurrency: canReadValueCurrency ? (deal.valueCurrency ?? null) : null,
-    closureOutcome: canReadClosureOutcome ? deal.closureOutcome : null,
+    closureOutcome: deal.closureOutcome,
     closedAt: deal.updatedAt.toISOString(),
     pipelineName: canReadPipelineId ? (pipeline?.name ?? null) : null,
     dealsClosedThisPeriod,

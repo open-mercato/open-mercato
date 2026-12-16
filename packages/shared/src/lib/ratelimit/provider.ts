@@ -672,6 +672,12 @@ export async function prepareRateLimitProviderSelection(
     env?: RateLimitProviderEnv
     registrations?: ReadonlyArray<RateLimitProviderRegistration>
     startupTimeoutMs?: number
+    /**
+     * Skip the live backend healthcheck during non-serving CLI bootstrap (e.g. `db migrate`, `init`)
+     * so maintenance commands remain runnable when the rate-limit backend is temporarily unreachable.
+     * HTTP server startup (`instrumentation.ts` / `bootstrapProcessRoot`) keeps this false (fail-closed).
+     */
+    skipStartupHealthcheck?: boolean
   } = {},
 ): Promise<PreparedRateLimitProvider | null> {
   const env = options.env ?? process.env
@@ -735,13 +741,15 @@ export async function prepareRateLimitProviderSelection(
       })
     }
 
-    const startupTimeoutMs =
-      typeof options.startupTimeoutMs === 'number'
-      && Number.isFinite(options.startupTimeoutMs)
-      && options.startupTimeoutMs > 0
-        ? options.startupTimeoutMs
-        : DEFAULT_STARTUP_HEALTHCHECK_TIMEOUT_MS
-    await verifyRateLimitStoreStartupHealth(store, resolved.id, startupTimeoutMs)
+    if (options.skipStartupHealthcheck !== true) {
+      const startupTimeoutMs =
+        typeof options.startupTimeoutMs === 'number'
+        && Number.isFinite(options.startupTimeoutMs)
+        && options.startupTimeoutMs > 0
+          ? options.startupTimeoutMs
+          : DEFAULT_STARTUP_HEALTHCHECK_TIMEOUT_MS
+      await verifyRateLimitStoreStartupHealth(store, resolved.id, startupTimeoutMs)
+    }
 
     const redactedSettings = resolved.definition.redact ? resolved.definition.redact(resolved.config) : {}
     const prepared: PreparedRateLimitProvider = {

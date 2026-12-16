@@ -47,8 +47,6 @@ async function readList(request: APIRequestContext, token: string, path: string)
 }
 
 test.describe('TC-CRM-12644: task lists return legacy + canonical tasks with the real total for an org-limited user', () => {
-  test.describe.configure({ timeout: 120_000 })
-
   test('paged totals agree, every visible task appears once, and the sibling organization stays hidden', async ({ request }) => {
     const stamp = Date.now()
     const adminToken = await getAuthToken(request, 'admin')

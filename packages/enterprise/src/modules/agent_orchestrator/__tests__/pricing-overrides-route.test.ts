@@ -235,19 +235,27 @@ it('requires a tenant super admin for legacy retirement and pre-upgrade undo pay
     organizationIds: [orgId],
   } as unknown as import('@open-mercato/shared/lib/commands').CommandRuntimeContext
   const logEntry = { commandPayload: { undo: input } }
-  await expect(retirePricingOverrideCommand.execute(input, ctx)).rejects.toMatchObject({ status: 404 })
-  expect(em.findOne).toHaveBeenCalledTimes(1)
+  await expect(retirePricingOverrideCommand.execute(input, ctx)).rejects.toMatchObject({ status: 403 })
+  expect(em.findOne).toHaveBeenCalledTimes(2)
   expect(em.flush).not.toHaveBeenCalled()
   isSuperAdmin = true
   await expect(retirePricingOverrideCommand.execute(input, ctx)).resolves.toEqual({ id: overrideId, organizationId: null })
   expect(loadAcl).toHaveBeenCalledWith(auth.sub, { tenantId: auth.tenantId, organizationId: null })
   expect(row.deletedAt).toBeInstanceOf(Date)
   isSuperAdmin = false
-  await retirePricingOverrideCommand.undo?.({ ctx, logEntry, input })
+  await expect(retirePricingOverrideCommand.undo?.({ ctx, logEntry, input })).rejects.toMatchObject({ status: 403 })
   expect(row.deletedAt).toBeInstanceOf(Date)
   isSuperAdmin = true
   await retirePricingOverrideCommand.undo?.({ ctx, logEntry, input })
   expect(row.deletedAt).toBeNull()
+  isSuperAdmin = false
+  await expect(
+    createPricingOverrideCommand.undo?.({
+      ctx, logEntry, input: { tenantId: auth.tenantId, provider: 'openai', model: 'gpt-test', rules: [] },
+    }),
+  ).rejects.toMatchObject({ status: 403 })
+  expect(row.deletedAt).toBeNull()
+  isSuperAdmin = true
   await createPricingOverrideCommand.undo?.({
     ctx, logEntry, input: { tenantId: auth.tenantId, provider: 'openai', model: 'gpt-test', rules: [] },
   })

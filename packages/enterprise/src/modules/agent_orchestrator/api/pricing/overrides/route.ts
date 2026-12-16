@@ -131,6 +131,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
       errors: [
         { status: 400, description: 'Missing id', schema: errorSchema },
+        { status: 403, description: 'Forbidden — missing permission or non-superadmin retiring a legacy tenant-wide override', schema: errorSchema },
         { status: 404, description: 'Not found', schema: errorSchema },
       ],
     },

@@ -467,9 +467,25 @@ describe('releaseInventoryForCancelledOrder', () => {
     )
   })
 
-  it.each(['on_hold', 'draft'])('still releases active reservations when order moved to non-reservable %p before cancellation ran', async (status) => {
+  it.each([
+    { status: 'confirmed', fulfillment_status: 'open' },
+    { status: 'in_progress', fulfillment_status: 'open' },
+    { status: 'on_hold', fulfillment_status: 'open' },
+    { status: 'draft', fulfillment_status: 'open' },
+    { status: 'confirmed', fulfillment_status: 'fulfilled' },
+  ])('does not release active reservations when a revived live order has status=$status fulfillment_status=$fulfillment_status', async (row) => {
     findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-active' } as InventoryReservation])
-    const { ctx } = buildCtx([{ id: 'order-1', status }])
+    const { ctx } = buildCtx([{ id: 'order-1', ...row }])
+
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
+
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancelled', 'canceled'])('releases active reservations when fulfillment_status is %p', async (fulfillmentStatus) => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-active' } as InventoryReservation])
+    const { ctx } = buildCtx([{ id: 'order-1', status: 'confirmed', fulfillment_status: fulfillmentStatus }])
 
     await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
 

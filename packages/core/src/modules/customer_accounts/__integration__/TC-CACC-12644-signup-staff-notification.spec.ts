@@ -70,8 +70,6 @@ async function listSignupNotifications(request: APIRequestContext, token: string
 }
 
 test.describe('TC-CACC-12644: self-signup staff notification waits for email verification', () => {
-  test.describe.configure({ timeout: 180_000 })
-
   test('signup notifies nobody; verification notifies staff exactly once', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(adminToken)

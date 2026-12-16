@@ -1387,6 +1387,7 @@
   "agent_orchestrator.pricing.errors.invalidPrice": "Podaj cenę dziesiętną, np. 2.50.",
   "agent_orchestrator.pricing.errors.invalidProvider": "Użyj tylko małych liter, cyfr i znaków . _ -",
   "agent_orchestrator.pricing.errors.invalidRate": "Podaj cenę dziesiętną, np. 2.50.",
+  "agent_orchestrator.pricing.errors.legacySuperAdminOnly": "Tylko superadministrator tenanta może modyfikować starsze ogólnokontowe nadpisania cen.",
   "agent_orchestrator.pricing.errors.modelRequired": "Podaj identyfikator modelu.",
   "agent_orchestrator.pricing.errors.organizationRequired": "Wybierz organizację.",
   "agent_orchestrator.pricing.errors.outputRequired": "Podaj cenę wyjścia za 1M tokenów.",

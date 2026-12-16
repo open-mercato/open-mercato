@@ -481,7 +481,7 @@ export async function releaseInventoryForCancelledOrder(
     organizationId: payload.organizationId,
   }
   const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
-  if (order && isReservableOrderStatus(order.status, order.fulfillment_status)) return
+  if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)

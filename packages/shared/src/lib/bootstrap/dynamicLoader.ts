@@ -1734,7 +1734,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     }
     if (readRateLimitEnabled(process.env) && readSelectedRateLimitProviderId(process.env)) {
       await loadRateLimitProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
-      await prepareRateLimitProviderSelection()
+      await prepareRateLimitProviderSelection({ skipStartupHealthcheck: true })
     }
     await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     await prepareKmsDriverFromAppRoot(resolved.appDir)

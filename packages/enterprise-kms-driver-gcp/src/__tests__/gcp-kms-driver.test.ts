@@ -277,13 +277,18 @@ describe('@open-mercato/enterprise-kms-driver-gcp', () => {
     const allowedCanonical = [
       'cloudkms.googleapis.com',
       'cloudkms.googleapis.com:443',
+      'cloudkms.mtls.googleapis.com',
+      'cloudkms.mtls.googleapis.com:443',
       'europe-west3-cloudkms.googleapis.com',
       'europe-west3-cloudkms.googleapis.com:443',
+      'europe-west3-cloudkms.mtls.googleapis.com',
       'cloudkms.europe-west3.rep.googleapis.com',
+      'cloudkms.europe-west3.mtls.rep.googleapis.com',
       'private.googleapis.com',
       'restricted.googleapis.com',
       'cloudkms.p.googleapis.com',
-      'us-central1-cloudkms.p.googleapis.com:443',
+      'cloudkms-prod.p.googleapis.com',
+      'cloudkms-prod-psc.p.googleapis.com:443',
     ]
     for (const apiEndpoint of allowedCanonical) {
       const res = gcpKmsDriverSettingsSchema.safeParse({
@@ -315,6 +320,7 @@ describe('@open-mercato/enterprise-kms-driver-gcp', () => {
       'attacker.example.com',
       'cloudkms.googleapis.com.evil.com',
       'evil-cloudkms.googleapis.com:8443',
+      'prod-cloudkms.p.googleapis.com',
       'cloudkms.googleapis.com:80',
       'https://cloudkms.googleapis.com',
       'http://localhost:8080',

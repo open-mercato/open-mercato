@@ -77,10 +77,18 @@ async function findOverride(
     const scoped = await em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId })
     if (scoped) return scoped
   }
-  if (!ctx.auth || ctx.auth.tenantId !== tenantId) return null
+  const legacy = await em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId: null })
+  if (!legacy) return null
+  if (!ctx.auth || ctx.auth.tenantId !== tenantId) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('agent_orchestrator.pricing.errors.legacySuperAdminOnly', 'Only a tenant super administrator can modify legacy tenant-wide price overrides.') })
+  }
   const acl = await loadInvokerAcl(ctx.container, invokerFromAuth(ctx.auth), { tenantId, organizationId: null })
-  if (!acl.isSuperAdmin) return null
-  return em.findOne(AgentModelPriceSchedule, { ...criteria, organizationId: null })
+  if (!acl.isSuperAdmin) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('agent_orchestrator.pricing.errors.legacySuperAdminOnly', 'Only a tenant super administrator can modify legacy tenant-wide price overrides.') })
+  }
+  return legacy
 }
 
 export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideInput, { id: string }> = {

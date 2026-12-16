@@ -95,8 +95,6 @@ async function readSession(id: string): Promise<SessionRow | undefined> {
 }
 
 test.describe('TC-CHKT-12644: portal customer erasure anonymizes the customer checkout sessions', () => {
-  test.describe.configure({ timeout: 120_000 })
-
   test('erasing a customer_accounts:user subject clears only that customer session PII', async ({ request }) => {
     expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()
     const superToken = await getAuthToken(request, 'superadmin')

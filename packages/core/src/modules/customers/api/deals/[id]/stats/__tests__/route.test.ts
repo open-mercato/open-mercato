@@ -440,6 +440,30 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
     })
 
+    it.each([
+      { label: 'closed won deal', deal: { ...closedDeal, closureOutcome: 'won', lossReasonId: null } },
+      { label: 'closed lost deal with loss reason', deal: { ...closedDeal, closureOutcome: 'lost', lossReasonId: 'loss-reason-1' } },
+      { label: 'open deal without closureOutcome', deal: { ...closedDeal, closureOutcome: null, lossReasonId: null } },
+    ])('returns 403 uniformly without leaking closure state for a $label when closure_outcome is hidden', async ({ deal }) => {
+      mockRecordAccessFixture = createRecordAccessFixture({
+        fieldLevels: {
+          'customers:customer_deal': {
+            closure_outcome: 'hidden',
+          },
+        },
+      })
+      mockContainer = createMockContainer()
+      mockFindOneWithDecryption.mockResolvedValueOnce(deal)
+
+      const response = await readStats()
+      const body = await response.json()
+
+      expect(response.status).toBe(403)
+      expect(body).toEqual({ error: 'Forbidden' })
+      expect(mockEm.count).not.toHaveBeenCalled()
+      expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    })
+
     it('counts an exists policy in SQL for both weekly totals and rank', async () => {
       const { createRecordingKysely } = await import('../../../../../lib/__tests__/recordingKysely')
       mockEm.getKysely.mockReturnValue(createRecordingKysely(() => [{ id: dealId }]).db)

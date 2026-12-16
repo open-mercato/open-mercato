@@ -581,4 +581,41 @@ describe('rate-limit provider contract v1', () => {
     expect(closeSpy).toHaveBeenCalledTimes(1)
     expect(() => getPreparedRateLimitProvider(env)).toThrow(RateLimitProviderError)
   })
+
+  it('skips the live startup healthcheck when skipStartupHealthcheck is true and caches the prepared provider', async () => {
+    const healthcheckSpy = jest.fn(async () => ({ ok: false, detail: 'backend offline during db migrate' }))
+    const store: RateLimitStore = {
+      ...createInMemoryReferenceStore(),
+      healthcheck: healthcheckSpy,
+    }
+    const def = defineRateLimitProvider({
+      id: 'acme/offline-cli-store',
+      settings: z.object({}).strict(),
+      capability: () => ({ placement: 'shared' }),
+      create: () => store,
+    })
+    const reg = defineRateLimitProviderRegistration({
+      id: 'acme/offline-cli-store',
+      load: async () => def,
+      settings: () => ({}),
+    })
+    const env = {
+      RATE_LIMIT_ENABLED: 'true',
+      [RATE_LIMIT_PROVIDER_ENV]: 'acme/offline-cli-store',
+      [RATE_LIMIT_NAMESPACE_ENV]: 'prod',
+    }
+
+    const prepared = await prepareRateLimitProviderSelection({
+      env,
+      registrations: [reg],
+      skipStartupHealthcheck: true,
+    })
+    expect(prepared?.id).toBe('acme/offline-cli-store')
+    expect(healthcheckSpy).not.toHaveBeenCalled()
+
+    // Subsequent in-process preparation (e.g. createRequestContainer during db migrate / init) reuses the prepared store.
+    const reused = await prepareRateLimitProviderSelection({ env, registrations: [reg] })
+    expect(reused).toBe(prepared)
+    expect(healthcheckSpy).not.toHaveBeenCalled()
+  })
 })
