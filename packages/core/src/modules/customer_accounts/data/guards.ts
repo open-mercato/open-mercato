@@ -6,9 +6,13 @@ import type { DomainMappingService } from '@open-mercato/core/modules/customer_a
 import { DOMAIN_LIMIT_MESSAGE, DOMAIN_UNAVAILABLE_MESSAGE, MAX_DOMAINS_PER_ORG } from '../lib/domainMappingLifecycle'
 
 async function resolveDomainMappingService(): Promise<DomainMappingService | null> {
-  const container = getRequestScopeContainer() ?? await createRequestContainer()
   try {
-    return container.resolve('domainMappingService') as DomainMappingService
+    const scoped = getRequestScopeContainer()
+    if (scoped) {
+      return scoped.resolve<DomainMappingService>('domainMappingService')
+    }
+    const container = await createRequestContainer()
+    return container.resolve<DomainMappingService>('domainMappingService')
   } catch {
     return null
   }

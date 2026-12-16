@@ -89,13 +89,14 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     )
   }
 
+  const tenantId = auth.tenantId
   const sameIdSet = (left: string[], right: string[]) =>
     left.length === right.length && left.every((id) => right.includes(id))
   const validate = (currentPayload: typeof payload) =>
     runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+      auth: { tenantId, organizationId, userId: auth.sub },
       input: {
         resourceKind: 'customers.deal',
         resourceId: currentPayload.ids.join(','),

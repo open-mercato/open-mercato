@@ -21,7 +21,6 @@ test('a stale standalone offer edit blocks a product save and refresh allows con
   const productId = await createProductFixture(request, token, {
     title: originalTitle,
     sku: `SKU-${runId}`,
-    handle: `offer-set-${runId}`,
   })
   try {
     const created = await apiRequest(request, 'POST', '/api/catalog/offers', {
