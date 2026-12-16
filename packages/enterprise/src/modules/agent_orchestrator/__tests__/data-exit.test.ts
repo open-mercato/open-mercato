@@ -158,7 +158,6 @@ describe('agent_orchestrator data-exit GDPR return declaration & owner enumerati
         source: 'workflow',
         status: 'completed',
         output_artifact_key: 'agent-trace-artifacts/org_x/tenant_y/blob.json',
-        context_routing: { raw: 'opaque' },
         input: { prompt: 'opaque' },
         output: { kind: 'artifact', summary: 'Generated PDF summary', internalBlob: { token: 'x' } },
       },
@@ -170,7 +169,7 @@ describe('agent_orchestrator data-exit GDPR return declaration & owner enumerati
       output: { kind: 'artifact', summary: 'Generated PDF summary' },
     })
     expect(runProjected.omittedFields).toEqual(
-      expect.arrayContaining(['context_routing', 'input', 'output_artifact_key', 'tenant_id']),
+      expect.arrayContaining(['input', 'output_artifact_key', 'tenant_id']),
     )
     expect(runProjected.omittedNestedPaths).toEqual(['output.internalBlob.token'])
 

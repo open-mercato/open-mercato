@@ -27,7 +27,7 @@ import {
  *   cross-module projection controls (`runOutput`/`runRawOutput` are unredacted; tool
  *   summaries apply narrow key-name redaction only and may carry cross-org/multi-subject
  *   data). All DB pointer and inline columns (`agent_runs.output_artifact_key`,
- *   `agent_runs.input`, `agent_runs.context_routing`, `agent_tool_calls.request_artifact_key`,
+ *   `agent_runs.input`, `agent_tool_calls.request_artifact_key`,
  *   `agent_tool_calls.response_artifact_key`, `agent_tool_calls.request_summary`,
  *   `agent_tool_calls.response_summary`, `agent_guardrail_checks.evidence`,
  *   `agent_spans.attributes`) are omitted and surfaced in `manifest.omittedColumns`.
@@ -150,7 +150,6 @@ export const dataExit: DataExitModuleDeclaration = {
           'eval_passed',
           'golden_case_id',
           'golden_passed',
-          'human_confirmed_at',
           'flagged_at',
           'flagged_by',
           'rerun_of_run_id',
@@ -342,7 +341,6 @@ export const dataExit: DataExitModuleDeclaration = {
           'confidence',
           'source',
           'disposition',
-          'disposition_by',
           'disposition_reason',
           'selected_option_id',
           'auto_disposition_block',
@@ -408,8 +406,6 @@ export const dataExit: DataExitModuleDeclaration = {
           'outcome_id',
           'outcome_label',
           'failure_reason',
-          'assignee_user_id',
-          'team_id',
           'waiting_since',
           'opened_at',
           'completed_at',
