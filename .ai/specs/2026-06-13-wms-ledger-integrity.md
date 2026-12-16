@@ -110,6 +110,7 @@ New query parameter:
 | WMS-LI-INT-04 | Concurrent reserve on hot SKU (extends TC-WMS-021 pattern) | `TC-WMS-027` — concurrent reserve |
 | WMS-LI-INT-05 | Multi-line order partial auto-reserve emits shortfall | `TC-WMS-027` — shortfall notification |
 | WMS-LI-INT-06 | Movements filtered by locationId server-side | `TC-WMS-027` — locationId filter |
+| WMS-LI-INT-07 | Catalog deletion and stock writes serialize on the same variant row in PostgreSQL | `wmsReservationService.integration.test.ts` — catalog stock lock in both transaction orders |
 
 ## Migration & Backward Compatibility
 
@@ -131,3 +132,7 @@ New query parameter:
 ### 2026-08-20
 - Reservation release and allocate commands reject non-active reservations with `409 invalid_reservation_state` before changing balances; cancelled-order release automation treats the error as an idempotent per-reservation skip.
 - The release API documents its `409` responses, and the release dialog explains when a reservation was already released or fulfilled.
+
+### 2026-12-16
+- Catalog product and variant deletion recheck WMS balances and active reservations after locking the affected variants. Stock writes and new reservations hold a shared lock on the same scoped variant row until their transaction commits.
+- New stock receipts and positive adjustments require a live catalog variant. Existing movement replays, reductions, and relocation of legacy stock still work after variant deletion.

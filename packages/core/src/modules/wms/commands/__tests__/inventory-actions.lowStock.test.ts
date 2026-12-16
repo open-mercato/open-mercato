@@ -225,7 +225,7 @@ describe('wms inventory low stock event profile resolution', () => {
 
     await adjustDown(em, -8)
 
-    expect(execute).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalledWith(expect.stringContaining('select product_id'), expect.any(Array))
     expect(lowStockEmissions()).toEqual([])
   })
 
@@ -281,7 +281,7 @@ describe('wms inventory low stock event profile resolution', () => {
 
     await adjustDown(em, -8)
 
-    expect(execute).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalledWith(expect.stringContaining('select product_id'), expect.any(Array))
     expect(lowStockEmissions()).toEqual([
       [
         'wms.inventory.low_stock',

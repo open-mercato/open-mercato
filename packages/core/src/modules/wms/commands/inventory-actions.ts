@@ -92,6 +92,7 @@ import {
   inventoryReservationCrudIndexer,
   isUniqueConstraintError,
   loadProfileForVariant,
+  lockCatalogVariantForStockWrite,
   requireId,
   requireWarehouse,
   resolveScope,
@@ -460,16 +461,14 @@ async function upsertBalanceBucket(
   scope: Scope,
   input: BalanceBucketInput,
   moveSource?: InventoryBalance,
-): Promise<{ balance: InventoryBalance; created: boolean }> {
+): Promise<{ balance: InventoryBalance; created: boolean; catalogVariantPresent: boolean }> {
+  const catalogVariantPresent = await lockCatalogVariantForStockWrite(em, scope, input.catalogVariantId)
   const existing = await findExactBalanceForUpdate(em, scope, input)
-  if (existing) return { balance: existing, created: false }
+  if (existing) return { balance: existing, created: false, catalogVariantPresent }
   await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
-  if (createdConcurrently) return { balance: createdConcurrently, created: false }
-  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
-    const { t } = await resolveTranslations()
-    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
-  }
+  if (createdConcurrently) return { balance: createdConcurrently, created: false, catalogVariantPresent }
+  if (!moveSource && !catalogVariantPresent) await throwMissingStockVariant()
   if (!moveSource && input.lotId) {
     const lot = await findOneWithDecryption(
       em,
@@ -503,7 +502,12 @@ async function upsertBalanceBucket(
   })
   em.persist(balance)
   await em.flush()
-  return { balance, created: true }
+  return { balance, created: true, catalogVariantPresent }
+}
+
+async function throwMissingStockVariant(): Promise<never> {
+  const { t } = await resolveTranslations()
+  throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
 }
 
 async function resolveReceivedAtForBalance(
@@ -882,7 +886,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+      const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
@@ -935,7 +939,10 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
-      if (delta > 0) assertLocationAcceptsStock(location)
+      if (delta > 0) {
+        if (!catalogVariantPresent) await throwMissingStockVariant()
+        assertLocationAcceptsStock(location)
+      }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1063,7 +1070,7 @@ export async function applyInventoryReceiveInTransaction(
     lotId: resolvedLotId ?? null,
     serialNumber: input.serialNumber ?? null,
   })
-  const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+  const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
@@ -1121,6 +1128,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  if (!catalogVariantPresent) await throwMissingStockVariant()
   assertLocationAcceptsStock(location)
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
@@ -1469,7 +1477,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+      const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
@@ -1539,7 +1547,10 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
-      if (delta > 0) assertLocationAcceptsStock(location)
+      if (delta > 0) {
+        if (!catalogVariantPresent) await throwMissingStockVariant()
+        assertLocationAcceptsStock(location)
+      }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
