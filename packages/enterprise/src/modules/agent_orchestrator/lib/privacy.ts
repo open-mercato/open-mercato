@@ -28,6 +28,7 @@ import {
   AgentProposal,
   AgentRun,
   AgentRunArtifact,
+  AgentRunReview,
   AgentRunSession,
   AgentSpan,
   AgentToolCall,
@@ -68,6 +69,7 @@ export type ProcessTreeData = {
   guardrailChecks: AgentGuardrailCheck[]
   proposals: AgentProposal[]
   corrections: AgentCorrection[]
+  reviews: AgentRunReview[]
   sessions: AgentRunSession[]
   artifacts: AgentRunArtifact[]
   evalCaseRuns: AgentEvalCaseRun[]
@@ -92,6 +94,7 @@ export async function loadProcessTree(
       guardrailChecks: [],
       proposals: [],
       corrections: [],
+      reviews: [],
       sessions: [],
       artifacts: [],
       evalCaseRuns: [],
@@ -152,6 +155,7 @@ export async function loadProcessTree(
     guardrailChecks,
     proposals,
     corrections,
+    reviews,
     sessions,
     artifacts,
     evalCaseRuns,
@@ -164,12 +168,13 @@ export async function loadProcessTree(
         findWithDecryption(em, AgentGuardrailCheck, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentProposal, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentCorrection, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
+        findWithDecryption(em, AgentRunReview, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentRunSession, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentRunArtifact, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentEvalCaseRun, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentEvalResult, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
       ])
-    : [[], [], [], [], [], [], [], [], [], []]
+    : [[], [], [], [], [], [], [], [], [], [], []]
 
   const sourceIds = [...runIds, ...corrections.map((correction) => correction.id)]
   const evalCases =
@@ -196,6 +201,7 @@ export async function loadProcessTree(
     guardrailChecks,
     proposals,
     corrections,
+    reviews,
     sessions,
     artifacts,
     evalCaseRuns,
@@ -247,6 +253,7 @@ export async function deleteProcessTree(
   evictEvalSetManifests(tree.evalSetSnapshots)
   await removeIds(AgentRunArtifact, tree.artifacts)
   await removeIds(AgentRunSession, tree.sessions)
+  await removeIds(AgentRunReview, tree.reviews)
   await removeIds(AgentCorrection, tree.corrections)
   await removeIds(AgentGuardrailCheck, tree.guardrailChecks)
   await removeIds(AgentContextBundle, tree.contextBundles)
@@ -345,6 +352,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...(tree.runs.length > 0 ? [{ key: 'agent_runs', records: tree.runs.length }] : []),
         ...(tree.proposals.length > 0 ? [{ key: 'agent_proposals', records: tree.proposals.length }] : []),
         ...(tree.corrections.length > 0 ? [{ key: 'agent_corrections', records: tree.corrections.length }] : []),
+        ...(tree.reviews.length > 0 ? [{ key: 'agent_run_reviews', records: tree.reviews.length }] : []),
       ]
       return { sections, files: tree.artifacts.length }
     },
@@ -412,6 +420,20 @@ export function createAgentOrchestratorPrivacyHandler(
           })),
         })
       }
+      if (tree.reviews.length > 0) {
+        sections.push({
+          key: 'agent_run_reviews',
+          records: tree.reviews.map((review) => ({
+            id: review.id,
+            agentRunId: review.agentRunId,
+            disposition: review.disposition,
+            note: review.note ?? null,
+            reviewedBy: review.reviewedBy,
+            reviewedAt: toIso(review.reviewedAt),
+            createdAt: toIso(review.createdAt),
+          })),
+        })
+      }
       return { sections }
     },
 
@@ -457,6 +479,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...tree.guardrailChecks.map((row) => ({ entityType: 'agent_orchestrator:agent_guardrail_check', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.proposals.map((row) => ({ entityType: 'agent_orchestrator:agent_proposal', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.corrections.map((row) => ({ entityType: 'agent_orchestrator:agent_correction', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.reviews.map((row) => ({ entityType: 'agent_orchestrator:agent_run_review', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.sessions.map((row) => ({ entityType: 'agent_orchestrator:agent_run_session', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.artifacts.map((row) => ({ entityType: 'agent_orchestrator:agent_run_artifact', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCases.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: row.id, organizationId: row.organizationId ?? null })),
@@ -477,6 +500,7 @@ export function createAgentOrchestratorPrivacyHandler(
         ...(tree.runs.length > 0 ? [{ table: 'agent_runs', action: 'delete' as const, count: tree.runs.length }] : []),
         ...(tree.proposals.length > 0 ? [{ table: 'agent_proposals', action: 'delete' as const, count: tree.proposals.length }] : []),
         ...(tree.corrections.length > 0 ? [{ table: 'agent_corrections', action: 'delete' as const, count: tree.corrections.length }] : []),
+        ...(tree.reviews.length > 0 ? [{ table: 'agent_run_reviews', action: 'delete' as const, count: tree.reviews.length }] : []),
         ...(tree.artifacts.length > 0 ? [{ table: 'agent_run_artifacts', action: 'delete' as const, count: tree.artifacts.length }] : []),
       ]
 
@@ -549,6 +573,7 @@ export function createAgentOrchestratorPrivacyHandler(
         tree.guardrailChecks.length +
         tree.proposals.length +
         tree.corrections.length +
+        tree.reviews.length +
         tree.sessions.length +
         tree.artifacts.length +
         tree.evalCases.length +

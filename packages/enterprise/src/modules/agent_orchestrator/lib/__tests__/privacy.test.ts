@@ -71,6 +71,7 @@ describe('agent_orchestrator privacy handlers', () => {
       .mockResolvedValueOnce([]) // guardrailChecks
       .mockResolvedValueOnce([{ id: 'prop-1', organizationId: 'org-1' }]) // proposals
       .mockResolvedValueOnce([]) // corrections
+      .mockResolvedValueOnce([{ id: 'rev-1', agentRunId: 'run-1', organizationId: 'org-1' }]) // reviews
       .mockResolvedValueOnce([]) // sessions
       .mockResolvedValueOnce([{ id: 'art-1', storageKey: 'k1', promotedAttachmentId: 'att-1', tenantId: 't1', organizationId: 'org-1' }]) // artifacts
       .mockResolvedValueOnce([]) // evalCaseRuns
@@ -81,7 +82,7 @@ describe('agent_orchestrator privacy handlers', () => {
       { scope: { tenantId: 't1' }, subject: { kind: 'customers:person', id: 'p1' }, lookup: {} },
       { dryRun: false, mode: 'hard_delete' },
     )
-    expect(result.deleted).toBe(7)
+    expect(result.deleted).toBe(8)
     expect(result.touched).toContainEqual(workflowRef)
     expect(result.deletedRefs).toContainEqual(workflowRef)
     expect(result.filesToDelete).toEqual(['att-1'])
