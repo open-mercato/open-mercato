@@ -8,6 +8,7 @@ jest.mock('../../utils', () => ({
     container: {
       resolve: jest.fn((name: string) => {
         if (name === 'queryEngine') return { kind: 'query-engine' }
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected container resolve: ${name}`)
       }),
     },
@@ -15,6 +16,7 @@ jest.mock('../../utils', () => ({
     tenantId: '33333333-3333-3333-3333-333333333333',
     organizationIds: ['22222222-2222-2222-2222-222222222222'],
     isUnrestrictedOrganizationScope: false,
+    auth: { sub: 'user-1', tenantId: '33333333-3333-3333-3333-333333333333', orgId: '22222222-2222-2222-2222-222222222222' },
   })),
 }))
 
@@ -179,6 +181,7 @@ describe('customers customer-todos widget route', () => {
       container: {
         resolve: jest.fn((name: string) => {
           if (name === 'queryEngine') return { kind: 'query-engine' }
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true }
           throw new Error(`Unexpected container resolve: ${name}`)
         }),
       },
@@ -186,6 +189,7 @@ describe('customers customer-todos widget route', () => {
       tenantId: TENANT_ID,
       organizationIds: null,
       isUnrestrictedOrganizationScope: true,
+      auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: null },
     })
     resolveCustomerInteractionFeatureFlags.mockResolvedValue({ unified: false })
     listLegacyTodoRows.mockResolvedValue([])

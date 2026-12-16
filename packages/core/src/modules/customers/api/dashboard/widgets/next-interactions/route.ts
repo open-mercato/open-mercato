@@ -5,6 +5,8 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { CustomerEntity } from '../../../../data/entities'
 import type { FilterQuery } from '@mikro-orm/core'
 import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
+import { createWidgetFeatureReadChecker } from '../readFeature'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -61,6 +63,11 @@ export async function GET(req: Request) {
   try {
     const { container, em, tenantId, organizationIds, auth, limit, includePast } = await resolveContext(req, translate)
     const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const canRead = createWidgetFeatureReadChecker(
+      container?.resolve<RbacService>('rbacService'),
+      auth?.sub,
+      tenantId,
+    )
     const organizationFilter =
       Array.isArray(organizationIds)
         ? organizationIds.length === 1
@@ -86,9 +93,27 @@ export async function GET(req: Request) {
       (entity) => entity.id,
     )
 
-    const items = await recordAccess.projectRows(E.customers.customer_entity, entities.map((entity) => ({
+    const items: Array<{
+      id: string
+      displayName: string | null
+      kind: string | null
+      organizationId: string | null
+      nextInteractionAt: string | null
+      nextInteractionName: string | null
+      nextInteractionIcon: string | null
+      nextInteractionColor: string | null
+      ownerUserId: string | null
+    }> = []
+    for (const entity of entities) {
+      // The interaction schedule is widget data, but the customer's name must stay
+      // hidden when the caller cannot read that record's kind in its organization (#12658).
+      const readable = await canRead(
+        entity.kind === 'company' ? 'customers.companies.view' : 'customers.people.view',
+        entity.organizationId ?? null,
+      )
+      items.push({
       id: entity.id,
-      displayName: entity.displayName,
+      displayName: readable ? entity.displayName : null,
       kind: entity.kind,
       organizationId: entity.organizationId,
       nextInteractionAt: entity.nextInteractionAt ? entity.nextInteractionAt.toISOString() : null,
@@ -96,9 +121,11 @@ export async function GET(req: Request) {
       nextInteractionIcon: entity.nextInteractionIcon ?? null,
       nextInteractionColor: entity.nextInteractionColor ?? null,
       ownerUserId: entity.ownerUserId ?? null,
-    })))
+      })
+    }
+    const projected = await recordAccess.projectRows(E.customers.customer_entity, items)
 
-    return NextResponse.json({ items, now: now.toISOString() })
+    return NextResponse.json({ items: projected, now: now.toISOString() })
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })

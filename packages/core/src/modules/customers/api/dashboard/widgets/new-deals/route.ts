@@ -8,6 +8,8 @@ import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tena
 import { createDashboardReadPresentation, dashboardReadMetaSchema } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { CustomerDeal } from '../../../../data/entities'
 import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
+import { createWidgetFeatureReadChecker } from '../readFeature'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -60,6 +62,11 @@ export async function GET(req: Request) {
   try {
     const { container, em, tenantId, organizationIds, auth, limit } = await resolveContext(req, translate)
     const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const canRead = createWidgetFeatureReadChecker(
+      container?.resolve<RbacService>('rbacService'),
+      auth?.sub,
+      tenantId,
+    )
 
     const where: FilterQuery<CustomerDeal> = {
       tenantId,
@@ -83,8 +90,15 @@ export async function GET(req: Request) {
         )
       : []
 
+    // The widget feature alone must not surface deal data: rows are dropped when the
+    // caller lacks the deals read feature for the deal's organization (#12658).
+    const readableDeals: typeof deals = []
+    for (const deal of deals) {
+      if (await canRead('customers.deals.view', deal.organizationId ?? null)) readableDeals.push(deal)
+    }
+
     const presentation = createDashboardReadPresentation()
-    const items = await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
+    const items = await recordAccess.projectRows(E.customers.customer_deal, readableDeals.map((deal) => ({
       id: deal.id,
       title: presentation.text(deal.title),
       status: deal.status,

@@ -58,12 +58,14 @@ describe('customers dashboard widgets reject forged tenant/organization scope', 
       container: {
         resolve: (name: string) => {
           if (name === 'queryEngine') return { kind: 'query-engine' }
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true }
           throw new Error(`Unexpected container resolve: ${name}`)
         },
       },
       em: { find: mockFind },
       tenantId: TRUSTED_TENANT,
       organizationIds: [TRUSTED_ORG],
+      auth: { sub: 'user-1', tenantId: TRUSTED_TENANT, orgId: TRUSTED_ORG },
     })
   })
 
