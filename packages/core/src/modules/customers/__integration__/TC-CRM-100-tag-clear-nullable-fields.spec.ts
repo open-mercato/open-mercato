@@ -55,8 +55,8 @@ test.describe('TC-CRM-100: customer tag nullable fields accept null', () => {
 
       const cleared = await readTag(request, token, label, tagId)
       expect(cleared).toBeDefined()
-      expect(cleared?.color ?? null).toBeNull()
-      expect(cleared?.description ?? null).toBeNull()
+      expect(cleared?.color).toBeNull()
+      expect(cleared?.description).toBeNull()
 
       const roundTripResponse = await apiRequest(request, 'PUT', '/api/customers/tags', {
         token,
