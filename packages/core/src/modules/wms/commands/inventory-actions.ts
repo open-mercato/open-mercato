@@ -272,6 +272,21 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
   return lot
 }
 
+async function loadScopedCatalogProductId(
+  em: EntityManager,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<string | null> {
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.execute === 'function'
+    ? await em.execute<Array<{ product_id: string }>>(sql, params)
+    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
+  return rows[0]?.product_id ?? null
+}
+
 function assertLocationAcceptsStock(location: WarehouseLocation) {
   if (!location.isActive) {
     throw new CrudHttpError(422, { error: 'inactive_location' })
@@ -286,13 +301,7 @@ async function loadEffectiveProfileForVariant(
 ) {
   const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
   if (variantProfile) return variantProfile
-  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
-    `select product_id from catalog_product_variants
-     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
-     limit 1`,
-    [catalogVariantId, scope.organizationId, scope.tenantId],
-  )
-  const catalogProductId = rows[0]?.product_id
+  const catalogProductId = await loadScopedCatalogProductId(em, catalogVariantId, scope)
   if (!catalogProductId) return null
   const productProfile = await findOneWithDecryption(
     em,
@@ -478,12 +487,35 @@ async function upsertBalanceBucket(
   em: EntityManager,
   scope: Scope,
   input: BalanceBucketInput,
+  moveSource?: InventoryBalance,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
   await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
+  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
+  }
+  if (!moveSource && input.lotId) {
+    const lot = await findOneWithDecryption(
+      em,
+      InventoryLot,
+      {
+        id: input.lotId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogVariantId: input.catalogVariantId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    if (!lot) {
+      throw new CrudHttpError(422, { error: 'invalid_lot' })
+    }
+  }
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -1266,7 +1298,7 @@ export async function applyInventoryMoveInTransaction(
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId,
     serialNumber: input.serialNumber,
-  })
+  }, sourceBalance)
   const targetBalance = targetResult.balance
   const targetBalanceAction = targetResult.created ? ('created' as const) : ('updated' as const)
   const performedAt = input.performedAt ?? new Date()

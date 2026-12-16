@@ -234,6 +234,10 @@
     "yaml": "2.9.0"
   },
   "resolutions": {
+    "semver@npm:7.8.5": "7.8.6",
+    "semver@npm:~7.7.0": "7.8.6",
+    "semver@npm:^6.3.1": "6.3.2",
+    "css-what": "8.1.0",
     "@xmldom/xmldom": "0.8.15",
     "tmp": "0.2.7",
     "@hono/node-server": "2.1.6",
