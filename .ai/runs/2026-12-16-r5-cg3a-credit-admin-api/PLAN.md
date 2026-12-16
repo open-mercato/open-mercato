@@ -19,7 +19,7 @@
 | 2 | 2.1 | Credit-account list, detail, provisioning and command-bound PUT route | inline | done | 08fdb69564 |
 | 2 | 2.2 | Read-only credit ledger route | inline | done | 5adfcbc688 |
 | 2 | 2.3 | Record-locks decision and reserve-keeps-updated_at proof | inline | done | 9adf852a1b |
-| 3 | 3.1 | TC-CGRP-035 credit-account isolation and guards | dispatch | todo | — |
+| 3 | 3.1 | TC-CGRP-035 credit-account isolation and guards | dispatch | done | 58d5b5cbd8 |
 | 3 | 3.2 | TC-CGRP-036 credit-account provisioning, update and ledger | dispatch | todo | — |
 | 3 | 3.3 | Upgrade-notes fragment and spec changelog | inline | todo | — |
 
