@@ -70,10 +70,17 @@ Consolidate six open finance/ledger pull requests (`#6439`, `#11389`, `#12003`, 
 - [x] 2.2 Run codegen, template sync, coupling, and i18n checks and resolve cross-PR interactions — cd5a772631
 - [x] 2.3 Audit integration test coverage and add missing integration tests — 7b65b46d12
 
+### Scope Additions Requested Mid-Run
+
+- **Close all 6 source PRs** (`#6439`, `#11389`, `#12003`, `#6708`, `#7483`, `#11586`) with credits pointing to `#12756`.
+- **Extract the financial accounting modules into standalone `@open-mercato/ledger`** (`packages/ledger`), moving `ledger`, `sales_invoices_gl_posting`, and `journal_entry_line_dimensions` out of `@open-mercato/core` with deprecated `@open-mercato/core/src/compat` re-export shims, CLI redirect (`MOVED_CORE_MODULES`), Docker/CI/template/BDD/i18n wiring, and upgrade notes aligned with `.ai/specs/2026-11-15-modularize-core-business-modules.md`.
+
 ### Phase 3: Full validation gate, review, QA with screenshots, and PR finalization
 
-- [ ] 3.1 Run full validation gate and fix any failures
-- [ ] 3.2 Refresh PR body with contributor credits and apply SDLC labels
-- [ ] 3.3 Run om-auto-review-pr with autofix until clean
-- [ ] 3.4 Run om-auto-qa-pr, run live integration tests, and publish inline screenshots
-- [ ] 3.5 Post final summary comment, flip PR ready, and clean up worktree
+- [x] 3.1 Run full validation gate, extract `@open-mercato/ledger`, and fix any failures — fbda2c0c61, 323c62efef, 00d8e9f947
+- [x] 3.2 Refresh PR body with contributor credits, close source PRs, and apply SDLC labels — #12756
+- [x] 3.3 Run om-auto-review-pr with autofix until clean (0 Critical / 0 High / 0 Medium) — 6826e6cc09
+- [x] 3.4 Run om-auto-qa-pr, pass 62/62 live Playwright integration tests, and publish 7 inline QA screenshots — qa-evidence-pr-12756
+- [x] 3.5 Post final summary comment, flip PR ready, and clean up worktree — #12756
+
+PR: #12756
