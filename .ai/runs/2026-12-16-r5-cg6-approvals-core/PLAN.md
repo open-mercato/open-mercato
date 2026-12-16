@@ -15,8 +15,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec §14 and §18: RL-18 sequencing amendment for CG6 and CG5a | inline | done | (this commit) |
-| 1 | 1.2 | CustomerPurchaseApproval entity, validators, schema and encryption-map backfill migrations | inline | todo | — |
+| 1 | 1.1 | Spec §14 and §18: RL-18 sequencing amendment for CG6 and CG5a | inline | done | 3d5b10357f |
+| 1 | 1.2 | CustomerPurchaseApproval entity, validators, schema and encryption-map backfill migrations | inline | done | (this commit) |
 | 1 | 1.3 | Approval identity reads, portal audience helper and the five approval events | inline | todo | — |
 | 1 | 1.4 | Approval service contract, request and reads with derived expiry and after-commit events | inline | todo | — |
 | 1 | 1.5 | Decide and withdraw as single compare-and-set statements on the database clock | inline | todo | — |
@@ -59,7 +59,7 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/`.
 
 - D1 — Sequencing (RL-18): CG6 depends on CG1 and CG2b only; the spec §14 amendment is not on `main`, so Step 1.1 applies it (docs PR not merged).
 - D2 — Money (RL-13): `amount_gross_` `MoneyColumns` (28 columns, reference 27); `amountGross: Money` in, `Money` out via `moneyFromColumns`, no `currencyCode`; payloads `snapshotMoney`; no `DecimalString`; stored exactly at the caller's precision.
-- D3 — Database clock: every guard and read uses Postgres `now()`; `expires_at` default `now() + make_interval(days => n)` in SQL; reads fetch `now()` once through `em.execute`.
+- D3 — Database clock: every guard and read uses Postgres `now()`; `expires_at` default `now() + (n::double precision * interval '1 day')` in SQL (accepts a fractional `approval_expiry_days`; `make_interval(days => …)` takes integers only); reads fetch `now()` once through `em.execute`.
 - D4 — Derived expiry: a pending row past `expires_at` reads as `expired` in `getApproval`, the view builder and the `approval_not_pending` body; `getActiveApprovalForSubject` returns null for it (§5.6 "not pending").
 - D5 — One CAS statement per transition: decide sets the slot and computes `status`/`decided_at` with a CASE over the other slot in the same `UPDATE … RETURNING`; only a call whose RETURNING shows a terminal status emits. Fixes the reference's double `approval.approved` with policy `both` (regression test in Step 2.3).
 - D6 — Withdraw gains the `expires_at > now()` guard; expire uses `expires_at <= now()`.
@@ -113,6 +113,10 @@ Types, errors, guard, view mapping with derived status, expiry setting, `request
 
 #### Step 2.4 — Spec changelog: CG6 implemented
 Dated entry with the logged differences.
+
+## Execution notes
+
+- Steps 1.4 and 1.5 share one service file. It was written whole, so the 1.4 commit carries the complete `customerPurchaseApprovalService.ts` with the request/read/event suite, and the 1.5 commit carries the decide/withdraw suite (`customerPurchaseApprovalService.transitions.test.ts`) that pins the compare-and-set behaviour.
 
 ## Risks
 
