@@ -70,10 +70,10 @@ Consolidate four maintainer-approved security and data-integrity rework PRs clea
 
 ### Phase 2: Translations soft-delete retention & undo reindex (#9683 / #8328, #9101)
 
-- [ ] 2.1 Add translation reindex outbox entity, migration, snapshot, RLS inventory, helper, worker, and schedule seeding
-- [ ] 2.2 Implement soft-delete retention, authoritative cleanup event scope, legacy reindex job reconciliation, and outbox recording
-- [ ] 2.3 Serialize concurrent query_index refreshes with advisory lock before reading translations
-- [ ] 2.4 Port/add translation/query_index tests and add translation upgrade-note fragment
+- [x] 2.1 Add translation reindex outbox entity, migration, snapshot, RLS inventory, helper, worker, and schedule seeding — dc3ef6c928
+- [x] 2.2 Implement soft-delete retention, authoritative cleanup event scope, legacy reindex job reconciliation, and outbox recording — efca90abe8
+- [x] 2.3 Serialize concurrent query_index refreshes with advisory lock before reading translations — c8906ba44c
+- [x] 2.4 Port/add translation/query_index tests and add translation upgrade-note fragment — ec8a6c9fdf
 
 ### Phase 3: Messages attachment source authorization & email auth (#9690 / #9017)
 
