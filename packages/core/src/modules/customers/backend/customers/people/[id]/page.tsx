@@ -322,7 +322,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const savePerson = React.useCallback(
     async (patch: Record<string, unknown>, apply: (prev: PersonOverview) => PersonOverview) => {
       if (!data) return
-      const payload = { id: data.person.id, ...patch }
+      const payload = { ...patch, id: data.person.id, organizationId: data.person.organizationId }
       const result = await runMutationWithContext(
         () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
@@ -446,6 +446,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
       try {
         const payload = {
           id: data.person.id,
+          organizationId: data.person.organizationId,
           customFields: customPayload,
         }
         await runMutationWithContext(

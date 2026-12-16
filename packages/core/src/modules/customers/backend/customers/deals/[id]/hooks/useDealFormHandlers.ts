@@ -44,8 +44,9 @@ export function useDealFormHandlers({
       setIsSaving(true)
       try {
         const body: Record<string, unknown> = {
-          id: data.deal.id,
           ...payload.base,
+          id: data.deal.id,
+          organizationId: data.deal.organizationId,
         }
         // Custom-field values MUST travel under `customFields` (bare keys). The
         // deal update route's `splitCustomFieldPayload` only routes

@@ -32,6 +32,12 @@ Each spec exercises the collection's POST and PUT and verifies saved values with
 
 Change the company link and selected tags in the person test. Remove a tag and toggle the custom boolean from true to false in the company test. Change the deal's pipeline, stage, linked records, and custom multi-select and clear its owner. Assert that omitted fields such as the person's department, the company's legal name, and the deal's description retain their values after the partial updates. Compare relationship and multi-select values as sets.
 
+## Edit scope regression (#11000)
+
+Person detail scalar/custom-field edits and deal detail form edits send the loaded record's `organizationId` with the existing PUT payload. The persisted ID and organization take precedence over draft values. This lets the authorized record be saved with All organizations selected without changing server scope authorization, tenant checks, mutation guards, or optimistic-lock headers. No API or schema contract changes are needed.
+
+Focused component/hook regressions exercise records in organization A and B, custom fields, sequential person version refresh, and propagation of stale/denied writes. Customer scoped-payload tests verify that All organizations accepts either authorized organization while rejecting an unlisted organization and a different tenant. The existing people route denied-scope regression remains applicable. Fixtures are test-local and require no seeded records.
+
 ## Risks & Impact Review
 
 - Concurrent indexing can make immediate list reads stale. Prefer scoped detail reads for fields that use delayed projections.
@@ -43,6 +49,8 @@ Change the company link and selected tags in the person test. Remove a tag and t
 The work exercises existing authenticated routes under the test tenant. Its changes are confined to tests and their tracking documents. Validate discovery, the sweep opt-out, and the focused managed integration run.
 
 ## Changelog
+
+- 2026-12-16 — Wire persisted record scope on person/deal detail edit saves and add focused scope/conflict regressions for #11000.
 
 - 2026-11-27 — Document the three customer persistence tests and fixture requirements for #2556.
 - 2026-11-27 — Record the verified update assertions and deal ownership coverage. [Implementation PR #10931](https://github.com/open-mercato/open-mercato/pull/10931)
