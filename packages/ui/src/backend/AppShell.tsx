@@ -1754,7 +1754,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
             context={injectionContext}
           />
           <div id="om-top-banners" className="mb-3 space-y-2 empty:hidden" />
-          <OrganizationScopeBoundary active={isOnSettingsPath}>
+          <OrganizationScopeBoundary active>
             <BackendRecordInjectionContextProvider setCurrentRecordInjectionContext={setCurrentRecordInjectionContext}>
               {children}
             </BackendRecordInjectionContextProvider>
