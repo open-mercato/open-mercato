@@ -12,8 +12,8 @@ Verified on `origin/main` (60340bed37b): PR 1–6 merged, including
 
 ## Scope
 
-Module: `packages/enterprise/src/modules/agent_orchestrator` (Pre-GA: no deprecation bridges, no
-upgrade-notes fragment — explicit user decision for this series).
+Module: `packages/enterprise/src/modules/agent_orchestrator` (Pre-GA, no deprecation bridges).
+[Upgrade and rollback instructions](../../upgrade-notes/unreleased/2026-12-16-agent-orchestrator-entity-hygiene.md).
 
 A. Dead fields
 1. `process_definitions.ui_metadata`, `process_definitions.outcome_schema` — column, validator, CRUD route, docs.
