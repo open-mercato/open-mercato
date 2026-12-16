@@ -225,7 +225,7 @@ const schema = z.object({ /* ... */ }).refine(
 
 This is per-schema, per-message and additive: an issue whose `params` has no `i18nKey` string
 is left exactly as `.refine()` produced it — zero behavior change for every schema that hasn't
-opted in. See `packages/core/src/modules/ledger/data/validators.ts` for the first real usage.
+opted in. See `packages/ledger/src/modules/ledger/data/validators.ts` for the first real usage.
 
 MUST NOT rely on this for a schema's own built-in type/format messages — only a `.refine()`/
 `superRefine` custom `message` carries a `params` bag zod will pass through onto the issue.
