@@ -954,7 +954,7 @@ const updateDealCommand = {
       phases: [
         async () => {
           let reopenPipelineId: string | null = null
-          if (reopen) {
+          if (reopen || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
             const { translate } = await resolveTranslations()
             const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             const current = await findOneWithDecryption(em, CustomerDeal, {
@@ -964,6 +964,12 @@ const updateDealCommand = {
             }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
             if (!current) throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
             record = current
+            previousStatus = record.status
+            previousPipelineStageId = record.pipelineStageId ?? null
+          }
+          if (reopen) {
+            const { translate } = await resolveTranslations()
+            const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             await ensureReopenAccess(ctx, em, record)
             await enforceCommandOptimisticLockWithGuards(ctx.container, {
               resourceKind: 'customers.deal',
@@ -984,6 +990,20 @@ const updateDealCommand = {
           }
 
           requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
+          if (!reopen && isDealClosedForReopen(record)) {
+            const nextStatus = parsed.status ?? record.status
+            const clearsOutcome = parsed.status !== undefined
+              && !requestedClosureOutcome
+              && !isClosedDealStatus(canonicalDealStatus(parsed.status))
+            const nextOutcome = parsed.closureOutcome !== undefined
+              ? parsed.closureOutcome
+              : requestedClosureOutcome && parsed.pipelineStageId === undefined
+                ? requestedClosureOutcome
+                : clearsOutcome ? null : record.closureOutcome
+            if (!isDealClosedForReopen({ status: nextStatus, closureOutcome: nextOutcome })) {
+              await ensureReopenAccess(ctx, em, record)
+            }
+          }
           const requestedPipelineId = reopen
             ? reopenPipelineId
             : parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null
