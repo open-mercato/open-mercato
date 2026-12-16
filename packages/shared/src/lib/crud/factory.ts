@@ -84,7 +84,8 @@ import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
 import { createLogger } from '../logger'
 import { getForeignKeyViolationConstraint, isForeignKeyViolation, isTransientDbError, readPgSqlState } from '../db/pg-errors'
 import { getTelemetryRuntime } from '../telemetry/runtime'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 type RbacServiceLike = {
@@ -626,18 +627,6 @@ function attachOperationHeader(res: Response, logEntry: unknown) {
   return res
 }
 
-// An inbound `x-request-id` is caller-controlled, so it is only reused when it still
-// looks like an id. `Headers.get()` yields '' for an empty or whitespace-only header —
-// which `??` would not replace — and an unbounded value carrying spaces or `=` would
-// forge fields in the unquoted `key=value` log line this id exists to be read from.
-const INBOUND_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
-
-function resolveRequestId(request?: Request): string {
-  const inbound = request?.headers.get('x-request-id')?.trim()
-  if (inbound && INBOUND_REQUEST_ID_PATTERN.test(inbound)) return inbound
-  return randomUUID()
-}
-
 /**
  * Stable, UPPER_SNAKE classification codes for the generic 500/503 fallback
  * bodies below. See `apps/docs/docs/framework/runtime/request-lifecycle.mdx`
@@ -689,10 +678,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
       message: err instanceof Error ? err.message : undefined,
       requestId,
     })
-    return json(
-      { error: translate('api.errors.databaseUnavailable', 'Service temporarily unavailable'), code: 'DATABASE_UNAVAILABLE', requestId },
-      { status: 503, headers: { 'Retry-After': '2', 'x-request-id': requestId } },
-    )
+    return buildTransientDbErrorResponse(requestId, translate)
   }
 
   if (isForeignKeyViolation(err)) {

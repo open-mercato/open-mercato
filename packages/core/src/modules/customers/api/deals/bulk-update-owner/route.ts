@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -204,16 +205,16 @@ export async function POST(req: Request) {
     return await postImpl(req, translate)
   } catch (error) {
     logger.error('route failed', { component: 'deals.bulk-update-owner', err: error })
-    return NextResponse.json(
-      responseSchema.parse({
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'customers',
+      code: 'customers.bulk_update_owner_failed',
+      translate,
+      body: () => responseSchema.parse({
         ok: false,
         progressJobId: null,
-        message:
-          error instanceof Error
-            ? error.message
-            : translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
+        message: translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
       }),
-      { status: 500 },
-    )
+    })
   }
 }
