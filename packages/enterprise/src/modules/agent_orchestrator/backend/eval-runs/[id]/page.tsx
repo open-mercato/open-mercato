@@ -41,6 +41,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import { formatDateTime, formatDurationMs } from '../../../components/types'
@@ -435,6 +436,8 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const agentLabels = useAgentLabelMap()
   const suiteRunId = params?.id ?? ''
 
@@ -469,14 +472,27 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       setMayExport(granted.includes(EVAL_EXPORT_FEATURE))
     })
     return () => { cancelled = true }
-  }, [])
+  }, [scopeVersion])
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      loadedRunRef.current = null
+      requestedResultsRef.current.clear()
+      requestedCasesRef.current.clear()
+      setRun(null)
+      setCaseRuns([])
+      setNextCursor(null)
+      setExpandedId(null)
+      setResults({})
+      setEvalCases({})
+    }
     async function load() {
       // Live-driven reloads of an already-rendered suite refetch silently, so the
       // page does not flash a loading state while the operator is reading it.
-      const silent = loadedRunRef.current === suiteRunId
+      const silent = !scopeChanged && loadedRunRef.current === suiteRunId
       if (!silent) setIsLoading(true)
       setError(null)
       const call = await apiCall<EvalRunDetailResponse>(
@@ -486,6 +502,10 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       )
       if (cancelled) return
       if (!call.ok || !call.result?.run) {
+        loadedRunRef.current = null
+        setRun(null)
+        setCaseRuns([])
+        setNextCursor(null)
         setError(t('agent_orchestrator.evalRuns.detail.error'))
         setIsLoading(false)
         return
@@ -499,7 +519,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
     }
     if (suiteRunId) void load()
     return () => { cancelled = true }
-  }, [t, suiteRunId, reloadToken])
+  }, [t, suiteRunId, reloadToken, scopeVersion])
 
   const loadMore = React.useCallback(async () => {
     if (!nextCursor) return

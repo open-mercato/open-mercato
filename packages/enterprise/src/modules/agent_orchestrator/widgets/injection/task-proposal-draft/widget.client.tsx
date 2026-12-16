@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -56,6 +57,7 @@ function readProposalId(context: TaskContext): string | null {
 export default function TaskProposalDraftWidget({ context }: InjectionWidgetComponentProps) {
   const t = useT()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const proposalId = readProposalId((context ?? {}) as TaskContext)
 
   const [loading, setLoading] = React.useState(false)
@@ -84,7 +86,7 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
     return () => {
       cancelled = true
     }
-  }, [proposalId])
+  }, [proposalId, scopeVersion])
 
   // Not an agent task, or the caller cannot read proposals (the route 403s and
   // `apiCall` falls back): render nothing rather than an empty card.

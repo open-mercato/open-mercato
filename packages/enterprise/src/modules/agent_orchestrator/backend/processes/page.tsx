@@ -16,6 +16,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatCost, formatRelativeAge } from '../../components/types'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import {
@@ -71,6 +72,9 @@ export default function ProcessesListPage() {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const requestSeqRef = React.useRef(0)
   const [facet, setFacet] = React.useState<Facet>('all')
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(50)
@@ -93,19 +97,27 @@ export default function ProcessesListPage() {
     return () => clearTimeout(handle)
   }, [search])
 
-  React.useEffect(() => { setPage(1) }, [q, sort])
+  React.useEffect(() => { setPage(1) }, [q, sort, scopeVersion])
 
-  const reload = React.useCallback(async () => {
+  const reload = React.useCallback(async (pageOverride?: number) => {
+    const seq = ++requestSeqRef.current
+    const targetPage = pageOverride ?? page
     setError(null)
     const [listCall, ...countCalls] = await Promise.all([
-      apiCall<ListResponse>(listPath(facet, page, pageSize, q, sort), undefined, { fallback: {} }),
+      apiCall<ListResponse>(listPath(facet, targetPage, pageSize, q, sort), undefined, { fallback: {} }),
       // Facet counts share the search filter so the tab badges always describe
       // the same result set the table shows.
       ...FACETS.map((tab) =>
         apiCall<ListResponse>(listPath(tab, 1, 1, q, null), undefined, { fallback: {} }),
       ),
     ])
+    if (seq !== requestSeqRef.current) return
     if (!listCall.ok) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setTotalPages(1)
+      setFacetCounts({})
       setError(t('agent_orchestrator.process.list.error'))
       setIsLoading(false)
       return
@@ -125,9 +137,21 @@ export default function ProcessesListPage() {
   }, [facet, page, pageSize, q, sort, t])
 
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setTotalPages(1)
+      setFacetCounts({})
+    }
     setIsLoading(true)
-    void reload()
-  }, [reload])
+    void reload(scopeChanged ? 1 : undefined)
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [reload, scopeVersion])
 
   const coalescedReload = useCoalescedReload(reload)
   useAppEvent('agent_orchestrator.process.updated', () => {

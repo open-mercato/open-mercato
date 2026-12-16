@@ -33,6 +33,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgent,
   mapOverviewMetrics,
@@ -279,6 +280,8 @@ export default function AgentCaseloadPage() {
   const t = useT()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   // Queue state initializes from the URL exactly once (spec 4 Phase 5) —
   // afterwards state is the source of truth and the URL mirrors it below.
   const [initialQueue] = React.useState(() => parseQueueState(searchParams))
@@ -324,11 +327,30 @@ export default function AgentCaseloadPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setProposals([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setMetrics(null)
+      setAgentLabels(new Map())
+      setAgentFacts(new Map())
+      setRunClaims(new Map())
+      setRunIo(new Map())
+      setRunningCount(0)
+      setSelectedIds(new Set())
+      setOptionChoices(new Map())
+      setAgentFilters([])
+      setProposesFilters([])
+      setRejectDialog({ open: false, rows: [] })
+    }
+    const effectivePage = scopeChanged ? 1 : page
     async function load() {
       setIsLoading(true)
       setError(null)
       try {
-        const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+        const params = new URLSearchParams({ page: String(effectivePage), pageSize: String(pageSize) })
         const disposition = SEGMENT_DISPOSITIONS[segment]
         if (disposition) params.set('disposition', disposition)
         const sort = SORT_PARAMS[sortKey]
@@ -346,6 +368,9 @@ export default function AgentCaseloadPage() {
         ])
         if (cancelled) return
         if (!proposalsCall.ok) {
+          setProposals([])
+          setTotal(0)
+          setMetrics(null)
           setError(t('agent_orchestrator.caseload.error'))
           return
         }
@@ -395,7 +420,7 @@ export default function AgentCaseloadPage() {
     return () => {
       cancelled = true
     }
-  }, [segment, sortKey, page, pageSize, reloadToken, t])
+  }, [segment, sortKey, page, pageSize, reloadToken, t, scopeVersion])
 
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
 
@@ -530,7 +555,7 @@ export default function AgentCaseloadPage() {
       return
     }
     setPage(1)
-  }, [segment, sortKey, pageSize])
+  }, [segment, sortKey, pageSize, scopeVersion])
   // Mirror the queue state into the URL (debounced — `q` changes per
   // keystroke) so filtered queues are shareable and the detail page can
   // rebuild this exact view from the forwarded params.

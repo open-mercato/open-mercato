@@ -15,6 +15,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 
@@ -118,6 +119,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const agentLabels = useAgentLabelMap()
   const caseId = params?.id ?? ''
   const [detail, setDetail] = React.useState<EvalCaseDetail | null>(null)
@@ -142,7 +144,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
       setMayRun(granted.includes('agent_orchestrator.eval.run'))
     })
     return () => { cancelled = true }
-  }, [])
+  }, [scopeVersion])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.evalCases.detail',
@@ -166,6 +168,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
     )
     if (generation !== loadGenerationRef.current) return
     if (!call.ok) {
+      setDetail(null)
       // A missing (or cross-tenant) case is a page state, not a load failure.
       if (call.status === 404) setNotFound(true)
       else setError(t('agent_orchestrator.evalCases.detail.error'))
@@ -173,14 +176,20 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
       return
     }
     const mapped = mapDetail(call.result ?? {})
-    if (!mapped) setNotFound(true)
-    else setDetail(mapped)
+    if (!mapped) {
+      setDetail(null)
+      setNotFound(true)
+    } else setDetail(mapped)
     setIsLoading(false)
   }, [caseId, t])
 
   React.useEffect(() => {
+    setDetail(null)
     void load()
-  }, [load])
+    return () => {
+      loadGenerationRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   const changeStatus = React.useCallback(async (action: 'approve' | 'archive') => {
     if (!detail) return

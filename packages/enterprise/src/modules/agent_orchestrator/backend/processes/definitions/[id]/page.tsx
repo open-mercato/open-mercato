@@ -27,6 +27,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { formatDateTime } from '../../../../components/types'
 import { PROCESS_STATUS_LABEL_KEY, type ProcessInstanceStatus } from '../../../../components/processTypes'
@@ -162,6 +163,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const taskId = params?.id ?? ''
 
   const [task, setTask] = React.useState<ProcessDefinitionDetail | null>(null)
@@ -197,6 +199,9 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
       { fallback: {} },
     )
     if (!call.ok || !call.result?.definition) {
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
       setError(t('agent_orchestrator.processDefinitions.detail.error'))
       return false
     }
@@ -213,7 +218,10 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
       undefined,
       { fallback: { items: [] } },
     )
-    if (!call.ok) return
+    if (!call.ok) {
+      setRuns([])
+      return
+    }
     setRuns(
       (Array.isArray(call.result?.items) ? call.result.items : [])
         .map(mapRun)
@@ -226,6 +234,8 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     async function load() {
       setIsLoading(true)
       setError(null)
+      setTask(null)
+      setRuns([])
       const ok = await loadDetail()
       if (cancelled) return
       if (ok) await loadRuns()
@@ -233,7 +243,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     }
     if (taskId) void load()
     return () => { cancelled = true }
-  }, [taskId, loadDetail, loadRuns])
+  }, [taskId, loadDetail, loadRuns, scopeVersion])
 
   useAppEvent('agent_orchestrator.process.execution.*', () => {
     void loadRuns()

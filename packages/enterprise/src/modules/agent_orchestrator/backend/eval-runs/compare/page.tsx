@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { formatDateTime } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
@@ -124,6 +125,7 @@ export default function EvalRunComparePage() {
   const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
   const agentLabels = useAgentLabelMap()
   const baseId = searchParams?.get('base') ?? ''
   const headId = searchParams?.get('head') ?? ''
@@ -143,6 +145,8 @@ export default function EvalRunComparePage() {
     let cancelled = false
     setIsLoading(true)
     setError(null)
+    setComparison(null)
+    setRunHistory(null)
     if (!baseId || !headId) {
       setError(t('agent_orchestrator.evalRegression.compare.errors.missing'))
       setIsLoading(false)
@@ -156,6 +160,7 @@ export default function EvalRunComparePage() {
           setComparison(call.result)
           return
         }
+        setComparison(null)
         const code = readErrorCode(call.result)
         if (code === 'run_not_finished') setError(t('agent_orchestrator.evalRegression.compare.errors.notFinished'))
         else if (code === 'agent_mismatch') setError(t('agent_orchestrator.evalRegression.compare.errors.agentMismatch'))
@@ -163,7 +168,10 @@ export default function EvalRunComparePage() {
         else setError(t('agent_orchestrator.evalRegression.compare.errors.generic'))
       })
       .catch(() => {
-        if (!cancelled) setError(t('agent_orchestrator.evalRegression.compare.errors.generic'))
+        if (!cancelled) {
+          setComparison(null)
+          setError(t('agent_orchestrator.evalRegression.compare.errors.generic'))
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false)
@@ -171,7 +179,7 @@ export default function EvalRunComparePage() {
     return () => {
       cancelled = true
     }
-  }, [baseId, headId, t])
+  }, [baseId, headId, t, scopeVersion])
 
   const visibleCases = React.useMemo(() => {
     const cases = comparison?.cases ?? []
@@ -207,7 +215,7 @@ export default function EvalRunComparePage() {
     return () => {
       cancelled = true
     }
-  }, [agentId, runHistoryAttempt])
+  }, [agentId, runHistoryAttempt, scopeVersion])
 
   const runHistoryFailed = runHistory?.agentId === agentId && runHistory.failed
   const runOptions = React.useMemo(() => {

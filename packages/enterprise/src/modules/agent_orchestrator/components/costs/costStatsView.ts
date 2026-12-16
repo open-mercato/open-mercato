@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { KpiWindow } from '../../lib/processes/kpis/indicators'
 import type { CostStats } from '../../lib/costs/costStats'
 import type { CostStatsGroupBy } from '../../data/validators'
@@ -19,14 +20,21 @@ export function useCostStats(params: {
   enabled?: boolean
 }): { data: CostStats | null; loading: boolean; error: boolean } {
   const { window, groupBy, agentId, processDefinitionId, refreshKey = 0, enabled = true } = params
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [state, setState] = React.useState<{ data: CostStats | null; loading: boolean; error: boolean }>({ data: null, loading: true, error: false })
   React.useEffect(() => {
-    if (!enabled) return
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (!enabled) {
+      if (scopeChanged) setState({ data: null, loading: false, error: false })
+      return
+    }
     let cancelled = false
     const search = new URLSearchParams({ window, groupBy })
     if (agentId) search.set('agentId', agentId)
     if (processDefinitionId) search.set('processDefinitionId', processDefinitionId)
-    setState((current) => ({ ...current, loading: true, error: false }))
+    setState((current) => ({ data: scopeChanged ? null : current.data, loading: true, error: false }))
     apiCall<CostStats>(`${COST_STATS_URL}?${search.toString()}`)
       .then((call) => {
         if (cancelled) return
@@ -38,7 +46,7 @@ export function useCostStats(params: {
     return () => {
       cancelled = true
     }
-  }, [window, groupBy, agentId, processDefinitionId, refreshKey, enabled])
+  }, [window, groupBy, agentId, processDefinitionId, refreshKey, enabled, scopeVersion])
   return state
 }
 

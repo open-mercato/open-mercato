@@ -23,6 +23,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { mapRun, mapOverviewMetrics, mapAgent, formatCost, formatDateTime, formatNumber, formatDurationMs, formatRelativeAge, type RunView, type TracesKpiView } from '../../components/types'
 import { runStatusLabelKey } from '../../components/cockpitStatus'
@@ -114,6 +115,8 @@ export default function AgentTracesPage() {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const urlFilters = readTracesUrlFilters(searchParams)
   const [runs, setRuns] = React.useState<RunView[]>([])
   const [total, setTotal] = React.useState(0)
@@ -171,19 +174,34 @@ export default function AgentTracesPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRuns([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setCounts({ all: 0, errors: 0, needsReview: 0, notApplicable: 0 })
+      setKpis(null)
+      setKpisForbidden(false)
+      setAgentOptions([])
+      setAgentLabels(new Map())
+      setAgentFilters([])
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
       const scoped: Record<string, string> = { window }
       if (sourceFilter !== 'all') scoped.source = sourceFilter
-      if (agentFilter) scoped.agentId = agentFilter
+      const effectiveAgentFilter = scopeChanged ? null : agentFilter
+      const effectivePage = scopeChanged ? 1 : page
+      if (effectiveAgentFilter) scoped.agentId = effectiveAgentFilter
       if (idPrefix) scoped.idPrefix = idPrefix
       const isReviewQueueFacet = facet === 'needs-review' || facet === 'not-applicable'
       const listParams = new URLSearchParams({
         ...scoped,
         ...facetParams(facet),
         ...(includeReviewed && isReviewQueueFacet ? { includeReviewed: 'true' } : {}),
-        page: String(page),
+        page: String(effectivePage),
         pageSize: String(pageSize),
         sortField: sort.field,
         sortDir: sort.dir,
@@ -258,7 +276,7 @@ export default function AgentTracesPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t, window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, page, pageSize, reloadToken])
+  }, [t, window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
 
   // Live refresh: run completions, trace ingests, and review acknowledgements
   // refetch the current page (DOM Event Bridge, org-scoped server-side),
@@ -282,7 +300,7 @@ export default function AgentTracesPage() {
   )
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort])
+  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, scopeVersion])
 
   // Toolbar Select ↔ header sort sync: derive the Select value from the
   // canonical sort; header-only sorts (e.g. status) show the custom placeholder.

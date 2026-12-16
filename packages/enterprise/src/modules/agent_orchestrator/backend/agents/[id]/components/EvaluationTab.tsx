@@ -27,6 +27,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../../components/types'
 import { OPTIONAL_REQUEST_INIT } from '../../../../components/optionalRequest'
 import { useCoalescedReload } from '../../../../components/useCoalescedReload'
@@ -158,6 +159,9 @@ function SummaryMetric({ label, value, tone }: { label: string; value: string; t
 export default function EvaluationTab({ agentId, agentLabel, active, initialSection }: EvaluationTabProps) {
   const t = useT()
   const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const reloadSeqRef = React.useRef(0)
   const [section, setSection] = React.useState<EvaluationSection>(initialSection ?? 'assertions')
 
   const [features, setFeatures] = React.useState<{ canManage: boolean; canRun: boolean; canExport: boolean } | null>(null)
@@ -239,9 +243,14 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   }, [agentId])
 
   const reloadAll = React.useCallback(async (opts?: { silent?: boolean }) => {
+    const seq = ++reloadSeqRef.current
     if (!opts?.silent) setIsLoading(true)
     const [a, c, r] = await Promise.all([loadAssertions(), loadCases(), loadRuns()])
+    if (seq !== reloadSeqRef.current) return
     if (a.forbidden || c.forbidden || r.forbidden) {
+      setAssertions([])
+      setCases([])
+      setRuns([])
       setForbidden(true)
       setIsLoading(false)
       return
@@ -252,6 +261,23 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
     setRuns(r.rows)
     setIsLoading(false)
   }, [loadAssertions, loadCases, loadRuns])
+
+  React.useEffect(() => {
+    if (lastScopeVersionRef.current === scopeVersion) return
+    lastScopeVersionRef.current = scopeVersion
+    reloadSeqRef.current += 1
+    loadedRef.current = false
+    setFeatures(null)
+    setAssertions([])
+    setCases([])
+    setRuns([])
+    setForbidden(false)
+    setAssertionDrawer({ open: false, row: null })
+    setCaseDrawer({ open: false, mode: 'view', id: null })
+    setRunDrawerOpen(false)
+    setImportDialogOpen(false)
+    setResultsRunId(null)
+  }, [scopeVersion])
 
   // Feature probe — a user with only `agents.view` may open this tab; the list
   // APIs require `eval.manage`, so without it the sections are replaced by an
@@ -279,14 +305,14 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       })
     })
     return () => { cancelled = true }
-  }, [active, features])
+  }, [active, features, scopeVersion])
 
-  // Lazy fetch on first activation.
+  // Lazy fetch on first activation (and after an organization scope switch).
   React.useEffect(() => {
     if (!active || loadedRef.current || !features || !features.canManage) return
     loadedRef.current = true
     void reloadAll()
-  }, [active, features, reloadAll])
+  }, [active, features, reloadAll, scopeVersion])
 
   // Live refresh of the runs list — a suite finishing changes its status/outcome.
   const coalescedReload = useCoalescedReload(
