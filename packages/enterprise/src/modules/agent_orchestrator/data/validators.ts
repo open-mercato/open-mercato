@@ -213,9 +213,10 @@ export function normalizeAgentPrincipalDeclaration(
 
 /**
  * Trace-list filter facets (trace-eval overlay). `needs-review` is the union
- * facet the traces list tabs use: failed eval OR low confidence.
+ * facet the traces list tabs use: failed eval OR low confidence OR an integrity
+ * rule that asked for a human.
  */
-export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
+export const runFilterFacet = z.enum(['low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
 export type RunFilterFacet = z.infer<typeof runFilterFacet>
 
 /** Relative time windows for trace/metrics queries. */

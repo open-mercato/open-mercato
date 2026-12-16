@@ -116,8 +116,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       }
       if (query.createdBefore) createdAtRange.$lt = new Date(query.createdBefore).toISOString()
       if (Object.keys(createdAtRange).length > 0) filters.created_at = createdAtRange
-      // 'overridden' joins on AgentCorrection, which lands in PR2; until then only
-      // the self-contained facets are honored.
       if (query.filter === 'eval-fail') filters.eval_passed = { $eq: false }
       else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_THRESHOLD }
       if (query.filter === 'needs-review') {
