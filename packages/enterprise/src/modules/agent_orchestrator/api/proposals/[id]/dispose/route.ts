@@ -23,7 +23,8 @@ const errorSchema = z.object({ error: z.string() })
 const disposeResultSchema = z.object({
   proposalId: z.string().uuid(),
   disposition: z.enum(['auto_approved', 'approved', 'edited', 'rejected']),
-  dispositionBy: z.string().nullable(),
+  dispositionByUserId: z.string().uuid().nullable(),
+  dispositionRule: z.string().nullable(),
   selectedOptionId: z.string().nullable().optional(),
   updatedAt: z.string(),
 })

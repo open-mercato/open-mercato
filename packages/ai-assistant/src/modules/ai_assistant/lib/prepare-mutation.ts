@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createHash } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -48,6 +49,8 @@ export class AiMutationPreparationError extends Error {
     this.name = 'AiMutationPreparationError'
   }
 }
+
+export class RawToolPreviewRefusal extends Error {}
 
 export interface PrepareMutationInput {
   agent: AiAgentDefinition
@@ -628,7 +631,18 @@ export async function prepareRawToolMutation(
   const organizationId = ctx.organizationId ?? null
   const normalizedInput = input.toolCallArgs ?? {}
 
-  const preview = await buildMutationPreview(tool, normalizedInput, { ...ctx, apiKeyId: input.apiKeyId ?? ctx.apiKeyId })
+  const preview = await buildMutationPreview(tool, normalizedInput, {
+    ...ctx,
+    apiKeyId: input.apiKeyId ?? ctx.apiKeyId,
+  }).catch((error: unknown) => {
+    if (isCrudHttpError(error) && error.status >= 400 && error.status < 500) {
+      const message: unknown = error.body.error
+      if (typeof message === 'string' && message.trim() && !message.trimStart().startsWith('[internal]')) {
+        throw new RawToolPreviewRefusal(message)
+      }
+    }
+    throw error
+  })
 
   const idempotencyKey = computeRawToolIdempotencyKey({
     tenantId,
