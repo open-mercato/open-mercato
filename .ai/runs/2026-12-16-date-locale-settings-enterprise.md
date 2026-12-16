@@ -76,8 +76,8 @@ Migrate enterprise UI date and timestamp displays (`security`, `sso`, `agent_orc
 
 ### Phase 2: Unit & Integration Coverage + Spec Changelog
 
-- [ ] 2.1 Add unit tests for migrated enterprise date/time displays
-- [ ] 2.2 Add Playwright integration tests and update spec changelog
+- [x] 2.1 Add unit tests for migrated enterprise date/time displays — 28cfe2c697
+- [x] 2.2 Add Playwright integration tests and update spec changelog — e553532c02
 
 ### Phase 3: Validation, Review/Autofix & Browser QA Rounds
 
