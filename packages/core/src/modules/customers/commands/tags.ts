@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
@@ -88,6 +89,49 @@ async function loadTagSnapshot(em: EntityManager, id: string): Promise<TagSnapsh
   }
 }
 
+<<<<<<< HEAD
+=======
+async function loadTagAssignments(em: EntityManager, tag: CustomerTag) {
+  const scope = { tenantId: tag.tenantId, organizationId: tag.organizationId }
+  return findWithDecryption(em, CustomerTagAssignment, { tag: tag.id, ...scope }, {}, scope)
+}
+
+async function refreshTagMemberships(
+  ctx: CommandRuntimeContext,
+  tag: CustomerTag,
+  assignments: CustomerTagAssignment[],
+  action: 'created' | 'deleted',
+) {
+  const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+  for (const assignment of assignments) {
+    await emitCrudSideEffects({
+      dataEngine,
+      action,
+      entity: assignment,
+      identifiers: { id: assignment.id, tenantId: tag.tenantId, organizationId: tag.organizationId },
+      indexer: { entityType: E.customers.customer_tag_assignment },
+    })
+    await emitCustomersEvent(action === 'created' ? 'customers.tag.assigned' : 'customers.tag.removed', {
+      id: assignment.id,
+      tagId: tag.id,
+      entityId: assignment.entity.id,
+      organizationId: tag.organizationId,
+      tenantId: tag.tenantId,
+    }, { persistent: true, ...organizationEventScope(tag) })
+  }
+  await emitQueryIndexUpsertEvents(ctx, assignments.map((assignment) => ({
+    entityType: E.customers.customer_entity,
+    recordId: assignment.entity.id,
+    tenantId: tag.tenantId,
+    organizationId: tag.organizationId,
+  })))
+  await invalidateCrudCache(ctx.container, 'customers.tagAssignment', {
+    tenantId: tag.tenantId,
+    organizationId: tag.organizationId,
+  }, tag.tenantId, `customers.tags.delete.${action}`, ['customers.person', 'customers.company'])
+}
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 const createTagCommand: CommandHandler<TagCreateInput, { tagId: string }> = {
   id: 'customers.tags.create',
   async execute(rawInput, ctx) {
@@ -432,7 +476,7 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
       entityId: parsed.entityId,
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(parsed) })
 
     return { assignmentId: assignment.id }
   },
@@ -528,7 +572,7 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
       entityId: before.entityId,
       organizationId: before.organizationId,
       tenantId: before.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(before) })
 
     return { assignmentId: assignment.id }
   },
@@ -569,7 +613,7 @@ const unassignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: str
       entityId: parsed.entityId,
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(parsed) })
 
     return { assignmentId: existing.id ?? null }
   },

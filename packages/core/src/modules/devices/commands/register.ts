@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { LockMode } from '@mikro-orm/core'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -129,7 +134,7 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
         platform: device.platform,
         revived,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(device) },
     )
 
     return { id: device.id, deviceId: device.deviceId, revived }

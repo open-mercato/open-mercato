@@ -1,3 +1,11 @@
+<<<<<<< HEAD
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { createRoutedQueueProducer, getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { resolveScheduleDatabaseContext } from '../lib/databaseContext.js'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createQueue } from '@open-mercato/queue'
 import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
@@ -132,18 +140,175 @@ export default async function executeScheduleWorker(
     throw new Error('Schedule organization ID mismatch - potential security issue')
   }
 
+<<<<<<< HEAD
   // Check if schedule is still enabled
   if (!schedule.isEnabled) {
+=======
+  if (isDatabaseRuntimeEnabled() && schedule.scopeType === 'system') {
+    await resolveScheduleDatabaseContext(schedule)
+  }
+
+  if (authority && (schedule.triggerRevision ?? 1) !== authority.triggerRevision) {
+    logger.debug('Schedule skipped: trigger revision mismatch', {
+      scheduleId,
+      occurrenceId: authority.occurrenceId,
+      payloadRevision: authority.triggerRevision,
+      dbRevision: schedule.triggerRevision ?? 1,
+    })
+    await skipObsoleteScheduledJobOccurrence(em, authority, 'stale_trigger_revision')
+    await emitSchedulerEvent('scheduler.job.skipped', {
+      id: schedule.id,
+      tenantId: schedule.tenantId,
+      organizationId: schedule.organizationId,
+      reason: 'Stale trigger revision',
+    }, organizationEventScope(schedule))
+    return
+  }
+
+  if (authority && !schedule.isEnabled) {
+    await skipObsoleteScheduledJobOccurrence(em, authority, 'schedule_disabled')
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     logger.debug('Schedule is disabled', { scheduleId })
     await emitSchedulerEvent('scheduler.job.skipped', {
       id: schedule.id,
       tenantId: schedule.tenantId,
       organizationId: schedule.organizationId,
       reason: 'Schedule is disabled',
-    })
+    }, organizationEventScope(schedule))
     return
   }
 
+<<<<<<< HEAD
+=======
+  if (!authority) {
+    await runWithHistory(schedule, payload, ctx, em, rbacService, execution)
+    return
+  }
+
+  const claimToken = await claimScheduledJobOccurrence(em, authority)
+  if (!claimToken) {
+    await skipObsoleteScheduledJobOccurrence(em, authority, 'stale_trigger_revision')
+    logger.debug('Occurrence could not be claimed', { scheduleId, occurrenceId: authority.occurrenceId })
+    return
+  }
+
+  const stopRenewal = startOccurrenceRenewal(em, authority, claimToken)
+  try {
+    let outcome: ScheduleOutcome
+    try {
+      outcome = await runWithHistory(schedule, payload, ctx, em, rbacService, execution)
+    } catch (error) {
+      await settleScheduledJobOccurrence(em, authority, execution.confirmedEffect ? 'completed' : 'failed', {
+        claimToken,
+        attentionReason: execution.confirmedEffect ? null : 'execution_error',
+      })
+      throw error
+    }
+    await settleScheduledJobOccurrence(em, authority, outcome.state === 'dispatched' ? 'completed' : outcome.state, {
+      claimToken,
+      attentionReason: outcome.attentionReason,
+    })
+  } finally {
+    await stopRenewal()
+  }
+}
+
+async function runWithHistory(
+  schedule: ScheduledJob,
+  payload: ExecuteSchedulePayload,
+  ctx: JobContext & HandlerContext,
+  em: EntityManager,
+  rbacService: RbacServiceLike,
+  execution: ScheduleExecution,
+): Promise<ScheduleOutcome> {
+  const write = await beginScheduleExecution(em, schedule, {
+    queueJobId: ctx.jobId,
+    occurrenceId: payload.occurrenceId,
+    triggerType: payload.triggerType,
+    triggeredByUserId: payload.triggeredByUserId,
+    attemptNumber: ctx.attemptNumber || 1,
+  })
+  if (!write) return { state: 'skipped', attentionReason: 'already_recorded' }
+
+  const recordOutcome = async (
+    state: ScheduleOutcome['state'],
+    options: { reason?: string; retryable?: boolean },
+  ): Promise<void> => {
+    try {
+      await finishScheduleExecution(em, schedule, write, state, options)
+    } catch {
+      await finishScheduleExecution(em, schedule, write, state, options)
+    }
+  }
+
+  const recordEffect = (state: 'completed' | 'dispatched') => { execution.confirmedEffect = state }
+  let outcome: ScheduleOutcome
+  try {
+    outcome = await runSchedule(schedule, payload, ctx, em, rbacService, execution, recordEffect)
+  } catch (error) {
+    const effect = execution.confirmedEffect
+    await recordOutcome(effect ?? 'failed', effect ? {} : {
+      reason: 'execution_error', retryable: !payload.occurrenceId,
+    })
+    throw error
+  }
+  await recordOutcome(outcome.state, { reason: outcome.attentionReason })
+  try {
+    await pruneScheduleExecutionHistory(em, schedule)
+  } catch (error) {
+    logger.warn('Failed to prune scheduler execution history', { scheduleId: schedule.id, err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.prune_execution_history_failed' })
+    } catch (telemetryError) {
+      logger.debug('Failed to report execution history cleanup error', { err: telemetryError })
+    }
+  }
+  return outcome
+}
+
+async function runSchedule(
+  schedule: ScheduledJob,
+  payload: ExecuteSchedulePayload,
+  ctx: JobContext & HandlerContext,
+  em: EntityManager,
+  rbacService: RbacServiceLike,
+  execution: ScheduleExecution,
+  recordEffect: (state: 'completed' | 'dispatched') => void,
+): Promise<ScheduleOutcome> {
+  const { scheduleId } = payload
+  if (!schedule.isEnabled) {
+    await emitSchedulerEvent('scheduler.job.skipped', {
+      id: schedule.id,
+      tenantId: schedule.tenantId,
+      organizationId: schedule.organizationId,
+      reason: 'Schedule is disabled',
+    })
+    return { state: 'skipped', attentionReason: 'schedule_disabled' }
+  }
+
+  // Captured before the target runs: the sync that follows the run must compare
+  // against the timing this execution loaded, not whatever the entity holds later.
+  execution.timing = {
+    scheduleId: schedule.id,
+    tenantId: schedule.tenantId ?? null,
+    organizationId: schedule.organizationId ?? null,
+    scheduleType: schedule.scheduleType,
+    scheduleValue: schedule.scheduleValue,
+    timezone: schedule.timezone,
+  }
+
+  if (isScheduleSourceModuleDisabled(schedule)) {
+    logger.info('Schedule skipped: source module is not enabled', { scheduleId, sourceModule: schedule.sourceModule })
+    await emitSchedulerEvent('scheduler.job.skipped', {
+      id: schedule.id,
+      tenantId: schedule.tenantId,
+      organizationId: schedule.organizationId,
+      reason: describeDisabledSourceModule(schedule),
+    }, organizationEventScope(schedule))
+    return { state: 'skipped', attentionReason: 'source_module_disabled' }
+  }
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   // Emit started event
   await emitSchedulerEvent('scheduler.job.started', {
     id: schedule.id,
@@ -151,7 +316,7 @@ export default async function executeScheduleWorker(
     organizationId: schedule.organizationId,
     scheduleName: schedule.name,
     attemptNumber: ctx.attemptNumber || 1,
-  })
+  }, organizationEventScope(schedule))
 
   // Check feature flag if required
   if (schedule.requireFeature) {
@@ -167,7 +332,7 @@ export default async function executeScheduleWorker(
         tenantId: schedule.tenantId,
         organizationId: schedule.organizationId,
         reason: `Feature not enabled: ${schedule.requireFeature}`,
-      })
+      }, organizationEventScope(schedule))
 
       logger.debug('Schedule skipped: feature not enabled', { scheduleId, requireFeature: schedule.requireFeature })
       return
@@ -192,8 +357,13 @@ export default async function executeScheduleWorker(
         tenantId: schedule.tenantId,
         organizationId: schedule.organizationId,
         reason: `Queue is not an approved scheduler target: ${schedule.targetQueue}`,
+<<<<<<< HEAD
       })
       return
+=======
+      }, organizationEventScope(schedule))
+      return { state: 'skipped', attentionReason: 'unsafe_queue_target' }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     }
 
     // Re-validate the stored payload against the target's registered schema and
@@ -210,8 +380,13 @@ export default async function executeScheduleWorker(
         tenantId: schedule.tenantId,
         organizationId: schedule.organizationId,
         reason: `Invalid payload for scheduler queue ${schedule.targetQueue}`,
+<<<<<<< HEAD
       })
       return
+=======
+      }, organizationEventScope(schedule))
+      return { state: 'skipped', attentionReason: 'invalid_target_payload' }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     }
 
     const requiredQueueFeatures = getSchedulerQueueRequiredFeatures(schedule.targetQueue)
@@ -228,8 +403,13 @@ export default async function executeScheduleWorker(
           tenantId: schedule.tenantId,
           organizationId: schedule.organizationId,
           reason: `Tenant lacks feature required by scheduler queue ${schedule.targetQueue}: ${feature}`,
+<<<<<<< HEAD
         })
         return
+=======
+        }, organizationEventScope(schedule))
+        return { state: 'skipped', attentionReason: 'missing_queue_feature' }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
       }
     }
 
@@ -273,7 +453,7 @@ export default async function executeScheduleWorker(
       organizationId: schedule.organizationId,
       queueJobId: targetJobId,
       queueName: schedule.targetQueue,
-    })
+    }, organizationEventScope(schedule))
 
     logger.debug('Successfully enqueued job', {
       scheduleId: schedule.id,
@@ -320,7 +500,7 @@ export default async function executeScheduleWorker(
         scopeType: schedule.scopeType,
         error: reason,
         failedAt: new Date(),
-      })
+      }, organizationEventScope(schedule))
 
       logger.warn('Schedule refused: scheduled command is not authorized', {
         scheduleId: schedule.id,
@@ -358,7 +538,7 @@ export default async function executeScheduleWorker(
       organizationId: schedule.organizationId,
       commandId: schedule.targetCommand,
       commandResult: commandResult.result,
-    })
+    }, organizationEventScope(schedule))
     
     logger.debug('Successfully executed command', {
       scheduleId: schedule.id,
