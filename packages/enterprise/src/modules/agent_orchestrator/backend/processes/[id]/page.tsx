@@ -253,13 +253,14 @@ function buildSteps(
         time: formatTimeShort(proposal.updatedAt ?? proposal.createdAt) ?? '',
         day: dayKeyOf(proposal.updatedAt ?? proposal.createdAt),
         detail: {
-          confidence: proposal.dispositionBy?.startsWith('rule:') ? 'auto' : null,
+          confidence: proposal.dispositionRule ? 'auto' : null,
           latency: null,
           cost: null,
           sections: [],
           payload: {
             disposition: proposal.disposition,
-            dispositionBy: proposal.dispositionBy,
+            dispositionByUserId: proposal.dispositionByUserId,
+            dispositionRule: proposal.dispositionRule,
             dispositionReason: proposal.dispositionReason,
           },
         },

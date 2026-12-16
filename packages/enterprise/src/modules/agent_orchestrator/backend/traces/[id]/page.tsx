@@ -292,8 +292,9 @@ function ReasoningCard({
  *
  * A trace that records only "approved" hides the decision: with N ranked
  * alternatives the interesting fact is which one ran and who chose it.
- * `disposition_by` is `rule:threshold` for an auto-approval and the acting
- * user's id otherwise, shown by the server-resolved `dispositionByName` when available.
+ * A rule verdict carries `dispositionRule` (`threshold` for an auto-approval); a
+ * human verdict carries `dispositionByUserId`, shown by the server-resolved
+ * `dispositionByName` when available.
  */
 function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
   const t = useT()
@@ -308,7 +309,7 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
             ? findProposalOption(proposal.payload, proposal.selectedOptionId)
             : null
           const chosenRank = chosen ? options.findIndex((option) => option.id === chosen.id) + 1 : 0
-          const auto = proposal.dispositionBy === 'rule:threshold'
+          const disposedByRule = proposal.dispositionRule != null
           const autoBlockMessageKey = autoDispositionBlockMessageKey(proposal.autoDispositionBlock)
           return (
             <li key={proposal.id} className="space-y-1.5 border-b border-border pb-3 last:border-0 last:pb-0">
@@ -340,12 +341,16 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                 </dd>
                 <dt className="text-muted-foreground">{t('agent_orchestrator.traces.detail.disposedBy')}</dt>
                 <dd className="min-w-0 truncate text-foreground">
-                  {proposal.dispositionBy == null ? (
+                  {disposedByRule ? (
+                    proposal.dispositionRule === 'threshold' ? (
+                      t('agent_orchestrator.traces.detail.disposedByRule')
+                    ) : (
+                      <span title={proposal.dispositionRule ?? undefined}>{t('agent_orchestrator.audit.operator.rule')}</span>
+                    )
+                  ) : proposal.dispositionByUserId == null ? (
                     <span className="text-muted-foreground">{t('agent_orchestrator.traces.detail.notDisposed')}</span>
-                  ) : auto ? (
-                    t('agent_orchestrator.traces.detail.disposedByRule')
                   ) : (
-                    <span title={proposal.dispositionBy}>{proposal.dispositionByName ?? proposal.dispositionBy}</span>
+                    <span title={proposal.dispositionByUserId}>{proposal.dispositionByName ?? proposal.dispositionByUserId}</span>
                   )}
                 </dd>
                 {proposal.dispositionReason ? (

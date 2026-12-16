@@ -1,5 +1,7 @@
 import { Migration } from '@mikro-orm/migrations'
 
+const UUID_PATTERN = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
+
 export class Migration20261216120000_agent_orchestrator_entity_hygiene extends Migration {
   override name = 'Migration20261216120000_agent_orchestrator_entity_hygiene'
 
@@ -50,9 +52,22 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
         );
     `)
     this.addSql(`create index "agent_eval_cases_external_key_idx" on "agent_eval_cases" ("organization_id", "agent_definition_id", "external_key") where "external_key" is not null;`)
+
+    // ── agent_proposals: who disposed (a user) and what disposed (a rule) are separate columns ──
+    this.addSql(`alter table "agent_proposals" add column "disposition_by_user_id" uuid null, add column "disposition_rule" varchar(64) null;`)
+    this.addSql(`
+      update "agent_proposals" set
+        "disposition_by_user_id" = case when "disposition_by" ~ ${UUID_PATTERN} then "disposition_by"::uuid end,
+        "disposition_rule" = case when "disposition_by" like 'rule:%' then left(nullif(substr("disposition_by", 6), ''), 64) end
+      where "disposition_by" is not null;
+    `)
+    this.addSql(`alter table "agent_proposals" drop column if exists "disposition_by";`)
   }
 
   override down(): void {
+    this.addSql(`alter table "agent_proposals" add column if not exists "disposition_by" varchar(100) null;`)
+    this.addSql(`update "agent_proposals" set "disposition_by" = coalesce("disposition_by_user_id"::text, 'rule:' || "disposition_rule");`)
+    this.addSql(`alter table "agent_proposals" drop column if exists "disposition_by_user_id", drop column if exists "disposition_rule";`)
     this.addSql(`drop index if exists "agent_eval_cases_external_key_idx";`)
     this.addSql(`update "agent_eval_cases" set "source_type" = 'golden_run', "source_id" = gen_random_uuid() where "source_type" = 'manual';`)
     this.addSql(`update "agent_eval_cases" set "source_id" = gen_random_uuid() where "source_id" is null;`)

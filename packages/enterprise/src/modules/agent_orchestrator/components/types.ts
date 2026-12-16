@@ -23,8 +23,10 @@ export type ProposalView = {
   /** Guardrail verdict checks attached at proposal creation (`guard_results`). */
   guardResults: GuardCheckView[]
   disposition: string
-  dispositionBy: string | null
-  /** Server-resolved display name of the `dispositionBy` user; null for a rule marker or when unresolved. */
+  dispositionByUserId: string | null
+  /** The rule that disposed the proposal (e.g. `threshold`); null for a human verdict. */
+  dispositionRule: string | null
+  /** Server-resolved display name of the `dispositionByUserId` user; null for a rule verdict or when unresolved. */
   dispositionByName: string | null
   dispositionReason: string | null
   /** Which envelope option the verdict ran; null while pending or on a reject. */
@@ -559,7 +561,8 @@ export function mapProposal(item: Record<string, unknown>): ProposalView | null 
     rationale: extractRationale(item.payload),
     guardResults: mapGuardResults(item.guard_results ?? item.guardResults),
     disposition: asString(item.disposition) ?? 'pending',
-    dispositionBy: asString(item.disposition_by) ?? asString(item.dispositionBy),
+    dispositionByUserId: asString(item.disposition_by_user_id) ?? asString(item.dispositionByUserId),
+    dispositionRule: asString(item.disposition_rule) ?? asString(item.dispositionRule),
     dispositionByName: asString(item.disposition_by_name) ?? asString(item.dispositionByName),
     dispositionReason: asString(item.disposition_reason) ?? asString(item.dispositionReason),
     selectedOptionId: asString(item.selected_option_id) ?? asString(item.selectedOptionId),

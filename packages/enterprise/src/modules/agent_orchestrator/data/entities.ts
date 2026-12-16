@@ -1281,7 +1281,7 @@ export type AgentProposalSource = 'runtime' | 'eval'
   properties: ['organizationId', 'source', 'disposition', 'createdAt'],
 })
 export class AgentProposal {
-  [OptionalProps]?: 'source' | 'disposition' | 'dispositionBy' | 'dispositionReason'
+  [OptionalProps]?: 'source' | 'disposition' | 'dispositionByUserId' | 'dispositionRule' | 'dispositionReason'
     | 'workflowInstanceId' | 'stepId' | 'userTaskId' | 'confidence' | 'guardResults' | 'createdAt'
     | 'updatedAt' | 'deletedAt' | 'selectedOptionId' | 'autoDispositionBlock'
 
@@ -1346,8 +1346,13 @@ export class AgentProposal {
   @Property({ name: 'disposition', type: 'varchar', length: 20, default: 'pending' })
   disposition: AgentProposalDisposition = 'pending'
 
-  @Property({ name: 'disposition_by', type: 'varchar', length: 100, nullable: true })
-  dispositionBy?: string | null
+  /** The user who disposed the proposal; null for a rule verdict or while pending. */
+  @Property({ name: 'disposition_by_user_id', type: 'uuid', nullable: true })
+  dispositionByUserId?: string | null
+
+  /** The rule that disposed the proposal (e.g. `threshold`); null for a human verdict or while pending. */
+  @Property({ name: 'disposition_rule', type: 'varchar', length: 64, nullable: true })
+  dispositionRule?: string | null
 
   @Property({ name: 'disposition_reason', type: 'text', nullable: true })
   dispositionReason?: string | null
