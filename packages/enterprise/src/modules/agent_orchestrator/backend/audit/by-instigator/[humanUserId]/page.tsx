@@ -78,9 +78,9 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
         `/api/agent_orchestrator/audit/by-instigator/${encodeURIComponent(humanUserId)}`,
         undefined,
         { fallback: { humanUserId, items: [], total: 0 } },
-      )
+      ).catch(() => null)
       if (cancelled) return
-      if (!call.ok) {
+      if (!call?.ok) {
         setError(t('agent_orchestrator.identity.audit.error'))
         setIsLoading(false)
         return

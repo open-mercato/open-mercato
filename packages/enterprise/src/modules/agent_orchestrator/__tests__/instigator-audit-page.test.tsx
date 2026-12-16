@@ -119,6 +119,15 @@ describe('InstigatorAuditChainPage', () => {
     expect(mockedApiCall).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the error instead of a stuck spinner when the audit request throws a forbidden error', async () => {
+    mockedApiCall.mockRejectedValue(new Error('Forbidden'))
+
+    renderWithProviders(<InstigatorAuditChainPage params={{ humanUserId: HUMAN_ID }} />, { dict })
+
+    expect((await screen.findByRole('alert')).textContent).toBe(dict['agent_orchestrator.identity.audit.error'])
+    expect(mockedApiCall).toHaveBeenCalledTimes(1)
+  })
+
   it('links entries to their audit row, run and proposal', async () => {
     mockedApiCall.mockResolvedValue({
       ok: true,
