@@ -118,7 +118,13 @@ function buildDatabase() {
           throw err
         }
       }),
-      execute: jest.fn(async (_sql: string, params: unknown[]) => {
+      execute: jest.fn(async (sql: string, params: unknown[]) => {
+        // Only the advisory-lock statement models lock contention. Other raw
+        // SQL (the base-currency-fence's live-base-ids read) is a plain
+        // SELECT in real Postgres — it never takes or waits on the lock, and
+        // running it twice per transaction (before/after) must not be treated
+        // as a second acquire of the same key by this contender.
+        if (!sql.includes('pg_advisory_xact_lock')) return []
         held.push(await acquire(String(params[0])))
         locked.resolve()
         return []

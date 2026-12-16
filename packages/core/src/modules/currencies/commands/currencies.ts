@@ -20,7 +20,7 @@ import {
 } from '../data/validators'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { buildCurrencyCommandWhere, ensureCurrencyCommandScope, lockCurrencyWriteScope } from './scope'
+import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
 import {
   enforceBaseCurrencyFence,
   lockBaseCurrencyScope,
@@ -293,7 +293,6 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
         'create',
         [
           async () => {
-            await lockCurrencyWriteScope(em, scope)
             const existing = await em.findOne(Currency, {
               code: parsed.code,
               organizationId: parsed.organizationId,
@@ -388,7 +387,6 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
       'create.undo',
       [
         async () => {
-          await lockCurrencyWriteScope(em, scope)
           const current = await readScopedSnapshotRecord(em, after)
           if (!current || current.deletedAt) return
           const activeRatesCount = await countActiveRatesForCode(em, scope, current.code)
@@ -433,7 +431,6 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
         'create.redo',
         [
           async () => {
-            await lockCurrencyWriteScope(em, scope)
             if (isBase) {
               demotedBaseCurrencyIds = await findLiveBaseCurrencyIds(em, scope, snapshot.id)
               await setBaseFlag(em, scope, demotedBaseCurrencyIds, false)
@@ -513,7 +510,6 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
       'update',
       [
         async () => {
-          await lockCurrencyWriteScope(em, scope)
           const current = await em.findOne(
             Currency,
             buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
@@ -649,7 +645,6 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
       'update.undo',
       [
         async () => {
-          await lockCurrencyWriteScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
           if (
@@ -725,7 +720,6 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
       'delete',
       [
         async () => {
-          await lockCurrencyWriteScope(em, scope)
           const current = await em.findOne(
             Currency,
             buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
@@ -799,7 +793,6 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
       'delete.undo',
       [
         async () => {
-          await lockCurrencyWriteScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
           if (current.isBase) {
