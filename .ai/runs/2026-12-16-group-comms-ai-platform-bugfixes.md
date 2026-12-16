@@ -56,10 +56,10 @@ Consolidate 13 validated `open-mercato-maintenance[bot]` bugfix PRs (covering 13
 
 ### Phase 2: AI Assistant & Workflows
 
-- [ ] 2.1 Port #10863 (ai-assistant / ui: align pending mutation preview and execution)
-- [ ] 2.2 Port #12000 (workflows / ai-assistant: preview AI workflow changes before approval)
-- [ ] 2.3 Port #12012 (ai-assistant: record failed approval outcomes)
-- [ ] 2.4 Port #12217 (workflows: refuse unresolved agent input)
+- [x] 2.1 Port #10863 (ai-assistant / ui: align pending mutation preview and execution) — db50a682ce
+- [x] 2.2 Port #12000 (workflows / ai-assistant: preview AI workflow changes before approval) — da2fff610d
+- [x] 2.3 Port #12012 (ai-assistant: record failed approval outcomes) — 38547f17ca
+- [x] 2.4 Port #12217 (workflows: refuse unresolved agent input) — 0db296f69a
 
 ### Phase 3: Entities, CLI, Customer Accounts & Test Stability
 
