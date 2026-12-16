@@ -70,6 +70,9 @@ function createFakeEm() {
     async begin() {},
     async commit() {},
     async rollback() {},
+    async transactional<T>(work: (trx: unknown) => Promise<T>): Promise<T> {
+      return work(em)
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
