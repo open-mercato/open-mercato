@@ -53,9 +53,14 @@ function requestContainer(configs: Map<string, EmbeddingProviderConfig>, instanc
   const container = createContainer() as AppContainer
   const getValue = jest.fn(async (_module: string, _key: string, options: { scope?: { tenantId?: string } }) =>
     configs.get(options.scope?.tenantId ?? '') ?? instanceConfig ?? null)
+  const getRecord = jest.fn(async (_module: string, _key: string, scope?: { tenantId?: string }) => {
+    const tenantValue = configs.get(scope?.tenantId ?? '')
+    if (tenantValue) return { value: tenantValue, source: 'tenant' as const }
+    if (instanceConfig) return { value: instanceConfig, source: 'instance' as const }
+    return null
+  })
   container.register({
-    moduleConfigService: asValue({ getValue,
-      getRecord: async (_module: string, _key: string, scope: { tenantId?: string }) => ({ value: configs.get(scope.tenantId ?? ''), source: 'tenant' }),
+    moduleConfigService: asValue({ getValue, getRecord,
       invalidate: async () => {},
       setValue: async (_module: string, _key: string, value: EmbeddingProviderConfig, scope: { tenantId: string }) => { configs.set(scope.tenantId, value) },
     }),
@@ -64,7 +69,7 @@ function requestContainer(configs: Map<string, EmbeddingProviderConfig>, instanc
   })
   register(container)
   registerSearchModule(container, { skipTokens: true, skipFulltext: true })
-  return { container, getValue }
+  return { container, getValue, getRecord }
 }
 
 describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s search embedding tenant isolation', (_name, search) => {
@@ -95,7 +100,8 @@ describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s
     expect(mockEmbed).toHaveBeenCalledWith(expect.objectContaining({ value: 'B-private-query', model: { provider: 'openai', model: expect.any(String) } }))
   })
 
-  it.each(['env', 'instance'] as const)('keeps B on its %s provider after A loads a tenant override', async (fallback) => {
+  it.each(['env', 'instance'] as const)('keeps B on its %s provider after A loads an allowlisted tenant override', async (fallback) => {
+    process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'tenant-a.example'
     const configs = new Map([['tenant-a', tenantConfig]])
     const instance = fallback === 'instance'
       ? { ...tenantConfig, providerId: 'openai' as const, model: 'text-embedding-3-small', baseUrl: undefined }
@@ -108,14 +114,31 @@ describe.each([['global', globalSearch], ['hybrid', hybridSearch]] as const)('%s
     expect((await search(new Request('http://localhost/api/search/search?q=A-query&strategies=vector'))).status).toBe(200)
     expect((await search(new Request('http://localhost/api/search/search?q=B-private-query&strategies=vector'))).status).toBe(200)
 
-    expect(first.getValue).toHaveBeenCalledWith('vector', expect.any(String), expect.objectContaining({ scope: { tenantId: 'tenant-a' } }))
-    expect(second.getValue).toHaveBeenCalledWith('vector', expect.any(String), expect.objectContaining({ scope: { tenantId: 'tenant-b' } }))
+    expect(first.getRecord).toHaveBeenCalledWith('vector', expect.any(String), { tenantId: 'tenant-a' })
+    expect(second.getRecord).toHaveBeenCalledWith('vector', expect.any(String), { tenantId: 'tenant-b' })
     expect(mockEmbed.mock.calls.map(([options]) => options.model.provider)).toEqual(['ollama', 'openai'])
     expect(mockEmbed.mock.calls[1][0]).toMatchObject({ value: 'B-private-query', model: { provider: 'openai' } })
     expect(mockEmbed.mock.calls[1][0].model.baseURL).toBeUndefined()
   })
 
+  it('refuses a pre-existing disallowed persisted tenant destination without leaking queries while keeping B on trusted fallback', async () => {
+    delete process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST
+    const configs = new Map([['tenant-a', tenantConfig]])
+    const first = requestContainer(configs)
+    const second = requestContainer(configs)
+    mockAuth.mockResolvedValueOnce({ tenantId: 'tenant-a', sub: 'user-a' }).mockResolvedValueOnce({ tenantId: 'tenant-b', sub: 'user-b' })
+    mockContainer.mockResolvedValueOnce(first.container).mockResolvedValueOnce(second.container)
+
+    expect((await search(new Request('http://localhost/api/search/search?q=A-sensitive-query&strategies=vector'))).status).toBe(200)
+    expect(mockEmbed).not.toHaveBeenCalled()
+
+    expect((await search(new Request('http://localhost/api/search/search?q=B-private-query&strategies=vector'))).status).toBe(200)
+    expect(mockEmbed).toHaveBeenCalledTimes(1)
+    expect(mockEmbed.mock.calls[0][0]).toMatchObject({ value: 'B-private-query', model: { provider: 'openai' } })
+  })
+
   it('keeps overlapping tenant queries on separate provider clients', async () => {
+    process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'tenant-a.example'
     const configs = new Map([['tenant-a', tenantConfig]])
     const first = requestContainer(configs)
     const second = requestContainer(configs)

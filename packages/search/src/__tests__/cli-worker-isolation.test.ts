@@ -47,8 +47,8 @@ describe('legacy vector CLI worker isolation', () => {
       await handler({ payload: { tenantId: 'tenant-b' } } as QueuedJob<VectorIndexJobPayload>, context)
       mockHandleVectorJob.mock.calls[0][2].resolve('vectorEmbeddingService')
       mockHandleVectorJob.mock.calls[1][2].resolve('vectorEmbeddingService')
-      expect(first.resolve).toHaveBeenCalledWith('vectorEmbeddingService')
-      expect(second.resolve).toHaveBeenCalledWith('vectorEmbeddingService')
+      expect(first.resolve.mock.calls[0]?.[0]).toBe('vectorEmbeddingService')
+      expect(second.resolve.mock.calls[0]?.[0]).toBe('vectorEmbeddingService')
       expect(second.dispose).toHaveBeenCalledTimes(1)
       expect(first.dispose).not.toHaveBeenCalled()
     } finally {

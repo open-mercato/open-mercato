@@ -523,9 +523,9 @@ function AiAssistantSettingsContent({
   const tools = toolsQuery.data?.tools ?? []
 
   const toolsByModule = tools.reduce<Record<string, ToolInfo[]>>((acc, tool) => {
-    const module = tool.module || 'other'
-    if (!acc[module]) acc[module] = []
-    acc[module].push(tool)
+    const moduleName = tool.module || 'other'
+    if (!acc[moduleName]) acc[moduleName] = []
+    acc[moduleName].push(tool)
     return acc
   }, {})
 
