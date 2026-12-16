@@ -1441,21 +1441,30 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         movements: [{ entity: result.movementEntity, action: 'created' }],
         balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
       })
-      void emitWmsEvent('wms.inventory.adjusted', {
-        id: result.movementId,
-        movementId: result.movementId,
-        warehouseId: result.warehouseId,
-        catalogVariantId: result.catalogVariantId,
-        quantity: toNumericString(result.quantity),
-        tenantId: result.tenantId,
-        organizationId: result.organizationId,
-      }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
-        resolveEm(ctx),
-        ctx,
-        { tenantId: result.tenantId, organizationId: result.organizationId },
-        result.catalogVariantId,
-      ).catch(() => undefined)
+      const publishAdjustEvents = () => {
+        void emitWmsEvent('wms.inventory.adjusted', {
+          id: result.movementId,
+          movementId: result.movementId,
+          warehouseId: result.warehouseId,
+          catalogVariantId: result.catalogVariantId,
+          quantity: toNumericString(result.quantity),
+          tenantId: result.tenantId,
+          organizationId: result.organizationId,
+        }).catch(() => undefined)
+        void emitLowStockEventIfNeeded(
+          resolveEm(ctx),
+          ctx,
+          { tenantId: result.tenantId, organizationId: result.organizationId },
+          result.catalogVariantId,
+        ).catch(() => undefined)
+      }
+      if (ambientEm) {
+        onTransactionLifetimeComplete(ambientEm, (outcome) => {
+          if (outcome === 'committed') publishAdjustEvents()
+        })
+      } else {
+        publishAdjustEvents()
+      }
     }
     return { movementId: result.movementId }
   },
