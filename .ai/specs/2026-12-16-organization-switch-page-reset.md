@@ -82,7 +82,7 @@ No HTTP routes change. The new contracts are client-side TypeScript exports, lis
 
 ## Integration coverage
 
-- `TC-ORG-12726-organization-switch-page-reset.spec.ts` (new): a list page refetches after a switch without a full reload; a dirty full-page form asks before the switch and "Keep editing" keeps the previous organization.
+- `TC-DIR-025-organization-switch-page-reset.spec.ts` (new): a list page refetches after a switch without a full reload; a dirty full-page form asks before the switch ("Keep editing" keeps the edits and the organization, "Discard and switch" resets the form); switching during a bulk delete asks, stops before the next record and switches.
 - Unit: `organizationSwitchGuards.test.ts`, `OrganizationScopeBoundary.test.tsx`, `CrudForm.organizationSwitchGuard.test.tsx`, `clientBulkOperation.test.ts`, `ClientBulkOperationSwitchGuard.test.tsx`, `OrganizationSwitcher.switchGuard.test.tsx`, `useCurrencyDictionary.scope.test.tsx`.
 
 ## Migration & Backward Compatibility
