@@ -5,13 +5,8 @@ import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extensi
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-<<<<<<< HEAD
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-=======
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
->>>>>>> d6b3e3a7cd (fix(checkout): scope pay links to the selected organization (#12725) (#12739))
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
