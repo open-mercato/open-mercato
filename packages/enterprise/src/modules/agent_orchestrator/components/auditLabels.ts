@@ -1,6 +1,7 @@
 import { parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { OPTIONAL_REQUEST_INIT } from './optionalRequest'
+import { shortCaseId, subjectRefOf } from './subjectRef'
 
 type LabelRow = { id?: unknown; title?: unknown; name?: unknown; email?: unknown }
 
@@ -22,6 +23,44 @@ export function readDealSubject(input: unknown): { id: string | null; label: str
     id,
     label: nestedId && id === nestedId ? textOf(nested?.title) ?? textOf(nested?.name) : null,
   }
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const NO_DEAL_LABELS: ReadonlyMap<string, string> = new Map()
+
+function inputRecordOf(input: unknown): Record<string, unknown> | null {
+  if (typeof input === 'string' && input.trimStart().startsWith('{')) {
+    try {
+      return toRecord(JSON.parse(input))
+    } catch {
+      return null
+    }
+  }
+  return toRecord(input)
+}
+
+/**
+ * The one case label the Caseload, the Overview "Stuck & breaching" table and
+ * the agent run rows share: the deal's name (resolved, else carried inline),
+ * else the deal's short id; for inputs without a deal, the generic subject
+ * probe with a UUID shortened, else the short id of the fallback record.
+ */
+export function caseLabelOf(
+  input: unknown,
+  fallbackId: string | null | undefined,
+  dealLabels: ReadonlyMap<string, string> = NO_DEAL_LABELS,
+): string {
+  const values = inputRecordOf(input)
+  const deal = readDealSubject(values)
+  if (deal.id) return dealLabels.get(deal.id.toLowerCase()) ?? deal.label ?? shortCaseId(deal.id)
+  const ref = subjectRefOf(values)
+  if (!ref) return shortCaseId(fallbackId)
+  return UUID_PATTERN.test(ref) ? shortCaseId(ref) : ref
+}
+
+/** Resolves the names of the deals the given run inputs point at, in one batched lookup. */
+export function loadCaseDealLabels(inputs: ReadonlyArray<unknown>): Promise<Map<string, string>> {
+  return loadAuditDealLabels(inputs.map((input) => readDealSubject(inputRecordOf(input)).id))
 }
 
 async function loadLabels(

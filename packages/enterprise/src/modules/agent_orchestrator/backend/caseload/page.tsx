@@ -42,7 +42,8 @@ import {
   type ProposalView,
 } from '../../components/types'
 import { OPTIONAL_REQUEST_INIT } from '../../components/optionalRequest'
-import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
+import { shortCaseId } from '../../components/subjectRef'
+import { caseLabelOf, loadCaseDealLabels } from '../../components/auditLabels'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { summarizeProposalActions } from '../../components/proposalFactsData'
 import { normalizeProposalEnvelope, rankProposalOptions } from '../../data/proposalEnvelope'
@@ -188,9 +189,6 @@ function hasQuickActions(row: QueueRow): boolean {
 
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
-}
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
   for (const key of keys) {
@@ -374,13 +372,14 @@ export default function AgentCaseloadPage() {
         }
         setAgentLabels(labels)
         setAgentFacts(facts)
+        const dealLabels = await loadCaseDealLabels(runs.map((run) => run.input))
+        if (cancelled) return
         const claims = new Map<string, string>()
         const io = new Map<string, { input: unknown; output: unknown }>()
         for (const run of runs) {
           const id = fieldOf(run, 'id')
           if (!id) continue
-          const input = asObject(run.input)
-          claims.set(id, subjectLabelOf(input, id))
+          claims.set(id, caseLabelOf(run.input, id, dealLabels))
           io.set(id, { input: run.input ?? null, output: run.output ?? null })
         }
         setRunClaims(claims)

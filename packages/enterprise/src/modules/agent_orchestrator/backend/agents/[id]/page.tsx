@@ -23,6 +23,7 @@ import {
 } from '../../../components/types'
 import { SkillDrawer } from '../../../components/SkillDrawer'
 import { OPTIONAL_REQUEST_INIT } from '../../../components/optionalRequest'
+import { loadCaseDealLabels } from '../../../components/auditLabels'
 import { normalizeAgentTags } from '../../../data/agentTags'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
 import { AgentHeaderCard, ICON_DEFAULT } from './components/AgentHeaderCard'
@@ -67,6 +68,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
   const [agent, setAgent] = React.useState<AgentDetailView | null>(null)
   const [runs, setRuns] = React.useState<Array<Record<string, unknown>>>([])
   const [proposals, setProposals] = React.useState<Array<Record<string, unknown>>>([])
+  const [dealLabels, setDealLabels] = React.useState<Map<string, string>>(new Map())
   const [activeSkill, setActiveSkill] = React.useState<SkillDetailView | null>(null)
   const [autonomy, setAutonomy] = React.useState<Autonomy>('review')
   const [configOpen, setConfigOpen] = React.useState(false)
@@ -119,6 +121,8 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
           : null
       setWindowMetrics(metricsItem)
       setState('ready')
+      const labels = await loadCaseDealLabels(runItems.map((run) => run.input))
+      if (!cancelled) setDealLabels(labels)
     }
     if (agentId) load()
     else setState('notFound')
@@ -219,7 +223,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
     [agent, runMutation, retryLastMutation, t],
   )
 
-  const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals), [runs, proposals])
+  const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals, dealLabels), [runs, proposals, dealLabels])
   const runtimeTokens = React.useMemo(() => computeRuntimeTokens(runs), [runs])
 
   const selectTab = React.useCallback((tab: WorkspaceTab, section?: EvalSection) => {
@@ -311,7 +315,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
             <OverviewTab agentId={agent.id} metrics={metrics} runs={runs} active={activeValue === 'overview'} integrityRuleCount={agent.integrityRules.length} onNavigate={selectTab} />
           </TabsContent>
           <TabsContent value="activity" className="pt-4">
-            <ActivityTab agentId={agent.id} runs={runs} proposals={proposals} />
+            <ActivityTab agentId={agent.id} runs={runs} proposals={proposals} dealLabels={dealLabels} />
           </TabsContent>
           <TabsContent value="evaluation" className="pt-4">
             <EvaluationTab agentId={agent.id} agentLabel={agent.label || agent.id} active={activeValue === 'evaluation'} initialSection={evalSection} />

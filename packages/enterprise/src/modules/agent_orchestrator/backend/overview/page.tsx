@@ -26,7 +26,7 @@ import {
   type RunView,
 } from '../../components/types'
 import { OPTIONAL_REQUEST_INIT } from '../../components/optionalRequest'
-import { subjectLabelOf } from '../../components/subjectRef'
+import { caseLabelOf, loadCaseDealLabels } from '../../components/auditLabels'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { agentAvatarIcon } from '../../components/agentChips'
 import { SystemHealthTile } from '../../components/SystemHealthTile'
@@ -83,9 +83,6 @@ function slaOf(waitingMin: number | null): Sla {
 function asString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
 function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
   for (const key of keys) {
     const value = asString(item[key])
@@ -126,6 +123,7 @@ export default function AgentFleetOverviewPage() {
   const [pendingProposals, setPendingProposals] = React.useState<ProposalView[]>([])
   const [pendingState, setPendingState] = React.useState<PanelState>('ok')
   const [pendingRuns, setPendingRuns] = React.useState<Map<string, RunView>>(new Map())
+  const [pendingDealLabels, setPendingDealLabels] = React.useState<Map<string, string>>(new Map())
   const [agentLabels, setAgentLabels] = React.useState<Map<string, string>>(new Map())
   const [agentKinds, setAgentKinds] = React.useState<Map<string, string>>(new Map())
   const [agentIcons, setAgentIcons] = React.useState<Map<string, string | null>>(new Map())
@@ -206,6 +204,8 @@ export default function AgentFleetOverviewPage() {
             if (run) runs.set(run.id, run)
           }
         }
+        const dealLabels = await loadCaseDealLabels([...runs.values()].map((run) => run.input))
+        if (cancelled) return
         const perAgent = new Map<string, AgentWindowMetrics>()
         let metricsFailure: PanelState = 'ok'
         for (const call of batchedMetrics) {
@@ -228,6 +228,7 @@ export default function AgentFleetOverviewPage() {
         setPendingProposals(pending)
         setPendingState(panelStateOf(pendingRes))
         setPendingRuns(runs)
+        setPendingDealLabels(dealLabels)
         setAgentLabels(labels)
         setAgentKinds(kinds)
         setAgentIcons(icons)
@@ -315,8 +316,7 @@ export default function AgentFleetOverviewPage() {
     return pendingProposals
       .map((proposal) => {
         const run = pendingRuns.get(proposal.runId) ?? null
-        const input = run ? asObject(run.input) : null
-        const claim = subjectLabelOf(input, proposal.runId)
+        const claim = caseLabelOf(run?.input ?? null, proposal.runId, pendingDealLabels)
         const waitingMin = minutesAgo(proposal.createdAt)
         return {
           id: proposal.id,
@@ -330,7 +330,7 @@ export default function AgentFleetOverviewPage() {
       })
       .sort((a, b) => (b.waitingMin ?? 0) - (a.waitingMin ?? 0))
       .slice(0, 6)
-  }, [pendingProposals, pendingRuns, agentLabels, agentKinds])
+  }, [pendingProposals, pendingRuns, pendingDealLabels, agentLabels, agentKinds])
 
   const previewUi = isAgentPreviewUiEnabled()
   const backendChip = <PendingChip label={t('agent_orchestrator.agents.list.pending.backend', 'Needs backend')} />

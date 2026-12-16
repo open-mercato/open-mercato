@@ -100,11 +100,14 @@ describe('subjectRefOf (consistency pass Area 5)', () => {
     ]
     for (const page of pages) {
       const source = readFileSync(join(MODULE_ROOT, page), 'utf8')
-      // `subjectLabelOf` is the probe plus its fallback; either entry point is
+      // `subjectLabelOf` is the probe plus its fallback, and `caseLabelOf` is that
+      // same probe behind the resolved deal name; any of these entry points is
       // the shared implementation, a locally re-rolled one is not.
-      expect(source).toMatch(/subject(RefOf|LabelOf)\(/)
+      expect(source).toMatch(/(subject(RefOf|LabelOf)|caseLabelOf)\(/)
       expect(source).not.toMatch(/fieldOf\([^)]*'claimId'/)
     }
+    const caseLabel = readFileSync(join(MODULE_ROOT, 'components/auditLabels.ts'), 'utf8')
+    expect(caseLabel).toMatch(/subjectRefOf\(/)
   })
 })
 

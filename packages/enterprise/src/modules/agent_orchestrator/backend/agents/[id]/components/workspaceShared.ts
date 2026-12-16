@@ -1,6 +1,6 @@
 import type { StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import { formatTimeShort } from '../../../../components/types'
-import { shortCaseId, subjectRefOf } from '../../../../components/subjectRef'
+import { caseLabelOf } from '../../../../components/auditLabels'
 
 export type Autonomy = 'auto' | 'review' | 'gated'
 export type Health = 'good' | 'watch' | 'poor' | 'new'
@@ -115,13 +115,6 @@ function proposalResultOf(proposal: Record<string, unknown>): { result: string |
   }
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-function subjectOf(input: Record<string, unknown> | null, runId: string): string {
-  const ref = subjectRefOf(input)
-  if (!ref) return shortCaseId(runId)
-  return UUID_PATTERN.test(ref) ? shortCaseId(ref) : ref
-}
 function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
   for (const key of keys) {
     const v = asString(item[key])
@@ -138,6 +131,7 @@ function fieldOf(item: Record<string, unknown>, ...keys: string[]): string {
 export function buildRunRows(
   runs: Array<Record<string, unknown>>,
   proposals: Array<Record<string, unknown>>,
+  dealLabels?: ReadonlyMap<string, string>,
 ): RunRow[] {
   const proposalByRun = new Map<string, Record<string, unknown>>()
   for (const proposal of proposals) {
@@ -164,7 +158,7 @@ export function buildRunRows(
     const outputTokens = asNumber(run.output_tokens ?? run.outputTokens)
     return {
       id: runId,
-      claim: subjectOf(input, runId),
+      claim: caseLabelOf(input, runId, dealLabels),
       decision:
         (payload && fieldOf(payload, 'decision', 'action', 'label')) || fieldOf(run, 'result_kind', 'resultKind') || '—',
       confidence: (proposal ? asNumber(proposal.confidence) : null) ?? asNumber(run.confidence) ?? outputConfidence,
@@ -189,6 +183,7 @@ export function buildRunRows(
 export function computeAgentMetrics(
   runs: Array<Record<string, unknown>>,
   proposals: Array<Record<string, unknown>>,
+  dealLabels?: ReadonlyMap<string, string>,
 ): AgentMetrics {
   let disposed = 0
   let overrides = 0
@@ -209,7 +204,7 @@ export function computeAgentMetrics(
     else status = 'good'
   }
 
-  const rows = buildRunRows(runs, proposals)
+  const rows = buildRunRows(runs, proposals, dealLabels)
   const lastActive = formatTimeShort(rows[0]?.when ?? null) ?? ''
   return { overrideRate, pending, status, lastActive, runCount: runs.length, errorCount, recent: rows.slice(0, 6) }
 }

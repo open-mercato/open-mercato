@@ -18,13 +18,14 @@ type ActivityTabProps = {
   agentId: string
   runs: Array<Record<string, unknown>>
   proposals: Array<Record<string, unknown>>
+  dealLabels?: ReadonlyMap<string, string>
 }
 
-export function ActivityTab({ agentId, runs, proposals }: ActivityTabProps) {
+export function ActivityTab({ agentId, runs, proposals, dealLabels }: ActivityTabProps) {
   const t = useT()
   const router = useRouter()
   const [facet, setFacet] = React.useState<Facet>('all')
-  const rows = React.useMemo(() => buildRunRows(runs, proposals), [runs, proposals])
+  const rows = React.useMemo(() => buildRunRows(runs, proposals, dealLabels), [runs, proposals, dealLabels])
   const counts = React.useMemo(
     () => ({
       all: rows.length,
