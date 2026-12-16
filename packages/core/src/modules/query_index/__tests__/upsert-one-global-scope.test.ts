@@ -15,6 +15,7 @@ const mockResolveQueryIndexRecordScope = jest.fn(() => ({ organizationId: null, 
 
 jest.mock('../lib/indexer', () => ({
   acquireQueryIndexRefreshLock: jest.fn(async () => undefined),
+  requiresQueryIndexRefreshLock: jest.fn(() => true),
   upsertIndexRow: (...args: unknown[]) => mockUpsertIndexRow(...args),
   reindexSearchTokensForRecord: (...args: unknown[]) => mockReindexSearchTokensForRecord(...args),
 }))

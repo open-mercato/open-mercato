@@ -10,6 +10,10 @@ import {
 } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import {
+  getTranslatableFieldsRegistry,
+  registerTranslatableFields,
+} from '@open-mercato/shared/lib/localization/translatable-fields'
 import handleUpsertOne from '../subscribers/upsert_one'
 
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
@@ -65,13 +69,27 @@ class AdvisoryLockMutex {
 }
 
 const PRODUCT_ENTITY_TYPE = 'catalog:catalog_product'
+const CUSTOMER_ENTITY_TYPE = 'customers:customer_entity'
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const PRODUCT_ID = '33333333-3333-4333-8333-333333333333'
+const CUSTOMER_ID = '44444444-4444-4444-8444-444444444444'
 
 const PRODUCT_METADATA = {
   className: 'CatalogProduct',
   tableName: 'catalog_products',
+  primaryKeys: ['id'],
+  properties: {
+    id: { fieldNames: ['id'] },
+    tenantId: { fieldNames: ['tenant_id'] },
+    organizationId: { fieldNames: ['organization_id'] },
+    deletedAt: { fieldNames: ['deleted_at'] },
+  },
+}
+
+const CUSTOMER_METADATA = {
+  className: 'CustomerEntity',
+  tableName: 'customer_entities',
   primaryKeys: ['id'],
   properties: {
     id: { fieldNames: ['id'] },
@@ -123,7 +141,13 @@ function createSerializedHarness(options?: {
           if (text.startsWith('select "id" from "catalog_products"') && text.includes('for share')) {
             return { rows: [{ id: PRODUCT_ID } as unknown as R] }
           }
+          if (text.startsWith('select "id" from "customer_entities"') && text.includes('for share')) {
+            return { rows: [{ id: CUSTOMER_ID } as unknown as R] }
+          }
           if (text.startsWith('select "organization_id", "tenant_id" from "catalog_products"')) {
+            return { rows: [{ organization_id: ORG_ID, tenant_id: TENANT_ID } as unknown as R] }
+          }
+          if (text.startsWith('select "organization_id", "tenant_id" from "customer_entities"')) {
             return { rows: [{ organization_id: ORG_ID, tenant_id: TENANT_ID } as unknown as R] }
           }
           if (text.startsWith('select * from "catalog_products"')) {
@@ -131,6 +155,17 @@ function createSerializedHarness(options?: {
               rows: [{
                 id: PRODUCT_ID,
                 title: 'Base Title',
+                tenant_id: TENANT_ID,
+                organization_id: ORG_ID,
+                deleted_at: null,
+              } as unknown as R],
+            }
+          }
+          if (text.startsWith('select * from "customer_entities"')) {
+            return {
+              rows: [{
+                id: CUSTOMER_ID,
+                display_name: 'Acme Corp',
                 tenant_id: TENANT_ID,
                 organization_id: ORG_ID,
                 deleted_at: null,
@@ -192,7 +227,7 @@ function createSerializedHarness(options?: {
     },
   })
 
-  const allMeta = [PRODUCT_METADATA, TRANSLATIONS_METADATA]
+  const allMeta = [PRODUCT_METADATA, CUSTOMER_METADATA, TRANSLATIONS_METADATA]
   const em = {
     fork: () => em,
     getKysely: () => db,
@@ -219,6 +254,7 @@ describe('query_index refresh serialization advisory lock', () => {
   beforeAll(() => {
     registerEntityIds({
       catalog: { catalog_product: PRODUCT_ENTITY_TYPE },
+      customers: { customer_entity: CUSTOMER_ENTITY_TYPE },
     })
   })
 
@@ -343,5 +379,50 @@ describe('query_index refresh serialization advisory lock', () => {
       expect.anything(),
     )
     expect(state.indexedDoc?.['l10n:en:title']).toBe('Initial Value')
+  })
+
+  it('skips refresh-lock transactions for non-translatable entities once the translatable-fields registry is loaded', async () => {
+    const previousRegistry = getTranslatableFieldsRegistry()
+    try {
+      ;(globalThis as Record<string, unknown>).__openMercatoTranslatableFields__ = {}
+      registerTranslatableFields({ [PRODUCT_ENTITY_TYPE]: ['title'] })
+
+      const nonTranslatable = createSerializedHarness({ initialTranslations: {} })
+      await handleUpsertOne(
+        {
+          entityType: CUSTOMER_ENTITY_TYPE,
+          recordId: CUSTOMER_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          suppressCoverage: true,
+        },
+        nonTranslatable.ctx,
+      )
+      expect(nonTranslatable.statements.filter((s) => s.sql.includes('pg_advisory_xact_lock'))).toHaveLength(0)
+      expect(nonTranslatable.statements.filter((s) => s.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))).toHaveLength(0)
+      expect(nonTranslatable.statements.filter((s) => s.sql.includes('SAVEPOINT'))).toHaveLength(0)
+      expect(nonTranslatable.state.indexedDoc?.display_name).toBe('Acme Corp')
+      expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
+
+      jest.clearAllMocks()
+
+      const translatable = createSerializedHarness({ initialTranslations: { en: { title: 'Translated' } } })
+      await handleUpsertOne(
+        {
+          entityType: PRODUCT_ENTITY_TYPE,
+          recordId: PRODUCT_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          suppressCoverage: true,
+        },
+        translatable.ctx,
+      )
+      expect(translatable.statements.filter((s) => s.sql.includes('pg_advisory_xact_lock'))).toHaveLength(2)
+      expect(translatable.statements.filter((s) => s.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))).toHaveLength(1)
+      expect(translatable.state.indexedDoc?.['l10n:en:title']).toBe('Translated')
+      expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
+    } finally {
+      ;(globalThis as Record<string, unknown>).__openMercatoTranslatableFields__ = previousRegistry
+    }
   })
 })

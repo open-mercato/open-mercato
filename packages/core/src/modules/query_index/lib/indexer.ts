@@ -19,6 +19,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import {
+  getTranslatableFields,
+  getTranslatableFieldsRegistry,
+} from '@open-mercato/shared/lib/localization/translatable-fields'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import {
@@ -366,6 +370,16 @@ function supportsRawSqlExecution(executor: unknown): boolean {
   return typeof candidate.getExecutor === 'function' || typeof candidate.executeQuery === 'function'
 }
 
+export function requiresQueryIndexRefreshLock(entityType: string): boolean {
+  const modules = tryGetModules()
+  if (modules && !modules.some((module) => module.id === 'translations')) {
+    return false
+  }
+  const registry = getTranslatableFieldsRegistry()
+  if (Object.keys(registry).length === 0) return true
+  return Boolean(getTranslatableFields(entityType))
+}
+
 export async function acquireQueryIndexRefreshLock(
   trx: QueryIndexExecutor,
   scope: QueryIndexRefreshLockScope,
@@ -524,8 +538,9 @@ export async function upsertIndexRow(
   em: EntityManager,
   args: UpsertIndexRowArgs,
 ): Promise<UpsertIndexResult> {
+  const needsRefreshLock = !args.refreshLockHeld && requiresQueryIndexRefreshLock(args.entityType)
   if (args.trx) {
-    if (!args.refreshLockHeld && (args.trx as { isTransaction?: boolean }).isTransaction === true) {
+    if (needsRefreshLock && (args.trx as { isTransaction?: boolean }).isTransaction === true) {
       await acquireQueryIndexRefreshLock(args.trx, args)
     }
     return upsertIndexRowProjection(em, args, args.trx, true, false)
@@ -534,7 +549,7 @@ export async function upsertIndexRow(
   const baseExecutor = em.getKysely<Record<string, Record<string, unknown>>>()
   const isAmbientTransaction = (baseExecutor as { isTransaction?: boolean } | undefined)?.isTransaction === true
   if (
-    !args.refreshLockHeld
+    needsRefreshLock
     && baseExecutor
     && !isAmbientTransaction
     && typeof baseExecutor.transaction === 'function'
@@ -564,7 +579,7 @@ export async function upsertIndexRow(
     return result
   }
 
-  if (!args.refreshLockHeld && isAmbientTransaction) {
+  if (needsRefreshLock && isAmbientTransaction) {
     await acquireQueryIndexRefreshLock(baseExecutor, args)
   }
   return upsertIndexRowProjection(em, args, baseExecutor, false, false)

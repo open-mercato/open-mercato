@@ -12,6 +12,7 @@ import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import {
   acquireQueryIndexRefreshLock,
+  requiresQueryIndexRefreshLock,
   upsertIndexRow,
   reindexSearchTokensForRecord,
 } from '../lib/indexer'
@@ -120,7 +121,9 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
     if (alwaysConsistent || translationRefresh) {
       const db = em.getKysely<Record<string, Record<string, unknown>>>()
       const projected = await db.transaction().execute(async (trx) => {
-        await acquireQueryIndexRefreshLock(trx, { entityType, recordId, tenantId, organizationId })
+        if (translationRefresh || requiresQueryIndexRefreshLock(entityType)) {
+          await acquireQueryIndexRefreshLock(trx, { entityType, recordId, tenantId, organizationId })
+        }
         if (translationRefresh && !await lockLiveTranslationOwner(trx, source, recordId, { tenantId, organizationId })) {
           return false
         }
@@ -252,7 +255,8 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
     const eventScope = { entityType, recordId, organizationId, tenantId }
     const resolvedDoc = result.doc
     try {
-      const tokenDb = typeof (em as { getKysely?: unknown })?.getKysely === 'function'
+      const needsRefreshLock = requiresQueryIndexRefreshLock(entityType)
+      const tokenDb = needsRefreshLock && typeof (em as { getKysely?: unknown })?.getKysely === 'function'
         ? em.getKysely<EntityIndexesDocDatabase>()
         : null
       if (tokenDb && (tokenDb as Kysely<EntityIndexesDocDatabase> & { isTransaction?: boolean }).isTransaction !== true && typeof tokenDb.transaction === 'function') {
