@@ -165,6 +165,7 @@ export type CustomerPurchaseApprovalServiceDeps = {
 
 export type CustomerPurchaseApprovalServiceErrorCode =
   | 'invalid_buyer'
+  | 'invalid_expires_at'
   | 'approval_not_found'
   | 'approval_not_pending'
   | 'approval_self_decision_forbidden'
@@ -189,6 +190,7 @@ const CUSTOMER_PURCHASE_APPROVAL_SERVICE_ERROR_NAME = 'CustomerPurchaseApprovalS
 const CUSTOMER_PURCHASE_APPROVAL_SERVICE_ERROR_CODES: ReadonlySet<string> =
   new Set<CustomerPurchaseApprovalServiceErrorCode>([
     'invalid_buyer',
+    'invalid_expires_at',
     'approval_not_found',
     'approval_not_pending',
     'approval_self_decision_forbidden',
@@ -218,6 +220,8 @@ export function isCustomerPurchaseApprovalServiceError(err: unknown): err is Cus
     CUSTOMER_PURCHASE_APPROVAL_SERVICE_ERROR_CODES.has(candidate.code)
   )
 }
+
+const REQUEST_APPROVAL_ATTEMPTS = 3
 
 export const APPROVAL_EXPIRY_CONFIG_MODULE_ID = 'customer_groups'
 export const APPROVAL_EXPIRY_CONFIG_NAME = 'approval_expiry_days'
@@ -434,72 +438,59 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
     if (!customerIds.length) throw invalidBuyer('buyer.customerIds must not be empty')
     const customerId = await resolveCompanyCustomerId(this.em, customerIds, scope)
     if (!customerId) throw invalidBuyer('buyer.customerIds name no live company of the scope')
+    if (input.requestedBy.actorType === 'customer_user') {
+      const requesterCompanyId = await resolveCustomerUserCompanyId(this.em, input.requestedBy.actorId, scope)
+      if (requesterCompanyId !== customerId) throw invalidBuyer('the requesting customer user does not belong to the buyer company')
+    }
+    if (input.expiresAt && !(input.expiresAt.getTime() > (await readDatabaseNow(this.em)).getTime())) {
+      throw new CustomerPurchaseApprovalServiceError('invalid_expires_at', '[internal] requestApproval: expiresAt must lie in the future')
+    }
 
     const joined = this.em.isInTransaction()
     const events: PendingApprovalEvent[] = []
+    let insertValues: unknown[] | null = null
 
-    const staleIds = await this.expireStalePendingForSubject(input)
-    for (const staleId of staleIds) {
-      const stale = await this.loadRow(scope, staleId)
-      if (stale) events.push(buildApprovalEvent('customer_groups.approval.expired', stale, { actorType: 'system', actorId: null }))
-    }
+    for (let attempt = 0; attempt < REQUEST_APPROVAL_ATTEMPTS; attempt += 1) {
+      const staleIds = await this.expireStalePendingForSubject(input)
+      for (const staleId of staleIds) {
+        const stale = await this.loadRow(scope, staleId)
+        if (stale) events.push(buildApprovalEvent('customer_groups.approval.expired', stale, { actorType: 'system', actorId: null }))
+      }
 
-    const existing = await this.findPendingForSubject(scope, input.subjectType, input.subjectId)
-    if (existing) {
+      const existing = await this.findPendingForSubject(scope, input.subjectType, input.subjectId)
+      if (existing) {
+        await this.publish(events, joined)
+        return { approval: toApprovalView(existing, await readDatabaseNow(this.em)), created: false }
+      }
+
+      insertValues ??= await this.buildInsertValues(input, customerId, customerIds)
+      const inserted = await this.em.execute<Array<{ id: string }>>(
+        `insert into ${CUSTOMER_PURCHASE_APPROVALS_TABLE} (
+            organization_id, tenant_id, customer_id, requested_by_actor_type, requested_by_actor_id,
+            subject_type, subject_id, amount_gross_amount, amount_gross_currency_code, amount_gross_currency_decimal_places,
+            approval_policy, status, buyer_decision, merchant_decision, expires_at, created_at, updated_at
+          ) values (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?,
+            coalesce(?::timestamptz, now() + (?::double precision * interval '1 day')), now(), now()
+          )
+          on conflict (tenant_id, subject_type, subject_id) where status = 'pending' do nothing
+          returning id`,
+        insertValues,
+      )
+
+      const createdId = inserted[0]?.id
+      const row = createdId
+        ? await this.loadRow(scope, createdId)
+        : await this.findPendingForSubject(scope, input.subjectType, input.subjectId)
+      if (!row) continue
+      if (createdId) events.push(buildApprovalEvent('customer_groups.approval.requested', row))
+
       await this.publish(events, joined)
-      return { approval: toApprovalView(existing, await readDatabaseNow(this.em)), created: false }
+      return { approval: toApprovalView(row, await readDatabaseNow(this.em)), created: Boolean(createdId) }
     }
-
-    const terms = await this.deps.customerGroupsService.resolveTerms({
-      customerId: null,
-      customerIds,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-    const approvalPolicy = normalizeResolvedTerms(terms).approvalPolicy
-    const { buyerDecision, merchantDecision } = initialSlotDecisions(approvalPolicy)
-    const expiryDays = await resolveApprovalExpiryDays(this.deps.moduleConfigService, scope)
-    const amount = snapshotMoney(input.amountGross)
-
-    const inserted = await this.em.execute<Array<{ id: string }>>(
-      `insert into ${CUSTOMER_PURCHASE_APPROVALS_TABLE} (
-          organization_id, tenant_id, customer_id, requested_by_actor_type, requested_by_actor_id,
-          subject_type, subject_id, amount_gross_amount, amount_gross_currency_code, amount_gross_currency_decimal_places,
-          approval_policy, status, buyer_decision, merchant_decision, expires_at, created_at, updated_at
-        ) values (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?,
-          coalesce(?::timestamptz, now() + (?::double precision * interval '1 day')), now(), now()
-        )
-        on conflict (tenant_id, subject_type, subject_id) where status = 'pending' do nothing
-        returning id`,
-      [
-        scope.organizationId,
-        scope.tenantId,
-        customerId,
-        input.requestedBy.actorType,
-        input.requestedBy.actorId,
-        input.subjectType,
-        input.subjectId,
-        amount.amount,
-        amount.currencyCode,
-        amount.currencyDecimalPlaces,
-        approvalPolicy,
-        buyerDecision,
-        merchantDecision,
-        input.expiresAt ? input.expiresAt.toISOString() : null,
-        expiryDays,
-      ],
-    )
-
-    const createdId = inserted[0]?.id
-    const row = createdId
-      ? await this.loadRow(scope, createdId)
-      : await this.findPendingForSubject(scope, input.subjectType, input.subjectId)
-    if (!row) throw new Error('[internal] requestApproval: the pending approval of the subject is not visible in this scope')
-    if (createdId) events.push(buildApprovalEvent('customer_groups.approval.requested', row))
 
     await this.publish(events, joined)
-    return { approval: toApprovalView(row, await readDatabaseNow(this.em)), created: Boolean(createdId) }
+    throw new Error('[internal] requestApproval: the pending approval of the subject is not visible in this scope')
   }
 
   async getApproval(input: GetApprovalInput): Promise<ApprovalView | null> {
@@ -653,6 +644,41 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
     )
     const value = sealed[column]
     return typeof value === 'string' ? value : note
+  }
+
+  protected async buildInsertValues(
+    input: RequestApprovalInput,
+    customerId: string,
+    customerIds: readonly string[],
+  ): Promise<unknown[]> {
+    const { scope } = input
+    const terms = await this.deps.customerGroupsService.resolveTerms({
+      customerId: null,
+      customerIds: [...customerIds],
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    const approvalPolicy = normalizeResolvedTerms(terms).approvalPolicy
+    const { buyerDecision, merchantDecision } = initialSlotDecisions(approvalPolicy)
+    const expiryDays = await resolveApprovalExpiryDays(this.deps.moduleConfigService, scope)
+    const amount = snapshotMoney(input.amountGross)
+    return [
+      scope.organizationId,
+      scope.tenantId,
+      customerId,
+      input.requestedBy.actorType,
+      input.requestedBy.actorId,
+      input.subjectType,
+      input.subjectId,
+      amount.amount,
+      amount.currencyCode,
+      amount.currencyDecimalPlaces,
+      approvalPolicy,
+      buyerDecision,
+      merchantDecision,
+      input.expiresAt ? input.expiresAt.toISOString() : null,
+      expiryDays,
+    ]
   }
 
   protected async expireStalePendingForSubject(input: RequestApprovalInput): Promise<string[]> {

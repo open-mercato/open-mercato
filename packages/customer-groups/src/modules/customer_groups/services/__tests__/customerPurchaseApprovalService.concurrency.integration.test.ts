@@ -490,6 +490,14 @@ describeWithPostgres('customerPurchaseApprovalService on PostgreSQL', () => {
     expect((await rawRow(approval.id))).toMatchObject({ status: 'pending', buyer_decision: 'pending', merchant_decision: 'pending' })
   }, CASE_TIMEOUT_MS)
 
+  it('(h2) refuses an expiresAt that is not after the database clock, whatever the application clock says', async () => {
+    const buyer = await seedBuyer()
+    const [{ now }] = await freshEm().execute<Array<{ now: Date }>>('select now() as now')
+    const error = await errorOf(serviceFor(freshEm(), 'both').requestApproval(requestInput(buyer, { expiresAt: new Date(new Date(now).getTime() - 1000) })))
+    expect(error).toMatchObject({ code: 'invalid_expires_at' })
+    expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+  }, CASE_TIMEOUT_MS)
+
   it('(i) stores a 3-dp amount exactly in amount_gross_* and reads it back equal', async () => {
     const buyer = await seedBuyer()
     const amount = restoreMoney({ amount: '10.125', currencyCode: 'KWD', currencyDecimalPlaces: 3 })
@@ -504,8 +512,8 @@ describeWithPostgres('customerPurchaseApprovalService on PostgreSQL', () => {
   it('(j) a re-request expires a stale pending row and creates a new pending row', async () => {
     const buyer = await seedBuyer()
     const input = requestInput(buyer)
-    const [{ now }] = await freshEm().execute<Array<{ now: Date }>>('select now() as now')
-    const stale = await serviceFor(freshEm(), 'both').requestApproval({ ...input, expiresAt: new Date(new Date(now).getTime() - 1000) })
+    const stale = await serviceFor(freshEm(), 'both').requestApproval(input)
+    await freshEm().execute(`update customer_purchase_approvals set expires_at = now() - interval '1 second' where id = ?`, [stale.approval.id])
     await expect(serviceFor(freshEm(), 'both').getActiveApprovalForSubject({ scope: SCOPE, subjectType: 'cart', subjectId: input.subjectId }))
       .resolves.toBeNull()
     mockEmitCustomerGroupsEvent.mockClear()

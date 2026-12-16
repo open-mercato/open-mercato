@@ -215,6 +215,55 @@ describe('requestApproval', () => {
     expect(emitted()).toEqual([])
   })
 
+  it('refuses a customer user requesting for a company they do not belong to', async () => {
+    const { em, service } = setup()
+    const forged = { actorType: 'customer_user' as const, actorId: OTHER_COMPANY_USER_ID, customerEntityId: COMPANY_ID }
+
+    await expectServiceError(service.requestApproval(requestInput({ requestedBy: forged })), 'invalid_buyer')
+    await expectServiceError(
+      service.requestApproval(requestInput({ requestedBy: { ...REQUESTER, actorId: '55555555-5555-4555-8555-000000000000' } })),
+      'invalid_buyer',
+    )
+    expect(em.rows).toEqual([])
+    expect(emitted()).toEqual([])
+  })
+
+  it('lets a staff user request on behalf of the company', async () => {
+    const { service } = setup()
+    const { approval, created } = await service.requestApproval(requestInput({ requestedBy: STAFF }))
+    expect(created).toBe(true)
+    expect(approval.requestedBy).toEqual({ actorType: 'staff_user', actorId: STAFF_ID })
+  })
+
+  it('refuses an expiresAt that is not after the database clock', async () => {
+    const { em, service } = setup()
+    await expectServiceError(service.requestApproval(requestInput({ expiresAt: new Date(em.databaseNow) })), 'invalid_expires_at')
+    await expectServiceError(
+      service.requestApproval(requestInput({ expiresAt: new Date(em.databaseNow.getTime() - DAY_MS) })),
+      'invalid_expires_at',
+    )
+    expect(em.rows).toEqual([])
+  })
+
+  it('retries when the conflicting pending row is gone before the re-read', async () => {
+    const { em, service } = setup()
+    const original = em.execute.bind(em)
+    let inserts = 0
+    jest.spyOn(em, 'execute').mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('insert into customer_purchase_approvals')) {
+        inserts += 1
+        if (inserts === 1) return [] as never
+      }
+      return original(sql, params)
+    })
+
+    const result = await service.requestApproval(requestInput())
+
+    expect(inserts).toBe(2)
+    expect(result.created).toBe(true)
+    expect(emitted().map(({ eventId }) => eventId)).toEqual(['customer_groups.approval.requested'])
+  })
+
   it('does not see a company of another organization', async () => {
     const { em, service } = setup()
     em.seedCustomer('33333333-3333-4333-8333-888888888888', 'company', OTHER_ORG_ID)
@@ -342,7 +391,7 @@ describe('event payloads and the audience', () => {
   it('uses the sentinel when nobody qualifies', async () => {
     const { em, service } = setup('merchant')
     em.customerUsers = []
-    await service.requestApproval(requestInput())
+    await service.requestApproval(requestInput({ requestedBy: STAFF }))
     expect(emitted()[0].payload.recipientUserIds).toEqual([NO_PORTAL_RECIPIENT_ID])
   })
 })
