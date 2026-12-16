@@ -20,21 +20,27 @@ export function readReconciliation(
   currencyCode: string,
 ): ReconciliationRecord | null {
   if (operation.operationType !== 'capture' || operation.status !== 'succeeded' || !operation.result) return null
-  const capture = {
-    amount: resolveExactDecimal(operation.result.capturedAmountExact, operation.result.capturedAmount),
-    currencyCode,
-  }
   const stored = operation.result[RECONCILIATION_KEY]
-  if (stored === undefined && !['captured', 'partially_captured'].includes(String(operation.result.status))) return null
+  const observedStatus = operation.result.__settledTransactionStatus
+  if (stored === undefined && (
+    !['captured', 'partially_captured'].includes(String(operation.result.status))
+    || !reconciliationStateSchema.shape.observedStatus.safeParse(observedStatus).success
+  )) return null
   const state = reconciliationStateSchema.safeParse(stored !== undefined ? stored : {
     version: 1,
     status: 'required',
     detectedAt: operation.updatedAt.toISOString(),
-    observedStatus: operation.result.__settledTransactionStatus,
+    observedStatus,
     resolution: null,
   })
   if (!state.success) return null
-  const parsed = reconciliationRecordSchema.safeParse({ ...state.data, capture })
+  const parsed = reconciliationRecordSchema.safeParse({
+    ...state.data,
+    capture: {
+      amount: resolveExactDecimal(operation.result.capturedAmountExact, operation.result.capturedAmount),
+      currencyCode,
+    },
+  })
   return parsed.success ? parsed.data : null
 }
 
