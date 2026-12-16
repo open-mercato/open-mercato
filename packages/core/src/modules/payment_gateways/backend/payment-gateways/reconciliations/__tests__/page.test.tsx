@@ -6,6 +6,7 @@ import ReconciliationsPage from '../page'
 const mockApi = jest.fn()
 const mockCreate = jest.fn()
 const mockHeaders = jest.fn()
+const mockPagination = jest.fn()
 const mockReportTelemetryError = jest.fn()
 const mockTranslate = (key: string) => key
 type Row = { id: string }
@@ -25,9 +26,12 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>, PageHeader: () => null,
 }))
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: ({ data, onRowClick }: { data: Row[]; onRowClick: (row: Row) => void }) => <div>
-  {data.map((row) => <button key={row.id} onClick={() => onRowClick(row)}>{row.id}</button>)}
-</div> }))
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: ({ data, onRowClick, pagination }: { data: Row[]; onRowClick: (row: Row) => void; pagination: unknown }) => {
+    mockPagination(pagination)
+    return <div>{data.map((row) => <button key={row.id} onClick={() => onRowClick(row)}>{row.id}</button>)}</div>
+  },
+}))
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ initialValues, onSubmit }: { initialValues: Record<string, unknown>; onSubmit: (values: Record<string, unknown>) => Promise<void> }) => <button onClick={() => void onSubmit({ ...initialValues, confirmed: true, refundReference: 'fixture', confirmedAt: '2026-01-01T00:00:00.000Z' })}>Submit evidence</button> }))
 
 const required = { id: 'case-fixture', transactionId: 'transaction', providerKey: 'fixture', updatedAt: '2026-01-01T00:00:00.000Z',
@@ -70,6 +74,16 @@ it('hides refund attestation controls for view-only users lacking payment_gatewa
   fireEvent.click(await screen.findByText(required.id))
   expect(await screen.findByText('payment_gateways.reconciliation.errors.forbidden')).toBeTruthy()
   expect(screen.queryByText('Submit evidence')).toBeNull()
+})
+
+it('forwards a capped count and clears it when the unflagged list is refreshed', async () => {
+  mockListAndAccess({ ok: true, result: { items: [required], total: 20, totalPages: 1, totalIsCapped: true } })
+  render(<ReconciliationsPage />)
+  await waitFor(() => expect(mockPagination).toHaveBeenLastCalledWith(expect.objectContaining({ totalIsCapped: true })))
+
+  mockListAndAccess({ ok: true, result: { items: [required], total: 1, totalPages: 1 } })
+  fireEvent.click(screen.getByText('payment_gateways.reconciliation.refresh'))
+  await waitFor(() => expect(mockPagination).toHaveBeenLastCalledWith(expect.objectContaining({ totalIsCapped: false })))
 })
 
 it('surfaces a worklist failure rather than displaying an empty successful result', async () => {

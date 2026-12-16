@@ -19,7 +19,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import type { ReconciliationRecord } from '../../../data/validators'
 
 type Row = { id: string; transactionId: string; paymentId: string; providerKey: string; providerSessionId: string | null; gatewayPaymentId: string | null; parentDeleted: boolean; updatedAt: string; reconciliation: ReconciliationRecord }
-type ResponseBody = { items: Row[]; total: number; totalPages: number }
+type ResponseBody = { items: Row[]; total: number; totalPages: number; totalIsCapped?: boolean }
 type FeatureCheckBody = { ok?: boolean; granted?: string[] }
 
 export function normalizeReconciliationAmountInput(value: unknown): unknown {
@@ -39,6 +39,7 @@ export default function ReconciliationsPage() {
   const [rows, setRows] = React.useState<Row[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
+  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState(false)
   const [selected, setSelected] = React.useState<Row | null>(null)
@@ -86,6 +87,7 @@ export default function ReconciliationsPage() {
       setRows(nextItems)
       setTotal(response.result?.total ?? 0)
       setTotalPages(response.result?.totalPages ?? 1)
+      setTotalIsCapped(response.result?.totalIsCapped === true)
       if (response.ok) {
         setSelected((current) => {
           if (!current) return null
@@ -132,7 +134,7 @@ export default function ReconciliationsPage() {
       data={rows} columns={columns} entityId="payment_gateways:payment_operation"
       emptyState={t('payment_gateways.reconciliation.empty')}
       extensionTableId="payment_gateways.reconciliations" onRowClick={setSelected}
-      pagination={{ page, pageSize: 20, total, totalPages, onPageChange: setPage }}
+      pagination={{ page, pageSize: 20, total, totalPages, totalIsCapped, onPageChange: setPage }}
     />}
     {selected ? <section className="mt-6 rounded-lg border border-border p-4">
       <h2 className="mb-2 text-lg font-semibold">{selected.id}</h2>
