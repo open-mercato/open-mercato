@@ -50,8 +50,14 @@ export function emitCustomerEmailVerified(user: CustomerUser, verifiedBy?: strin
     id: user.id,
     userId: user.id,
     recipientUserId: user.id,
+    email: user.email,
     tenantId: user.tenantId,
     organizationId: user.organizationId,
+<<<<<<< HEAD
     ...(verifiedBy ? { email: user.email, verifiedBy } : {}),
   }).catch(() => undefined)
+=======
+    ...(verifiedBy ? { verifiedBy } : {}),
+  }, organizationEventScope(user)).catch(() => undefined)
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 }

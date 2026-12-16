@@ -689,6 +689,19 @@ describe('attachments API', () => {
     expect(payload.error).toMatch(/public storage partitions/i)
   })
 
+  it('rejects uploads that target the reserved data_exit partition before storing bytes', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const req = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { partitionCode: 'data_exit' }) as any },
+    )
+    const res = await upload(req)
+    expect(res.status).toBe(400)
+    const payload = await res.json()
+    expect(payload.error).toMatch(/reserved for system use/i)
+  })
+
   it('lists attachments with sanitized metadata via GET', async () => {
     const { GET: list } = await loadHandlers()
     mockEm.find.mockResolvedValue([

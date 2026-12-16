@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -33,16 +34,33 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
   if (!auth) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   if (!auth.tenantId) return { error: NextResponse.json({ error: 'A tenant scope is required' }, { status: 400 }) }
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+=======
+  if (!(await hasPricingOverrideWriteAccess(container, auth, auth.tenantId))) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
+  let organizationId: string | null
+  try {
+    organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  } catch (err) {
+    if (isCrudHttpError(err)) return { error: NextResponse.json(err.body, { status: err.status }) }
+    throw err
+  }
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return { error: NextResponse.json({ error: translate('agent_orchestrator.pricing.errors.organizationRequired') }, { status: 400 }) }
+  }
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const ctx: CommandRuntimeContext = {
     container,
     auth: { ...auth, orgId: organizationId },
     organizationScope: null,
     selectedOrganizationId: organizationId,
-    organizationIds: organizationId ? [organizationId] : null,
+    organizationIds: [organizationId],
     request: req,
   }
-  return { auth, container, ctx, tenantId: auth.tenantId }
+  return { auth, container, ctx, tenantId: auth.tenantId, organizationId }
 }
 
 export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
@@ -59,7 +77,7 @@ export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
   const commandBus = scope.container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<CreatePricingOverrideInput, { id: string }>(CREATE_PRICING_OVERRIDE_COMMAND_ID, {
-      input: { ...parsed.data, tenantId: scope.tenantId },
+      input: { ...parsed.data, tenantId: scope.tenantId, organizationId: scope.organizationId },
       ctx: scope.ctx,
     })
     return NextResponse.json(result, { status: 201 })
@@ -77,10 +95,10 @@ export async function DELETE(req: Request, handlerCtx: HandlerContext = {}) {
   const commandBus = scope.container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<RetirePricingOverrideInput, { id: string }>(RETIRE_PRICING_OVERRIDE_COMMAND_ID, {
-      input: { id, tenantId: scope.tenantId },
+      input: { id, tenantId: scope.tenantId, organizationId: scope.organizationId },
       ctx: scope.ctx,
     })
-    return NextResponse.json(result)
+    return NextResponse.json({ id: result.id })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     throw err
@@ -107,10 +125,18 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Retire a tenant price version',
+<<<<<<< HEAD
       description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Requires agent_orchestrator.pricing.manage.',
       responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
       errors: [
         { status: 400, description: 'Missing id', schema: errorSchema },
+=======
+      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Send the version updatedAt from GET /pricing/history in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale retire with 409. Requires agent_orchestrator.pricing.manage in every organization of the tenant (or super admin); only super administrators may retire legacy tenant-wide overrides.',
+      responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
+      errors: [
+        { status: 400, description: 'Missing id', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.pricing.manage in some organization of the tenant or non-superadmin retiring a legacy tenant-wide override', schema: errorSchema },
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
         { status: 404, description: 'Not found', schema: errorSchema },
       ],
     },

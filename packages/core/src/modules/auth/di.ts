@@ -23,7 +23,7 @@ import {
 import { DefaultAuthPrincipalService } from './services/principalService'
 import { isLiveInstallationSuperAdmin } from './lib/installationSuperAdmin'
 import { createAuthPrivacyHandler } from './lib/privacy'
-import { createConsentLogService } from './lib/consentLogService'
+import { createConsentLogService, type ConsentLogService } from './lib/consentLogService'
 
 export { resetRbacFallbackCache }
 
@@ -75,7 +75,13 @@ export function register(container: AppContainer) {
   container.register({
     authService: asClass(AuthService).scoped(),
     authPrivacyHandler: asScopedService((scope) =>
-      createAuthPrivacyHandler(scope.resolve<EntityManager>('em'), resolveOptionalCache(scope) ?? null),
+      createAuthPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        resolveOptionalCache(scope) ?? null,
+        scope.hasRegistration('consentLogService')
+          ? scope.resolve<ConsentLogService>('consentLogService')
+          : null,
+      ),
     ),
     consentLogService: asFunction(({ em }: { em: EntityManager }) => createConsentLogService(em)).scoped().proxy(),
     [INSTALLATION_SUPER_ADMIN_CHECKER_DI_KEY]: asScopedService((scope): InstallationSuperAdminChecker => {

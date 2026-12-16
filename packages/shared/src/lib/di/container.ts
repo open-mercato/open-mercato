@@ -19,6 +19,8 @@ import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
 import { isKmsDriverError } from '../encryption/kms-driver'
+import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
+import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
@@ -724,7 +726,19 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
+<<<<<<< HEAD
         if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
+=======
+        if (
+          isCacheProviderError(error)
+          || isKmsDriverError(error)
+          || isFulltextProviderError(error)
+          || isRateLimitProviderError(error)
+          || isRateLimitAdmissionProviderError(error)
+        ) {
+          throw error
+        }
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       }
     }
   }

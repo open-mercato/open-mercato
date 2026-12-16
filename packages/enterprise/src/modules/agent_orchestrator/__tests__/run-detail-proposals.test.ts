@@ -50,7 +50,16 @@ function makeRequest() {
 
 const params = Promise.resolve({ id: RUN_ID })
 
+<<<<<<< HEAD
 async function setup(proposals: unknown[], spans: unknown[] = []) {
+=======
+async function setup(
+  proposals: unknown[],
+  spans: unknown[] = [],
+  options: { features?: string[]; rbacService?: unknown } = {},
+  runFields: Record<string, unknown> = {},
+) {
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
@@ -65,8 +74,22 @@ async function setup(proposals: unknown[], spans: unknown[] = []) {
     async (_em: unknown, entity: { name?: string }) => (entity?.name === 'AgentProposal' ? proposals : []),
   )
   const find = jest.fn(async (entity: { name?: string }) => (entity?.name === 'AgentSpan' ? spans : []))
+  const rbacService =
+    'rbacService' in options
+      ? options.rbacService
+      : {
+          loadAcl: jest.fn(async () => ({
+            isSuperAdmin: false,
+            features: options.features ?? ['auth.users.list', 'api_keys.view'],
+            organizations: null,
+          })),
+        }
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
-    resolve: (token: string) => (token === 'em' ? { fork: () => ({ find }) } : null),
+    resolve: (token: string) => {
+      if (token === 'em') return { find: jest.fn(async () => [{ id: ORG, parentId: null, isActive: true }]), fork: () => ({ find }) }
+      if (token === 'rbacService') return rbacService
+      return null
+    },
   })
   return { find, findWithDecryption: findWithDecryption as jest.Mock }
 }
@@ -151,6 +174,7 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
   it('resolves the run.manifest invoker and principal user names', async () => {
     const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
     ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
+<<<<<<< HEAD
     await setup([], [{
       id: 'span-1',
       name: 'run.manifest',
@@ -159,6 +183,27 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
       attributes: {
         'om.invoker': { kind: 'user', userId: INVOKER, apiKeyId: null, ownerUserId: OWNER },
         'om.principal': { agentPrincipalId: 'principal-1', agentUserId: UNNAMED, onBehalfOfUserId: INVOKER },
+=======
+    await setup(
+      [],
+      [{
+        id: 'span-1',
+        name: 'run.manifest',
+        kind: 'system',
+        sequence: 0,
+        attributes: {
+          'om.invoker': { kind: 'user', userId: LEGACY_MANIFEST_USER, apiKeyId: null, ownerUserId: null },
+        },
+      }],
+      {},
+      {
+        invokerKind: 'user',
+        invokerUserId: INVOKER,
+        invokerOwnerUserId: OWNER,
+        principalId: 'principal-1',
+        principalUserId: UNNAMED,
+        onBehalfOfUserId: INVOKER,
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       },
     }])
     const res = await GET(makeRequest(), { params })
@@ -176,5 +221,34 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
     const body = await res.json()
     expect(body.proposals[0].dispositionByName).toBeNull()
     expect(body.manifestUserNames).toEqual({})
+  })
+
+  it('skips user/API-key display name resolution when caller lacks auth.users.list and api_keys.view', async () => {
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER }], [], { features: ['agent_orchestrator.trace.view'] })
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(loadUserDisplayNames).not.toHaveBeenCalled()
+    expect(body.proposals[0].dispositionByName).toBeNull()
+    expect(body.manifestUserNames).toEqual({})
+  })
+
+  it('fails closed when rbacService is unavailable and passes partial feature flags through', async () => {
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER }], [], { rbacService: null })
+    const resMissing = await GET(makeRequest(), { params })
+    expect(resMissing.status).toBe(200)
+    expect(loadUserDisplayNames).not.toHaveBeenCalled()
+
+    await setup([{ ...PROPOSAL, disposition: 'approved', dispositionByUserId: REVIEWER }], [], { features: ['auth.users.list'] })
+    const resPartial = await GET(makeRequest(), { params })
+    expect(resPartial.status).toBe(200)
+    expect(loadUserDisplayNames).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenantId: TENANT, organizationId: ORG },
+      expect.anything(),
+      { includeUsers: true, includeApiKeys: false },
+    )
   })
 })
