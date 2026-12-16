@@ -62,6 +62,8 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
     await waitForCalendarLoaded(page)
     const agenda = page.getByRole('radio', { name: 'Agenda', exact: true })
     await agenda.click()
+    await expect(agenda).toBeChecked()
+    await expect(page).toHaveURL(/[?&]view=agenda(?:&|$)/)
     const firstEvent = page.getByRole('button', { name: dotSeparatedItemName(first.title) })
     const secondEvent = page.getByRole('button', { name: dotSeparatedItemName(second.title) })
     await expect(firstEvent.getByText(first.label, { exact: true })).toBeVisible()
@@ -71,11 +73,11 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
     await page.getByRole('button', { name: /^QA Scoped Org calendar-scope / }).click()
     await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope / })).toBeVisible()
     await waitForCalendarLoaded(page)
-    await agenda.click()
 
-    await expect(agenda).toBeChecked()
-    await expect(secondEvent.getByText(second.label, { exact: true })).toBeVisible()
     await expect(firstEvent).toHaveCount(0)
+    await expect(secondEvent.getByText(second.label, { exact: true })).toBeVisible()
+    await expect(page).toHaveURL(/[?&]view=agenda(?:&|$)/)
+    await expect(agenda).toBeChecked()
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined)
     await actor.cleanup()
