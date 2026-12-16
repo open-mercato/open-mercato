@@ -77,9 +77,9 @@ Consolidate four maintainer-approved security and data-integrity rework PRs clea
 
 ### Phase 3: Messages attachment source authorization & email auth (#9690 / #9017)
 
-- [ ] 3.1 Add server-only uploadProvenance stamping and batched assertAttachmentOwnersAccess
-- [ ] 3.2 Enforce message attachment source auth, copy-on-link fresh URLs, safe undo, worker messages.email check, and readScoped email bytes
-- [ ] 3.3 Add/update messages/attachments tests and add messages upgrade-notes fragments
+- [x] 3.1 Add server-only uploadProvenance stamping and batched assertAttachmentOwnersAccess — bb7242d89e
+- [x] 3.2 Enforce message attachment source auth, copy-on-link fresh URLs, safe undo, worker messages.email check, and readScoped email bytes — ce5a4e8591
+- [x] 3.3 Add/update messages/attachments tests and add messages upgrade-notes fragments — f32d6a7782
 
 ### Phase 4: Storage S3 tenant credential isolation (#9793 / #9112)
 
