@@ -67,5 +67,5 @@ PR: #12786
 
 ### Phase 4: Validation & Authoritative Code Review
 
-- [ ] 4.1 Run full local validation gate (packages, generate, i18n, template sync, boundaries, typecheck, Jest, eslint, build:app)
-- [ ] 4.2 Run om-auto-review-pr --autofix, apply labels, summary comment, and mark PR ready
+- [x] 4.1 Run full local validation gate (packages, generate, i18n, template sync, boundaries, typecheck, Jest, eslint, build:app) — 14ba14f079
+- [x] 4.2 Run om-auto-review-pr --autofix, apply labels, summary comment, and mark PR ready — 4b19c75009
