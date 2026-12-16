@@ -49,16 +49,17 @@ function formatNextRuns(
   timezoneRaw: string,
   locale: string,
   settings: DisplaySettings,
-): { ok: boolean; text: string } {
+): { ok: true; runs: { timestamp: string; formatted: string }[] } | { ok: false; text: string } {
   const timezone = timezoneRaw && isValidIanaTimeZone(timezoneRaw) ? timezoneRaw : 'UTC'
   const result = validateCronExpression(cron, { timezone, count: 3 })
   if (!result.ok || !result.nextRuns?.length) return { ok: false, text: result.error ?? '' }
   return {
     ok: true,
-    text: result.nextRuns
-      .map((run) => formatDisplayDateTime(run, locale, settings))
-      .filter((formatted): formatted is string => Boolean(formatted))
-      .join(', '),
+    runs: result.nextRuns.flatMap((run) => {
+      const formatted = formatDisplayDateTime(run, locale, settings)
+      if (!formatted) return []
+      return [{ timestamp: run.toISOString(), formatted }]
+    }),
   }
 }
 
@@ -275,7 +276,12 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, rea
                   <span className="font-medium text-foreground">
                     {t('agent_orchestrator.processDefinitions.form.nextRuns')}:
                   </span>{' '}
-                  {preview.text}
+                  {preview.runs.map(({ timestamp, formatted }, index) => (
+                    <React.Fragment key={timestamp}>
+                      {index > 0 ? ', ' : null}
+                      <time dateTime={timestamp}>{formatted}</time>
+                    </React.Fragment>
+                  ))}
                 </p>
               ) : (
                 <p className="inline-flex items-center gap-1 text-xs text-status-error-text">
