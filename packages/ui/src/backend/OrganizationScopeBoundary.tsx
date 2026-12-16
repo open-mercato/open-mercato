@@ -47,8 +47,7 @@ export function OrganizationScopeBoundary({ active, children }: OrganizationScop
       }
       if (!activeRef.current) return
       if (queryClient) {
-        void queryClient.cancelQueries()
-        queryClient.removeQueries()
+        void queryClient.resetQueries()
       }
       setScopeKey((current) => current + 1)
     })

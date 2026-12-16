@@ -79,10 +79,23 @@ export function emitOrganizationScopeChanged(
 }
 
 /**
- * Asked before a user-initiated organization or tenant switch. Resolve `true` to allow the
- * switch, `false` to cancel it. A guard decides on its own whether it needs to prompt.
+ * A guard's answer. `onConfirmed` runs only after every guard allowed the switch, so a guard can
+ * defer side effects (such as stopping work) until the switch is certain.
  */
-export type OrganizationSwitchGuard = () => boolean | Promise<boolean>
+export type OrganizationSwitchGuardDecision = {
+  allow: boolean
+  onConfirmed?: () => void
+}
+
+/**
+ * Asked before a user-initiated organization or tenant switch. Resolve `true` (or
+ * `{ allow: true }`) to allow the switch, `false` to cancel it. A guard decides on its own
+ * whether it needs to prompt.
+ */
+export type OrganizationSwitchGuard = () =>
+  | boolean
+  | OrganizationSwitchGuardDecision
+  | Promise<boolean | OrganizationSwitchGuardDecision>
 
 export type OrganizationSwitchGuardOptions = {
   /** Guards run in ascending priority order; the first one that returns `false` cancels the switch. Default 100. */
@@ -93,6 +106,8 @@ type RegisteredOrganizationSwitchGuard = {
   guard: OrganizationSwitchGuard
   priority: number
   sequence: number
+  removed: Promise<void>
+  markRemoved: () => void
 }
 
 type OrganizationSwitchGuardRegistry = {
@@ -121,14 +136,39 @@ export function registerOrganizationSwitchGuard(
   options?: OrganizationSwitchGuardOptions,
 ): () => void {
   const registry = getOrganizationSwitchGuardRegistry()
+  let markRemoved: () => void = () => {}
+  const removed = new Promise<void>((resolve) => {
+    markRemoved = resolve
+  })
   const entry: RegisteredOrganizationSwitchGuard = {
     guard,
     priority: options?.priority ?? 100,
     sequence: registry.sequence++,
+    removed,
+    markRemoved,
   }
   registry.guards.add(entry)
   return () => {
     registry.guards.delete(entry)
+    entry.markRemoved()
+  }
+}
+
+function normalizeGuardDecision(decision: boolean | OrganizationSwitchGuardDecision): OrganizationSwitchGuardDecision {
+  return typeof decision === 'boolean' ? { allow: decision } : decision
+}
+
+async function askOrganizationSwitchGuard(
+  entry: RegisteredOrganizationSwitchGuard,
+): Promise<OrganizationSwitchGuardDecision> {
+  try {
+    const answer = await Promise.race([
+      Promise.resolve(entry.guard()),
+      entry.removed.then(() => true),
+    ])
+    return normalizeGuardDecision(answer)
+  } catch {
+    return { allow: true }
   }
 }
 
@@ -137,22 +177,27 @@ async function runOrganizationSwitchGuards(): Promise<boolean> {
   const ordered = Array.from(guards).sort(
     (left, right) => left.priority - right.priority || left.sequence - right.sequence,
   )
+  const confirmations: Array<() => void> = []
   for (const entry of ordered) {
     if (!guards.has(entry)) continue
-    let allowed = true
+    const decision = await askOrganizationSwitchGuard(entry)
+    if (!decision.allow) return false
+    if (decision.onConfirmed) confirmations.push(decision.onConfirmed)
+  }
+  for (const onConfirmed of confirmations) {
     try {
-      allowed = await entry.guard()
+      onConfirmed()
     } catch {
-      allowed = true
+      continue
     }
-    if (!allowed) return false
   }
   return true
 }
 
 /**
  * Runs every registered guard before the organization switcher changes the scope. A guard that
- * throws does not block the switch. Concurrent calls share the confirmation already in progress.
+ * throws, or is unregistered while it is still asking, does not block the switch. Concurrent calls
+ * share the confirmation already in progress.
  */
 export function confirmOrganizationSwitch(): Promise<boolean> {
   const registry = getOrganizationSwitchGuardRegistry()

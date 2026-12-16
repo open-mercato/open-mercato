@@ -65,4 +65,25 @@ describe('organization switch guards', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([true, true])
     expect(guard).toHaveBeenCalledTimes(1)
   })
+
+  it('runs onConfirmed callbacks only after every guard allowed the switch', async () => {
+    const stop = jest.fn()
+    register(() => ({ allow: true, onConfirmed: stop }), { priority: 0 })
+    const cancel = register(() => false, { priority: 10 })
+    await expect(confirmOrganizationSwitch()).resolves.toBe(false)
+    expect(stop).not.toHaveBeenCalled()
+
+    cancel()
+    await expect(confirmOrganizationSwitch()).resolves.toBe(true)
+    expect(stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows the switch when a guard is unregistered while it is still asking', async () => {
+    let unregister: () => void = () => {}
+    unregister = register(() => new Promise<boolean>(() => {
+      queueMicrotask(() => unregister())
+    }))
+    await expect(confirmOrganizationSwitch()).resolves.toBe(true)
+    await expect(confirmOrganizationSwitch()).resolves.toBe(true)
+  })
 })

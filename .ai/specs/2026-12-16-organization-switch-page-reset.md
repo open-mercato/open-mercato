@@ -25,7 +25,7 @@ Reset page content centrally in the shell (D3) and ask before the reset discards
 ### Page reset (D3)
 
 - `OrganizationScopeBoundary` is active on every backend page (`AppShell` passes `active`; it used to be active only under `/backend/settings`).
-- On a real scope change it calls `queryClient.cancelQueries()` and `queryClient.removeQueries()` when a `QueryClientProvider` is mounted, then bumps its `key`, so page content remounts and every loader runs again with the new scope.
+- On a real scope change it calls `queryClient.resetQueries()` when a `QueryClientProvider` is mounted (in-flight requests are cancelled, cached data is dropped, and queries still in use outside the page content refetch), then bumps its `key`, so page content remounts and every loader runs again with the new scope.
 - `DataTable` no longer subscribes to scope changes itself; the remount covers it.
 - Module-level caches must be keyed by scope. `useCurrencyDictionary` now keys its cache by `useOrganizationScopeVersion()`.
 - Shell chrome outside the boundary (sidebar, top bar, progress bar) is not remounted and keeps using `useOrganizationScopeVersion()`.
@@ -36,8 +36,8 @@ New in `@open-mercato/shared/lib/frontend/organizationEvents`:
 
 | Export | Purpose |
 |---|---|
-| `registerOrganizationSwitchGuard(guard, { priority? })` | Registers `() => boolean \| Promise<boolean>`; returns an unregister function. Lower `priority` runs first (default 100). |
-| `confirmOrganizationSwitch()` | Runs guards in order; resolves `false` as soon as one declines. A throwing guard allows the switch. Concurrent calls share one pending result. |
+| `registerOrganizationSwitchGuard(guard, { priority? })` | Registers `() => boolean \| OrganizationSwitchGuardDecision \| Promise<…>`; returns an unregister function. Lower `priority` runs first (default 100). `OrganizationSwitchGuardDecision` is `{ allow, onConfirmed? }`; `onConfirmed` runs only after every guard allowed the switch. |
+| `confirmOrganizationSwitch()` | Runs guards in order; resolves `false` as soon as one declines. A guard that throws, or is unregistered while still asking (its host unmounted), allows the switch. Concurrent calls share one pending result. |
 
 The registry lives on `globalThis` so duplicated module instances (app vs package builds) share it.
 
@@ -50,7 +50,7 @@ Registered guards:
 | `ClientBulkOperationSwitchGuard` (mounted by `AppShell`) | 0 | "Stop deleting and switch organization?" / generic "Stop the running operation…" | "Stop and switch" (warning) | "Keep deleting" / "Keep running" |
 | `CrudForm` with unsaved changes | 10 | "Discard unsaved changes?" | "Discard and switch" (destructive) | "Keep editing" |
 
-The bulk guard never blocks the switch on its own: confirming stops every running client bulk operation before the next row, records already processed stay processed, and the progress job ends as `cancelled`.
+The bulk guard never blocks the switch on its own: confirming stops every running client bulk operation before the next row, but only once every guard has allowed the switch (a later "Keep editing" leaves the run going). Records already processed stay processed, and the progress job ends as `cancelled`. If the run finished while the prompt was open, "Keep running" lets the switch continue.
 
 `CrudForm` asks only when it tracks dirtiness: full-page forms, and embedded forms that opt in with `trackDirtyWhenEmbedded`. Other embedded or dialog forms are out of scope.
 
@@ -113,3 +113,4 @@ No HTTP routes change. The new contracts are client-side TypeScript exports, lis
 ## Changelog
 
 - 2026-12-16: Initial spec, implemented in PR #12765.
+- 2026-12-16: Review fixes: guard decisions with `onConfirmed`, unregistered guards allow the switch, `resetQueries` instead of `removeQueries`.

@@ -10,8 +10,8 @@ import {
 
 /**
  * Asks before an organization switch while a client-side bulk run is still processing rows.
- * Confirming stops every running run before its next row and lets the switch continue; the
- * switch is never blocked. Mounted once by the backend shell, outside the remounted page content.
+ * Confirming stops every running run before its next row once every guard has allowed the switch;
+ * the switch is never blocked. Mounted once by the backend shell, outside the remounted page content.
  */
 export function ClientBulkOperationSwitchGuard() {
   const t = useT()
@@ -35,8 +35,8 @@ export function ClientBulkOperationSwitchGuard() {
           : t('ui.bulkOperations.organizationSwitch.keepRunning', 'Keep running'),
         variant: 'warning',
       })
-      if (confirmed) stopRunningClientBulkOperations()
-      return confirmed
+      if (!confirmed) return getRunningClientBulkOperations().length === 0
+      return { allow: true, onConfirmed: stopRunningClientBulkOperations }
     }, { priority: 0 })
   }, [confirm, t])
 
