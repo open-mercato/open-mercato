@@ -64,7 +64,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `metadata` exported with auth guard declarations
 - [ ] `makeCrudRoute` used with `indexer: { entityType }` for query index coverage
 - [ ] Zod validation on all request inputs
-- [ ] Tenant scoping applied in all queries
+- [ ] Tenant scoping applied in all queries, in the organization the user selected: custom handlers use `resolveAuthorizedOrganizationIdForRequest` / `resolveOrganizationScopeForRequest`, never raw `auth.orgId` or `resolveActiveOrganizationId(auth)` (both give a non-superadmin the home organization); a superadmin branch that drops scope filters states why
 - [ ] Public request/OpenAPI schemas do not accept or require runtime `tenantId` / `organizationId`; handlers derive scope from trusted context and ignore same-named payload fields
 - [ ] `apiCall`/`apiCallOrThrow` used — no raw `fetch`
 - [ ] `readJsonSafe(response, fallback)` for JSON parsing — no `.json().catch()`
@@ -167,6 +167,9 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `rowClickActionIds` configured if needed
 - [ ] `pageSize` <= 100
 - [ ] Exports: `buildCrudExportUrl` + `exportOptions` on `DataTable`
+
+### Data loading
+- [ ] Own fetching (`useQuery`, `useEffect` + `apiCall`) has `useOrganizationScopeVersion()` in its query key or deps, so switching organization refetches
 
 ### Feedback & States
 - [ ] `flash()` for all user feedback — never `alert()` or custom toast
@@ -359,6 +362,7 @@ Flag any of these patterns as violations:
 | Contract surface change without spec + migration section | Critical | Create spec with "Migration & Backward Compatibility" section |
 | Direct ORM relationships between modules | Critical | Use FK IDs, fetch separately |
 | Missing `organization_id` filter on tenant queries | Critical | Add tenant scoping |
+| Custom route scoped to raw `auth.orgId` / `resolveActiveOrganizationId(auth)` (home organization) | High | `resolveAuthorizedOrganizationIdForRequest` (single organization) or `resolveOrganizationScopeForRequest` (lists) |
 | Raw `em.find`/`em.findOne` without decryption | High | Use `findWithDecryption` |
 | Missing `openApi` export on API route | High | Add OpenAPI spec export |
 | Missing `metadata` export on subscriber/worker | High | Add metadata with required fields |
