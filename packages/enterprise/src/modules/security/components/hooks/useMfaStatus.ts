@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { MfaMethod, MfaProvider } from '../../types'
+import { buildMfaApiPath, useMfaApiBase } from '../mfa-api-context'
 
 type MfaMethodsResponse = {
   methods?: MfaMethod[]
@@ -18,18 +20,21 @@ type RecoveryResponse = {
 
 type UseMfaStatusResult = {
   loading: boolean
+  loadError: boolean
   saving: boolean
   methods: MfaMethod[]
   providers: MfaProvider[]
   recoveryCodes: string[]
   reload: () => Promise<void>
-  removeMethod: (methodId: string) => Promise<void>
-  regenerateRecoveryCodes: () => Promise<void>
+  removeMethod: (methodId: string, body?: Record<string, unknown>) => Promise<void>
+  regenerateRecoveryCodes: (body?: Record<string, unknown>) => Promise<void>
   setRecoveryCodes: (codes: string[]) => void
 }
 
 export function useMfaStatus(): UseMfaStatusResult {
+  const apiBase = useMfaApiBase()
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [methods, setMethods] = React.useState<MfaMethod[]>([])
   const [providers, setProviders] = React.useState<MfaProvider[]>([])
@@ -39,43 +44,56 @@ export function useMfaStatus(): UseMfaStatusResult {
     setLoading(true)
     try {
       const [methodsResult, providersResult] = await Promise.all([
-        apiCall<MfaMethodsResponse>('/api/security/mfa/methods'),
-        apiCall<MfaProvidersResponse>('/api/security/mfa/providers'),
+        apiCall<MfaMethodsResponse>(buildMfaApiPath(apiBase, 'methods')),
+        apiCall<MfaProvidersResponse>(buildMfaApiPath(apiBase, 'providers')),
       ])
 
-      setMethods(Array.isArray(methodsResult.result?.methods) ? methodsResult.result?.methods ?? [] : [])
-      setProviders(Array.isArray(providersResult.result?.providers) ? providersResult.result?.providers ?? [] : [])
+      if (!methodsResult.ok || !providersResult.ok
+        || !Array.isArray(methodsResult.result?.methods)
+        || !Array.isArray(providersResult.result?.providers)) {
+        setLoadError(true)
+        return
+      }
+
+      setMethods(methodsResult.result.methods)
+      setProviders(providersResult.result.providers)
+      setLoadError(false)
+    } catch (error) {
+      reportTelemetryError(error, { module: 'security', code: 'security.mfa_status_load_failed' })
+      setLoadError(true)
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [apiBase])
 
   React.useEffect(() => {
     void reload()
   }, [reload])
 
-  const removeMethod = React.useCallback(async (methodId: string) => {
+  const removeMethod = React.useCallback(async (methodId: string, body?: Record<string, unknown>) => {
     setSaving(true)
     try {
       await readApiResultOrThrow<{ ok: true }>(
-        `/api/security/mfa/methods/${encodeURIComponent(methodId)}`,
-        { method: 'DELETE' },
+        buildMfaApiPath(apiBase, 'methods', methodId),
+        body
+          ? { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+          : { method: 'DELETE' },
       )
       await reload()
     } finally {
       setSaving(false)
     }
-  }, [reload])
+  }, [apiBase, reload])
 
-  const regenerateRecoveryCodes = React.useCallback(async () => {
+  const regenerateRecoveryCodes = React.useCallback(async (body?: Record<string, unknown>) => {
     setSaving(true)
     try {
       const result = await readApiResultOrThrow<RecoveryResponse>(
-        '/api/security/mfa/recovery-codes/regenerate',
+        buildMfaApiPath(apiBase, 'recovery-codes/regenerate'),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify(body ?? {}),
         },
       )
       const codes = Array.isArray(result?.recoveryCodes) ? result.recoveryCodes : []
@@ -83,10 +101,11 @@ export function useMfaStatus(): UseMfaStatusResult {
     } finally {
       setSaving(false)
     }
-  }, [])
+  }, [apiBase])
 
   return {
     loading,
+    loadError,
     saving,
     methods,
     providers,

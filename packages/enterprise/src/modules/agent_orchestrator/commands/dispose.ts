@@ -7,13 +7,11 @@ import type {
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   enforceCommandOptimisticLock,
   enforceRecordGoneIsConflict,
@@ -23,6 +21,11 @@ import { PROPOSAL_OPTION_ID_MAX, disposeProposalSchema } from '../data/validator
 import { deriveEnvelopeConfidence, listProposalOptionIds } from '../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../events'
 import { resumeWorkflowForProposal } from '../lib/disposition/resume'
+import {
+  buildProposalAuditCorrelation,
+  withProposalAuditCorrelation,
+} from '../lib/disposition/proposalAuditCorrelation'
+import { WORKFLOW_INSTANCE_CORRELATION_KEY } from '../lib/identity/runActionCorrelation'
 import { invalidateAgentProposalCache } from '../lib/crudCache'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'dispose' })
@@ -34,7 +37,7 @@ const RESOURCE_KIND_GUARD = 'agent_orchestrator:proposal'
  * Internal command input. The public dispose endpoint only sends the human
  * verdicts (`approved`/`edited`/`rejected`), validated against
  * `disposeProposalSchema`. The DispositionService passes the internal
- * `auto_approved` verdict (`dispositionBy = 'rule:threshold'`) so the audited
+ * `auto_approved` verdict (`dispositionRule = 'threshold'`) so the audited
  * Command — not a raw `em.flush` — owns the auto-approve write too.
  */
 const disposeCommandInputSchema = z.object({
@@ -50,8 +53,8 @@ const disposeCommandInputSchema = z.object({
    * running verdicts (`approved`/`edited`/`auto_approved`), absent for `rejected`.
    */
   selectedOptionId: z.string().min(1).max(PROPOSAL_OPTION_ID_MAX).optional(),
-  /** rule attribution for the internal auto-approve verdict (e.g. 'rule:threshold'). */
-  dispositionBy: z.string().min(1).optional(),
+  /** Rule attribution for the internal auto-approve verdict (e.g. 'threshold'). */
+  dispositionRule: z.string().min(1).max(64).optional(),
   /**
    * Skip the human-path resume seam. The auto-approve path sets this — the
    * area-02 executor proceeds inline and never parked, so there is nothing to
@@ -64,7 +67,8 @@ export type DisposeProposalCommandInput = z.infer<typeof disposeCommandInputSche
 export type DisposeProposalCommandResult = {
   proposalId: string
   disposition: AgentProposalDisposition
-  dispositionBy: string | null
+  dispositionByUserId: string | null
+  dispositionRule: string | null
   /** Which envelope option the verdict selected; null on a reject or a legacy row. */
   selectedOptionId: string | null
   updatedAt: string
@@ -108,8 +112,88 @@ async function closeReviewTask(
   }
 }
 
+/**
+ * The audit-log view of a proposal around a verdict. `payload` is captured only
+ * for an `edited` verdict, the one verdict that rewrites it, so the entry's
+ * before/after diff records what the operator changed.
+ */
+type ProposalAuditSnapshot = {
+  id: string
+  disposition: AgentProposalDisposition
+  dispositionByUserId: string | null
+  dispositionRule: string | null
+  dispositionReason: string | null
+  selectedOptionId: string | null
+  confidence: number | null
+  runId: string | null
+  agentId: string | null
+  workflowInstanceId: string | null
+  stepId: string | null
+  payload?: unknown
+}
+
+function snapshotProposal(proposal: AgentProposal, includePayload: boolean): ProposalAuditSnapshot {
+  const snapshot: ProposalAuditSnapshot = {
+    id: proposal.id,
+    disposition: proposal.disposition,
+    dispositionByUserId: proposal.dispositionByUserId ?? null,
+    dispositionRule: proposal.dispositionRule ?? null,
+    dispositionReason: proposal.dispositionReason ?? null,
+    selectedOptionId: proposal.selectedOptionId ?? null,
+    confidence: proposal.confidence ?? null,
+    runId: proposal.runId ?? null,
+    agentId: proposal.agentId ?? null,
+    workflowInstanceId: proposal.workflowInstanceId ?? null,
+    stepId: proposal.stepId ?? null,
+  }
+  if (includePayload) snapshot.payload = proposal.payload
+  return snapshot
+}
+
+const proposalAuditSnapshots = new WeakMap<
+  DisposeProposalCommandResult,
+  { before: ProposalAuditSnapshot; after: ProposalAuditSnapshot }
+>()
+
+const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition'], { key: string; fallback: string }> = {
+  approved: { key: 'agent_orchestrator.audit.proposals.approve', fallback: 'Approve proposal' },
+  edited: { key: 'agent_orchestrator.audit.proposals.edit', fallback: 'Edit and approve proposal' },
+  rejected: { key: 'agent_orchestrator.audit.proposals.reject', fallback: 'Reject proposal' },
+  auto_approved: { key: 'agent_orchestrator.audit.proposals.autoApprove', fallback: 'Auto-approve proposal' },
+}
+
 const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, DisposeProposalCommandResult> = {
   id: 'agent_orchestrator.proposals.dispose',
+  async buildLog({ input, result }) {
+    const snapshots = proposalAuditSnapshots.get(result)
+    if (!snapshots) return { skipLog: true }
+    const { before, after } = snapshots
+    const correlation = buildProposalAuditCorrelation({
+      id: before.id,
+      runId: before.runId,
+      agentId: before.agentId,
+    })
+    if (before.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = before.workflowInstanceId
+    const { translate } = await resolveTranslations()
+    const label = DISPOSITION_ACTION_LABELS[input.disposition]
+    return {
+      actionLabel: translate(label.key, label.fallback),
+      replayable: false,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      actorUserId: input.userId ?? null,
+      resourceKind: RESOURCE_KIND,
+      resourceId: result.proposalId,
+      snapshotBefore: before,
+      snapshotAfter: after,
+      context: {
+        disposition: result.disposition,
+        dispositionByUserId: result.dispositionByUserId,
+        dispositionRule: result.dispositionRule,
+        correlation,
+      },
+    }
+  },
   async execute(rawInput, ctx) {
     const input = disposeCommandInputSchema.parse(rawInput)
     const isAuto = input.disposition === 'auto_approved'
@@ -131,20 +215,21 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
 
     // 1. Mutation guard (before). The auto path runs under a system actor (no end
     // user) — skip the RBAC guard for it; the human path always carries an actor.
-    let guardResult: Awaited<ReturnType<typeof validateCrudMutationGuard>> = null
+    let guardResult: Awaited<ReturnType<typeof runRouteMutationGuards>> | null = null
     if (!isAuto && actorUserId) {
-      guardResult = await validateCrudMutationGuard(container, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        userId: actorUserId,
-        resourceKind: RESOURCE_KIND_GUARD,
-        resourceId: input.proposalId,
-        operation: 'update',
-        requestMethod: ctx.request?.method ?? 'POST',
-        requestHeaders: ctx.request?.headers ?? new Headers(),
+      guardResult = await runRouteMutationGuards({
+        container,
+        req: ctx.request ?? { method: 'POST', headers: new Headers() },
+        auth: {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: actorUserId,
+          featurePrincipalId: ctx.auth?.sub,
+        },
+        input: { resourceKind: RESOURCE_KIND_GUARD, resourceId: input.proposalId, operation: 'update' },
       })
-      if (guardResult && !guardResult.ok) {
-        throw new CrudHttpError(guardResult.status, guardResult.body)
+      if (!guardResult.ok) {
+        throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
       }
     }
 
@@ -196,6 +281,18 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       }
     }
 
+    // 3b. An edit must stay an option envelope that still carries the chosen option,
+    // otherwise every downstream reader would see an empty plan.
+    if (input.disposition === 'edited') {
+      const editedOptionIds = listProposalOptionIds(input.payload)
+      if (!input.selectedOptionId || !editedOptionIds.includes(input.selectedOptionId)) {
+        throw new CrudHttpError(422, {
+          error: '[internal] edited payload must be an options envelope containing the selected option',
+          details: { selectedOptionId: input.selectedOptionId ?? null, editedOptionIds },
+        })
+      }
+    }
+
     // 3. Already-disposed guard. Re-disposing to the same verdict is idempotent;
     // a different verdict on an already-terminal proposal is a genuine conflict.
     if (proposal.disposition !== 'pending') {
@@ -203,7 +300,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         return {
           proposalId: proposal.id,
           disposition: proposal.disposition,
-          dispositionBy: proposal.dispositionBy ?? null,
+          dispositionByUserId: proposal.dispositionByUserId ?? null,
+          dispositionRule: proposal.dispositionRule ?? null,
           selectedOptionId: proposal.selectedOptionId ?? null,
           updatedAt: proposal.updatedAt.toISOString(),
         }
@@ -222,7 +320,10 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       })
     }
 
-    const nextDispositionBy = isAuto ? (input.dispositionBy ?? 'rule:threshold') : actorUserId
+    const includePayload = input.disposition === 'edited'
+    const before = snapshotProposal(proposal, includePayload)
+    const nextDispositionByUserId = isAuto ? null : actorUserId
+    const nextDispositionRule = isAuto ? (input.dispositionRule ?? 'threshold') : null
 
     // 6. Transition pending → auto_approved | approved | edited | rejected.
     await withAtomicFlush(
@@ -230,7 +331,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       [
         () => {
           proposal.disposition = input.disposition
-          proposal.dispositionBy = nextDispositionBy
+          proposal.dispositionByUserId = nextDispositionByUserId
+          proposal.dispositionRule = nextDispositionRule
           if (input.selectedOptionId) {
             proposal.selectedOptionId = input.selectedOptionId
             // Envelope confidence is the LEADER option's before a verdict and the
@@ -252,6 +354,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       { transaction: true, label: 'agent_orchestrator.proposals.dispose' },
     )
 
+    const after = snapshotProposal(proposal, includePayload)
+
     // 6b. Flush the cached caseload/detail reads. The verdict is committed, but
     // the list route these are read through is a cached CRUD GET whose tags only
     // this write can clear — without it the operator watches the row they just
@@ -267,19 +371,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     )
 
     // 7. Mutation guard (after) — fire audit + index side effects.
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess && actorUserId) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        userId: actorUserId,
-        resourceKind: RESOURCE_KIND_GUARD,
-        resourceId: proposal.id,
-        operation: 'update',
-        requestMethod: ctx.request?.method ?? 'POST',
-        requestHeaders: ctx.request?.headers ?? new Headers(),
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    if (guardResult?.ok) await guardResult.runAfterSuccess(proposal.id)
 
     // 8. Emit the audit event for every verdict (rule or human).
     await emitAgentOrchestratorEvent(
@@ -287,7 +379,8 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       {
         proposalId: proposal.id,
         disposition: proposal.disposition,
-        dispositionBy: nextDispositionBy,
+        dispositionByUserId: nextDispositionByUserId,
+        dispositionRule: nextDispositionRule,
         // Which alternative the verdict selected (additive; null on a reject).
         selectedOptionId: proposal.selectedOptionId ?? null,
         workflowInstanceId: proposal.workflowInstanceId,
@@ -320,7 +413,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
             correctedValue: input.disposition === 'edited' ? input.payload : null,
             reason: input.reason ?? '',
           },
-          ctx,
+          ctx: withProposalAuditCorrelation(ctx, proposal),
         })
       } catch (error) {
         logger.warn('failed to record correction for disposed proposal', {
@@ -342,7 +435,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       await closeReviewTask(container, em, {
         userTaskId: proposal.userTaskId,
         disposition: proposal.disposition,
-        closedBy: nextDispositionBy,
+        closedBy: nextDispositionByUserId ?? (nextDispositionRule ? `rule:${nextDispositionRule}` : null),
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
       })
@@ -365,13 +458,16 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       })
     }
 
-    return {
+    const result: DisposeProposalCommandResult = {
       proposalId: proposal.id,
       disposition: proposal.disposition,
-      dispositionBy: nextDispositionBy,
+      dispositionByUserId: nextDispositionByUserId,
+      dispositionRule: nextDispositionRule,
       selectedOptionId: proposal.selectedOptionId ?? null,
       updatedAt: proposal.updatedAt.toISOString(),
     }
+    proposalAuditSnapshots.set(result, { before, after })
+    return result
   },
 }
 

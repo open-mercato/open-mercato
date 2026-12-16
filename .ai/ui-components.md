@@ -57,6 +57,12 @@ Detailed variant tables, size matrices, props, examples, and MUST rules for ever
 - [ActivityFeed](#activityfeed)
 - [NotificationFeed](#notificationfeed)
 - [Progress / CircularProgress](#progress--circularprogress)
+- [BorderBeam](#borderbeam)
+- [Splitter](#splitter)
+- [Anchor](#anchor)
+- [Result](#result)
+- [DesignScope](#designscope)
+- [DropdownMenu](#dropdownmenu)
 - [Specialized Inputs (overview)](#specialized-inputs-overview)
 - [ComboboxInput](#comboboxinput)
 - [TagsInput (backend)](#tagsinput-backend)
@@ -83,6 +89,8 @@ Detailed variant tables, size matrices, props, examples, and MUST rules for ever
 import { Button } from '@open-mercato/ui/primitives/button'
 ```
 
+Shape: `rounded-button` (`--om-radius-button`, admin default = `rounded-md`); `IconButton` shares it unless `fullRadius`.
+
 **Variants**:
 - `default` (primary CTA) · `destructive` (danger, quiet: red text + red border on the page surface)
 - `destructive-solid` (danger filled — point-of-no-return confirmations only)
@@ -100,6 +108,7 @@ All sizes share `rounded-md`. Same-row buttons MUST share `size`.
 3. Use `IconButton` (not `Button size="icon"`) for icon-only buttons.
 4. Add `hover:bg-transparent` when using `variant="ghost"` for tab-style buttons with underline indicators.
 5. Add `h-auto` in compact inline contexts (tag chips, toolbars, inline lists) where fixed height would overflow.
+6. A `ghost` button placed on an `accent-indigo`-tinted surface (selected summary bar, selected card, tab rail) MUST hover with `hover:bg-accent-indigo/10 hover:text-accent-indigo`, not the default grey ghost hover — see "Selection accent" in [`ds-rules.md`](ds-rules.md).
 
 ### Same-row size consistency (MUST)
 
@@ -328,6 +337,8 @@ import { Input } from '@open-mercato/ui/primitives/input'
 
 Text input primitive aligned with Figma DS Text Input. Renders a wrapper div with `[border + bg + focus halo + disabled tokens]` around the inner `<input>`. Supports left/right icon slots and standard HTML input types (`text`, `email`, `password`, `number`, `tel`, `url`, `search`, `date`).
 
+Shape: `rounded-field` (`--om-radius-field`, admin default = `rounded-md`; sizes `lg`/`40` keep `rounded-lg`), shared with `SelectTrigger`, `Textarea` and the `DatePicker` trigger.
+
 > Specialized inputs (Tag Input, Counter Input, Digit/OTP, Inline edit, Date Picker) are SEPARATE primitives — defer to their own sections when they land.
 
 ### Sizes
@@ -345,7 +356,7 @@ Match the size of paired buttons in toolbars / form footers (same-size rule).
 | State | Trigger | Visual |
 |---|---|---|
 | Default | — | `border-input` + `bg-background` + `shadow-xs` |
-| Hover | mouse over wrapper | `bg-muted/40` |
+| Hover | mouse over wrapper | no fill change, `bg-background` stays |
 | Focus | input focus-visible | `border-foreground` + `shadow-focus` (Figma 2-ring) |
 | Disabled | `disabled` prop on input | `bg-bg-disabled` + `text-text-disabled` + `border-border-disabled` (NOT opacity) |
 | Error | `aria-invalid={true}` on input | `border-destructive` (also on focus) |
@@ -675,6 +686,24 @@ Forwards all other `<input>` props.
 
 ---
 
+## CrudForm `decimal` field
+
+Builtin `CrudForm` field type for money amounts and FX rates (`CrudBuiltinField['type']` in `@open-mercato/ui/backend/CrudForm`). It renders the same locale-aware input as `type: 'number'` (users type the application locale's separator, e.g. `110,70` under Polish), but parses with `parseLocaleDecimal` and submits a canonical decimal **string** (`'0.000000000000000001'`) instead of a JS `number`, so digits beyond float precision survive the round trip.
+
+```tsx
+const fields: CrudField[] = [
+  { id: 'unitPrice', label: t('catalog.prices.unitPrice'), type: 'decimal' },
+  { id: 'quantity', label: t('catalog.prices.quantity'), type: 'number' },
+]
+```
+
+### MUST rules
+
+- Use `type: 'decimal'` for every money or FX field; keep `type: 'number'` for counts, percentages and other values where a float is fine.
+- Keep the submitted string exact server-side with one of two patterns from `@open-mercato/shared/lib/decimal`: a string-output schema (`decimalStringSchema` or its `nonNegative`/`positive` variants), or a number schema (`z.coerce.number()`) plus `withExactAmounts(parsed, raw, fields)` in the command, which adds `<field>Exact` strings taken from the raw input. Never do money math on the float.
+
+---
+
 ## ButtonInput
 
 ```typescript
@@ -842,7 +871,7 @@ Multi-line text input aligned with Figma DS Text Area. Same wrapper styling as `
 | State | Visual |
 |---|---|
 | Default | `border-input` + `bg-background` + `shadow-xs` |
-| Hover | `bg-muted/40` |
+| Hover | no fill change, `bg-background` stays |
 | Focus | `border-foreground` + `shadow-focus` (Figma 2-ring) |
 | Disabled | `bg-bg-disabled` + `border-border-disabled` (NOT opacity) |
 | Error | `border-destructive` (auto via `aria-invalid={true}`) |
@@ -851,7 +880,7 @@ Default `min-h-[80px]` and `resize-y` (user can drag the bottom-right grabber to
 
 ### Character counter
 
-Set `showCount` + `maxLength` to render a `current/max` indicator below the textarea (positioned bottom-right, uppercase, `text-overline`, color shifts to `text-destructive` if overflowing).
+Set `showCount` + `maxLength` to render a `current/max` indicator below the textarea (positioned bottom-right, `text-xs`, color shifts to `text-destructive` if overflowing).
 
 ```tsx
 <Textarea
@@ -953,7 +982,7 @@ Match the size of paired buttons / inputs in the same row.
 | State | Trigger | Visual |
 |---|---|---|
 | Default | — | `border-input` + `bg-background` + `shadow-xs` |
-| Hover | mouse over trigger | `bg-muted/40` |
+| Hover | mouse over trigger | no fill change, `bg-background` stays |
 | Focus | keyboard focus | `border-foreground` + `shadow-focus` (Figma 2-ring) |
 | Open | menu expanded | (Radix manages — same as Focus visually) |
 | Disabled | `disabled` prop on `SelectTrigger` | `bg-bg-disabled` + `text-text-disabled` + `border-border-disabled` |
@@ -1563,6 +1592,7 @@ Two-row primitive (input on top, chips below) for collecting a flat list of free
 - **Click ×** on chip — removes that tag.
 - **`maxTags` reached** — input becomes `disabled`; further typing is blocked.
 - **`validate`** — `(tag) => true | false | string`. Return `false` to silently reject; return a string to surface as inline error.
+- **`inputValue` / `onInputValueChange`** — optional control of the text typed but not yet committed. Use when a submit action has to commit or reject that text, because the primitive does not commit on blur.
 
 ### Usage
 
@@ -1878,7 +1908,7 @@ const [stage, setStage] = React.useState<string>(initialStage)
 ## DatePicker
 
 ```typescript
-import { DatePicker, type DatePickerProps, type DatePickerFooter } from '@open-mercato/ui/primitives/date-picker'
+import { DatePicker, type DatePickerProps, type DatePickerFooter, type DatePickerDismissBehavior } from '@open-mercato/ui/primitives/date-picker'
 ```
 
 Single-date popover trigger per Figma `446:7413` (368×432 popover; trigger styled as Figma `Date Selector [1.1]`). Subsumes the legacy `backend/inputs/DatePicker` and `backend/inputs/DateTimePicker` via the `withTime` prop; both legacy paths are kept as `@deprecated` re-export shims so existing imports stay zero-diff. Built on the shared `Calendar` primitive, so month navigation comes from `Calendar`'s `MonthCaption` (paged prev/next month buttons with a centred caption pill, `goToMonth` from `useDayPicker()`).
@@ -1903,7 +1933,7 @@ const [date, setDate] = React.useState<Date | null>(null)
 
 | `footer` | Behaviour |
 |---|---|
-| `'apply-cancel'` (default, Figma-aligned) | Selecting a day stages a draft inside the popover. `Apply` commits and closes; `Cancel` reverts and closes. |
+| `'apply-cancel'` (default, Figma-aligned) | Selecting a day stages a draft inside the popover. `Apply` commits and closes; `Cancel` reverts and closes. Other closes (pressing or tabbing outside, clicking the trigger, `Escape`) follow `dismissBehavior` — by default they drop the draft. |
 | `'today-clear'` | Legacy footer with link-style `Today` / `Clear` buttons. Selecting a day commits immediately (set `closeOnSelect={false}` to keep the popover open). Toggle individual buttons with `showTodayButton` / `showClearButton`. |
 | `'none'` | No footer; selecting a day commits and closes. |
 
@@ -1912,10 +1942,12 @@ const [date, setDate] = React.useState<Date | null>(null)
 | Prop | Type | Default | Notes |
 |---|---|---|---|
 | `value` | `Date \| null` | — | Controlled value. `null` renders the placeholder. |
-| `onChange` | `(value: Date \| null) => void` | — | Called on Apply / immediate commit / Clear / Today. |
+| `onChange` | `(value: Date \| null) => void` | — | Called on Apply / immediate commit / Clear / Today, and — with `dismissBehavior="commit"` — on an outside/trigger close with a changed draft. |
 | `footer` | `'apply-cancel' \| 'today-clear' \| 'none'` | `'apply-cancel'` | Footer mode (see table above). |
 | `closeOnSelect` | `boolean` | `footer === 'today-clear'` | Only meaningful in `'today-clear'` mode. |
+| `dismissBehavior` | `'discard' \| 'commit'` | `'discard'` | `'apply-cancel'` mode only. What a close without Apply/Cancel does with the draft. `'discard'` drops it (apply-only contract). `'commit'` calls `onChange` with a draft that differs from `value` when the user presses/tabs outside or clicks the trigger; `Escape` and `Cancel` still discard. `CrudForm` date fields use `'commit'` so a day picked before clicking Save is saved (#9093); keep `'discard'` where `onChange` persists immediately (e.g. inline editors). |
 | `showTodayButton` / `showClearButton` | `boolean` | `true` | `'today-clear'` mode only. |
+| `today` | `Date` | browser clock | The day treated as "today": highlighted in the grid and committed by the `Today` action. Pass the application's own current day (e.g. a tenant timezone's day) when the device clock must not decide it. `Calendar` accepts the same prop. |
 | `withTime` | `boolean` | `false` | Renders an `HH:MM` `TimeInput` row under the calendar; combines into a single `Date`. |
 | `minuteStep` | `number` | `1` | Forwarded to `TimeInput` when `withTime`. |
 | `size` | `'sm' \| 'default'` | `'default'` | `sm` = `h-8`, `default` = `h-9`. |
@@ -2067,9 +2099,9 @@ For free-form "HH:MM" trigger UX without slots/durations, use the legacy `backen
 | `TimePickerSlot` | Single time row (e.g. `01:30 PM`) | `value`, `selected`, `disabled`, `rightText`, `format='12h'\|'24h'`, `onSelect` |
 | `TimePickerDurationChip` | Round chip showing a duration (e.g. `30 min` / `1h 30m`) | `value`, `label?`, `selected`, `disabled`, `onSelect` |
 | `TimePickerStatusChip` | Coloured dot + label (`Available` / `Busy` / `In meeting` / `Offline`) | `variant`, `label?`, `selected`, `disabled`, `onSelect` |
-| `HorizontalScrollRow` | Horizontally-scrollable row with chevron arrows that appear on overflow | `children`, `ariaLabel`, `scrollLeftAriaLabel`, `scrollRightAriaLabel`, `arrowSize` |
+| `HorizontalScrollRow` | Horizontally-scrollable row with chevron arrows that appear on overflow | `children`, `ariaLabel`, `scrollLeftAriaLabel`, `scrollRightAriaLabel`, `arrowSize`, `edgeFade` |
 
-`HorizontalScrollRow` is exported standalone — use it whenever a row of chips needs the same scroll/fade/arrow UX (e.g. inline duration row inside a meeting form).
+`HorizontalScrollRow` is exported standalone — use it whenever a row of chips needs the same scroll/fade/arrow UX (e.g. inline duration row inside a meeting form). The edge gradients are painted in `--background`; pass `edgeFade={false}` when the row sits on any other surface (e.g. the muted deals kanban filter bar), so the arrows stay and no mismatched band shows.
 
 ### Composition
 
@@ -2136,7 +2168,7 @@ Common options:
 import { EmptyState, type EmptyStateProps, emptyStateVariants } from '@open-mercato/ui/primitives/empty-state'
 ```
 
-Centered "nothing-to-show" panel for empty lists, empty tabs, empty DataTable cells, and zero-result search panes. Title is required; the rest (icon / illustration / description / actions) is optional. Default variant renders a dashed-border muted card; `'subtle'` drops the border for embedded contexts (inside cards / popovers / DataTable empty cells).
+Centered "nothing-to-show" panel for empty lists, empty tabs, empty DataTable cells, and zero-result search panes. Title is required; the rest (icon / illustration / description / actions) is optional. The default variant draws no frame, so it can sit inside a card, a tab panel or a DataTable cell without stacking borders; `'outlined'` adds the dashed muted card for standalone drop-zone-like surfaces.
 
 ### Quick usage
 
@@ -2159,14 +2191,15 @@ Centered "nothing-to-show" panel for empty lists, empty tabs, empty DataTable ce
 
 | `variant` | Token | Use |
 |---|---|---|
-| `default` | `rounded-lg border border-dashed border-muted-foreground/40 bg-muted/30` | Standalone empty page / tab. |
-| `subtle` | `rounded-lg` (no border, no fill) | Inside cards, popovers, DataTable empty cells. |
+| `default` | `rounded-lg` (no border, no fill) | Everywhere the empty state already sits inside chrome: cards, tab panels, popovers, DataTable cells. |
+| `subtle` | `rounded-lg` | Alias of `default`, kept for existing call sites. |
+| `outlined` | `rounded-lg border border-dashed border-muted-foreground/40 bg-muted/30` | Standalone surfaces with no surrounding chrome, e.g. a bare page or a drop zone. |
 
 | `size` | Padding / gap | Icon box (subtle variant) |
 |---|---|---|
 | `sm` | `gap-2 px-4 py-6` | `size-10` |
-| `default` | `gap-3 px-6 py-10` | `size-12` |
-| `lg` | `gap-4 px-8 py-16` | `size-16` |
+| `default` | `gap-3 px-6 py-8` | `size-12` |
+| `lg` | `gap-4 px-8 py-12` | `size-16` |
 
 Title type scale: `text-sm` for `sm` / `default`, `text-base` for `lg`. Description is always `text-sm text-muted-foreground` and capped to `max-w-sm` centred.
 
@@ -2176,26 +2209,26 @@ Title type scale: `text-sm` for `sm` / `default`, `text-base` for `lg`. Descript
 |---|---|---|---|
 | `title` | `string` | — | Required. Rendered as `<p>` (not a heading) so it does not disrupt page heading hierarchy. |
 | `description` | `string` | — | Optional muted body line under the title. |
-| `icon` | `React.ReactNode` | — | Typically a `lucide-react` icon. With `variant='subtle'` it is wrapped in a round muted box (`size-10` / `size-12` / `size-16`); with `variant='default'` it sits inline tinted as `text-muted-foreground`. Ignored when `illustration` is provided. |
+| `icon` | `React.ReactNode` | — | Typically a `lucide-react` icon. With `variant='default'` / `'subtle'` it is wrapped in a round muted box (`size-10` / `size-12` / `size-16`); with `variant='outlined'` it sits inline tinted as `text-muted-foreground`. Ignored when `illustration` is provided. |
 | `illustration` | `React.ReactNode` | — | Figma-style illustration slot (typically a scaled SVG from the DS illustrations library). Takes precedence over `icon`; rendered without any icon-box wrapping so its own background shows through. |
 | `actions` | `React.ReactNode` | — | Primary action node, typically `<Button>` or a button group. |
 | `children` | `React.ReactNode` | — | Alternative to `actions` for custom content rendered below the title/description block. |
 | `size` | `'sm' \| 'default' \| 'lg'` | `'default'` | Controls padding, gap, and icon-box size. |
-| `variant` | `'default' \| 'subtle'` | `'default'` | See variants table. |
+| `variant` | `'default' \| 'subtle' \| 'outlined'` | `'default'` | See variants table. |
 | `className` | `string` | — | Applied to the outer wrapper. |
 | `action` / `actionLabel` / `onAction` / `actionLabelClassName` | — | — | `@deprecated` — kept only for the legacy backend `EmptyState` consumers. New code MUST use `actions={<Button>…</Button>}`. |
 
 ### MUST rules
 
 - Title is plain text in a `<p>` — DO NOT pre-wrap it in `<h1>`/`<h2>`. If the surrounding page needs a heading, render it OUTSIDE the `EmptyState`. This keeps the heading hierarchy of the page intact wherever an empty state appears (DataTable cell, tab, dialog, etc.).
-- For empty DataTable cells, use `variant='subtle'` so the dashed border doesn't double up with the table chrome.
+- Never put `variant='outlined'` inside a card, tab panel or table: a frame inside a frame steals space and reads as clutter. The default is frameless for exactly that reason.
 - Prefer `illustration` over `icon` when the DS illustration library has a relevant asset — it ships with its own circular background and reads better at `size='lg'`.
 - Use `actions` (not the deprecated `action` / `actionLabel` / `onAction` triple) for any new code. The deprecated props are routed to a built-in `<Button variant="outline" size="sm">` with a leading `<Plus />` icon — keep that only for legacy parity.
 - Pass all strings through `useT()` — the primitive has no built-in default copy.
 
 ### Anti-patterns
 
-- `<div className="text-center text-muted-foreground py-12">Nothing yet</div>` → use `EmptyState` (dashed-border card + token-driven spacing + a11y heading slot).
+- `<div className="text-center text-muted-foreground py-12">Nothing yet</div>` → use `EmptyState` (token-driven spacing + a11y heading slot).
 - Wrapping `title` in `<h1>` / `<h2>` inside `EmptyState` → renders a `<p>`; if the page needs a heading render it OUTSIDE the EmptyState.
 - Reaching for `action` / `actionLabel` / `onAction` / `actionLabelClassName` props in new code → those are `@deprecated`; use `actions={<Button>…</Button>}`.
 - Passing a custom `<Plus />` button as `children` instead of `actions` → `children` sits between description and actions; for the primary CTA use the typed slot.
@@ -4512,7 +4545,7 @@ import {
 | Slot | Role |
 |---|---|
 | `ActivityFeed` | Root `<ol>` list. `flex flex-col gap-3` so entries stack with a comfortable vertical rhythm. |
-| `ActivityFeedItem` | Single entry. Slots: `avatar` (left, `size-7` recommended), `title` (ReactNode — actor + verb + inline object), `timestamp` (rendered as muted suffix text, no separator glyph), `actions` (right slot for kebab IconButton), and `children` (indented attachment / comment / status row below the title). |
+| `ActivityFeedItem` | Single entry. Slots: `avatar` (left, `size-7` recommended), `title` (ReactNode — actor + verb + inline object), `timestamp` (rendered as muted suffix text, no separator glyph), `actions` (right slot for kebab IconButton), `children` (indented attachment / comment / status row below the title), and `titleWeight` (`'semibold'` default, `'regular'` for hierarchy by color instead of weight). |
 | `ActivityFeedFileChip` | Paperclip + filename + size + optional download button. Used either inline in the title or in the indented attachment row. |
 | `ActivityFeedComment` | Comment card with leading speech-bubble icon + body + optional `onReply` link. Renders as a child of `ActivityFeedItem` (indented attachment style). |
 | `ActivityFeedStatusChip` | Semantic status pill (`success` / `warning` / `info` / `error` / `neutral`). Icon color comes from the status token; chip surface stays neutral so the icon carries the visual weight (matches Figma `Task Status Items [1.1]`). |
@@ -5083,7 +5116,7 @@ type LookupSelectItem = {
   description?: string | null
   rightLabel?: string | null      // small uppercase tracked label on top right (country code, status badge etc.)
   badge?: string | null
-  icon?: React.ReactNode          // 48×48 leading slot (rounded-lg). Falls back to the first letter of `title`.
+  icon?: React.ReactNode          // 32×32 leading slot (rounded-md). Falls back to the first letter of `title`.
   disabled?: boolean              // disables the row unless it is currently selected
 }
 ```
@@ -5091,12 +5124,12 @@ type LookupSelectItem = {
 ### Visual
 
 - Container: vertical card list, `gap-1.5`, `max-h-80` scroll
-- Card: `rounded-xl border p-4` with `gap-4` between the 48×48 leading slot, the text column, and the trailing checkmark slot
-- Leading slot: **frameless** when `item.icon` is provided (the icon brings its own visual — Avatar circle, lucide icon, etc.). The styled `rounded-lg border bg-muted` box renders ONLY for the fallback first-letter case, so Avatar / icon don't get a redundant square frame around them.
-- Default state: `border-input bg-card` with `hover:border-foreground/20 hover:bg-muted/30 hover:shadow-sm` (subtle elevation)
-- Selected state: `border-brand-violet bg-brand-violet/5 shadow-sm` with a `Check` icon (`size-5 text-brand-violet`) on the right and the leading icon box tinted `bg-brand-violet/10`
+- Card: `rounded-lg border px-3 py-2` with `gap-3` between the 32×32 leading slot, the text column, and the trailing checkmark slot
+- Leading slot: **frameless** when `item.icon` is provided (the icon brings its own visual — Avatar circle, lucide icon, etc.). The styled `rounded-md border bg-muted` box renders ONLY for the fallback first-letter case, so Avatar / icon don't get a redundant square frame around them.
+- Default state: `border-input bg-card` with `hover:border-foreground/20 hover:bg-muted/30`
+- Selected state: `border-accent-indigo bg-accent-indigo/5` with a `Check` icon (`size-4 text-accent-indigo`) on the right and the leading icon box tinted `bg-accent-indigo/10`
 - The right-hand `Select` / `Selected` button has been **removed** — the entire row is the click target. The resolved labels are still exposed via the row's `title` attribute (browser tooltip + screen-reader hint) for backward compatibility
-- Typography: title `text-sm font-semibold`, subtitle `text-xs text-muted-foreground`, description `text-xs text-muted-foreground/70`, `rightLabel` `text-overline uppercase tracking-wider text-muted-foreground`
+- Typography: title `text-sm font-medium`, subtitle `text-xs text-muted-foreground`, description `text-xs text-muted-foreground/70`, `rightLabel` `text-overline uppercase tracking-wider text-muted-foreground`
 
 ### Props
 
@@ -5108,7 +5141,7 @@ type LookupSelectItem = {
 | `fetchOptions` | `(query?: string) => Promise<LookupSelectItem[]>` | — | Legacy alias. Prefer `fetchItems`. |
 | `options` | `LookupSelectItem[]` | — | Sync list. Mutually exclusive with `fetchItems`/`fetchOptions`. |
 | `minQuery` | `number` | `2` | Minimum query length before the loader fires. Bypassed by `defaultOpen` or a preselected `value`. |
-| `defaultOpen` | `boolean` | `false` | Loads on mount and ignores `minQuery`. |
+| `defaultOpen` | `boolean` | `false` | Loads on mount, ignores `minQuery` and starts on the open list even with a `value`. Pass it where the lookup mounts because the user asked to change the value (inline editors, "Change user"). |
 | `actionSlot` | `React.ReactNode` | — | Right-of-search slot, typically a "Create new" button. |
 | `onReady` | `(controls: { setQuery: (value: string) => void }) => void` | — | Receives a parent-driven query setter (deep-linking, "Search again" buttons). |
 | `searchPlaceholder` | `string` | `placeholder ?? t('ui.lookupSelect.searchPlaceholder', 'Search…')` | Auto-translated. |
@@ -5118,15 +5151,18 @@ type LookupSelectItem = {
 | `loadingLabel` | `string` | `t('ui.lookupSelect.searching', 'Searching…')` | Auto-translated. |
 | `selectLabel` / `selectedLabel` | `string` | `t('ui.lookupSelect.select', 'Select')` / `t('ui.lookupSelect.selected', 'Selected')` | Auto-translated button labels per row. |
 | `minQueryHintLabel` | `string` | `t('ui.lookupSelect.minQueryHint', 'Type at least {minQuery} characters or paste an id to search.', { minQuery })` | Shown when the user has typed but below `minQuery`. |
-| `startTypingLabel` | `string` | `t('ui.lookupSelect.startTyping', 'Start typing to search.')` | Auto-translated. |
-| `selectedHintLabel` | `(id: string) => string` | — | Future hook for an inline preview block (currently unused by the primitive — pass through for forward-compat). |
+| `startTypingLabel` | `string` | none | Opt-in hint under the collapsed search; the placeholder already says what to type, so leave it unset unless the surface needs extra guidance. |
+| `selectedHintLabel` | `(id: string) => string` | — | Label resolver for the collapsed selection summary. Only a value that is a real name counts: a resolver that returns the id or embeds it (`Selected customer: <id>`) is ignored and the summary falls back to the picked item's `title`, so a record id never reaches the DOM. |
 | `disabled` | `boolean` | `false` | Disables both the search input and row interaction. |
 | `loading` | `boolean` | `false` | Force the loading state regardless of the internal fetch — useful when the parent owns the request. |
 
 ### MUST rules
 
-- All default labels (`searchPlaceholder`, `clearLabel`, `emptyLabel`, `loadingLabel`, `selectLabel`, `selectedLabel`, `startTypingLabel`, `minQueryHintLabel`) are auto-translated via `useT()` against `ui.lookupSelect.*` keys. Override only when the surface needs custom copy.
-- Search input is styled `h-10 rounded-lg border-input shadow-xs focus-visible:shadow-focus focus-visible:border-brand-violet` — slightly bigger and more rounded than a standard form `Input` to read as a picker chrome rather than a form field. The leading search icon sits at `left-3.5`. Card rows use `rounded-xl p-4` with selected state `border-brand-violet bg-brand-violet/5 shadow-sm` and a leading `Check` icon (DS active token).
+- All default labels (`searchPlaceholder`, `clearLabel`, `emptyLabel`, `loadingLabel`, `selectLabel`, `selectedLabel`, `minQueryHintLabel`) are auto-translated via `useT()` against `ui.lookupSelect.*` keys. Override only when the surface needs custom copy. `startTypingLabel` has no default: the collapsed control renders nothing under the search box unless a caller passes one.
+- Search input is styled `h-9 rounded-lg border-input shadow-xs focus-visible:shadow-focus focus-visible:border-foreground` — the default control height, so a default-size `Button` in `actionSlot` lines up with it. The leading search icon sits at `left-3.5`. Card rows are compact (`rounded-lg px-3 py-2`, 32px avatar) with the selected state on the selection accent: `border-accent-indigo bg-accent-indigo/5`, a `Check` in `text-accent-indigo` and a `text-foreground` "Selected" label (never `brand-violet`, see "Selection accent" in [`ds-rules.md`](ds-rules.md)).
+- Picking a result ends the interaction (#6196): once the parent adopts the id the list closes, the query clears and the search box gives way to a single summary row (`data-testid="lookup-select-selected"`, same accent tint). The picked `title`/`subtitle` is a ghost `Button` that reopens the search (**Change**, its accessible name), and an `IconButton` clears (**Clear selection**); a `disabled` lookup shows plain text with neither. A host that keeps `value` at `null` to collect picks (multi-add) keeps browsing instead.
+- A value already set when the lookup mounts starts on that summary row, unless `defaultOpen` is set.
+- Focus follows the swap: after a pick or `Escape` it lands on the Change control, and after Change or Clear on the search box.
 - Set `minQuery` to match the API's minimum filter length (typically 2 or 3). For pre-loaded short lists, switch to `options` instead of `fetchItems`.
 - Use `actionSlot` for a "Create new" affordance — do not render a separate `<Button>` outside the primitive that breaks the search-row alignment.
 - For modules with permission-gated lookup APIs, route `fetchItems` through `apiCall`/`apiCallOrThrow` so 401/403 flows reach the global error handler.
@@ -5563,6 +5599,8 @@ The following modules under `packages/ui/src/backend/inputs/` are kept as `@depr
 
 Inline pill for tagging, status, counts. CVA-based. New props in v5: `dot`, `removable`, `brand` variant, `size`.
 
+Shape: `rounded-badge` (`--om-radius-badge`, admin default = `rounded-full`).
+
 ### Variants
 - `default` — primary fill
 - `secondary` — neutral fill
@@ -5760,7 +5798,7 @@ Small primitives that need no full section — listed here so nothing shipped is
 
 | Primitive | Import | What it is | Rules |
 |---|---|---|---|
-| `Card` (+ `CardHeader` / `CardTitle` / `CardDescription` / `CardAction` / `CardContent` / `CardFooter`) | `@open-mercato/ui/primitives/card` | Generic surface container: `bg-card rounded-xl border shadow-sm`, `gap-6`, `px-6` sections | Use for standalone content cards; do NOT hand-roll `<div className="rounded-xl border bg-card">` |
+| `Card` (+ `CardHeader` / `CardTitle` / `CardDescription` / `CardAction` / `CardContent` / `CardFooter`) | `@open-mercato/ui/primitives/card` | Generic surface container: `bg-card rounded-card border shadow-sm` (`--om-radius-card`, admin default = `rounded-xl`), `gap-6`, `px-6` sections | Use for standalone content cards; do NOT hand-roll `<div className="rounded-xl border bg-card">` |
 | `Popover` (+ `PopoverTrigger` / `PopoverContent` / `PopoverAnchor` / `PopoverClose`) | `@open-mercato/ui/primitives/popover` | Radix popover portal at `z-popover`, `bg-popover` surface, `min-w-[280px]` | Base for custom floating panels; prefer higher-level `Select`/`Tooltip`/`CompactSelect` when they fit |
 | `Label` | `@open-mercato/ui/primitives/label` | Radix label: `text-sm font-medium`, disabled propagation via `peer-disabled`/`group-data-[disabled]` | Every standalone input needs one (or use `FormField`, which renders it) |
 | `DataLoader` | `@open-mercato/ui/primitives/DataLoader` | `isLoading`-gated wrapper rendering a centered `Spinner` before children | For simple section-level loading; full pages prefer `LoadingMessage` |
@@ -5812,3 +5850,79 @@ Controlled multiline message composer. Required: `value: string`, `onValueChange
 Enter submits trimmed non-empty text. Shift+Enter inserts a line break; IME composition does not submit. A native disabled fieldset disables the textarea, attachment controls and toolbar controls. Text height follows controlled value changes. The component owns no transport, model selection, attachment upload or tenant state; consumers supply slots and submission behavior.
 
 The shared Design System `prompt-area` entry includes all 18 measured source variants through six desktop/mobile and empty/file/image compositions with real hover/focus. `ai-controls`, `ai-sidebar` and `ai-mobile-navigation` cover the other 15 source sets using existing primitives. Source radius/15px typography tokens are additive; existing application defaults are unchanged. See `docs/design-system/figma-audit/ai-product.md` for source/runtime differences and validation.
+
+## BorderBeam
+
+Import: `@open-mercato/ui/primitives/border-beam`.
+
+Decorative light that travels along a container border. Props: `color` (token string or `{ color, percent }[]` stops, default `var(--accent-indigo)`), `size` (beam length, default 100), `lineWidth` (default 1), `outset`, `duration` (seconds per loop, default 6), `count` (evenly spaced beams), `items` (per-beam `color`/`size`/`lineWidth`/`outset`, overrides `count`), `trigger` (`always` | `hover`, hover also covers focus inside), `asChild` (draw inside the single child, e.g. `Card`).
+
+### MUST rules
+
+- Decoration only: never a focus ring, validation border or status signal.
+- Put the `rounded-*` class on the container (or use `asChild`); the beam reads that radius.
+- Pass token colors (`var(--accent-indigo)`, `var(--chart-*)`), never hex.
+- At most one always-on beam per screen; use `trigger="hover"` for groups of cards.
+- The layer is `aria-hidden`, ignores pointer events and is hidden under `prefers-reduced-motion: reduce`.
+
+## Splitter
+
+Import: `@open-mercato/ui/primitives/splitter` (`Splitter`, `SplitterPanel`).
+
+Resizable panels. `Splitter` props: `orientation` (`horizontal` | `vertical`), `keyboardStep` (percent, default 5), `onResize(sizes)`, `onResizeEnd(sizes)`, `handleLabel`. `SplitterPanel` props: `defaultSize`, `minSize`, `maxSize` (percent); panels without `defaultSize` share the rest. Handles are focusable `separator`s with `aria-valuenow/min/max` and `aria-controls`; arrow keys move them, Home/End jump to the limits.
+
+### MUST rules
+
+- Give the splitter a height (class or flex parent); panels fill it.
+- Set `minSize` on every panel.
+- Persist layouts from `onResizeEnd`, not `onResize`.
+- No more than two nested levels; pass `handleLabel` when a screen has several splitters.
+
+## Anchor
+
+Import: `@open-mercato/ui/primitives/anchor`.
+
+Table of contents for long pages. Props: `items` (`{ href: '#id', title, children? }[]`), `offset` (sticky header height in px), `getContainer` (scroll element, default window), `onChange(href)`, `onClick(event, item)`, `label` (nav name, default "On this page"). The link of the section in view gets `aria-current="location"`; clicks scroll (instantly under reduced motion) and update the hash.
+
+### MUST rules
+
+- Only for sections on the same page; use the sidebar or `Tabs` for page navigation.
+- Match `offset` to sticky headers.
+- Hide it below the breakpoint that has room for it instead of stacking it above content.
+
+## Result
+
+Import: `@open-mercato/ui/primitives/result`.
+
+Outcome of an action or a page-level error. Props: `status` (`success` | `error` | `info` | `warning` | `403` | `404` | `500`, default `info`), `title`, `subtitle`, `icon` (replaces the face; each status draws its own face in a muted tile, Height style), `actions`, `size` (`default` | `compact`), `focusTitle` (moves focus to the title on mount); `children` render as a details box under the actions. Errors and 500 use `role="alert"`, the rest `role="status"`. 403, 404 and 500 fall back to translated `ui.result.*` text when `title` is omitted.
+
+### MUST rules
+
+- Use it for outcomes and page errors; use `EmptyState` for lists without data and `flash()` or `Alert` for in-page confirmations.
+- Always give page errors a way back in `actions`.
+- Pass `focusTitle` when the result replaces the whole page.
+
+## DesignScope
+
+Import: `@open-mercato/ui/primitives/design-scope` (`DesignScope`, `useDesignScope`, `designScopeRadiusStyle`).
+
+Scopes tokens to part of the page, like a configuration provider. Props: `mode` (`light` | `dark`, adds the `.light` / `.dark` token class plus `bg-background text-foreground`), `density` (`default` | `compact`, sets `data-density`), `shape` (`default` | `round` | `sharp`, sets the `--om-radius-*` roles), `radius` (`{ button?, field?, card?, badge? }` in px, rem, em or percent), `dir` (`ltr` | `rtl`), `asChild`. Scopes nest; unset props inherit from the closest parent. `useDesignScope()` returns the resolved values.
+
+### MUST rules
+
+- Wrap regions, not single components; restyle a component through its tokens or props.
+- Portaled overlays (Select, Popover, Dialog) mount at the end of the page and follow the page scope.
+- Use `ThemeProvider` for the app-wide mode; `DesignScope` only for a part of the page.
+
+## DropdownMenu
+
+Import: `@open-mercato/ui/primitives/dropdown-menu` (Radix `@radix-ui/react-dropdown-menu`).
+
+Action menu: `DropdownMenu`, `DropdownMenuTrigger`, `DropdownMenuContent` (`align` defaults to `start`), `DropdownMenuItem` (`variant="destructive"`, `inset`, `disabled`), `DropdownMenuCheckboxItem`, `DropdownMenuRadioGroup` + `DropdownMenuRadioItem`, `DropdownMenuLabel`, `DropdownMenuGroup`, `DropdownMenuSeparator`, `DropdownMenuShortcut`, `DropdownMenuSub` + `DropdownMenuSubTrigger` + `DropdownMenuSubContent`. WAI-ARIA menu keyboard model, type-ahead, RTL aware.
+
+### MUST rules
+
+- Use it for actions and view options; `Select` for form values, `Dropdown` / `CommandMenu` for searchable lists.
+- Destructive items go last, after a separator, with `variant="destructive"`.
+- Keep submenus to one level; keep checkbox menus open with `onSelect={(event) => event.preventDefault()}`.
+- Only show `DropdownMenuShortcut` for shortcuts that work on the page.

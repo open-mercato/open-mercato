@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -47,8 +48,8 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
-  const cache = ruleEngine.resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
-  const rbacService = ruleEngine.resolveBusinessRuleRbacService(container.resolve.bind(container))
+  const cache = ruleEngine.resolveBusinessRuleDiscoveryCache(container.resolve)
+  const rbacService = ruleEngine.resolveBusinessRuleRbacService(container.resolve)
   let eventBus: EventBus | null = null
   try {
     eventBus = container.resolve('eventBus') as EventBus
@@ -122,11 +123,11 @@ export async function POST(req: Request) {
 
     return NextResponse.json(response, { status: 200 })
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error)
-    return NextResponse.json(
-      { error: `Rule execution failed: ${errorMessage}` },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'business_rules',
+      code: 'business_rules.execute_rules_failed',
+    })
   }
 }
 

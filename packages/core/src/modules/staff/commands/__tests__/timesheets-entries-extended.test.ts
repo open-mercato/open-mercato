@@ -16,6 +16,7 @@ import type { AwilixContainer } from 'awilix'
 const mockEmitCrudSideEffects = jest.fn()
 const mockResolveProjectAccess = jest.fn()
 const mockGetStaffMemberByUserId = jest.fn()
+const mockGetOwnStaffMemberIds = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/commands/helpers')
@@ -49,6 +50,7 @@ jest.mock('../../lib/time-tracking/access', () => {
 
 jest.mock('../../lib/staffMemberResolver', () => ({
   getStaffMemberByUserId: jest.fn((...args: unknown[]) => mockGetStaffMemberByUserId(...args)),
+  getOwnStaffMemberIds: jest.fn((...args: unknown[]) => mockGetOwnStaffMemberIds(...args)),
 }))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -191,10 +193,18 @@ function makeEm(world: World, entities: Entities) {
     fork: jest.fn(),
     findOne: jest.fn(async (cls: unknown, where: Record<string, unknown>) => {
       if (cls === entities.StaffTimeProject) {
-        return world.projects.find((row) => row.id === where.id && !row.deletedAt && matchesScope(row, where)) ?? null
+        return (
+          world.projects.find(
+            (row) => row.id === String(where.id).toLowerCase() && !row.deletedAt && matchesScope(row, where),
+          ) ?? null
+        )
       }
       if (cls === entities.StaffTimeTask) {
-        return world.tasks.find((row) => row.id === where.id && !row.deletedAt && matchesScope(row, where)) ?? null
+        return (
+          world.tasks.find(
+            (row) => row.id === where.id && (where.deletedAt !== null || !row.deletedAt) && matchesScope(row, where),
+          ) ?? null
+        )
       }
       if (cls === entities.StaffTimeEntry) {
         return (
@@ -283,6 +293,60 @@ describe('staff timesheets extended time-entry write path (T4.1)', () => {
     jest.clearAllMocks()
     mockResolveProjectAccess.mockResolvedValue(MANAGES_ALL_PROJECTS)
     mockGetStaffMemberByUserId.mockResolvedValue({ id: STAFF_MEMBER_ID })
+    mockGetOwnStaffMemberIds.mockImplementation(async (...args: unknown[]) => {
+      const member = await mockGetStaffMemberByUserId(...args)
+      return member ? [member.id] : []
+    })
+  })
+
+  describe('a caller with several staff records in one organization', () => {
+    const SECOND_OWN_MEMBER_ID = '44444444-4444-4444-8444-4444444444aa'
+    const COLLEAGUE_MEMBER_ID = '44444444-4444-4444-8444-4444444444cc'
+
+    beforeEach(() => {
+      mockGetOwnStaffMemberIds.mockResolvedValue([STAFF_MEMBER_ID, SECOND_OWN_MEMBER_ID])
+      mockResolveProjectAccess.mockResolvedValue({
+        canManageAll: false,
+        projectIds: [],
+        staffMemberId: STAFF_MEMBER_ID,
+        staffMemberIds: [STAFF_MEMBER_ID, SECOND_OWN_MEMBER_ID],
+      })
+    })
+
+    it('edits a project-less entry logged under their second record', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ staffMemberId: SECOND_OWN_MEMBER_ID, timeProjectId: null, rateCurrencyCode: null })
+      const world: World = { projects: [], tasks: [], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      await update.execute({ id: ENTRY_ID, durationMinutes: 30 }, ctx)
+
+      expect(entry.durationMinutes).toBe(30)
+    })
+
+    it('still refuses a colleague\'s project-less entry', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ staffMemberId: COLLEAGUE_MEMBER_ID, timeProjectId: null })
+      const world: World = { projects: [], tasks: [], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      await expect(update.execute({ id: ENTRY_ID, durationMinutes: 30 }, ctx)).rejects.toMatchObject({ status: 403 })
+      expect(entry.durationMinutes).toBe(60)
+    })
+
+    it('logs a new entry under the requested record when it is their own, else under the primary one', async () => {
+      const { create, entities } = await loadCommands()
+      const world: World = { projects: [], tasks: [], entries: [], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      await create.execute(createInput({ staffMemberId: SECOND_OWN_MEMBER_ID }), ctx)
+      await create.execute(createInput({ staffMemberId: COLLEAGUE_MEMBER_ID }), ctx)
+
+      expect(world.created.map((row) => row.staffMemberId)).toEqual([SECOND_OWN_MEMBER_ID, STAFF_MEMBER_ID])
+    })
   })
 
   describe('create', () => {
@@ -505,6 +569,48 @@ describe('staff timesheets extended time-entry write path (T4.1)', () => {
   })
 
   describe('update', () => {
+    it.each([
+      { name: 'clears the dependent task when the project is explicitly cleared', input: { timeProjectId: null }, projectId: null, taskId: null },
+      { name: 'preserves the project and task when the project is omitted', input: { description: 'Updated note' }, projectId: PROJECT_ID, taskId: TASK_ID },
+      { name: 'accepts explicitly clearing both project and task', input: { timeProjectId: null, taskId: null }, projectId: null, taskId: null },
+    ])('$name', async ({ input, projectId, taskId }) => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ taskId: TASK_ID })
+      const world: World = {
+        projects: [projectRow()],
+        tasks: [{ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: PROJECT_ID, deletedAt: null }],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, ...input }, ctx)
+
+      expect(entry.timeProjectId).toBe(projectId)
+      expect(entry.taskId).toBe(taskId)
+      expect(em.flush).toHaveBeenCalled()
+    })
+
+    it('refuses an explicit project task alongside an explicitly cleared project before mutation', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ taskId: TASK_ID })
+      const world: World = {
+        projects: [projectRow()],
+        tasks: [{ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: PROJECT_ID, deletedAt: null }],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await expect(update.execute({ id: ENTRY_ID, timeProjectId: null, taskId: TASK_ID }, ctx))
+        .rejects.toMatchObject({ status: 422, body: { fieldErrors: { taskId: expect.any(String) } } })
+      expect(entry.timeProjectId).toBe(PROJECT_ID)
+      expect(entry.taskId).toBe(TASK_ID)
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
     it('round-trips every new field onto the stored row', async () => {
       const { update, entities } = await loadCommands()
       const entry = entryRow()
@@ -583,6 +689,141 @@ describe('staff timesheets extended time-entry write path (T4.1)', () => {
 
       expect(entry.timeProjectId).toBe(HIDDEN_PROJECT_ID)
       expect(entry.rateCurrencyCode).toBe('EUR')
+    })
+
+    it('drops the task when a project-only move leaves it on the old project', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID, taskId: TASK_ID })
+      const world: World = {
+        projects: [projectRow(), projectRow({ id: HIDDEN_PROJECT_ID })],
+        tasks: [{ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: PROJECT_ID, deletedAt: null }],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: HIDDEN_PROJECT_ID }, ctx)
+
+      expect(entry.timeProjectId).toBe(HIDDEN_PROJECT_ID)
+      expect(entry.taskId).toBeNull()
+    })
+
+    it('drops a soft-deleted task that stays on the old project when the entry moves', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID, taskId: TASK_ID })
+      const world: World = {
+        projects: [projectRow(), projectRow({ id: HIDDEN_PROJECT_ID })],
+        tasks: [
+          {
+            id: TASK_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            timeProjectId: PROJECT_ID,
+            deletedAt: new Date('2026-07-02T00:00:00.000Z'),
+          },
+        ],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: HIDDEN_PROJECT_ID }, ctx)
+
+      expect(entry.timeProjectId).toBe(HIDDEN_PROJECT_ID)
+      expect(entry.taskId).toBeNull()
+    })
+
+    it('keeps the task when a project-only move lands on the project the task belongs to', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID, taskId: TASK_ID })
+      const world: World = {
+        projects: [projectRow(), projectRow({ id: HIDDEN_PROJECT_ID })],
+        tasks: [
+          { id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: HIDDEN_PROJECT_ID, deletedAt: null },
+        ],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: HIDDEN_PROJECT_ID }, ctx)
+
+      expect(entry.timeProjectId).toBe(HIDDEN_PROJECT_ID)
+      expect(entry.taskId).toBe(TASK_ID)
+    })
+
+    it('keeps the task when the new project id is the task project written in upper case', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: HIDDEN_PROJECT_ID, taskId: TASK_ID })
+      const world: World = {
+        projects: [projectRow({ id: HIDDEN_PROJECT_ID })],
+        tasks: [
+          { id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: HIDDEN_PROJECT_ID, deletedAt: null },
+        ],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: HIDDEN_PROJECT_ID.toUpperCase() }, ctx)
+
+      expect(entry.taskId).toBe(TASK_ID)
+    })
+
+    it('accepts an explicit task with its project id written in upper case and keeps the project unchanged', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: HIDDEN_PROJECT_ID, taskId: null, rateCurrencyCode: 'PLN' })
+      const world: World = {
+        projects: [projectRow({ id: HIDDEN_PROJECT_ID, currencyCode: 'EUR' })],
+        tasks: [
+          { id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: HIDDEN_PROJECT_ID, deletedAt: null },
+        ],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: HIDDEN_PROJECT_ID.toUpperCase(), taskId: TASK_ID }, ctx)
+
+      expect(entry.taskId).toBe(TASK_ID)
+      expect(entry.timeProjectId).toBe(HIDDEN_PROJECT_ID)
+      expect(entry.rateCurrencyCode).toBe('PLN')
+    })
+
+    it('stores the resolved project id when an entry moves to a project written in upper case', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID })
+      const world: World = {
+        projects: [projectRow(), projectRow({ id: HIDDEN_PROJECT_ID, currencyCode: 'EUR' })],
+        tasks: [],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: HIDDEN_PROJECT_ID.toUpperCase() }, ctx)
+
+      expect(entry.timeProjectId).toBe(HIDDEN_PROJECT_ID)
+      expect(entry.rateCurrencyCode).toBe('EUR')
+    })
+
+    it('keeps the task and skips the task lookup when the project does not change', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID, taskId: TASK_ID })
+      const world: World = { projects: [projectRow()], tasks: [], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: PROJECT_ID, description: 'note only' }, ctx)
+
+      expect(entry.taskId).toBe(TASK_ID)
+      expect(em.findOne.mock.calls.some(([cls]) => cls === entities.StaffTimeTask)).toBe(false)
     })
 
     it('lets `description` win over `notes` on update too', async () => {

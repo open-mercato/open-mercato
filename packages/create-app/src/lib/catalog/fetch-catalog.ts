@@ -1,4 +1,12 @@
-import type { CatalogFetchResult, CatalogLicense, CatalogModule, CatalogSource, PickerIndex } from './types.js'
+import type {
+  CatalogFetchResult,
+  CatalogInstallRecipe,
+  CatalogInstallRecipeStep,
+  CatalogLicense,
+  CatalogModule,
+  CatalogSource,
+  PickerIndex,
+} from './types.js'
 
 export const DEFAULT_PICKER_URL = 'https://modules.openmercato.com/picker.json'
 export const PICKER_URL_ENV = 'OM_MODULES_PICKER_URL'
@@ -39,6 +47,13 @@ function toInstallByLine(value: unknown): Record<string, string> | null {
   return commands
 }
 
+function toInstallationByLine(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null
+  const recipes: Record<string, unknown> = {}
+  for (const [line, recipe] of Object.entries(value)) recipes[line] = recipe
+  return recipes
+}
+
 function toCatalogModule(value: unknown): CatalogModule | null {
   if (!isRecord(value)) return null
   const license = value.license
@@ -60,6 +75,7 @@ function toCatalogModule(value: unknown): CatalogModule | null {
   if (!source || !kind) return null
   if (!(license.spdx === null || isString(license.spdx))) return null
   const tier = value.tier === 'listed' || value.tier === 'verified' ? value.tier : null
+  const installationByLine = toInstallationByLine(value.installationByLine)
   return {
     id: value.id,
     from: value.from,
@@ -73,6 +89,7 @@ function toCatalogModule(value: unknown): CatalogModule | null {
     verifiedOn: value.verifiedOn,
     install: value.install,
     installByLine: toInstallByLine(value.installByLine),
+    ...(installationByLine !== null ? { installationByLine } : {}),
     inPresets: isStringArray(value.inPresets) ? value.inPresets : [],
     presetNote: isString(value.presetNote) ? value.presetNote : null,
     conflictsWith: isStringArray(value.conflictsWith) ? value.conflictsWith : [],
@@ -139,13 +156,18 @@ export async function fetchPickerCatalog(options: {
 const NPM_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const NPM_NAME_MAX_LENGTH = 214
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+const EXACT_VERSION_MAX_LENGTH = 128
 const MODULE_ID = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/
 const MODULE_ID_MAX_LENGTH = 64
-const ENV_FLAG = /^OM_ENABLE_[A-Z0-9_]+=true$/
+const ENV_FLAG_KEY = /^OM_ENABLE_[A-Z0-9_]+$/
+const ENV_FLAG_KEY_MAX_LENGTH = 128
 const ENTERPRISE_FLAG = /^OM_ENABLE_ENTERPRISE_/
 const STEP_SEPARATOR = ' && '
 const COMMAND_MAX_LENGTH = 2048
+const MAX_RECIPE_STEPS = 16
+const MAX_PACKAGE_ADD_SPECS = 16
 const OPEN_MERCATO_SCOPE = '@open-mercato/'
+const CORE_PACKAGE = '@open-mercato/core'
 const ENTERPRISE_PACKAGE = '@open-mercato/enterprise'
 
 type PackageSpec = { name: string; version: string }
@@ -154,14 +176,23 @@ type InstallStep =
   | { kind: 'module-add'; spec: PackageSpec; allowThirdParty: boolean; moduleId: string | null }
   | { kind: 'module-enable'; name: string; moduleId: string }
   | { kind: 'package-add'; specs: PackageSpec[] }
-  | { kind: 'env-flag'; assignment: string }
+  | { kind: 'env-flag'; key: string }
   | { kind: 'generate' }
 
 const isPackageName = (token: string | undefined): token is string =>
   token !== undefined && token.length <= NPM_NAME_MAX_LENGTH && NPM_NAME.test(token)
 
-const isModuleId = (token: string | undefined): token is string =>
+const isExactVersion = (token: string | undefined): token is string =>
+  token !== undefined && token.length <= EXACT_VERSION_MAX_LENGTH && EXACT_VERSION.test(token)
+
+export const isCatalogModuleId = (token: string | undefined): token is string =>
   token !== undefined && token.length <= MODULE_ID_MAX_LENGTH && MODULE_ID.test(token)
+
+const isEnvFlagKey = (token: string | undefined): token is string =>
+  token !== undefined && token.length <= ENV_FLAG_KEY_MAX_LENGTH && ENV_FLAG_KEY.test(token)
+
+const hasOnlyKeys = (record: Record<string, unknown>, allowed: readonly string[]) =>
+  Object.keys(record).every((key) => allowed.includes(key))
 
 function parsePackageSpec(token: string | undefined): PackageSpec | null {
   if (token === undefined) return null
@@ -169,7 +200,7 @@ function parsePackageSpec(token: string | undefined): PackageSpec | null {
   if (at <= 0) return null
   const name = token.slice(0, at)
   const version = token.slice(at + 1)
-  return isPackageName(name) && EXACT_VERSION.test(version) ? { name, version } : null
+  return isPackageName(name) && isExactVersion(version) ? { name, version } : null
 }
 
 function parseModuleAdd(rest: string[]): InstallStep | null {
@@ -181,7 +212,7 @@ function parseModuleAdd(rest: string[]): InstallStep | null {
   let moduleId: string | null = null
   if (rest[position] === '--module') {
     const candidate = rest[position + 1]
-    if (!isModuleId(candidate)) return null
+    if (!isCatalogModuleId(candidate)) return null
     moduleId = candidate
     position += 2
   }
@@ -197,13 +228,19 @@ function parseInstallStep(segment: string): InstallStep | null {
     return specs.every((spec): spec is PackageSpec => spec !== null) ? { kind: 'package-add', specs } : null
   }
   if (first === 'echo') {
-    const isFlag = tokens.length === 4 && second !== undefined && ENV_FLAG.test(second) && third === '>>' && fourth === '.env'
-    return isFlag ? { kind: 'env-flag', assignment: second } : null
+    const isFlag =
+      tokens.length === 4 &&
+      second !== undefined &&
+      second.endsWith('=true') &&
+      isEnvFlagKey(second.slice(0, -'=true'.length)) &&
+      third === '>>' &&
+      fourth === '.env'
+    return isFlag ? { kind: 'env-flag', key: second.slice(0, -'=true'.length) } : null
   }
   if (first !== 'yarn' || second !== 'mercato' || third !== 'module') return null
   if (fourth === 'add') return parseModuleAdd(rest)
   const [name, flag, moduleId] = rest
-  if (fourth === 'enable' && rest.length === 3 && isPackageName(name) && flag === '--module' && isModuleId(moduleId)) {
+  if (fourth === 'enable' && rest.length === 3 && isPackageName(name) && flag === '--module' && isCatalogModuleId(moduleId)) {
     return { kind: 'module-enable', name, moduleId }
   }
   return null
@@ -236,13 +273,22 @@ function formatInstallStep(step: InstallStep): string {
     case 'package-add':
       return `yarn add ${step.specs.map(formatPackageSpec).join(' ')}`
     case 'env-flag':
-      return `echo ${step.assignment} >> .env`
+      return `echo ${step.key}=true >> .env`
     case 'generate':
       return 'yarn generate'
   }
 }
 
 const formatInstallSteps = (steps: InstallStep[]) => steps.map(formatInstallStep).join(STEP_SEPARATOR)
+
+/**
+ * Generates the local enable command for a built-in Open Mercato core module using the known core package and the
+ * shared module-ID validator, or null when the ID is invalid.
+ */
+export function formatCoreEnableCommand(moduleId: string): string | null {
+  if (!isCatalogModuleId(moduleId)) return null
+  return formatInstallStep({ kind: 'module-enable', name: CORE_PACKAGE, moduleId })
+}
 
 /**
  * The catalog command rebuilt from its parsed steps, or null unless every ` && ` step matches the grammar the
@@ -275,11 +321,185 @@ function stepsFitEntry(steps: InstallStep[], entry: CatalogModule): boolean {
       case 'package-add':
         return step.specs.every((spec) => allowedPackage(spec.name))
       case 'env-flag':
-        return !ENTERPRISE_FLAG.test(step.assignment) || entry.from === ENTERPRISE_PACKAGE
+        return !ENTERPRISE_FLAG.test(step.key) || entry.from === ENTERPRISE_PACKAGE
       case 'generate':
         return true
     }
   })
+}
+
+function parseInstallRecipeStep(value: unknown): InstallStep | null {
+  if (!isRecord(value) || !isString(value.kind)) return null
+  switch (value.kind) {
+    case 'module-add': {
+      if (!hasOnlyKeys(value, ['kind', 'package', 'version', 'moduleId', 'allowThirdParty'])) return null
+      if (!isString(value.package) || !isString(value.version)) return null
+      if (!isPackageName(value.package) || !isExactVersion(value.version)) return null
+      let moduleId: string | null = null
+      if (value.moduleId !== undefined && value.moduleId !== null) {
+        if (!isString(value.moduleId) || !isCatalogModuleId(value.moduleId)) return null
+        moduleId = value.moduleId
+      }
+      const allowThirdParty = !isOpenMercatoPackage(value.package)
+      if (value.allowThirdParty !== undefined) {
+        if (typeof value.allowThirdParty !== 'boolean' || value.allowThirdParty !== allowThirdParty) {
+          return null
+        }
+      }
+      return {
+        kind: 'module-add',
+        spec: { name: value.package, version: value.version },
+        allowThirdParty,
+        moduleId,
+      }
+    }
+    case 'module-enable': {
+      if (!hasOnlyKeys(value, ['kind', 'package', 'moduleId'])) return null
+      if (!isString(value.package) || !isString(value.moduleId)) return null
+      if (!isPackageName(value.package) || !isCatalogModuleId(value.moduleId)) return null
+      return { kind: 'module-enable', name: value.package, moduleId: value.moduleId }
+    }
+    case 'package-add': {
+      if (!hasOnlyKeys(value, ['kind', 'packages'])) return null
+      if (!Array.isArray(value.packages) || value.packages.length === 0 || value.packages.length > MAX_PACKAGE_ADD_SPECS) {
+        return null
+      }
+      const specs: PackageSpec[] = []
+      for (const item of value.packages) {
+        if (!isRecord(item) || !hasOnlyKeys(item, ['package', 'version'])) return null
+        if (!isString(item.package) || !isString(item.version)) return null
+        if (!isPackageName(item.package) || !isExactVersion(item.version)) return null
+        specs.push({ name: item.package, version: item.version })
+      }
+      return { kind: 'package-add', specs }
+    }
+    case 'env-flag': {
+      if (!hasOnlyKeys(value, ['kind', 'key'])) return null
+      if (!isString(value.key) || !isEnvFlagKey(value.key)) return null
+      return { kind: 'env-flag', key: value.key }
+    }
+    case 'generate': {
+      if (!hasOnlyKeys(value, ['kind'])) return null
+      return { kind: 'generate' }
+    }
+    default:
+      return null
+  }
+}
+
+function parseInstallRecipeSteps(value: unknown): InstallStep[] | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['steps'])) return null
+  if (!Array.isArray(value.steps) || value.steps.length === 0 || value.steps.length > MAX_RECIPE_STEPS) {
+    return null
+  }
+  const steps: InstallStep[] = []
+  for (const item of value.steps) {
+    const step = parseInstallRecipeStep(item)
+    if (!step) return null
+    steps.push(step)
+  }
+  return steps.some((step) => step.kind !== 'generate') ? steps : null
+}
+
+/** Validates a raw structured installation recipe against the entry and renders it locally, or returns null. */
+export function renderInstallRecipe(recipe: unknown, entry: CatalogModule): string | null {
+  const steps = parseInstallRecipeSteps(recipe)
+  if (!steps || !stepsFitEntry(steps, entry)) return null
+  const rendered = formatInstallSteps(steps)
+  return rendered.length <= COMMAND_MAX_LENGTH ? rendered : null
+}
+
+/** Builds a canonical typed recipe from a validated legacy install command for `entry`, or null when invalid. */
+export function installRecipeFromCommand(command: string, entry: CatalogModule): CatalogInstallRecipe | null {
+  const steps = parseInstallSteps(command)
+  if (!steps || !stepsFitEntry(steps, entry)) return null
+  return {
+    steps: steps.map((step): CatalogInstallRecipeStep => {
+      switch (step.kind) {
+        case 'module-add':
+          return {
+            kind: 'module-add',
+            package: step.spec.name,
+            version: step.spec.version,
+            ...(step.moduleId !== null ? { moduleId: step.moduleId } : {}),
+          }
+        case 'module-enable':
+          return { kind: 'module-enable', package: step.name, moduleId: step.moduleId }
+        case 'package-add':
+          return {
+            kind: 'package-add',
+            packages: step.specs.map((spec) => ({ package: spec.name, version: spec.version })),
+          }
+        case 'env-flag':
+          return { kind: 'env-flag', key: step.key }
+        case 'generate':
+          return { kind: 'generate' }
+      }
+    }),
+  }
+}
+
+export type RecipeParityStatus = 'absent' | 'matched' | 'invalid' | 'mismatch' | 'legacy-unavailable'
+
+export type LineInstallationResolution = {
+  command: string | null
+  source: 'recipe' | 'legacy' | 'none'
+  parity: RecipeParityStatus
+  recipeCommand: string | null
+  legacyCommand: string | null
+}
+
+function publishedLegacyCommandFor(entry: CatalogModule, line: string, lines: readonly string[]): string | null {
+  const hasLineCommand = entry.installByLine !== null && Object.hasOwn(entry.installByLine, line)
+  if (hasLineCommand) return entry.installByLine?.[line] ?? null
+  return line === lines[0] ? entry.install : null
+}
+
+function legacyInstallCommandFor(entry: CatalogModule, line: string, lines: readonly string[]): string | null {
+  const command = publishedLegacyCommandFor(entry, line, lines)
+  const steps = typeof command === 'string' ? parseInstallSteps(command) : null
+  return steps && stepsFitEntry(steps, entry) ? formatInstallSteps(steps) : null
+}
+
+/**
+ * Resolves the installation instruction for an entry on `line`: the legacy command remains the eligibility authority,
+ * and an optional structured recipe for `line` is adopted only after validation and exact rendered parity.
+ */
+export function resolveLineInstallation(
+  entry: CatalogModule,
+  line: string,
+  lines: readonly string[],
+): LineInstallationResolution {
+  const legacyCommand = legacyInstallCommandFor(entry, line, lines)
+  const recipes = entry.installationByLine ?? null
+  const hasRecipe = recipes !== null && Object.hasOwn(recipes, line)
+
+  if (legacyCommand === null) {
+    if (!hasRecipe) {
+      return { command: null, source: 'none', parity: 'absent', recipeCommand: null, legacyCommand: null }
+    }
+    const recipeCommand = renderInstallRecipe(recipes[line], entry)
+    return {
+      command: null,
+      source: 'none',
+      parity: recipeCommand === null ? 'invalid' : 'legacy-unavailable',
+      recipeCommand,
+      legacyCommand: null,
+    }
+  }
+
+  if (!hasRecipe) {
+    return { command: legacyCommand, source: 'legacy', parity: 'absent', recipeCommand: null, legacyCommand }
+  }
+
+  const recipeCommand = renderInstallRecipe(recipes[line], entry)
+  if (recipeCommand === null) {
+    return { command: legacyCommand, source: 'legacy', parity: 'invalid', recipeCommand: null, legacyCommand }
+  }
+  if (recipeCommand !== legacyCommand) {
+    return { command: legacyCommand, source: 'legacy', parity: 'mismatch', recipeCommand, legacyCommand }
+  }
+  return { command: recipeCommand, source: 'recipe', parity: 'matched', recipeCommand, legacyCommand }
 }
 
 /**
@@ -289,9 +509,46 @@ function stepsFitEntry(steps: InstallStep[], entry: CatalogModule): boolean {
  * or one that installs a package or turns on a flag the entry has no claim to (`stepsFitEntry`).
  */
 export function installCommandFor(entry: CatalogModule, line: string, lines: readonly string[]): string | null {
-  const command = entry.installByLine?.[line] ?? (line === lines[0] ? entry.install : null)
-  const steps = typeof command === 'string' ? parseInstallSteps(command) : null
-  return steps && stepsFitEntry(steps, entry) ? formatInstallSteps(steps) : null
+  return resolveLineInstallation(entry, line, lines).command
+}
+
+export type CatalogRecipeParityFailure = {
+  id: string
+  from: string
+  line: string
+  parity: Exclude<RecipeParityStatus, 'matched'>
+  legacyCommand: string | null
+  recipeCommand: string | null
+}
+
+/**
+ * Publisher-facing parity audit for non-core entries. A line with no published legacy command has nothing to compare,
+ * but an invalid structured recipe is still reported.
+ */
+export function checkCatalogRecipeParity(index: PickerIndex): CatalogRecipeParityFailure[] {
+  const failures: CatalogRecipeParityFailure[] = []
+  for (const entry of index.modules) {
+    if (entry.source === 'core') continue
+    const linesToCheck = new Set<string>(entry.verifiedOn)
+    if (entry.installationByLine) {
+      for (const line of Object.keys(entry.installationByLine)) linesToCheck.add(line)
+    }
+    for (const line of linesToCheck) {
+      const resolved = resolveLineInstallation(entry, line, index.lines)
+      if (resolved.parity !== 'invalid' && !publishedLegacyCommandFor(entry, line, index.lines)?.trim()) continue
+      if (resolved.parity !== 'matched') {
+        failures.push({
+          id: entry.id,
+          from: entry.from,
+          line,
+          parity: resolved.parity,
+          legacyCommand: resolved.legacyCommand,
+          recipeCommand: resolved.recipeCommand,
+        })
+      }
+    }
+  }
+  return failures
 }
 
 const verifiedOnLine = (index: PickerIndex, line: string): CatalogModule[] =>

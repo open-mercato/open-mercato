@@ -8,6 +8,7 @@ import {
   type IngestInboundMessageInput,
 } from '../commands/ingest-inbound-message'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
+import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { preservePushState } from '../lib/push-state'
 import { isHubPolledChannel } from '../lib/polling-eligibility'
 import { writeIngestDeadLetter } from '../lib/dead-letter'
@@ -15,9 +16,16 @@ import { classifyOutboundError, computeBackoffMs, isReauthError } from '../lib/e
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import type { NormalizedInboundMessage } from '../lib/adapter'
+import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
+import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
+import {
+  assertInboundSourcesVersion,
+  isInboundSourcesChangedError,
+  withInboundSourcesFence,
+} from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'poll-channel' })
 
@@ -81,7 +89,8 @@ type CredentialsServiceLike = {
  *   4. Call `adapter.fetchHistory({ channelId, credentials, since: lastPolledAt })`.
  *   5. For each normalized message, dispatch `ingest_inbound_message` (idempotent on
  *      `(channel_id, external_message_id)`).
- *   6. Update `channel.lastPolledAt = NOW()` on success.
+ *   6. On success, update `channel.lastPolledAt = NOW()` and the cursor under a row lock,
+ *      unless a concurrent poll already moved the sync cursor this job started from.
  *   7. On error: classify, set `channel.status` accordingly, set `last_error`, emit
  *      `channel.requires_reauth` after failed 401 recovery, retry transient failures up to MAX.
  *
@@ -135,6 +144,15 @@ export default async function handle(
     return
   }
 
+  const startingProgress: PollProgress = {
+    cursor: structuredClone(syncState(channel.channelState)),
+    lastPolledAt: channel.lastPolledAt?.getTime() ?? null,
+    status: channel.status,
+    lastError: channel.lastError,
+    inboundSourcesUpdatedAt: channel.inboundSourcesUpdatedAt?.getTime() ?? null,
+  }
+  const inboundSources = readStoredInboundSources(channel.inboundSources)
+
   // Credentials.
   let credentialsService: CredentialsServiceLike | null = null
   try {
@@ -154,8 +172,13 @@ export default async function handle(
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-    } catch {
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
+    } catch (err) {
+      const unavailableReason = credentialsUnavailableReason(err)
+      if (unavailableReason) {
+        await handleUnavailableCredentials(err, unavailableReason, em, channel, scope, startingProgress)
+        return
+      }
       credentials = {}
     }
   }
@@ -167,6 +190,7 @@ export default async function handle(
     {
       adapter,
       channelId: channel.id,
+      credentialsRef: channel.credentialsRef,
       credentials,
       scope: credentialsScope,
     },
@@ -183,6 +207,7 @@ export default async function handle(
   let normalized: NormalizedInboundMessage[] = []
   let nextCursor: string | undefined
   let hasMore = false
+  let sourceIssues: InboundSourceIssue[] = []
   const fetchHistory = adapter.fetchHistory.bind(adapter)
   const fetchPage = (withCredentials: Record<string, unknown>) =>
     fetchHistory({
@@ -199,6 +224,7 @@ export default async function handle(
       // tick after the first), adapters ignore this and just fetch new mail
       // since the persisted cursor.
       contactFilter: { addresses: [], sinceDays: 7 },
+      ...(inboundSources ? { inboundSources } : {}),
     })
   try {
     let result: Awaited<ReturnType<typeof fetchPage>>
@@ -216,7 +242,7 @@ export default async function handle(
         logger.warn('poll authentication failure could not be reported', { channelId: channel.id })
       }
       const forced = await refreshCredentialsIfNeeded(
-        { adapter, channelId: channel.id, credentials, scope: credentialsScope, force: true },
+        { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope, force: true },
         refreshDeps,
       )
       if (!forced.refreshed) throw err
@@ -226,8 +252,9 @@ export default async function handle(
     normalized = Array.isArray(result?.messages) ? result.messages : []
     nextCursor = result?.nextCursor
     hasMore = result?.hasMore === true
+    sourceIssues = Array.isArray(result?.sourceIssues) ? result.sourceIssues : []
   } catch (err) {
-    await handlePollError(err, em, channel, scope, attempt, job.payload)
+    await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
     return
   }
 
@@ -237,6 +264,7 @@ export default async function handle(
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
@@ -250,85 +278,111 @@ export default async function handle(
   //     idempotency via the (channel_id, external_message_id) unique
   //     constraint means already-ingested messages no-op on the retry.
   let transientIngestAbort = false
-  for (const message of normalized) {
+  let staleInboundSources = false
+  let fenced: Awaited<ReturnType<typeof withInboundSourcesFence<void>>> = { current: true, value: undefined }
+  if (normalized.length > 0) {
     try {
-      const input: IngestInboundMessageInput = {
-        channelId: channel.id,
-        providerKey: channel.providerKey,
-        channelType: channel.channelType,
-        scope: {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId ?? null,
-        },
-        message,
-      }
-      await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-        input,
-        ctx: commandCtx as never,
+      fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async () => {
+        for (const message of normalized) {
+          try {
+            const input: IngestInboundMessageInput = {
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              scope: {
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId ?? null,
+              },
+              message,
+              expectedInboundSourcesVersion: startingProgress.inboundSourcesUpdatedAt,
+            }
+            await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+              input,
+              ctx: commandCtx as never,
+            })
+          } catch (err) {
+            if (isInboundSourcesChangedError(err)) throw err
+            const classification = classifyOutboundError(err)
+            if (classification.transient) {
+              logger.warn('transient ingest failure; aborting page so cursor is not advanced', { channelId: channel.id, reason: classification.message })
+              transientIngestAbort = true
+              return
+            }
+            // Permanent — write to dead-letter so an operator can replay later.
+            // The dead-letter keeps the message content, so it runs the same
+            // version check as the ingest writes: a stale run stops the page, and
+            // a check that cannot run aborts the page like a transient failure
+            // (cursor kept). The insert itself is best-effort and idempotent on
+            // `(channelId, externalMessageId)`, so a replayed page that fails the
+            // same message again does not insert a duplicate row.
+            try {
+              await writeIngestDeadLetter({
+                em,
+                scope,
+                channel,
+                message,
+                err,
+                errorMessage: classification.message,
+                guard: (transaction) =>
+                  assertInboundSourcesVersion(transaction, channel, startingProgress.inboundSourcesUpdatedAt),
+              })
+            } catch (deadLetterErr) {
+              if (isInboundSourcesChangedError(deadLetterErr)) throw deadLetterErr
+              logger.warn('could not check the inbound sources before a dead-letter; aborting page so cursor is not advanced', { channelId: channel.id, err: deadLetterErr })
+              reportPollFailure(deadLetterErr, channel, 'communication_channels.poll_dead_letter_check_failed')
+              transientIngestAbort = true
+              return
+            }
+            logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+          }
+        }
       })
     } catch (err) {
-      const classification = classifyOutboundError(err)
-      if (classification.transient) {
-        logger.warn('transient ingest failure; aborting page so cursor is not advanced', { channelId: channel.id, reason: classification.message })
-        transientIngestAbort = true
-        break
-      }
-      // Permanent — write to dead-letter so an operator can replay later.
-      // The shared helper is best-effort (never throws) and idempotent on
-      // `(channelId, externalMessageId)`, so a replayed page that fails the
-      // same message again does not insert a duplicate row.
-      await writeIngestDeadLetter({
-        em,
-        scope,
-        channel,
-        message,
-        err,
-        errorMessage: classification.message,
-      })
-      logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+      // Reading the setting state failed (pool acquire timeout, statement
+      // timeout): keep the cursor and handle it like any other poll failure,
+      // with backoff and the channel's error state.
+      reportPollFailure(err, channel, 'communication_channels.poll_fence_check_failed')
+      await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
+      return
     }
+  }
+  if (!fenced.current) staleInboundSources = true
+
+  // The inbound sources changed after this page was fetched: drop the rest of
+  // the page, keep the cursor and write no error, so the next tick refetches
+  // with the new sources.
+  if (staleInboundSources) {
+    logger.info('inbound sources changed during the poll; discarding the rest of the page', { channelId: channel.id })
+    return
   }
 
   // Transient abort: keep prior cursor + lastPolledAt so the next tick
   // re-fetches the same page (idempotent at the DB layer).
   if (transientIngestAbort) {
-    channel.lastError = 'transient_ingest_failure'
-    await em.flush()
+    await writePollFailure(em, channel, scope, startingProgress, (current) => {
+      current.lastError = 'transient_ingest_failure'
+    })
     return
   }
 
-  // Update poll cursor + clear any stale error state.
-  channel.lastPolledAt = new Date()
-  if (channel.lastError) channel.lastError = null
-  // Recover the channel from any prior non-fatal error state. The previous
-  // poll(s) may have set status='error' after exhausting transient-retry
-  // attempts, but a fresh successful poll means the upstream is healthy
-  // again — flip it back to 'connected' so the scheduler keeps it in
-  // rotation and the user doesn't have to manually reconnect.
-  // We DON'T touch 'requires_reauth' here (that lifecycle state is owned
-  // by the credential-refresh / OAuth flow) or 'disconnected' (owned by
-  // the cascade-on-user-delete subscriber).
-  if (channel.status === 'error') {
-    channel.status = 'connected'
-  }
   // Providers encode their cursor as base64-encoded JSON in `nextCursor`; we
   // decode it back to an object so the next tick can pass it straight into
   // `fetchHistory` as `channelState`. Decode failures fall back to the prior
   // state (next tick bootstraps from there).
-  //
-  // Push-delivery state (Spec C) — watch/subscription identifiers and expiry — is
-  // owned by the push register/renew commands, not the sync cursor. A provider's
-  // `fetchHistory` returns only sync-cursor fields, so persisting the decoded
-  // cursor as a full replace would silently wipe push state and stop
-  // `gmail-renew-watch` from renewing it. Carry
-  // the hub-owned push keys forward whenever the new cursor omits them.
-  if (typeof nextCursor === 'string' && nextCursor.length > 0) {
-    const decoded = decodeChannelStateCursor(nextCursor)
-    if (decoded) {
-      channel.channelState = preservePushState(channel.channelState, decoded)
-    }
+  const decodedCursor =
+    typeof nextCursor === 'string' && nextCursor.length > 0 ? decodeChannelStateCursor(nextCursor) : null
+  let committed: boolean
+  try {
+    committed = await commitPollProgress(em, channel, scope, startingProgress, decodedCursor, sourceIssues)
+  } catch (err) {
+    reportPollFailure(err, channel, 'communication_channels.poll_commit_failed')
+    await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
+    return
   }
-  await em.flush()
+  if (!committed) {
+    logger.debug('poll progress not committed (sync cursor or inbound sources moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
+    return
+  }
 
   // Drain contract (review H1, 2026-05-26): adapters that have additional
   // pages beyond this tick's batch (large mailboxes, mid-deltaLink walks,
@@ -353,6 +407,74 @@ export default async function handle(
   }
 }
 
+type UnavailableCredentialsReason = 'no-dek' | 'sealed-while-disabled' | 'undecryptable'
+
+function credentialsUnavailableReason(err: unknown): UnavailableCredentialsReason | null {
+  if (!err || typeof err !== 'object') return null
+  const { code, reason } = err as { code?: unknown; reason?: unknown }
+  if (code !== 'CREDENTIALS_ENCRYPTION_UNAVAILABLE') return null
+  if (reason === 'no-dek' || reason === 'sealed-while-disabled' || reason === 'undecryptable') return reason
+  return null
+}
+
+/**
+ * A `no-dek` key outage keeps the channel status so the next scheduled tick retries. The other
+ * reasons mean the stored credentials stay unreadable until they are re-entered. Neither calls the
+ * adapter nor advances the cursor.
+ */
+async function handleUnavailableCredentials(
+  err: unknown,
+  reason: UnavailableCredentialsReason,
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+): Promise<void> {
+  logger.warn('channel credentials unavailable; skipping poll', { channelId: channel.id, reason })
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.poll_credentials_unavailable',
+      attributes: { channelId: channel.id, providerKey: channel.providerKey, reason },
+    })
+  } catch {
+    logger.warn('unavailable poll credentials could not be reported', { channelId: channel.id })
+  }
+  if (reason === 'no-dek') {
+    await writePollFailure(em, channel, scope, startingProgress, (current) => {
+      current.lastError = 'credentials_unavailable'
+    })
+    return
+  }
+  await markRequiresReauth('credentials_unreadable', em, channel, scope, startingProgress)
+}
+
+async function markRequiresReauth(
+  reason: string,
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+): Promise<void> {
+  const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
+    current.lastError = reason
+    current.status = 'requires_reauth'
+  })
+  if (!committed) return
+  await emitCommunicationChannelsEvent(
+    'communication_channels.channel.requires_reauth',
+    {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      channelType: channel.channelType,
+      reason,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
+    { persistent: true },
+  )
+}
+
 function decodeChannelStateCursor(cursor: string): Record<string, unknown> | null {
   try {
     const decoded = Buffer.from(cursor, 'base64').toString('utf8')
@@ -366,6 +488,54 @@ function decodeChannelStateCursor(cursor: string): Record<string, unknown> | nul
   }
 }
 
+/**
+ * Commit a successful poll under a row lock, only when the sync cursor (push keys excluded)
+ * still equals the one this job started from. Push-delivery keys are carried over from the
+ * locked row because the register/renew commands own them. A non-fatal `error` status is
+ * flipped back to `connected`; `requires_reauth` and `disconnected` belong to the credential
+ * and disconnect flows and are left untouched.
+ */
+async function commitPollProgress(
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+  decodedCursor: Record<string, unknown> | null,
+  sourceIssues: InboundSourceIssue[],
+): Promise<boolean> {
+  const committed = await withLockedChannel(em, { ...channel, ...scope }, async (locked) => {
+    if (!locked.isActive) return false
+    if (!sameSyncState(startingProgress.cursor, locked.channelState)) return false
+    if (!sameInboundSourcesVersion(startingProgress, locked)) return false
+    locked.lastPolledAt = new Date()
+    if (locked.status === 'connected' || locked.status === 'error') {
+      locked.status = 'connected'
+      if (locked.lastError) locked.lastError = null
+      if (sourceIssues.length > 0) locked.lastError = formatInboundSourceIssuesError(sourceIssues)
+    }
+    if (decodedCursor) locked.channelState = preservePushState(locked.channelState, decodedCursor)
+    return true
+  })
+  return committed === true
+}
+
+type PollFailureCode =
+  | 'communication_channels.poll_dead_letter_check_failed'
+  | 'communication_channels.poll_fence_check_failed'
+  | 'communication_channels.poll_commit_failed'
+
+function reportPollFailure(err: unknown, channel: CommunicationChannel, code: PollFailureCode): void {
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code,
+      attributes: { channelId: channel.id, providerKey: channel.providerKey },
+    })
+  } catch {
+    logger.warn('poll failure could not be reported', { channelId: channel.id, code })
+  }
+}
+
 async function handlePollError(
   err: unknown,
   em: EntityManager,
@@ -373,32 +543,22 @@ async function handlePollError(
   scope: PollChannelJobPayload['scope'],
   attempt: number,
   payload: PollChannelJobPayload,
+  startingProgress: PollProgress,
 ): Promise<void> {
   const classification = classifyOutboundError(err)
-  channel.lastError = classification.message
 
   if (isReauthError(classification)) {
-    channel.status = 'requires_reauth'
-    await em.flush()
-    await emitCommunicationChannelsEvent(
-      'communication_channels.channel.requires_reauth',
-      {
-        channelId: channel.id,
-        providerKey: channel.providerKey,
-        channelType: channel.channelType,
-        reason: classification.message,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId ?? null,
-      },
-      { persistent: true },
-    )
+    await markRequiresReauth(classification.message, em, channel, scope, startingProgress)
     return
   }
 
   if (classification.transient && attempt < POLL_CHANNEL_MAX_ATTEMPTS) {
     // Transient error — re-enqueue with backoff. Channel status stays
     // `connected` so the scheduler keeps it in rotation.
-    await em.flush()
+    const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
+      current.lastError = classification.message
+    })
+    if (!committed) return
     const next: PollChannelJobPayload = { ...payload, attempt: attempt + 1 }
     const queue = getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.poll)
     await queue.enqueue(next as unknown as Record<string, unknown>, {
@@ -408,6 +568,40 @@ async function handlePollError(
   }
 
   // Permanent or attempts exhausted — mark channel as error and stop the loop.
-  channel.status = 'error'
-  await em.flush()
+  await writePollFailure(em, channel, scope, startingProgress, (current) => {
+    current.lastError = classification.message
+    current.status = 'error'
+  })
+}
+
+type PollProgress = {
+  cursor: Record<string, unknown>
+  lastPolledAt: number | null
+  status: CommunicationChannel['status']
+  lastError: CommunicationChannel['lastError']
+  inboundSourcesUpdatedAt: number | null
+}
+
+function sameInboundSourcesVersion(startingProgress: PollProgress, current: CommunicationChannel): boolean {
+  return (current.inboundSourcesUpdatedAt?.getTime() ?? null) === startingProgress.inboundSourcesUpdatedAt
+}
+
+async function writePollFailure(
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+  update: (current: CommunicationChannel) => void,
+): Promise<boolean> {
+  const committed = await withLockedChannel(em, { ...channel, ...scope }, async (current, transaction) => {
+    if (!current.isActive || current.status !== startingProgress.status ||
+      current.lastError !== startingProgress.lastError ||
+      (current.lastPolledAt?.getTime() ?? null) !== startingProgress.lastPolledAt ||
+      !sameSyncState(startingProgress.cursor, current.channelState) ||
+      !sameInboundSourcesVersion(startingProgress, current)) return false
+    update(current)
+    await transaction.flush()
+    return true
+  })
+  return committed === true
 }

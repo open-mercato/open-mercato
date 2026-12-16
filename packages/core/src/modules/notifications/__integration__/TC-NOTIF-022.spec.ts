@@ -8,6 +8,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 test.describe('TC-NOTIF-022: Pending notification actions suppress duplicate submissions', () => {
   for (const input of ['keyboard', 'mouse'] as const) {
     test(`repeated ${input} input sends one action while pending`, async ({ page, keyboardFixture }) => {

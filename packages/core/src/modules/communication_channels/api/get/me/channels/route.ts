@@ -4,8 +4,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../data/entities'
+import { isAutomaticSyncEnabledForOrganization } from '../../../../lib/automatic-sync'
 import { isHubPolledChannel } from '../../../../lib/polling-eligibility'
 import type { ChannelAdapterRegistry } from '../../../../lib/registry'
+import { inboundSourcesVersion, readStoredInboundSources } from '../../../../lib/inbound-sources'
 
 export const metadata = {
   path: '/communication_channels/me/channels',
@@ -58,6 +60,11 @@ export async function GET(req: Request): Promise<Response> {
       serialize(channel, adapterRegistry),
     ),
     total: channels.length,
+    /** `false` when no scheduler polls this organization's channels, so mail arrives only on "Poll now" (#8804). */
+    automaticSyncEnabled: await isAutomaticSyncEnabledForOrganization(
+      container,
+      (auth as { orgId?: string | null }).orgId ?? null,
+    ),
   })
 }
 
@@ -66,12 +73,24 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
   // the `PushStatusSection` can render the "Re-register push" affordance.
   const channelState =
     (channel.channelState as
-      | { pushStatus?: string; lastPushError?: { code?: string; message?: string; at?: string } | null }
+      | {
+          pushStatus?: string
+          watchExpirationMs?: number
+          lastPushError?: { code?: string; message?: string; at?: string } | null
+        }
       | null) ?? null
   const pushStatus =
     typeof channelState?.pushStatus === 'string'
       ? (channelState.pushStatus as 'active' | 'inactive' | 'failed')
       : null
+  // `pushStatus` is only rewritten by a register/renew call, so a watch whose
+  // renewal never ran keeps reading 'active' after the provider dropped it (#8943).
+  const watchExpirationMs =
+    typeof channelState?.watchExpirationMs === 'number' && Number.isFinite(channelState.watchExpirationMs)
+      ? channelState.watchExpirationMs
+      : null
+  const pushExpiresAt = watchExpirationMs !== null ? new Date(watchExpirationMs).toISOString() : null
+  const pushExpired = pushStatus === 'active' && watchExpirationMs !== null && watchExpirationMs <= Date.now()
   const lastPushError =
     channelState?.lastPushError && typeof channelState.lastPushError === 'object'
       ? {
@@ -86,6 +105,8 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
   const supportsRealtimePush = !isHubPolledChannel(channel.capabilities)
   const adapter = adapterRegistry?.get(channel.providerKey)
   const supportsPushRegistration = typeof adapter?.registerPush === 'function'
+  const supportsInboundSources =
+    adapter?.capabilities?.inboundSources === true && typeof adapter?.listInboundSources === 'function'
   return {
     id: channel.id,
     providerKey: channel.providerKey,
@@ -103,9 +124,14 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
     pollIntervalSeconds: channel.pollIntervalSeconds ?? null,
     lastPolledAt: channel.lastPolledAt?.toISOString?.() ?? null,
     pushStatus,
+    pushExpiresAt,
+    pushExpired,
     lastPushError,
     supportsRealtimePush,
     supportsPushRegistration,
+    inboundSources: readStoredInboundSources(channel.inboundSources),
+    inboundSourcesVersion: inboundSourcesVersion(channel),
+    supportsInboundSources,
     createdAt: channel.createdAt?.toISOString?.() ?? null,
   }
 }

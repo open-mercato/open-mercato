@@ -6,7 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerInvitationService } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { inviteUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { inviteUserSchema, cancelInvitationSchema, type CancelInvitationInput } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { isOwnedCompanyEntity, isOwnedPersonEntity, resolveOwnedCompanyForPerson } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
@@ -16,16 +16,25 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
 import { readNormalizedEmailFromJsonRequest } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { sendCustomerInvitationEmail } from '@open-mercato/core/modules/customer_accounts/lib/invitationEmail'
+import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { CustomerUserInvitation } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerRole, CustomerUserInvitation } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { CancelInvitationResult } from '../../commands/invitations'
 
 const logger = createLogger('customer_accounts').child({ component: 'admin-users-invite' })
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export const metadata = {}
+export const metadata = {
+  DELETE: { requireAuth: true, requireFeatures: ['customer_accounts.invite'] },
+}
 
 function resolveInvitedByUserId(auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>): string | null {
   if (auth.isApiKey) return auth.userId ?? null
@@ -88,7 +97,7 @@ export async function GET(req: Request) {
     CustomerUserInvitation,
     where as any,
     {
-      orderBy: { createdAt: 'DESC' },
+      orderBy: { createdAt: 'DESC', id: 'DESC' },
       limit: pageSize,
       offset: (page - 1) * pageSize,
     },
@@ -122,6 +131,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
 
+  if (!auth.tenantId || !auth.orgId) {
+    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+  }
+
   const rateLimitEmail = await readNormalizedEmailFromJsonRequest(req)
   const { error: rateLimitError } = await checkAuthRateLimit({
     req,
@@ -148,6 +161,38 @@ export async function POST(req: Request) {
   const parsed = inviteUserSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
+  }
+
+  const inviteScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const requestedRoles = Array.from(new Set(parsed.data.roleIds))
+  const roles = await findWithDecryption(
+    container.resolve<EntityManager>('em'),
+    CustomerRole,
+    { id: { $in: requestedRoles }, ...inviteScope, deletedAt: null },
+    undefined,
+    inviteScope,
+  )
+  if (roles.length !== requestedRoles.length) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({
+      ok: false,
+      error: translate('customer_accounts.errors.invite_role_invalid', 'One or more invitation roles are invalid.'),
+    }, { status: 400 })
+  }
+  const inviterUserId = resolveInvitedByUserId(auth)
+  if (roles.some((role) => !role.customerAssignable)
+    && (!inviterUserId
+      || !await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], inviteScope)
+      || (auth.isApiKey && !await rbacService.userHasAllFeatures(
+        inviterUserId,
+        ['customer_accounts.invite', 'customer_accounts.roles.manage'],
+        inviteScope,
+      )))) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({
+      ok: false,
+      error: translate('customer_accounts.errors.invite_role_forbidden', 'You are not allowed to grant one or more invitation roles.'),
+    }, { status: 403 })
   }
 
   // Reject a customerEntityId the caller does not own. customerEntityId is the
@@ -193,17 +238,25 @@ export async function POST(req: Request) {
 
   const customerInvitationService = container.resolve('customerInvitationService') as CustomerInvitationService
 
-  const { invitation, rawToken, rollbackState } = await customerInvitationService.createInvitation(
-    parsed.data.email,
-    { tenantId: auth.tenantId!, organizationId: auth.orgId! },
-    {
-      customerEntityId: resolvedCustomerEntityId,
-      personEntityId: parsed.data.personEntityId || null,
-      roleIds: parsed.data.roleIds,
-      invitedByUserId: resolveInvitedByUserId(auth),
-      displayName: parsed.data.displayName || null,
-    },
-  )
+  let created: Awaited<ReturnType<CustomerInvitationService['createInvitation']>>
+  try {
+    created = await customerInvitationService.createInvitation(
+      parsed.data.email,
+      inviteScope,
+      {
+        customerEntityId: resolvedCustomerEntityId,
+        personEntityId: parsed.data.personEntityId || null,
+        roleIds: requestedRoles,
+        invitedByUserId: inviterUserId,
+        displayName: parsed.data.displayName || null,
+      },
+    )
+  } catch (error) {
+    if (!isCrudHttpError(error)) throw error
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ...translateCrudErrorBody(error.body, translate), ok: false }, { status: error.status })
+  }
+  const { invitation, rawToken, rollbackState } = created
 
   try {
     await sendCustomerInvitationEmail({
@@ -216,7 +269,7 @@ export async function POST(req: Request) {
   } catch (error) {
     logger.error('Invitation email failed', { err: error })
     try {
-      await customerInvitationService.rollbackInvitation(invitation, rollbackState)
+      await customerInvitationService.rollbackInvitation(invitation, rollbackState, hashToken(rawToken))
     } catch (rollbackError) {
       logger.error('Invitation rollback failed', { err: rollbackError })
     }
@@ -248,6 +301,63 @@ export async function POST(req: Request) {
   }, { status: 201 })
 }
 
+export async function DELETE(req: Request) {
+  const { translate } = await resolveTranslations()
+  const auth = await getAuthFromRequest(req)
+  if (!auth) {
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationAuth') }, { status: 401 })
+  }
+
+  if (!auth.tenantId || !auth.orgId) {
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationPermission') }, { status: 403 })
+  }
+  const container = await createRequestContainer()
+  const rbacService = container.resolve('rbacService') as RbacService
+  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  if (!await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.invite'], scope)) {
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationPermission') }, { status: 403 })
+  }
+
+  const parsed = cancelInvitationSchema.safeParse({ id: new URL(req.url).searchParams.get('id') })
+  if (!parsed.success) {
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationIdentifier') }, { status: 400 })
+  }
+
+  const userFeatures = await rbacService.getGrantedFeatures(auth.sub, scope)
+  const guarded = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { userId: auth.sub, ...scope, userFeatures },
+    input: {
+      resourceKind: 'customer_accounts:customer_user_invitation',
+      resourceId: parsed.data.id,
+      operation: 'update',
+      mutationPayload: parsed.data,
+    },
+  })
+  if (!guarded.ok) return guarded.response
+
+  const finalInput = cancelInvitationSchema.safeParse({ ...parsed.data, ...guarded.modifiedPayload })
+  if (!finalInput.success || finalInput.data.id !== parsed.data.id) {
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.errors.cancelInvitationIdentifier') }, { status: 400 })
+  }
+
+  const commandBus = container.resolve('commandBus') as CommandBus
+  await commandBus.execute<CancelInvitationInput, CancelInvitationResult>('customer_accounts.invitation.cancel', {
+    input: finalInput.data,
+    ctx: {
+      container,
+      auth,
+      organizationScope: { tenantId: scope.tenantId, selectedId: scope.organizationId, filterIds: [scope.organizationId], allowedIds: [scope.organizationId] },
+      selectedOrganizationId: scope.organizationId,
+      organizationIds: [scope.organizationId],
+      request: req,
+    },
+  })
+  await guarded.runAfterSuccess()
+  return NextResponse.json({ ok: true })
+}
+
 const successSchema = z.object({
   ok: z.literal(true),
   invitation: z.object({
@@ -270,6 +380,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Validation failed', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
+    { status: 409, description: 'A pending invitation for this email is linked to another person', schema: errorSchema },
     { status: 429, description: 'Too many invitation requests', schema: rateLimitErrorSchema },
     { status: 502, description: 'Invitation email could not be sent', schema: errorSchema },
   ],
@@ -314,7 +425,22 @@ const listMethodDoc: OpenApiMethodDoc = {
   ],
 }
 
+const cancelMethodDoc: OpenApiMethodDoc = {
+  summary: 'Cancel a pending customer invitation (admin)',
+  description: 'Withdraws a pending invitation within the caller tenant and organization. Missing, out-of-scope, accepted, expired, and already cancelled invitations receive the same neutral success response. Invitation tokens and recipient data are never returned.',
+  tags: ['Customer Accounts Admin'],
+  query: cancelInvitationSchema,
+  responses: [{ status: 200, description: 'Cancellation processed', schema: z.object({ ok: z.literal(true) }) }],
+  errors: [
+    { status: 400, description: 'Invalid invitation identifier', schema: errorSchema },
+    { status: 401, description: 'Not authenticated', schema: errorSchema },
+    { status: 403, description: 'Insufficient permissions or organization selection rejected', schema: errorSchema },
+    { status: 409, description: 'Mutation blocked by a registered guard', schema: errorSchema },
+    { status: 422, description: 'Mutation rejected by a registered guard', schema: errorSchema },
+  ],
+}
+
 export const openApi: OpenApiRouteDoc = {
   summary: 'Invite customer user (admin)',
-  methods: { GET: listMethodDoc, POST: methodDoc },
+  methods: { GET: listMethodDoc, POST: methodDoc, DELETE: cancelMethodDoc },
 }

@@ -1,10 +1,12 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extension-points'
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -16,6 +18,7 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
+import { countDecimalPlaces, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 
 type LinkRow = {
   id: string
@@ -23,14 +26,23 @@ type LinkRow = {
   slug: string
   pricingMode: 'fixed' | 'custom_amount' | 'price_list'
   fixedPriceAmount?: number | null
+  fixedPriceAmountExact?: string | null
   fixedPriceCurrencyCode?: string | null
   customAmountMin?: number | null
+  customAmountMinExact?: string | null
   customAmountMax?: number | null
+  customAmountMaxExact?: string | null
   customAmountCurrencyCode?: string | null
   status: 'draft' | 'active' | 'inactive'
   completionCount: number
   maxCompletions?: number | null
   createdAt?: string | null
+}
+
+function formatLinkAmount(exact: string | null | undefined, legacy: number | null | undefined): string {
+  const amount = resolveExactDecimal(exact, legacy)
+  if (amount === null) return '0.00'
+  return toDecimal(amount).toFixed(Math.max(2, countDecimalPlaces(amount)))
 }
 
 type ListResponse = {
@@ -40,17 +52,17 @@ type ListResponse = {
   totalIsCapped?: boolean
 }
 
-function formatDate(value: string | null | undefined): string {
+function formatDate(value: string | null | undefined, locale: string): string {
   if (!value) return '—'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString()
+  return formatDisplayDate(value, locale) ?? value
 }
 
 export default function CheckoutPayLinksPage() {
   const t = useT()
+  const locale = useLocale()
   const [rows, setRows] = React.useState<LinkRow[]>([])
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
@@ -150,14 +162,14 @@ export default function CheckoutPayLinksPage() {
       cell: ({ row }) => {
         if (row.original.pricingMode === 'fixed') {
           return t('checkout.admin.payLinks.pricing.fixed', {
-            amount: row.original.fixedPriceAmount?.toFixed(2) ?? '0.00',
+            amount: formatLinkAmount(row.original.fixedPriceAmountExact, row.original.fixedPriceAmount),
             currency: row.original.fixedPriceCurrencyCode ?? '',
           }).trim()
         }
         if (row.original.pricingMode === 'custom_amount') {
           return t('checkout.admin.payLinks.pricing.customAmount', {
-            min: row.original.customAmountMin?.toFixed(2) ?? '0.00',
-            max: row.original.customAmountMax?.toFixed(2) ?? '0.00',
+            min: formatLinkAmount(row.original.customAmountMinExact, row.original.customAmountMin),
+            max: formatLinkAmount(row.original.customAmountMaxExact, row.original.customAmountMax),
             currency: row.original.customAmountCurrencyCode ?? '',
           }).trim()
         }
@@ -181,9 +193,9 @@ export default function CheckoutPayLinksPage() {
     {
       accessorKey: 'createdAt',
       header: t('checkout.admin.payLinks.columns.created'),
-      cell: ({ row }) => formatDate(row.original.createdAt),
+      cell: ({ row }) => formatDate(row.original.createdAt, locale),
     },
-  ], [t])
+  ], [locale, t])
 
   return (
     <Page>

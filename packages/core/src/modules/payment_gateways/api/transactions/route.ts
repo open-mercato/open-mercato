@@ -1,7 +1,9 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GatewayTransaction } from '../../data/entities'
 import { listTransactionsQuerySchema } from '../../data/validators'
 import { paymentGatewaysTag } from '../openapi'
@@ -36,14 +38,19 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid query', details: parsed.error.flatten() }, { status: 400 })
   }
 
-  const { page, pageSize, search, providerKey, status } = parsed.data
+  const { page, pageSize, search, providerKey, status, sortField = 'createdAt', sortDir = 'desc' } = parsed.data
   const offset = (page - 1) * pageSize
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const em = container.resolve('em') as EntityManager
   const qb = em.createQueryBuilder(GatewayTransaction, 'gt')
 
   qb.where({
-    organizationId: auth.orgId,
+    organizationId,
     tenantId: auth.tenantId,
     deletedAt: null,
   })
@@ -67,7 +74,7 @@ export async function GET(req: Request) {
   }
 
   const countQb = qb.clone()
-  qb.orderBy({ createdAt: 'desc' })
+  qb.orderBy({ [sortField]: sortDir, id: sortDir })
   qb.limit(pageSize).offset(offset)
 
   const [items, total] = await Promise.all([
@@ -107,6 +114,7 @@ export const openApi = {
     GET: {
       summary: 'List payment transactions',
       tags: [paymentGatewaysTag],
+      query: listTransactionsQuerySchema,
       responses: [
         { status: 200, description: 'Payment transaction list' },
       ],

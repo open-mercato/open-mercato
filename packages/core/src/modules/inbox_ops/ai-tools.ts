@@ -9,6 +9,16 @@ import { inboxProposalCategoryEnum } from './data/validators'
 import { executeAction } from './lib/executionEngine'
 import { resolveConfiguredStructuredModel, withTimeout } from './lib/llmProvider'
 import { resolveOptionalEventBus } from './lib/eventBus'
+import {
+  emitCitations,
+  toRecordCitation,
+  type AiCitationCandidateCollector,
+} from '@open-mercato/shared/lib/ai/citations'
+import {
+  INBOX_PROPOSAL_ENTITY_ID,
+  buildInboxProposalCitationLabel,
+  buildInboxProposalHref,
+} from './lib/recordLinks'
 
 type ToolContext = {
   tenantId: string | null
@@ -17,6 +27,7 @@ type ToolContext = {
   container: AwilixContainer
   userFeatures: string[]
   isSuperAdmin: boolean
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 interface AiToolDefinition {
@@ -24,6 +35,7 @@ interface AiToolDefinition {
   description: string
   inputSchema: z.ZodType
   requiredFeatures?: string[]
+  tags?: string[]
   handler: (input: never, ctx: ToolContext) => Promise<unknown>
 }
 
@@ -36,6 +48,21 @@ function requireTenantContext(ctx: ToolContext): { tenantId: string; organizatio
     throw new Error('Tenant context is required')
   }
   return { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+}
+
+function emitProposalCitations(ctx: ToolContext, proposals: ReadonlyArray<{ id: string; summary?: unknown }>): void {
+  if (!ctx.citationCandidates) return
+  emitCitations(
+    ctx,
+    proposals.map((proposal) =>
+      toRecordCitation({
+        entityId: INBOX_PROPOSAL_ENTITY_ID,
+        recordId: proposal.id,
+        label: buildInboxProposalCitationLabel(proposal),
+        href: buildInboxProposalHref(proposal.id),
+      }),
+    ),
+  )
 }
 
 function resolveCrossModuleEntities(container: ToolContext['container']) {
@@ -93,6 +120,7 @@ Returns: total count and an array of proposals with id, summary, status, categor
       .describe('Filter proposals created on or before this date (ISO 8601)'),
   }),
   requiredFeatures: ['inbox_ops.proposals.view'],
+  tags: ['read', 'inbox_ops', 'citations'],
   handler: async (input: { status?: string; category?: string; limit?: number; dateFrom?: string; dateTo?: string }, ctx: ToolContext) => {
     const scope = requireTenantContext(ctx)
     const em = ctx.container.resolve<EntityManager>('em').fork()
@@ -152,6 +180,8 @@ Returns: total count and an array of proposals with id, summary, status, categor
     // Get total count for the filter
     const total = await em.count(InboxProposal, where)
 
+    emitProposalCitations(ctx, proposals)
+
     return {
       total,
       proposals: proposals.map((p) => ({
@@ -180,6 +210,7 @@ Returns: proposal with id, summary, status, category, confidence, actions array,
     proposalId: z.string().uuid().describe('The UUID of the proposal to retrieve'),
   }),
   requiredFeatures: ['inbox_ops.proposals.view'],
+  tags: ['read', 'inbox_ops', 'citations'],
   handler: async (input: { proposalId: string }, ctx: ToolContext) => {
     const scope = requireTenantContext(ctx)
     const em = ctx.container.resolve<EntityManager>('em').fork()
@@ -226,6 +257,8 @@ Returns: proposal with id, summary, status, category, confidence, actions array,
       undefined,
       scope,
     )
+
+    emitProposalCitations(ctx, [proposal])
 
     return {
       proposal: {

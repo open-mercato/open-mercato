@@ -18,9 +18,11 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Info, Zap, Minus, Plus, X } from 'lucide-react'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { deriveCurrentStep } from './deriveCurrentStep'
+import { computeCheckoutTotals, convertCheckoutPrice } from './checkoutTotals'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { formatDisplayDate, formatDisplayDateTime, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 
 const logger = createLogger('workflows')
 
@@ -67,6 +69,7 @@ interface WorkflowEvent {
 export default function CheckoutDemoPage() {
   const queryClient = useQueryClient()
   const t = useT()
+  const locale = useLocale()
   const [loading, setLoading] = useState(false)
   const [advancing, setAdvancing] = useState(false)
   const [result, setResult] = useState<WorkflowResult | null>(null)
@@ -255,17 +258,15 @@ export default function CheckoutDemoPage() {
 
   // Convert prices to selected currency (cart items are in USD by default)
   const exchangeRate = exchangeRates[selectedCurrency] || 1
-  const demoCart = cart.map(item => ({
-    ...item,
-    price: item.price * exchangeRate,
-  }))
+  const {
+    items: demoCart,
+    subtotal,
+    tax,
+    shipping,
+    total,
+  } = computeCheckoutTotals(cart, exchangeRate, selectedCurrency)
 
   const currencySymbol = currencySymbols[selectedCurrency] || selectedCurrency
-
-  const subtotal = demoCart.reduce((sum, item) => sum + item.price * item.quantity, 0)
-  const tax = subtotal * 0.08 // 8% tax
-  const shipping = 9.99 * exchangeRate
-  const total = subtotal + tax + shipping
 
   // Workflow steps for UI - use dynamic definition or fallback
   const workflowSteps: StepInfo[] = workflowDefinition?.definition?.steps || [
@@ -1016,7 +1017,7 @@ export default function CheckoutDemoPage() {
                         <SelectContent>
                           {products.map((product: any) => {
                             const basePrice = product.pricing?.unit_price_gross || product.pricing?.unit_price_net || 99.99
-                            const displayPrice = (basePrice * exchangeRate).toFixed(2)
+                            const displayPrice = convertCheckoutPrice(basePrice, exchangeRate, selectedCurrency).toFixed(2)
                             return (
                               <SelectItem key={product.id} value={product.id}>
                                 {product.title || product.display_name || 'Untitled'} - {currencySymbol}{displayPrice}
@@ -1452,7 +1453,7 @@ export default function CheckoutDemoPage() {
                   <div className="bg-gray-50 rounded-lg p-4 space-y-2">
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-600">{t('workflows.checkoutDemo.completed.orderDateLabel', 'Order Date:')}</span>
-                      <span className="text-gray-900">{new Date().toLocaleDateString()}</span>
+                      <span className="text-gray-900">{formatDisplayDate(new Date(), locale)}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-600">{t('workflows.checkoutDemo.completed.paymentMethodLabel', 'Payment Method:')}</span>
@@ -1645,7 +1646,7 @@ export default function CheckoutDemoPage() {
                               )}
                               {task.dueDate && (
                                 <p className="text-xs text-gray-500 mt-2">
-                                  {t('workflows.checkoutDemo.progress.duePrefix', 'Due: ')}{new Date(task.dueDate).toLocaleString()}
+                                  {t('workflows.checkoutDemo.progress.duePrefix', 'Due: ')}{formatDisplayDateTime(task.dueDate, locale)}
                                 </p>
                               )}
                             </div>
@@ -1768,7 +1769,7 @@ export default function CheckoutDemoPage() {
                           {formatEventType(event.eventType)}
                         </span>
                         <span className="text-xs text-gray-500">
-                          {new Date(event.occurredAt).toLocaleTimeString()}
+                          {formatDisplayTime(event.occurredAt, locale)}
                         </span>
                       </div>
                       {event.eventData && Object.keys(event.eventData).length > 0 && (

@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter } from './adapter'
+import { channelConnectionLockKey } from './channel-restore'
+import { syncState } from './channel-state-write'
 import { isUniqueViolation } from './pg-errors'
 
 /**
@@ -37,6 +41,13 @@ export interface CreateConnectedChannelRowArgs {
   displayName: string
   externalIdentifier: string | null
   credentialsRefId: string | null
+  /**
+   * Stores the credentials of the row this connect resolved to and returns the
+   * `credentialsRef` for it (`null` on failure). Called after the target row is
+   * known, so one channel never writes another's credentials. Overrides
+   * `credentialsRefId`.
+   */
+  persistCredentials?: (target: { channelId: string; organizationId: string | null; em: EntityManager }) => Promise<string | null>
   /** Connecting user, or `null` for a tenant-wide channel (push: FCM/APNs/Expo). */
   userId: string | null
   scope: { tenantId: string; organizationId: string | null }
@@ -47,12 +58,15 @@ export interface CreateConnectedChannelRowArgs {
   pollIntervalSeconds?: number | null
   /**
    * The identifier was reported by the adapter itself (not sniffed from the
-   * credential bag). Rows this user created for the same provider before the
-   * adapter reported one carry `external_identifier = NULL` and would never match
-   * the heal key, so the newest such row is adopted instead of inserting another
-   * one next to it.
+   * credential bag). The newest identifier-less row for this provider, user,
+   * and organization is adopted when no row matches the identifier.
    */
   adoptUnidentifiedChannel?: boolean
+  /**
+   * Cursor the adapter read at connect time. Stored only when credentials are
+   * available and the row has no `channelState`; an existing cursor wins.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 /**
@@ -65,12 +79,33 @@ export interface CreateConnectedChannelRowArgs {
  * When credentials could not be persisted (`credentialsRefId === null`) the row
  * is created in `requires_reauth` + `isActive=false` so workers don't poll a
  * credential-less channel; the user reconnects to recover.
+ *
+ * The reads and writes run in one transaction under the owner's connection lock
+ * (`channelConnectionLockKey`), which delete undo takes as well, so connects of
+ * one owner run one at a time and never interleave with a restore. The returned
+ * row belongs to that committed transaction's EntityManager, not to `args.em`.
  */
 export async function createConnectedChannelRow(
   args: CreateConnectedChannelRowArgs,
 ): Promise<CommunicationChannel> {
-  const { em, adapter, providerKey, displayName, externalIdentifier, credentialsRefId, userId, scope } = args
-  const credentialsAvailable = credentialsRefId !== null
+  const lockKey = channelConnectionLockKey(args.scope.tenantId, args.userId)
+  const connect = () => withAdvisoryXactLock(args.em, lockKey, (txEm) => connectChannelRow({ ...args, em: txEm }))
+  try {
+    return await connect()
+  } catch (err) {
+    // A writer outside the lock (seeding) took the heal key first and the
+    // partial unique index rejected our insert, rolling the transaction back.
+    // Run the connect again: the heal lookup now finds that row and updates it.
+    const hasHealKey = (args.adapter.channelType === 'push' && args.userId === null) || Boolean(args.externalIdentifier)
+    if (!isUniqueViolation(err) || !hasHealKey) throw err
+    return connect()
+  }
+}
+
+async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<CommunicationChannel> {
+  const { em, adapter, providerKey, displayName, externalIdentifier, userId, scope } = args
+  const resolveCredentialsRef = async (channelId: string, organizationId: string | null) =>
+    args.persistCredentials ? args.persistCredentials({ channelId, organizationId, em }) : args.credentialsRefId
 
   // A tenant-wide push channel (FCM/APNs/Expo, `user_id = NULL`) is a mailbox-less channel keyed on
   // (tenant, provider, channel_type='push', user_id NULL), enforced by
@@ -124,7 +159,8 @@ export async function createConnectedChannelRow(
   //    keyed on (tenant, provider, channel_type='push', user_id NULL). Without this
   //    every admin reconnect would insert a duplicate (fan-out takes the oldest per
   //    provider, so duplicates are silent noise + a concurrent-connect race).
-  // `null` ⇒ no dedup key (identifier-less non-push channel): always insert.
+  // `null` ⇒ no dedup key (identifier-less non-push channel): healed below by
+  // (owner, provider, organization) instead.
   const dedupeFilter = isTenantWidePush
     ? {
         tenantId: scope.tenantId,
@@ -151,7 +187,8 @@ export async function createConnectedChannelRow(
   // subscription. Backed by the partial unique indexes
   // `communication_channels_user_provider_external_uq` (mailbox) and
   // `communication_channels_tenant_push_provider_uq` (tenant push).
-  const applyConnectionState = (target: CommunicationChannel): void => {
+  const applyConnectionState = (target: CommunicationChannel, credentialsRefId: string | null): void => {
+    const credentialsAvailable = credentialsRefId !== null
     target.channelType = adapter.channelType
     target.displayName = displayName
     target.externalIdentifier = effectiveExternalIdentifier ?? null
@@ -161,12 +198,16 @@ export async function createConnectedChannelRow(
     target.pollIntervalSeconds = pollIntervalSeconds
     target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
+    target.connectedAt = new Date()
+    if (credentialsAvailable && args.initialChannelState && Object.keys(syncState(target.channelState)).length === 0) {
+      target.channelState = { ...target.channelState, ...args.initialChannelState }
+    }
   }
 
   if (dedupeFilter) {
     const existing = await findOneWithDecryption(em, CommunicationChannel, dedupeFilter, undefined, dscope)
     if (existing) {
-      applyConnectionState(existing)
+      applyConnectionState(existing, await resolveCredentialsRef(existing.id, existing.organizationId ?? null))
       await em.flush()
       return existing
     }
@@ -176,14 +217,17 @@ export async function createConnectedChannelRow(
     const unidentified = (await findWithDecryption(
       em,
       CommunicationChannel,
-      { tenantId: scope.tenantId, userId, providerKey, externalIdentifier: null, deletedAt: null },
+      { ...dscope, userId, providerKey, externalIdentifier: null, deletedAt: null },
       { orderBy: { createdAt: 'desc' } },
       dscope,
     )) as CommunicationChannel[]
     const [adopted, ...superseded] = unidentified
     if (adopted) {
-      // Per-user credentials are stored once per provider, so every older
-      // identifier-less row is a duplicate of the adopted one. Left active, a
+      const adoptedRef = await resolveCredentialsRef(adopted.id, adopted.organizationId ?? null)
+      if (adoptedRef === null) return adopted
+
+      // An identifier-less row cannot be told apart from the adopted one, so
+      // every older one is treated as its duplicate. Left active, a
       // stuck `requires_reauth` duplicate would keep its reauth banner forever.
       const inheritsPrimary = superseded.some((duplicate) => duplicate.isPrimary)
       // Postgres checks the partial `communication_channels_one_primary_per_user_uq`
@@ -202,7 +246,7 @@ export async function createConnectedChannelRow(
             }
           },
           () => {
-            applyConnectionState(adopted)
+            applyConnectionState(adopted, adoptedRef)
             if (inheritsPrimary) adopted.isPrimary = true
           },
         ],
@@ -212,7 +256,38 @@ export async function createConnectedChannelRow(
     }
   }
 
+  // Identifier-less reconnect: without an identifier there is one connection per
+  // (provider, owner, organization), so a live identifier-less row of this
+  // provider in this organization already holds it. Heal the newest one instead of
+  // inserting a second live row next to it — this is also what makes a reconnect
+  // that waited behind a delete undo heal the restored row.
+  if (!effectiveExternalIdentifier && !isTenantWidePush) {
+    const [current] = (await findWithDecryption(
+      em,
+      CommunicationChannel,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId ?? null,
+        userId,
+        providerKey,
+        externalIdentifier: null,
+        deletedAt: null,
+      },
+      { orderBy: { createdAt: 'desc' }, limit: 1 },
+      dscope,
+    )) as CommunicationChannel[]
+    if (current) {
+      applyConnectionState(current, await resolveCredentialsRef(current.id, current.organizationId ?? null))
+      await em.flush()
+      return current
+    }
+  }
+
+  const channelId = randomUUID()
+  const credentialsRefId = await resolveCredentialsRef(channelId, scope.organizationId ?? null)
+  const credentialsAvailable = credentialsRefId !== null
   const channel = em.create(CommunicationChannel, {
+    id: channelId,
     providerKey,
     channelType: adapter.channelType,
     displayName,
@@ -227,21 +302,10 @@ export async function createConnectedChannelRow(
     lastError: credentialsAvailable ? null : 'credentials_persist_failed',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId ?? null,
+    connectedAt: new Date(),
+    ...(credentialsAvailable && args.initialChannelState ? { channelState: args.initialChannelState } : {}),
   })
   em.persist(channel)
-  try {
-    await em.flush()
-    return channel
-  } catch (err) {
-    // Concurrent connect for the same mailbox won the race (partial unique index
-    // rejected ours). Re-select the winner on a clean fork and heal it so the
-    // caller still gets a single, connected channel.
-    if (!isUniqueViolation(err) || !dedupeFilter) throw err
-    const reEm = em.fork()
-    const winner = await findOneWithDecryption(reEm, CommunicationChannel, dedupeFilter, undefined, dscope)
-    if (!winner) throw err
-    applyConnectionState(winner)
-    await reEm.flush()
-    return winner
-  }
+  await em.flush()
+  return channel
 }

@@ -32,6 +32,7 @@ import {
   actionConflictResponseSchema,
   buildNotificationsCrudOpenApi,
   createPagedListResponseSchema,
+  errorResponseSchema,
   notificationItemSchema,
   scopeErrorResponseSchema,
 } from './openapi'
@@ -42,9 +43,7 @@ export const metadata = {
 }
 
 const NOTIFICATIONS_LIST_TTL_MS = 10_000
-// v2: the key gained the selected-organization scope (#4840). Bumping the version
-// retires v1 entries, which were shared across organizations for the same user.
-const NOTIFICATIONS_LIST_CACHE_VERSION = 2
+const NOTIFICATIONS_LIST_CACHE_VERSION = 3
 const NOTIFICATIONS_LIST_RESOURCE = 'notifications.notification'
 
 type NotificationsListPayload = {
@@ -104,7 +103,11 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url)
   const queryParams = Object.fromEntries(url.searchParams.entries())
-  const input = listNotificationsSchema.parse(queryParams)
+  const parsed = listNotificationsSchema.safeParse(queryParams)
+  if (!parsed.success) {
+    return notificationValidationErrorResponse(parsed.error)
+  }
+  const input = parsed.data
   const userId = scope.userId
   // Mirrors api/unread-count/route.ts: unrestricted and omitted legacy organization
   // scopes cannot be safely tagged for invalidation, because organization-specific
@@ -167,12 +170,15 @@ export async function GET(req: Request) {
     filters.sourceEntityId = input.sourceEntityId
   }
   if (input.since) {
-    filters.createdAt = { $gt: new Date(input.since) }
+    // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+    // `createdAt` (millisecond precision, not unique). Callers that re-poll with the newest
+    // `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+    filters.createdAt = { $gte: new Date(input.since) }
   }
 
   const [notifications, total] = await Promise.all([
     em.find(Notification, filters, {
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: 'desc', id: 'desc' },
       limit: input.pageSize,
       offset: (input.page - 1) * input.pageSize,
     }),
@@ -189,11 +195,17 @@ export async function GET(req: Request) {
     totalPages: Math.ceil(total / input.pageSize),
   }
 
-  if (cache && cacheKey) {
+  const cacheTtlMs = notifications.reduce(
+    (ttl, notification) => notification.expiresAt
+      ? Math.min(ttl, notification.expiresAt.getTime() - Date.now())
+      : ttl,
+    NOTIFICATIONS_LIST_TTL_MS,
+  )
+  if (cache && cacheKey && cacheTtlMs > 0) {
     try {
       await runWithCacheTenant(scope.tenantId, () =>
         cache.set(cacheKey, payload, {
-          ttl: NOTIFICATIONS_LIST_TTL_MS,
+          ttl: cacheTtlMs,
           tags: buildCollectionTags(
             NOTIFICATIONS_LIST_RESOURCE,
             scope.tenantId,
@@ -233,6 +245,7 @@ export async function POST(req: Request) {
         payload: parsed.data as Record<string, unknown>,
       },
       () => service.create(parsed.data, scope),
+      (notification) => notification.id,
     )
     if (!guarded.ok) return guarded.response
 
@@ -269,6 +282,7 @@ export const openApi: OpenApiRouteDoc = {
       ...notificationsCrudGet,
       errors: [
         ...(notificationsCrudGet.errors ?? []),
+        { status: 400, description: 'Invalid query parameters', schema: errorResponseSchema },
         {
           status: 403,
           description: `Request could not be resolved to a tenant scope (code: ${TENANT_SCOPE_REQUIRED_ERROR_CODE})`,

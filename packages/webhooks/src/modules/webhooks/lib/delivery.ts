@@ -1,9 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { buildWebhookHeaders, generateMessageId } from '@open-mercato/shared/lib/webhooks'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { emitWebhooksEvent } from '../events'
-import { enqueueWebhookDelivery } from './queue'
+import { enqueueWebhookDeliveryFromJob } from './queue'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from './integration-state'
 import { sanitizeWebhookCustomHeaders } from './custom-headers'
 import {
@@ -11,6 +13,7 @@ import {
   safeWebhookFetch,
   UnsafeWebhookUrlError,
 } from './url-safety'
+import { readWebhookResponseBody, WEBHOOK_RESPONSE_BODY_LIMIT_BYTES } from './response-body'
 import {
   invalidateWebhookSubscriptionCacheFor,
   type WebhookCacheDependencyResolver,
@@ -27,7 +30,15 @@ export interface CreateWebhookDeliveryInput {
   webhook: WebhookEntity
   eventId: string
   payload: Record<string, unknown>
+  messageId?: string
 }
+
+const logger = createLogger('webhooks')
+
+const CLAIMABLE_DELIVERY_STATUSES: ReadonlySet<string> = new Set(['pending', 'sending'])
+const SENDING_LEASE_GRACE_MS = 15_000
+const CLAIM_RECHECK_MARGIN_MS = 1_000
+const RETRY_DUE_TOLERANCE_MS = 1_000
 
 type ProcessWebhookDeliveryOptions = {
   scheduleRetries?: boolean
@@ -51,7 +62,7 @@ export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): 
   const delivery = input.em.create(WebhookDeliveryEntity, {
     webhookId: input.webhook.id,
     eventType: input.eventId,
-    messageId: generateMessageId(),
+    messageId: input.messageId ?? generateMessageId(),
     payload: bodyPayload,
     status: 'pending',
     attemptNumber: 0,
@@ -87,6 +98,7 @@ export async function processWebhookDeliveryJob(
   })
 
   if (!delivery) return null
+  if (!CLAIMABLE_DELIVERY_STATUSES.has(delivery.status)) return null
 
   const webhook = await findOneWithDecryption(
     em,
@@ -101,6 +113,32 @@ export async function processWebhookDeliveryJob(
     { tenantId: job.tenantId, organizationId: job.organizationId },
   )
 
+  const claimedAt = new Date()
+  const leaseMs = (webhook?.timeoutMs ?? 0) + SENDING_LEASE_GRACE_MS
+  const claimed = await claimWebhookDelivery(em, delivery, claimedAt, leaseMs)
+  if (!claimed) {
+    if (options.scheduleRetries !== false) {
+      const retryDueInMs = (delivery.nextRetryAt?.getTime() ?? 0) - claimedAt.getTime()
+      await scheduleWebhookDeliveryClaimRecheck(job, Math.max(leaseMs, retryDueInMs))
+    }
+    return null
+  }
+
+  try {
+    return await processClaimedWebhookDelivery(em, delivery, webhook, options, claimedAt)
+  } catch (error) {
+    await releaseWebhookDeliveryClaim(em, delivery, claimedAt)
+    throw error
+  }
+}
+
+async function processClaimedWebhookDelivery(
+  em: EntityManager,
+  delivery: WebhookDeliveryEntity,
+  webhook: WebhookEntity | null,
+  options: ProcessWebhookDeliveryOptions,
+  claimedAt: Date,
+): Promise<{ status: string; deliveryId: string }> {
   if (!webhook) {
     delivery.status = 'failed'
     delivery.errorMessage = 'Webhook not found'
@@ -144,8 +182,11 @@ export async function processWebhookDeliveryJob(
   const bodyPayload = normalizeWebhookBody(delivery.eventType, delivery.payload)
   delivery.payload = bodyPayload
   delivery.status = 'sending'
-  delivery.lastAttemptAt = new Date()
+  delivery.lastAttemptAt = claimedAt
   delivery.errorMessage = null
+  delivery.responseStatus = null
+  delivery.responseHeaders = null
+  delivery.responseBody = null
   await em.flush()
 
   const body = JSON.stringify(bodyPayload)
@@ -165,6 +206,7 @@ export async function processWebhookDeliveryJob(
     const timeoutId = setTimeout(() => controller.abort(), webhook.timeoutMs)
 
     let response: Response
+    let responseBody: string
     try {
       response = await safeWebhookFetch(webhook.url, {
         method: webhook.httpMethod,
@@ -177,14 +219,18 @@ export async function processWebhookDeliveryJob(
         body,
         signal: controller.signal,
       })
+      delivery.responseStatus = response.status
+      delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+      responseBody = await readWebhookResponseBody(response, {
+        maxBytes: WEBHOOK_RESPONSE_BODY_LIMIT_BYTES,
+        signal: controller.signal,
+      })
     } finally {
       clearTimeout(timeoutId)
     }
 
     delivery.attemptNumber += 1
-    delivery.responseStatus = response.status
-    delivery.responseBody = (await response.text()).slice(0, 4096)
-    delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+    delivery.responseBody = responseBody
     delivery.durationMs = Date.now() - delivery.enqueuedAt.getTime()
     delivery.lastAttemptAt = new Date()
 
@@ -279,6 +325,90 @@ export async function processWebhookDeliveryJob(
   }
 }
 
+async function claimWebhookDelivery(
+  em: EntityManager,
+  delivery: WebhookDeliveryEntity,
+  claimedAt: Date,
+  leaseMs: number,
+): Promise<boolean> {
+  const staleSendingBefore = new Date(claimedAt.getTime() - leaseMs)
+  const retryDueBy = new Date(claimedAt.getTime() + RETRY_DUE_TOLERANCE_MS)
+  const affected = await em.nativeUpdate(
+    WebhookDeliveryEntity,
+    {
+      id: delivery.id,
+      tenantId: delivery.tenantId,
+      organizationId: delivery.organizationId,
+      $or: [
+        { status: 'pending', nextRetryAt: null },
+        { status: 'pending', nextRetryAt: { $lte: retryDueBy } },
+        { status: 'sending', lastAttemptAt: { $lt: staleSendingBefore } },
+      ],
+    },
+    { status: 'sending', lastAttemptAt: claimedAt, errorMessage: null, updatedAt: claimedAt },
+  )
+  return affected > 0
+}
+
+export async function resetWebhookDeliveryForRetry(
+  em: EntityManager,
+  delivery: WebhookDeliveryEntity,
+  webhookTimeoutMs: number,
+): Promise<boolean> {
+  const resetAt = new Date()
+  const staleSendingBefore = new Date(resetAt.getTime() - (webhookTimeoutMs + SENDING_LEASE_GRACE_MS))
+  const affected = await em.nativeUpdate(
+    WebhookDeliveryEntity,
+    {
+      id: delivery.id,
+      tenantId: delivery.tenantId,
+      organizationId: delivery.organizationId,
+      $or: [
+        { status: { $ne: 'sending' } },
+        { status: 'sending', lastAttemptAt: null },
+        { status: 'sending', lastAttemptAt: { $lt: staleSendingBefore } },
+      ],
+    },
+    { status: 'pending', nextRetryAt: null, errorMessage: null, updatedAt: resetAt },
+  )
+  if (affected === 0) return false
+  delivery.status = 'pending'
+  delivery.nextRetryAt = null
+  delivery.errorMessage = null
+  delivery.updatedAt = resetAt
+  return true
+}
+
+async function releaseWebhookDeliveryClaim(
+  em: EntityManager,
+  delivery: WebhookDeliveryEntity,
+  claimedAt: Date,
+): Promise<void> {
+  try {
+    await em.nativeUpdate(
+      WebhookDeliveryEntity,
+      {
+        id: delivery.id,
+        tenantId: delivery.tenantId,
+        organizationId: delivery.organizationId,
+        status: 'sending',
+        lastAttemptAt: claimedAt,
+      },
+      { status: 'pending', updatedAt: new Date() },
+    )
+  } catch (error) {
+    logger.error('Failed to release webhook delivery claim', { deliveryId: delivery.id, err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'webhooks', code: 'webhooks.delivery_claim_release_failed' })
+  }
+}
+
+async function scheduleWebhookDeliveryClaimRecheck(job: WebhookDeliveryJob, waitMs: number): Promise<void> {
+  await enqueueWebhookDeliveryFromJob(
+    { deliveryId: job.deliveryId, tenantId: job.tenantId, organizationId: job.organizationId },
+    waitMs + CLAIM_RECHECK_MARGIN_MS,
+  )
+}
+
 type RecordWebhookSafetyFailureInput = {
   em: EntityManager
   delivery: WebhookDeliveryEntity
@@ -342,7 +472,7 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
 
     if (input.scheduleRetries) {
       try {
-        await enqueueWebhookDelivery(
+        await enqueueWebhookDeliveryFromJob(
           {
             deliveryId: delivery.id,
             tenantId: delivery.tenantId,

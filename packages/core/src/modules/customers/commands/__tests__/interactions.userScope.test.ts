@@ -54,6 +54,7 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CustomerActivity, CustomerEntity, CustomerInteraction } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ensureCanonicalActivityBridge } from '../../lib/legacyActivityBridge'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../../lib/interactionCompatibility'
 import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../../lib/conversationShares'
@@ -125,6 +126,7 @@ function createHarness(interaction = createInteraction(), authOverrides: Record<
   ]
   const em = {
     findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>) => {
+      if (entity === Organization) return { id: filters.id }
       if (entity === User) {
         const user = users.find((candidate) => candidate.id === filters.id && candidate.tenantId === filters.tenantId && (filters.organizationId === undefined || candidate.organizationId === filters.organizationId) && (filters.deletedAt === undefined || candidate.deletedAt === filters.deletedAt))
         return user ?? null

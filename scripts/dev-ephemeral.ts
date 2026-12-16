@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { constants as fsConstants, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,9 @@ import {
   redactPostgresUrl,
 } from '../packages/cli/src/lib/testing/runtime-utils'
 import { createDevSplashCodingFlow } from './dev-splash-coding-flow.mjs'
+import { createEnvFileFromExample } from './dev-env-file.mjs'
+import { resolveEphemeralEncryptionKeyEnv } from './dev-ephemeral-encryption-key.mjs'
+import { createEphemeralDatabaseGuard } from '../packages/cli/src/lib/testing/ephemeral-database-guard'
 import { createEphemeralShutdownController } from './dev-ephemeral-shutdown.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
 import { normalizeSplashDisplayState } from './dev-splash-state.mjs'
@@ -166,6 +169,7 @@ let splashServer: ReturnType<typeof createServer> | null = null
 let splashHtmlTemplate: string | null = null
 let splashLogoSvg: string | null = null
 let shuttingDown = false
+let ephemeralDatabaseGuardDirectory: string | null = null
 const codingFlow = createDevSplashCodingFlow({
   env: process.env,
   platform: process.platform,
@@ -477,6 +481,7 @@ const shutdownController = createEphemeralShutdownController({
   beforeExit: () => {
     announceShutdown()
     closeSplashServer()
+    if (ephemeralDatabaseGuardDirectory) rmSync(ephemeralDatabaseGuardDirectory, { recursive: true, force: true })
   },
   onInterrupt: () => {
     announceShutdown()
@@ -506,8 +511,8 @@ async function ensureEnvFile(): Promise<void> {
     return
   }
 
-  await copyFile(envExamplePath, envPath)
-  console.log('[dev:ephemeral] Created apps/mercato/.env from apps/mercato/.env.example.')
+  createEnvFileFromExample(envExamplePath, envPath)
+  console.log('[dev:ephemeral] Created apps/mercato/.env from apps/mercato/.env.example with a generated tenant encryption key.')
 }
 
 function runCommand(command: string, args: string[], options: { env?: NodeJS.ProcessEnv } = {}): Promise<number> {
@@ -1193,16 +1198,19 @@ async function main(): Promise<void> {
       defaultHostname: '127.0.0.1',
     }).url
 
+    Object.assign(process.env, resolveEphemeralEncryptionKeyEnv({ envPath, env: process.env }))
     const initEnvironment = {
       ...process.env,
       DATABASE_URL: postgres.databaseUrl,
       APP_URL: baseUrl,
       NEXT_PUBLIC_APP_URL: baseUrl,
     }
+    ephemeralDatabaseGuardDirectory = path.join(projectRootDirectory, '.mercato', 'ephemeral-database-guards', postgres.containerId)
+    const guardPath = await createEphemeralDatabaseGuard(postgres.databaseUrl, postgres.databaseName, ephemeralDatabaseGuardDirectory)
     const initializeExitCode = await runCompactStage(
       'Initializing app against ephemeral PostgreSQL',
       'yarn',
-      ['initialize', '--', '--reinstall'],
+      ['initialize', '--', '--reinstall', `--ephemeral-database-guard=${guardPath}`],
       {
         env: initEnvironment,
         phase: 'Ephemeral dev environment is starting...',

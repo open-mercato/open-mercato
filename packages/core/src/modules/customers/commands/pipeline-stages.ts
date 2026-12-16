@@ -13,7 +13,7 @@ import {
   type PipelineStageDeleteInput,
   type PipelineStageReorderInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope, ensureDictionaryEntry, invalidateDictionaryKindCaches } from './shared'
+import { ensureOrganizationBelongsToTenant, ensureOrganizationScope, ensureTenantScope, ensureDictionaryEntry, invalidateDictionaryKindCaches } from './shared'
 import { CrudHttpError, badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -30,6 +30,7 @@ const createPipelineStageCommand: CommandHandler<PipelineStageCreateInput, { sta
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const pipeline = await findOneWithDecryption(
       em,
       CustomerPipeline,
@@ -71,6 +72,7 @@ const createPipelineStageCommand: CommandHandler<PipelineStageCreateInput, { sta
       pipelineId: parsed.pipelineId,
       label: parsed.label,
       order: insertOrder,
+      defaultProbability: parsed.defaultProbability ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
     })
@@ -144,6 +146,7 @@ const updatePipelineStageCommand: CommandHandler<PipelineStageUpdateInput, void>
       () => {
         if (parsed.label !== undefined) stage.label = parsed.label
         if (parsed.order !== undefined) stage.order = parsed.order
+        if (parsed.defaultProbability !== undefined) stage.defaultProbability = parsed.defaultProbability
         stage.updatedAt = new Date()
       },
       async () => {

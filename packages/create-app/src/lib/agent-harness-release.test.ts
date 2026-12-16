@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { buildRegistryConfig } from '../index.ts'
 
 const releaseScript = fileURLToPath(new URL('../../agentic/shared/scripts/run-agent-harness-release.mjs', import.meta.url))
 const releaseSchema = fileURLToPath(new URL('../../agentic/shared/ai/harness/release-result.schema.json', import.meta.url))
@@ -24,6 +25,7 @@ const release = await import(pathToFileURL(releaseScript).href) as {
     step: { runner: string; lane: string; modelSelector: string; expectedCaseIds: string[] }
     cases: Array<{ id: string; timeoutMs?: number }>
     caseTimeout: number
+    reasoningEffort?: string
   }) => { args: string[]; timeout: number }
   DEFAULT_CASE_TIMEOUT_MS: number
   ROUTING_STEP_SLACK_MS: number
@@ -167,6 +169,17 @@ test('the routing step passes the operator case timeout through and budgets its 
   assert.deepEqual(portability.args.slice(-2), ['--timeout', '600000'])
   assert.equal(portability.timeout, 60_000 + 600_000 + 600_000)
 
+  const codexEffort = release.routingInvocation({
+    evaluator, root, cases, caseTimeout: release.DEFAULT_CASE_TIMEOUT_MS, reasoningEffort: 'high',
+    step: { ...primary, lane: 'portability', runner: 'codex', modelSelector: 'gpt-5.4-mini' },
+  })
+  assert.deepEqual(codexEffort.args.slice(-2), ['--reasoning-effort', 'high'])
+
+  const claudeEffort = release.routingInvocation({
+    evaluator, root, step: primary, cases, caseTimeout: release.DEFAULT_CASE_TIMEOUT_MS, reasoningEffort: 'high',
+  })
+  assert.ok(!claudeEffort.args.includes('--reasoning-effort'), claudeEffort.args.join(' '))
+
   // The slack is a second constant this budget is built from, so it gets the same treatment the
   // default does: exported and pinned to its literal here, while the budget assertions above stay
   // on hardcoded numbers. Deriving those from release.ROUTING_STEP_SLACK_MS would make them
@@ -262,7 +275,7 @@ test('release plan derives every count and command from catalog and matrix data'
   assert.deepEqual(plan.violations, [])
   assert.deepEqual(plan.catalog, { caseCount: 3, writableCaseCount: 2, reviewEligibleCaseCount: 2 })
   assert.deepEqual(plan.coverage.deterministic.configuredCaseIds, ['OMH-001', 'OMH-002', 'OMH-003'])
-  assert.deepEqual(plan.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null })
+  assert.deepEqual(plan.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null, reasoningEffort: null })
   assert.deepEqual(plan.coverage.writable.configuredCaseIds, ['OMH-002', 'OMH-003'])
   assert.deepEqual(plan.coverage.review.configuredCaseIds, ['OMH-002', 'OMH-003'])
   assert.deepEqual(plan.steps.map((step: { id: string }) => step.id), [
@@ -289,7 +302,7 @@ test('release preflight selects one primary runner and an optional distinct port
   claudeInput.primaryRunner = 'claude'
   claudeInput.portabilityRunner = 'codex'
   const claude = release.buildReleasePlan(claudeInput)
-  assert.deepEqual(claude.runnerPolicy, { primaryRunner: 'claude', portabilityRunner: 'codex' })
+  assert.deepEqual(claude.runnerPolicy, { primaryRunner: 'claude', portabilityRunner: 'codex', reasoningEffort: null })
   assert.deepEqual(claude.coverage.routing.map((entry: any) => [entry.lane, entry.runner, entry.expectedCaseIds]), [
     ['primary', 'claude', ['OMH-001', 'OMH-002', 'OMH-003']],
     ['portability', 'codex', ['OMH-002', 'OMH-003']],
@@ -438,8 +451,16 @@ test('automatic target preparation rejects local environment, auth-store, creden
   }
 })
 
+function generatedScaffoldYarnConfig(registry?: string): string {
+  const template = fs.readFileSync(new URL('../../template/.yarnrc.yml.template', import.meta.url), 'utf8')
+  return template.replace('{{REGISTRY_CONFIG}}', registry ? buildRegistryConfig(registry) : '')
+}
+
 test('automatic target preparation accepts generated and Yarn-migrated credential-free config', { skip: process.platform === 'win32' }, () => {
   const safeConfigs = [
+    generatedScaffoldYarnConfig(),
+    generatedScaffoldYarnConfig('http://localhost:4873'),
+    generatedScaffoldYarnConfig('https://registry.example.com/npm'),
     `nodeLinker: node-modules
 unsafeHttpWhitelist:
   - "localhost"
@@ -512,7 +533,18 @@ unsafeHttpWhitelist:
 })
 
 test('automatic target preparation rejects auth-bearing or non-generated Yarn config', { skip: process.platform === 'win32' }, () => {
+  const generated = generatedScaffoldYarnConfig('http://localhost:4873')
   const unsafeConfigs = [
+    generated.replace('npmMinimalAgeGate: 5d', 'npmMinimalAgeGate: 1d'),
+    generated.replace('  - "@open-mercato/*"', '  - "@open-mercato/*"\n  - "**"'),
+    generated.replace('  - "@open-mercato/*"', '  - "@other/*"'),
+    generated.replace('  - "host.docker.internal"', '  - "host.docker.internal"\n  - "another.example.com"'),
+    generated.replace('npmScopes:', 'npmRegistryServer: "https://registry.example.com"\nnpmScopes:'),
+    generated.replace('  open-mercato:', '  other:'),
+    generated.replace('    npmMinimalAgeGate: 0', '    npmAuthToken: "fixture-token"\n    npmMinimalAgeGate: 0'),
+    generated.replace('nodeLinker: node-modules', 'nodeLinker: node-modules\n# fixture-secret'),
+    generatedScaffoldYarnConfig('https://fixture:fixture@registry.example.com'),
+    generatedScaffoldYarnConfig('https://registry.example.com?token=fixture'),
     `nodeLinker: node-modules
 npmScopes:
   open-mercato:
@@ -783,6 +815,7 @@ test('minimal validation environment omits provider secrets and process diagnost
   const fakeYarn = path.join(target, 'fake-yarn.cjs')
   fs.writeFileSync(fakeYarn, `#!/usr/bin/env node
 if (process.env.FAKE_PROVIDER_SECRET) process.exit(21)
+if (process.env.NODE_ENV !== 'production') process.exit(22)
 console.error(${JSON.stringify(`${scalar} ${databaseUrl}`)})
 process.exit(7)
 `)
@@ -792,6 +825,7 @@ process.exit(7)
   try {
     const minimal = release.createMinimalValidationEnvironment(environmentRoot)
     assert.equal(minimal.env.FAKE_PROVIDER_SECRET, undefined)
+    assert.equal(minimal.env.NODE_ENV, undefined)
     const [result] = release.runTargetValidationSteps({
       steps: [{ id: 'target-validation:OMH-002:lint', kind: 'target-validation', caseId: 'OMH-002', command: 'yarn lint' }],
       target,
@@ -1398,6 +1432,53 @@ test('release command requires one explicit primary runner and rejects a duplica
   assert.match(duplicate.stderr, /must differ/)
 })
 
+test('release command validates --reasoning-effort level and requires a codex lane', () => {
+  const unusedTargets = path.join(os.tmpdir(), 'om-release-unused-targets')
+  const invalidLevel = spawnSync(process.execPath, [
+    releaseScript, '--runner', 'codex', '--reasoning-effort', 'ultra',
+    '--prepare-targets', unusedTargets, '--acknowledge-writes',
+  ], { encoding: 'utf8' })
+  assert.equal(invalidLevel.status, 2, `${invalidLevel.stdout}\n${invalidLevel.stderr}`)
+  assert.match(invalidLevel.stderr, /--reasoning-effort must be minimal, low, medium, high, or xhigh/)
+
+  const claudeOnly = spawnSync(process.execPath, [
+    releaseScript, '--runner', 'claude', '--reasoning-effort', 'high',
+    '--prepare-targets', unusedTargets, '--acknowledge-writes',
+  ], { encoding: 'utf8' })
+  assert.equal(claudeOnly.status, 2, `${claudeOnly.stdout}\n${claudeOnly.stderr}`)
+  assert.match(claudeOnly.stderr, /--reasoning-effort applies only when a codex lane is selected/)
+})
+
+test('release plan, schema, and codex lanes record and forward non-null reasoningEffort', () => {
+  const input = releaseInputs()
+  const plan = release.buildReleasePlan({ ...input, reasoningEffort: 'high' })
+  assert.deepEqual(plan.violations, [])
+  assert.deepEqual(plan.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null, reasoningEffort: 'high' })
+
+  const claudeWithPortability = releaseInputs()
+  claudeWithPortability.primaryRunner = 'claude'
+  claudeWithPortability.portabilityRunner = 'codex'
+  const claudePlan = release.buildReleasePlan({ ...claudeWithPortability, reasoningEffort: 'medium' })
+  assert.deepEqual(claudePlan.violations, [])
+  assert.deepEqual(claudePlan.runnerPolicy, { primaryRunner: 'claude', portabilityRunner: 'codex', reasoningEffort: 'medium' })
+
+  const schema = JSON.parse(fs.readFileSync(releaseSchema, 'utf8')) as {
+    properties: {
+      runnerPolicy: {
+        required: string[]
+        properties: { reasoningEffort: { type: string[]; enum: Array<string | null> } }
+      }
+    }
+  }
+  assert.deepEqual(schema.properties.runnerPolicy.required, ['primaryRunner', 'portabilityRunner'])
+  assert.deepEqual(schema.properties.runnerPolicy.properties.reasoningEffort.enum, ['minimal', 'low', 'medium', 'high', 'xhigh', null])
+
+  const releaseSource = fs.readFileSync(releaseScript, 'utf8')
+  assert.match(releaseSource, /writableStep\.runner === 'codex' && options\.reasoningEffort \? \['--reasoning-effort', options\.reasoningEffort\] : \[\]/)
+  assert.match(releaseSource, /reviewStep\.runner === 'codex' && options\.reasoningEffort \? \['--reasoning-effort', options\.reasoningEffort\] : \[\]/)
+  assert.match(fs.readFileSync(releaseDoc, 'utf8'), /runnerPolicy[\s\S]{0,160}reasoningEffort/)
+})
+
 test('release preflight names newly writable business coverage instead of assuming a fixed matrix size', () => {
   const input = releaseInputs()
   input.cases.push({
@@ -1440,7 +1521,7 @@ test('quality metrics expose first-pass, correction, context, review, and catego
   assert.equal(metrics.reviewVerdicts.requestChanges, 1)
 })
 
-test('release command fails closed before execution and stores a sanitized exact coverage report', { skip: !targetSandboxAvailable }, () => {
+test('release command fails closed and stores a report compatible with legacy v1 runner policies', { skip: !targetSandboxAvailable }, async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'om-release-controller-')))
   const harness = path.join(root, '.ai', 'harness')
   fs.mkdirSync(path.join(harness, 'fixtures'), { recursive: true })
@@ -1466,7 +1547,14 @@ test('release command fails closed before execution and stores a sanitized exact
     const [file] = fs.readdirSync(resultDirectory)
     const report = JSON.parse(fs.readFileSync(path.join(resultDirectory, file), 'utf8'))
     assert.equal(report.status, 'fail')
-    assert.deepEqual(report.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null })
+    assert.deepEqual(report.runnerPolicy, { primaryRunner: 'codex', portabilityRunner: null, reasoningEffort: null })
+    const validator = await import(new URL('../../agentic/shared/scripts/validate-knowledge-change.mjs', import.meta.url).href) as {
+      validateJsonSchema: (value: unknown, schema: unknown) => string[]
+    }
+    const schema = JSON.parse(fs.readFileSync(releaseSchema, 'utf8'))
+    const legacyReport = { ...report, runnerPolicy: { primaryRunner: 'codex', portabilityRunner: null } }
+    assert.equal(legacyReport.schemaVersion, 1)
+    assert.deepEqual(validator.validateJsonSchema(legacyReport, schema), [])
     assert.deepEqual(report.coverage.writable.missingTargetCaseIds, ['OMH-002', 'OMH-003'])
     assert.deepEqual(report.steps, [])
     assert.equal(report.metrics.outcomes.results, 0)

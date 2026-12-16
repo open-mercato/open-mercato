@@ -6,7 +6,8 @@ import { RotateCw } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -100,6 +101,7 @@ const DELIVERY_AUTO_REFRESH_INTERVAL_MS = 30000
 export default function WebhookDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
   const t = useT()
+  const locale = useLocale()
   const webhookId = params?.id ?? null
 
   const [webhook, setWebhook] = React.useState<Webhook | null>(null)
@@ -424,11 +426,10 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
       accessorKey: 'createdAt',
       header: t('webhooks.deliveries.columns.enqueuedAt'),
       cell: ({ row }) => {
-        try { return new Date(row.original.enqueuedAt).toLocaleString() }
-        catch { return '—' }
+        return formatDisplayDateTime(row.original.enqueuedAt, locale) ?? '—'
       },
     },
-  ], [t])
+  ], [t, locale])
 
   const fields = React.useMemo(() => buildWebhookFormFields(t), [t])
   const groups = React.useMemo(() => buildWebhookFormGroups(t), [t])
@@ -561,7 +562,7 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
               <AlertDescription>{t('webhooks.detail.signatureTip')}</AlertDescription>
             </Alert>
           </div>
-          <div className="grid grid-cols-2 gap-4 text-sm">
+          <div className="grid grid-cols-1 gap-4 text-sm md:grid-cols-2">
             <div>
               <span className="text-muted-foreground">{t('webhooks.form.url')}:</span>
               <code className="ml-2 text-xs break-all">{webhook.url}</code>
@@ -570,9 +571,9 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
               <span className="text-muted-foreground">{t('webhooks.form.httpMethod')}:</span>
               <span className="ml-2">{webhook.httpMethod}</span>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-muted-foreground">{t('webhooks.form.subscribedEvents')}:</span>
-              <span className="ml-2 text-xs">{webhook.subscribedEvents.join(', ')}</span>
+              <span className="ml-2 break-all text-xs">{webhook.subscribedEvents.join(', ')}</span>
             </div>
             <div>
               <span className="text-muted-foreground">{t('webhooks.form.maxRetries')}:</span>
@@ -616,9 +617,9 @@ export default function WebhookDetailPage({ params }: { params?: { id?: string }
               <span className="text-muted-foreground">{t('webhooks.detail.previousSecretSetAt')}:</span>
               <span className="ml-2">{webhook.previousSecretSetAt ?? '—'}</span>
             </div>
-            <div className="col-span-2">
+            <div className="min-w-0 md:col-span-2">
               <span className="text-muted-foreground">{t('webhooks.form.customHeaders')}:</span>
-              <pre className="mt-2 rounded border bg-muted/50 p-3 text-xs">
+              <pre className="mt-2 overflow-auto rounded border bg-muted/50 p-3 text-xs">
                 {webhook.customHeaders ? JSON.stringify(webhook.customHeaders, null, 2) : '—'}
               </pre>
             </div>

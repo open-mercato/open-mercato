@@ -16,7 +16,7 @@
 
 ## Never
 
-- Never put executable `.spec.ts` files under `.ai/qa/tests`; that directory is for shared Playwright config.
+- Never put executable `.spec.ts` files under `.ai/qa/tests` (except the `__no_tests__/` sentinel `playwright.config.ts` matches when no specs are selected); that directory is for shared Playwright config.
 - Never rely on seeded/demo data being present.
 - Never leave broken tests; fix them or use `test.skip()` with a clear reason.
 - Never use loose `testIgnore` globs that can match parent workspace paths.
@@ -98,9 +98,11 @@ Use shared helpers from `@open-mercato/core/helpers/integration/*`. These are pu
 | `@open-mercato/core/helpers/integration/salesFixtures` | `createSalesQuoteFixture`, `createSalesOrderFixture`, `createOrderLineFixture`, `deleteSalesEntityIfExists` | Sales API fixture lifecycle |
 | `@open-mercato/core/helpers/integration/salesUi` | `createSalesDocument`, `addCustomLine`, `updateLineQuantity`, `deleteLine`, `addAdjustment`, `addPayment`, `addShipment`, `readGrandTotalGross` | Sales document UI interactions and totals assertions |
 | `@open-mercato/core/helpers/integration/queue` | `drainIntegrationQueue` | Drains local queue jobs in the correct app context; standalone runs spawn from `OM_TEST_APP_ROOT` so worker env/package resolution matches the app under test |
-| `@open-mercato/core/helpers/integration/authFixtures` | `createRoleFixture`, `deleteRoleIfExists`, `createUserFixture`, `deleteUserIfExists` | Role and user fixture lifecycle |
+| `@open-mercato/core/helpers/integration/authFixtures` | `createRoleFixture`, `deleteRoleIfExists`, `createUserFixture`, `deleteUserIfExists`, `createOrganizationFixture`, `deleteOrganizationIfExists`, `setRoleAclFeatures`, `setUserAclVisibility`, `apiRequestWithSelectedOrg` | Role, user, organization, and ACL fixture lifecycle |
+| `@open-mercato/core/helpers/integration/scopedActorFixtures` | `createMinimalRoleUser`, `createMultiOrgAdmin` | Non-superadmin actors with explicit Role ACL features and multi-org selected-vs-home organization scoping (reference: `TC-CRM-SCOPED-ACTOR-001`) |
 | `@open-mercato/core/helpers/integration/generalFixtures` | `readJsonSafe`, `getTokenContext`, `expectId`, `deleteEntityByPathIfExists` | General-purpose test utilities |
 | `@open-mercato/core/helpers/integration/dictionariesFixtures` | `createDictionaryFixture` | Dictionary fixture creation |
+| `@open-mercato/core/helpers/integration/requestBudget` | `measureRequest`, `expectWithinBudget` | Request budgets (#8993): per-request statements, encryption-policy reads, containers and schema probes from the integration-mode `x-om-request-cost` headers. Reference: `TC-CUSTOMERS-BUDGET-001`. Lower a budget in the PR that makes a route cheaper; raise one only on purpose |
 | `@open-mercato/core/modules/integrations/lib/oauth/testing/fakeAuthorizationServer` | `startFakeAuthorizationServer` | In-process fake OAuth2 authorization server (rotation modes, injected failures, revocation, counters) for Jest suites of OAuth grant code; no `@playwright/test` import |
 | `@open-mercato/core/helpers/integration/oauthGrantTestRoute` | `isOAuthGrantTestRouteAvailable`, `connectTestGrant`, `refreshTestGrant`, `corruptTestGrant`, `resetTestGrants` | Drives the `test_oauth_grant` grant through the test-only route (`OM_ENABLE_TEST_OAUTH_GRANTS`); skip the spec when unavailable, `resetTestGrants` in setup and teardown |
 
@@ -116,6 +118,10 @@ Queue-backed tests:
 - This is required for standalone parity (`OM_TEST_APP_ROOT`) because the Playwright process is the monorepo, while the job was created by the scaffolded app. The helper runs the drain from the target app root so env, generated files, package versions, and encryption keys match.
 
 > **Barrel import** (subset): `@open-mercato/core/testing/integration` re-exports the most common helpers as a single import for convenience.
+
+### Multi-organization tests
+
+> **Multi-organization tests.** A test of behavior that depends on the selected organization MUST include a case where a non-superadmin actor (`createMultiOrgAdmin`) acts with a selected organization other than its home organization. Keep the superadmin case where the code under test has superadmin-specific behavior (an `isSuperAdmin` branch, cross-tenant selection, "All organizations"). Do not replace existing superadmin cases. Permission-boundary tests use `createMinimalRoleUser` with an explicit feature list, never the seeded `admin`/`employee` roles. Never modify the seeded roles from a test.
 
 ---
 
@@ -344,6 +350,12 @@ Run the test to confirm it passes:
 npx playwright test --config .ai/qa/tests/playwright.config.ts <path-to-test-file>
 ```
 
+### Standalone preset boot
+
+Run `yarn test:create-app:integration --preset crm` (or `empty` or `wms`) from the monorepo with Docker and Playwright Chromium available. The runner publishes compiled packages to an isolated local Verdaccio, scaffolds the selected preset, initializes a disposable database and starts the production build. The backend navigation crawl and preset golden paths run by default. Add `--full` to also run the module suites eligible for that preset.
+
+Preset-only specs declare `requiredEnvVars: ['OM_PRESET_BOOT']`. The runner sets the preset ID and points discovery at the installed app with `OM_TEST_APP_ROOT`. Keep `dependsOnModules` current whenever an integration spec needs another module at runtime. The preset workflow runs golden paths on relevant PRs, runs the full suite nightly, and reconciles one tracking issue per failing preset.
+
 ### Conditional Metadata (Folder + Test)
 
 Use optional metadata to skip tests when required modules or external environment variables are not enabled.
@@ -358,9 +370,11 @@ Use optional metadata to skip tests when required modules or external environmen
   - Metadata is inherited from `__integration__/` root through nested subfolders, then test-level metadata is applied
 - Behavior:
   - If any declared dependency module is not enabled, that folder/test is excluded from discovery and run
+  - For tests that verify the absence of an optional peer or mock its routes, declare the peer in `optionalModules`. The coupling check recognizes the reference and discovery still runs the test with the peer disabled.
   - If any `requiredEnvVars` entry is missing or blank, that folder/test is excluded from discovery and run
   - If `requiredAnyEnvVars` is set and all listed env vars are missing or blank, that folder/test is excluded from discovery and run
   - Only use env metadata for tests that genuinely require external services. If the behavior can be stubbed or the model-backed subcase can be skipped inside the test, keep the test runnable without secrets.
+  - Specs gated on a provider key or an app start mode (AI agents, MCP mutation modes, OTel export) are listed in [`gated-integration-tests.md`](gated-integration-tests.md), with the local command for each group and the code paths that require a run. Add a row there when you add such a spec.
 
 Example folder metadata:
 
@@ -442,7 +456,7 @@ These accounts are created via `mercato init` command:
 | Admin | `admin@acme.com` | `secret` |
 | Employee | `employee@acme.com` | `secret` |
 
-**Note:** Superadmin has access to all features across all tenants. Admin has full access within their organization. Employee has limited access based on role configuration.
+**Note:** Superadmin has access to all features across all tenants (and its `auth.orgId` follows the `om_selected_org` cookie). Seeded `Admin` and `Employee` are shared, broad-privilege roles scoped to their home organization — do not rely on them for multi-org selected-vs-home tests (`createMultiOrgAdmin`) or permission-boundary tests (`createMinimalRoleUser`), and never mutate seeded roles from a test.
 
 ---
 

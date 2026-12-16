@@ -7,11 +7,15 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { Alert } from '@open-mercato/ui/primitives/alert'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { surfaceSsoAdminError } from '../../../../components/surfaceSsoAdminError'
 
 type Tab = 'general' | 'domains' | 'roles' | 'scim' | 'activity'
 
@@ -30,9 +34,31 @@ interface SsoConfigDetail {
   isActive: boolean
   ssoRequired: boolean
   appRoleMappings: Record<string, string>
+  mfaAssuranceAcrValues?: string[]
+  mfaAssuranceAmrValues?: string[]
   hasActiveScimTokens: boolean
   createdAt: string
   updatedAt: string
+}
+
+type DomainProofStatus = 'unverified' | 'pending' | 'expired' | 'verified'
+
+interface DomainVerificationRow {
+  domain: string
+  status: DomainProofStatus
+  recordName: string
+  recordValue: string | null
+  challengeVersion: string | null
+  challengeExpiresAt: string | null
+  verifiedAt: string | null
+  lastCheckedAt: string | null
+  lastCheckResult: string | null
+}
+
+interface DomainVerificationState {
+  ownershipEnforced: boolean
+  domains: string[]
+  verification: DomainVerificationRow[]
 }
 
 interface SsoIdentityRow {
@@ -43,6 +69,41 @@ interface SsoIdentityRow {
   provisioningMethod: string
   lastLoginAt: string | null
   createdAt: string
+}
+
+function domainCheckMessage(result: string, t: (key: string, fallback?: string) => string): string {
+  if (result === 'mismatch') return t('sso.admin.domains.verification.result.mismatch', 'A TXT record exists but does not match the current value.')
+  if (result === 'unavailable') return t('sso.admin.domains.verification.result.unavailable', 'DNS could not be reached. Try again shortly.')
+  if (result === 'expired') return t('sso.admin.domains.verification.result.expired', 'This record expired. Create a new record.')
+  return t('sso.admin.domains.verification.result.notFound', 'The TXT record was not found yet.')
+}
+
+function DomainStatusBadge({ status, t }: { status: DomainProofStatus; t: (key: string, fallback?: string) => string }) {
+  const styles: Record<DomainProofStatus, string> = {
+    verified: 'bg-status-success-bg text-status-success-text',
+    pending: 'bg-status-warning-bg text-status-warning-text',
+    expired: 'bg-status-error-bg text-status-error-text',
+    unverified: 'bg-status-neutral-bg text-status-neutral-text',
+  }
+  const labels: Record<DomainProofStatus, string> = {
+    verified: t('sso.admin.domains.verification.status.verified', 'Verified'),
+    pending: t('sso.admin.domains.verification.status.pending', 'Verification pending'),
+    expired: t('sso.admin.domains.verification.status.expired', 'Verification expired'),
+    unverified: t('sso.admin.domains.verification.status.unverified', 'Not verified'),
+  }
+  return (
+    <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${styles[status]}`} data-testid="sso-domain-status">
+      {labels[status]}
+    </span>
+  )
+}
+
+function splitAssuranceValues(input: string): string[] {
+  return Array.from(new Set(input.split(',').map((value) => value.trim()).filter((value) => value.length > 0)))
+}
+
+function joinAssuranceValues(values: string[] | undefined): string {
+  return (values ?? []).join(', ')
 }
 
 export default function SsoConfigDetailPage({ params }: { params?: { id?: string } }) {
@@ -60,6 +121,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [showActivationBanner, setShowActivationBanner] = React.useState(searchParams?.get('created') === '1')
   const [activationError, setActivationError] = React.useState<string | null>(null)
   const [isActivating, setIsActivating] = React.useState(false)
+  const [isDeleting, setIsDeleting] = React.useState(false)
+  const [isMutatingDomains, setIsMutatingDomains] = React.useState(false)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: `sso-config:${configId ?? 'pending'}`,
@@ -74,6 +137,11 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     },
     [configId, retryLastMutation, runMutation],
   )
+  const runConfigMutation = <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) =>
+    runMutationWithContext(
+      () => withScopedApiRequestHeaders(buildOptimisticLockHeader(config?.updatedAt), operation),
+      mutationPayload,
+    )
 
   // General tab form state
   const [name, setName] = React.useState('')
@@ -83,11 +151,16 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [showSecretField, setShowSecretField] = React.useState(false)
   const [jitEnabled, setJitEnabled] = React.useState(true)
   const [autoLinkByEmail, setAutoLinkByEmail] = React.useState(true)
+  const [mfaAcrInput, setMfaAcrInput] = React.useState('')
+  const [mfaAmrInput, setMfaAmrInput] = React.useState('')
   const [isSaving, setIsSaving] = React.useState(false)
+  const [saveError, setSaveError] = React.useState<string | null>(null)
 
   // Domains tab state
   const [domainInput, setDomainInput] = React.useState('')
   const [domainError, setDomainError] = React.useState('')
+  const [domainVerification, setDomainVerification] = React.useState<DomainVerificationState | null>(null)
+  const [domainBusy, setDomainBusy] = React.useState<string | null>(null)
 
   const fetchConfig = React.useCallback(async () => {
     setIsLoading(true)
@@ -99,8 +172,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       setName(c.name ?? '')
       setIssuer(c.issuer ?? '')
       setClientId(c.clientId ?? '')
+      setNewClientSecret('')
+      setShowSecretField(false)
       setJitEnabled(c.jitEnabled)
       setAutoLinkByEmail(c.autoLinkByEmail)
+      setMfaAcrInput(joinAssuranceValues(c.mfaAssuranceAcrValues))
+      setMfaAmrInput(joinAssuranceValues(c.mfaAssuranceAmrValues))
+      setSaveError(null)
+      setActivationError(null)
+      setDomainError('')
       setError(null)
     } else if (call.status === 404) {
       setIsNotFound(true)
@@ -111,14 +191,86 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }, [configId, t])
 
   React.useEffect(() => { fetchConfig() }, [fetchConfig])
+  React.useEffect(() => () => { dismissRecordConflict() }, [])
+
+  const fetchDomainVerification = React.useCallback(async () => {
+    const call = await apiCall<DomainVerificationState>(`/api/sso/config/${configId}/domains`)
+    if (call.ok && call.result && Array.isArray(call.result.verification)) setDomainVerification(call.result)
+  }, [configId])
+
+  React.useEffect(() => {
+    if (config) void fetchDomainVerification()
+  }, [config, fetchDomainVerification])
+
+  const handleIssueChallenge = async (domain: string) => {
+    setDomainBusy(domain)
+    try {
+      await runMutationWithContext(
+        () => apiCallOrThrow(
+          `/api/sso/config/${configId}/domains/challenge`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ domain }),
+          },
+          { errorMessage: t('sso.admin.domains.verification.challengeFailed', 'Failed to create the verification record') },
+        ),
+        { domain },
+      )
+      await fetchDomainVerification()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.domains.verification.challengeFailed', 'Failed to create the verification record'), { onRefresh: fetchDomainVerification })
+    } finally {
+      setDomainBusy(null)
+    }
+  }
+
+  const handleVerifyDomain = async (row: DomainVerificationRow) => {
+    setDomainBusy(row.domain)
+    try {
+      const call = await runMutationWithContext(
+        () => apiCallOrThrow<{ result: string }>(
+          `/api/sso/config/${configId}/domains/verify`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ domain: row.domain, challengeVersion: row.challengeVersion ?? undefined }),
+          },
+          { errorMessage: t('sso.admin.domains.verification.checkFailed', 'Failed to check the DNS record') },
+        ),
+        { domain: row.domain },
+      )
+      if (call.result?.result === 'verified') {
+        flash(t('sso.admin.domains.verification.verifiedFlash', 'Domain ownership verified'), 'success')
+      } else {
+        flash(t('sso.admin.domains.verification.stillPending', 'The verification record was not found yet. DNS changes can take time to propagate; try again later.'), 'info')
+      }
+      await fetchDomainVerification()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.domains.verification.checkFailed', 'Failed to check the DNS record'), { onRefresh: fetchDomainVerification })
+      await fetchDomainVerification()
+    } finally {
+      setDomainBusy(null)
+    }
+  }
 
   const handleSave = async () => {
+    if (isSaving) return
     setIsSaving(true)
+    setSaveError(null)
     try {
-      const payload: Record<string, unknown> = { name, issuer, clientId, jitEnabled, autoLinkByEmail }
+      const payload: Record<string, unknown> = {
+        name,
+        issuer,
+        clientId,
+        jitEnabled,
+        autoLinkByEmail,
+        mfaAssuranceAcrValues: splitAssuranceValues(mfaAcrInput),
+        mfaAssuranceAmrValues: splitAssuranceValues(mfaAmrInput),
+      }
       if (newClientSecret) payload.clientSecret = newClientSecret
 
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow<SsoConfigDetail>(
           `/api/sso/config/${configId}`,
           {
@@ -130,23 +282,22 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         payload,
       )
+      dismissRecordConflict()
       flash(t('sso.admin.saved', 'SSO configuration saved'), 'success')
-      setNewClientSecret('')
-      setShowSecretField(false)
-      fetchConfig()
-    } catch {
-      // apiCallOrThrow handles the error
+      await fetchConfig()
+    } catch (err) {
+      setSaveError(surfaceSsoAdminError(err, t, t('sso.admin.error.saveFailed', 'Failed to save SSO configuration'), { onRefresh: fetchConfig }))
     } finally {
       setIsSaving(false)
     }
   }
 
   const handleToggleActivation = async () => {
-    if (!config) return
+    if (!config || isActivating) return
     setActivationError(null)
     setIsActivating(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}/activate`,
           {
@@ -158,6 +309,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         { active: !config.isActive },
       )
+      dismissRecordConflict()
       flash(
         config.isActive
           ? t('sso.admin.deactivated', 'SSO configuration deactivated')
@@ -165,15 +317,17 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         'success',
       )
       setShowActivationBanner(false)
-      fetchConfig()
+      await fetchConfig()
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message = err instanceof Error ? err.message : ''
       const isNoDomains = message.toLowerCase().includes('no allowed domains')
       if (isNoDomains) {
-        setActivationError(t('sso.admin.error.noDomainsForActivation', 'Add at least one allowed email domain before activating'))
+        const noDomainsMessage = t('sso.admin.error.noDomainsForActivation', 'Add at least one allowed email domain before activating')
+        flash(noDomainsMessage, 'error')
+        setActivationError(noDomainsMessage)
         setActiveTab('domains')
       } else {
-        setActivationError(message)
+        setActivationError(surfaceSsoAdminError(err, t, t('sso.admin.error.activationFailed', 'Failed to update activation status'), { onRefresh: fetchConfig }))
       }
     } finally {
       setIsActivating(false)
@@ -194,13 +348,13 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       } else {
         flash(call.result?.error || t('sso.admin.test.failed', 'Discovery failed'), 'error')
       }
-    } catch {
-      // handled by apiCallOrThrow
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.testFailed', 'Connection test failed'))
     }
   }
 
   const handleDelete = async () => {
-    if (!config) return
+    if (!config || isDeleting) return
     if (config.isActive) {
       flash(t('sso.admin.error.deleteActive', 'Cannot delete an active SSO configuration — deactivate it first'), 'error')
       return
@@ -213,17 +367,27 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     })
     if (!confirmed) return
 
-    await runMutationWithContext(
-      () => apiCallOrThrow(`/api/sso/config/${configId}`, { method: 'DELETE' }, {
-        errorMessage: t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'),
-      }),
-      { id: configId },
-    )
+    setIsDeleting(true)
+    try {
+      await runConfigMutation(
+        () => apiCallOrThrow(`/api/sso/config/${configId}`, { method: 'DELETE' }, {
+          errorMessage: t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'),
+        }),
+        { id: configId },
+      )
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'), { onRefresh: fetchConfig })
+      return
+    } finally {
+      setIsDeleting(false)
+    }
+    dismissRecordConflict()
     flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
     router.push('/backend/sso')
   }
 
   const handleAddDomain = async () => {
+    if (isMutatingDomains) return
     const normalized = domainInput.trim().toLowerCase()
     if (!normalized) return
 
@@ -233,8 +397,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       return
     }
 
+    setIsMutatingDomains(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}/domains`,
           {
@@ -246,17 +411,30 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         { domain: normalized },
       )
+      dismissRecordConflict()
       setDomainInput('')
       setDomainError('')
-      fetchConfig()
-    } catch {
-      // handled by apiCallOrThrow
+      await handleIssueChallenge(normalized)
+      await fetchConfig()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.domainAddFailed', 'Failed to add domain'), { onRefresh: fetchConfig })
+    } finally {
+      setIsMutatingDomains(false)
     }
   }
 
   const handleRemoveDomain = async (domain: string) => {
+    if (isMutatingDomains) return
+    const confirmed = await confirm({
+      title: t('sso.admin.domains.remove.title', 'Remove domain'),
+      text: t('sso.admin.domains.remove.confirm', 'Users with this email domain will no longer be routed to this identity provider, and its ownership proof is released. Re-adding the domain requires a new DNS verification.'),
+      confirmText: t('common.remove', 'Remove'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    setIsMutatingDomains(true)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}/domains?domain=${encodeURIComponent(domain)}`,
           { method: 'DELETE' },
@@ -264,9 +442,12 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         ),
         { domain },
       )
-      fetchConfig()
-    } catch {
-      // handled by apiCallOrThrow
+      dismissRecordConflict()
+      await fetchConfig()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.domainRemoveFailed', 'Failed to remove domain'), { onRefresh: fetchConfig })
+    } finally {
+      setIsMutatingDomains(false)
     }
   }
 
@@ -293,6 +474,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     { id: 'scim', label: t('sso.admin.tab.scim', 'Provisioning') },
     { id: 'activity', label: t('sso.admin.tab.activity', 'Activity') },
   ]
+
+  const isGeneralDirty = name !== (config.name ?? '')
+    || issuer !== (config.issuer ?? '')
+    || clientId !== (config.clientId ?? '')
+    || jitEnabled !== config.jitEnabled
+    || autoLinkByEmail !== config.autoLinkByEmail
+    || joinAssuranceValues(splitAssuranceValues(mfaAcrInput)) !== joinAssuranceValues(config.mfaAssuranceAcrValues)
+    || joinAssuranceValues(splitAssuranceValues(mfaAmrInput)) !== joinAssuranceValues(config.mfaAssuranceAmrValues)
+    || newClientSecret.length > 0
 
   const statusBadge = (
     <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${config.isActive ? 'bg-status-success-bg text-status-success-text' : 'bg-status-neutral-bg text-status-neutral-text'}`}>
@@ -342,27 +532,40 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   variant={config.isActive ? 'outline' : 'default'}
                   size="sm"
                   onClick={handleToggleActivation}
+                  disabled={isActivating}
                 >
                   {config.isActive
                     ? t('sso.admin.action.deactivate', 'Deactivate')
                     : t('sso.admin.action.activate', 'Activate')}
                 </Button>
-                <Button type="button" variant="outline" size="sm" onClick={handleDelete} className="text-destructive">
+                <Button type="button" variant="outline" size="sm" onClick={handleDelete} disabled={isDeleting} className="text-destructive">
                   {t('common.delete', 'Delete')}
                 </Button>
               </div>
             }
           />
 
+          {activationError && !(showActivationBanner && !config.isActive) && (
+            <Alert
+              status="error"
+              data-testid="sso-activation-error"
+              dismissible
+              onDismiss={() => setActivationError(null)}
+              dismissAriaLabel={t('common.dismiss', 'Dismiss')}
+            >
+              {activationError}
+            </Alert>
+          )}
+
           {/* Tabs */}
-          <div className="flex gap-1 border-b">
+          <div className="flex gap-1 overflow-x-auto border-b">
             {tabs.map((tab) => (
               <Button
                 key={tab.id}
                 type="button"
                 variant="ghost"
                 size="sm"
-                className={`h-auto rounded-none border-b-2 px-4 py-2 hover:bg-transparent ${
+                className={`h-auto shrink-0 whitespace-nowrap rounded-none border-b-2 px-4 py-2 hover:bg-transparent ${
                   activeTab === tab.id
                     ? 'border-accent-indigo text-foreground'
                     : 'border-transparent text-muted-foreground'
@@ -382,8 +585,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
               </h2>
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.name', 'Configuration Name')}</label>
+                  <label htmlFor="sso-config-name" className="block text-sm font-medium mb-1">{t('sso.admin.field.name', 'Configuration Name')}</label>
                   <input
+                    id="sso-config-name"
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={name}
@@ -404,8 +608,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.clientId', 'Client ID')}</label>
+                  <label htmlFor="sso-config-client-id" className="block text-sm font-medium mb-1">{t('sso.admin.field.clientId', 'Client ID')}</label>
                   <input
+                    id="sso-config-client-id"
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={clientId}
@@ -464,10 +669,48 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     </div>
                   </label>
                 </div>
-                <div className="pt-4">
+                <div className="space-y-3 pt-2" data-testid="sso-mfa-assurance">
+                  <div>
+                    <h3 className="text-sm font-medium">{t('sso.admin.field.mfaAssurance', 'Accepted IdP MFA assurance')}</h3>
+                    <p className="text-xs text-muted-foreground">
+                      {t('sso.admin.field.mfaAssuranceDesc', 'Users enrolled in local MFA complete the local challenge after SSO unless the identity provider proves MFA with the values below. Leave both empty to always require the local challenge.')}
+                    </p>
+                  </div>
+                  <div>
+                    <label htmlFor="sso-mfa-acr" className="block text-sm font-medium mb-1">{t('sso.admin.field.mfaAssuranceAcr', 'Accepted ACR values')}</label>
+                    <input
+                      id="sso-mfa-acr"
+                      type="text"
+                      className="w-full rounded-md border px-3 py-2 text-sm"
+                      value={mfaAcrInput}
+                      onChange={(e) => setMfaAcrInput(e.target.value)}
+                      placeholder={t('sso.admin.field.mfaAssuranceAcrPlaceholder', 'e.g. urn:example:mfa (comma separated)')}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="sso-mfa-amr" className="block text-sm font-medium mb-1">{t('sso.admin.field.mfaAssuranceAmr', 'Required AMR values')}</label>
+                    <input
+                      id="sso-mfa-amr"
+                      type="text"
+                      className="w-full rounded-md border px-3 py-2 text-sm"
+                      value={mfaAmrInput}
+                      onChange={(e) => setMfaAmrInput(e.target.value)}
+                      placeholder={t('sso.admin.field.mfaAssuranceAmrPlaceholder', 'e.g. mfa (comma separated, all must be present)')}
+                    />
+                  </div>
+                </div>
+                {saveError && (
+                  <p role="alert" data-testid="sso-general-save-error" className="text-sm text-destructive">{saveError}</p>
+                )}
+                <div className="flex items-center gap-3 pt-4">
                   <Button onClick={handleSave} disabled={isSaving}>
                     {isSaving ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
                   </Button>
+                  {isGeneralDirty && (
+                    <span data-testid="sso-general-unsaved" className="text-sm text-muted-foreground">
+                      {t('sso.admin.unsavedChanges', 'Unsaved changes')}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -490,21 +733,82 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   onChange={(e) => { setDomainInput(e.target.value); setDomainError('') }}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddDomain() } }}
                 />
-                <Button type="button" variant="outline" onClick={handleAddDomain}>
+                <Button type="button" variant="outline" onClick={handleAddDomain} disabled={isMutatingDomains}>
                   {t('common.add', 'Add')}
                 </Button>
               </div>
               {domainError && <p className="text-sm text-destructive mb-2">{domainError}</p>}
+              {domainVerification && !domainVerification.ownershipEnforced && (
+                <Alert status="warning" className="mb-4" data-testid="sso-domain-enforcement-off">
+                  {t('sso.admin.domains.verification.enforcementOff', 'Domain ownership enforcement is disabled on this deployment. Verify every domain now so routing keeps working when enforcement is restored.')}
+                </Alert>
+              )}
               {config.allowedDomains.length > 0 ? (
                 <div className="space-y-2">
-                  {config.allowedDomains.map((domain) => (
-                    <div key={domain} className="flex items-center justify-between p-3 border rounded-md">
-                      <code className="text-sm font-mono">{domain}</code>
-                      <Button type="button" variant="ghost" size="sm" onClick={() => handleRemoveDomain(domain)}>
-                        {t('common.remove', 'Remove')}
-                      </Button>
-                    </div>
-                  ))}
+                  {config.allowedDomains.map((domain) => {
+                    const row = domainVerification?.verification.find((entry) => entry.domain === domain.toLowerCase()) ?? null
+                    const status: DomainProofStatus = row?.status ?? 'unverified'
+                    const isBusy = domainBusy === domain.toLowerCase()
+                    return (
+                      <div key={domain} className="space-y-3 p-3 border rounded-md" data-testid={`sso-domain-row-${domain}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <code className="text-sm font-mono">{domain}</code>
+                            <DomainStatusBadge status={status} t={t} />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {status !== 'verified' && (
+                              <Button type="button" variant="outline" size="sm" disabled={isBusy} onClick={() => handleIssueChallenge(domain.toLowerCase())}>
+                                {row?.challengeVersion
+                                  ? t('sso.admin.domains.verification.rotate', 'New record')
+                                  : t('sso.admin.domains.verification.start', 'Verify domain')}
+                              </Button>
+                            )}
+                            {row && (status === 'pending') && (
+                              <Button type="button" size="sm" disabled={isBusy} onClick={() => handleVerifyDomain(row)}>
+                                {isBusy
+                                  ? t('sso.admin.domains.verification.checking', 'Checking...')
+                                  : t('sso.admin.domains.verification.check', 'Check DNS')}
+                              </Button>
+                            )}
+                            <Button type="button" variant="ghost" size="sm" disabled={isMutatingDomains} onClick={() => handleRemoveDomain(domain)}>
+                              {t('common.remove', 'Remove')}
+                            </Button>
+                          </div>
+                        </div>
+                        {row && row.recordValue && status !== 'verified' && (
+                          <div className="space-y-1 rounded-md bg-muted p-3 text-xs">
+                            <p className="text-muted-foreground">
+                              {t('sso.admin.domains.verification.instructions', 'Publish this TXT record at your DNS provider, then select Check DNS.')}
+                            </p>
+                            <p>
+                              <span className="font-medium">{t('sso.admin.domains.verification.recordName', 'Name')}: </span>
+                              <code className="font-mono break-all">{row.recordName}</code>
+                            </p>
+                            <p>
+                              <span className="font-medium">{t('sso.admin.domains.verification.recordValue', 'Value')}: </span>
+                              <code className="font-mono break-all">{row.recordValue}</code>
+                            </p>
+                            {row.challengeExpiresAt && (
+                              <p className="text-muted-foreground">
+                                {t('sso.admin.domains.verification.expiresAt', 'Record valid until')}: {new Date(row.challengeExpiresAt).toLocaleString()}
+                              </p>
+                            )}
+                            {row.lastCheckResult && row.lastCheckResult !== 'verified' && (
+                              <p className="text-status-warning-text" role="status">
+                                {domainCheckMessage(row.lastCheckResult, t)}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {row && status === 'verified' && row.verifiedAt && (
+                          <p className="text-xs text-muted-foreground">
+                            {t('sso.admin.domains.verification.verifiedAt', 'Ownership verified')}: {new Date(row.verifiedAt).toLocaleString()}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground py-4 text-center">
@@ -520,7 +824,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                 configId={configId}
                 appRoleMappings={config.appRoleMappings ?? {}}
                 onSaved={fetchConfig}
-                runMutationWithContext={runMutationWithContext}
+                runConfigMutation={runConfigMutation}
               />
             </div>
           )}
@@ -547,12 +851,12 @@ function RoleMappingsTab({
   configId,
   appRoleMappings,
   onSaved,
-  runMutationWithContext,
+  runConfigMutation,
 }: {
   configId: string
   appRoleMappings: Record<string, string>
-  onSaved: () => void
-  runMutationWithContext: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
+  onSaved: () => Promise<void>
+  runConfigMutation: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
 }) {
   const t = useT()
   const [mappings, setMappings] = React.useState<Record<string, string>>(appRoleMappings)
@@ -561,10 +865,14 @@ function RoleMappingsTab({
   const [roleOptions, setRoleOptions] = React.useState<{ value: string; label: string }[]>([])
   const [isSaving, setIsSaving] = React.useState(false)
   const [inputError, setInputError] = React.useState('')
+  const [saveError, setSaveError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     setMappings(appRoleMappings)
+    setSaveError(null)
   }, [appRoleMappings])
+
+  const isDirty = !areRoleMappingsEqual(mappings, appRoleMappings)
 
   React.useEffect(() => {
     const loadRoles = async () => {
@@ -607,18 +915,22 @@ function RoleMappingsTab({
     setMappings({ ...mappings, [trimmed]: localRoleInput })
     setIdpRoleInput('')
     setInputError('')
+    setSaveError(null)
   }
 
   const handleRemove = (idpRole: string) => {
     const updated = { ...mappings }
     delete updated[idpRole]
     setMappings(updated)
+    setSaveError(null)
   }
 
   const handleSave = async () => {
+    if (isSaving) return
     setIsSaving(true)
+    setSaveError(null)
     try {
-      await runMutationWithContext(
+      await runConfigMutation(
         () => apiCallOrThrow(
           `/api/sso/config/${configId}`,
           {
@@ -630,10 +942,11 @@ function RoleMappingsTab({
         ),
         { appRoleMappings: mappings },
       )
+      dismissRecordConflict()
       flash(t('sso.admin.roles.saved', 'Role mappings saved'), 'success')
-      onSaved()
-    } catch {
-      // handled by apiCallOrThrow
+      await onSaved()
+    } catch (err) {
+      setSaveError(surfaceSsoAdminError(err, t, t('sso.admin.roles.error.saveFailed', 'Failed to save role mappings'), { onRefresh: onSaved }))
     } finally {
       setIsSaving(false)
     }
@@ -697,11 +1010,27 @@ function RoleMappingsTab({
         </p>
       )}
 
-      <Button onClick={handleSave} disabled={isSaving}>
-        {isSaving ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
-      </Button>
+      {saveError && (
+        <p role="alert" data-testid="sso-role-mappings-save-error" className="text-sm text-destructive mb-2">{saveError}</p>
+      )}
+      <div className="flex items-center gap-3">
+        <Button onClick={handleSave} disabled={isSaving}>
+          {isSaving ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
+        </Button>
+        {isDirty && (
+          <span data-testid="sso-role-mappings-unsaved" className="text-sm text-muted-foreground">
+            {t('sso.admin.unsavedChanges', 'Unsaved changes')}
+          </span>
+        )}
+      </div>
     </div>
   )
+}
+
+function areRoleMappingsEqual(left: Record<string, string>, right: Record<string, string>): boolean {
+  const leftEntries = Object.entries(left)
+  if (leftEntries.length !== Object.keys(right).length) return false
+  return leftEntries.every(([idpRole, localRole]) => right[idpRole] === localRole)
 }
 
 interface ScimTokenRow {
@@ -788,8 +1117,8 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
         fetchData()
         onProvisioningChange()
       }
-    } catch {
-      // handled by apiCallOrThrow
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.scim.error.createFailed', 'Failed to create SCIM token'), { onRefresh: fetchData })
     } finally {
       setIsCreating(false)
     }
@@ -814,8 +1143,8 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
       flash(t('sso.admin.scim.revoked', 'Token revoked'), 'success')
       fetchData()
       onProvisioningChange()
-    } catch {
-      // handled
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.scim.error.revokeFailed', 'Failed to revoke token'), { onRefresh: fetchData })
     }
   }
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { publishAclChangeFromAuditLog } from '@open-mercato/core/modules/auth/lib/acl-audit-event'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -39,7 +40,10 @@ const putSchema = z.object({
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['auth.acl.manage'] },
-  PUT: { requireAuth: true, requireFeatures: ['auth.acl.manage'] },
+  // `honorsBodyTenantId`: the body's `tenantId` can target a tenant other than the actor's own
+  // (superadmin-gated below) — the dispatcher's tenant-selection gate must fail closed on this
+  // route when it cannot peek the body (issue #7877).
+  PUT: { requireAuth: true, requireFeatures: ['auth.acl.manage'], honorsBodyTenantId: true },
 }
 
 const userAclResponseSchema = z.object({
@@ -53,6 +57,11 @@ const userAclResponseSchema = z.object({
 const userAclUpdateResponseSchema = z.object({
   ok: z.literal(true),
   sanitized: z.boolean(),
+  actionLogId: z.string().uuid().nullable(),
+  // The persisted row's new version, so a caller tracking its own optimistic-lock
+  // baseline (e.g. the user edit page's composite save) can refresh it without a
+  // follow-up GET.
+  updatedAt: z.string().nullable(),
 })
 
 const userAclErrorSchema = z.object({ error: z.string() })
@@ -113,7 +122,10 @@ export async function GET(req: Request) {
     userId: url.searchParams.get('userId'),
     tenantId: url.searchParams.get('tenantId') || undefined,
   })
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
   const rbacService = container.resolve('rbacService') as any
@@ -208,7 +220,10 @@ export async function PUT(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({}))
   const parsed = putSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
   const rbacService = container.resolve('rbacService') as any
@@ -408,7 +423,7 @@ export async function PUT(req: Request) {
     organizationIds: actorOrgId ? [actorOrgId] : null,
     request: req,
   }
-  await commandBus.execute<UserAclUpdateInput, AclUpdateResult>(AUTH_USER_ACL_UPDATE_COMMAND_ID, {
+  const commandResult = await commandBus.execute<UserAclUpdateInput, AclUpdateResult>(AUTH_USER_ACL_UPDATE_COMMAND_ID, {
     input: {
       userId: parsed.data.userId,
       tenantId,
@@ -421,9 +436,12 @@ export async function PUT(req: Request) {
     ctx: commandCtx,
   })
 
+  const actionLogId = await publishAclChangeFromAuditLog(commandResult.logEntry)
   return NextResponse.json({
     ok: true,
     sanitized: !actorIsSuperAdmin && (hasRestrictedChanges(requestedFeatures, effectiveFeatures, existingFeatures) || requestedIsSuperAdmin !== effectiveIsSuperAdmin),
+    updatedAt: commandResult.result?.updatedAt ?? null,
+    actionLogId,
   })
 }
 

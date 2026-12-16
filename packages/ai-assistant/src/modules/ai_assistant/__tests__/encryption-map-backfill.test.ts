@@ -3,6 +3,14 @@ import { Client } from 'pg'
 import { defaultEncryptionMaps } from '../encryption'
 import { Migration20261108000000_ai_assistant_encryption_backfill } from '../migrations/Migration20261108000000_ai_assistant_encryption_backfill'
 
+const BACKFILLED_ENTITY_IDS = new Set([
+  'ai_assistant:ai_chat_message',
+  'ai_assistant:ai_chat_conversation',
+  'ai_assistant:ai_pending_action',
+])
+
+const backfilledMaps = defaultEncryptionMaps.filter((map) => BACKFILLED_ENTITY_IDS.has(map.entityId))
+
 function collectSql(direction: 'up' | 'down'): string[] {
   const migration = Object.create(
     Migration20261108000000_ai_assistant_encryption_backfill.prototype,
@@ -16,8 +24,8 @@ function collectSql(direction: 'up' | 'down'): string[] {
 }
 
 describe('AI assistant encryption upgrade', () => {
-  it('backfills every shipped map for pre-existing encryption scopes', () => {
-    expect(collectSql('up')).toEqual(defaultEncryptionMaps.map(buildEncryptionMapBackfillSql))
+  it('backfills every shipped legacy map for pre-existing encryption scopes', () => {
+    expect(collectSql('up')).toEqual(backfilledMaps.map(buildEncryptionMapBackfillSql))
     expect(collectSql('up')).toHaveLength(3)
   })
 
@@ -27,7 +35,7 @@ describe('AI assistant encryption upgrade', () => {
       expect(sql).toContain('where "is_active" = true and "deleted_at" is null')
       expect(sql).toContain('src."tenant_id", src."organization_id"')
       expect(sql).toContain('not exists')
-      expect(sql).toContain('coalesce("fields_json", \'[]\'::jsonb) ||')
+      expect(sql).toContain('coalesce(nullif("fields_json", \'null\'::jsonb), \'[]\'::jsonb) ||')
       expect(sql).not.toMatch(/delete from|drop table/i)
     }
   })
@@ -66,7 +74,7 @@ postgresTest('upgrades existing PostgreSQL scopes idempotently without removing 
     )
     expect(first.rows).toHaveLength(6)
     expect(first.rows.every((row) => row.tenant_id === tenantId)).toBe(true)
-    for (const map of defaultEncryptionMaps) {
+    for (const map of backfilledMaps) {
       const rows = first.rows.filter((row) => row.entity_id === map.entityId)
       expect(rows.map((row) => row.organization_id)).toEqual([null, organizationId])
       for (const row of rows) expect(row.fields_json).toEqual(expect.arrayContaining(map.fields.map((rule) => expect.objectContaining(rule))))

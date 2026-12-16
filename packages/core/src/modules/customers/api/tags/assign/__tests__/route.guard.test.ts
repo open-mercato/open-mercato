@@ -7,13 +7,13 @@ const entityId = '66666666-6666-4666-8666-666666666666'
 const tagId = '77777777-7777-4777-8777-777777777777'
 const assignmentId = '88888888-8888-4888-8888-888888888888'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
 
 const commandBus = { execute: commandBusExecuteMock }
 const container = {
   resolve: jest.fn((token: string) => {
+    if (token === 'crudMutationGuardService') return mutationGuard
     if (token === 'commandBus') return commandBus
     return {}
   }),
@@ -40,11 +40,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 import { POST } from '../route'
 
 const assignRequest = () =>
@@ -57,8 +52,8 @@ const assignRequest = () =>
 describe('customers tags assign route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: { assignmentId }, logEntry: null })
   })
 
@@ -66,8 +61,7 @@ describe('customers tags assign route mutation guard', () => {
     const response = await POST(assignRequest())
 
     expect(response.status).toBe(201)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -78,16 +72,16 @@ describe('customers tags assign route mutation guard', () => {
       }),
     )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.tags.assign', expect.anything())
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
   })
 
   it('short-circuits assign when the guard blocks the mutation', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await POST(assignRequest())
 
     expect(response.status).toBe(423)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })

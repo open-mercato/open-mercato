@@ -8,10 +8,14 @@
  * crash if `ai-agents.generated.ts` has not been emitted yet.
  */
 import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AiAgentDefinition } from '../lib/ai-agent-definition'
 import { listAgents, getAgent, loadAgentRegistry } from '../lib/agent-registry'
 import { hasRequiredFeatures } from '../lib/auth'
 import { defineAiTool } from '../lib/ai-tool-definition'
+import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
+import { serializePendingActionForClient } from '../lib/pending-action-client'
+import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../lib/pending-action-types'
 import {
   TASK_PLAN_DETAIL_MAX_CHARS,
   TASK_PLAN_ID_MAX_CHARS,
@@ -214,10 +218,79 @@ const updateTaskPlanTool = defineAiTool({
   },
 })
 
+const citeSourcesInput = z.object({
+  refs: z
+    .array(z.string().min(1).max(512))
+    .min(1)
+    .max(20)
+    .describe('Ids of the records your answer presents, in the order you mention them. Use the ref or id a tool returned in this turn.'),
+})
+
+const citeSourcesTool = defineAiTool({
+  name: 'meta.cite_sources',
+  displayName: 'Cite sources',
+  description:
+    'Declare which records read in this turn your answer presents. Accepted records appear under the answer as sources. Call once, together with the final answer.',
+  inputSchema: citeSourcesInput,
+  requiredFeatures: ['ai_assistant.view'],
+  tags: ['read', 'meta', 'citations-declaration'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    const input = citeSourcesInput.parse(rawInput)
+    if (!ctx.citationCandidates) return { accepted: 0, rejected: input.refs }
+    return ctx.citationCandidates.declare(input.refs)
+  },
+})
+
+const getPendingActionInput = z.object({
+  pendingActionId: z.string().trim().pipe(z.guid('pendingActionId must be a UUID')),
+})
+
+const getPendingActionTool = defineAiTool({
+  name: 'ai_assistant.get_pending_action',
+  displayName: 'Get pending action',
+  description:
+    'Return the current approval status of a pending AI action (status, expiresAt, resolvedAt, executionResult, failedRecords). Poll it after a write was queued for approval.',
+  inputSchema: getPendingActionInput,
+  requiredFeatures: ['ai_assistant.view'],
+  tags: ['read', 'meta', 'pending-action'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    const input = getPendingActionInput.parse(rawInput)
+    const notFoundMessage = `Pending action "${input.pendingActionId}" is not accessible to the caller.`
+    if (!ctx.tenantId || !ctx.userId) throw new Error(notFoundMessage)
+    const em = ctx.container.resolve<EntityManager>('em')
+    const repo = new AiPendingActionRepository(em)
+    const row = await repo.getByIdForApprover(
+      input.pendingActionId,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
+      {
+        userId: ctx.userId,
+        canApproveAny: hasRequiredFeatures(
+          [AI_PENDING_ACTION_APPROVE_FEATURE],
+          ctx.userFeatures,
+          ctx.isSuperAdmin,
+        ),
+      },
+    )
+    if (!row) throw new Error(notFoundMessage)
+    const serialized = serializePendingActionForClient(row)
+    return {
+      status: serialized.status,
+      expiresAt: serialized.expiresAt,
+      resolvedAt: serialized.resolvedAt,
+      ...(serialized.executionResult ? { executionResult: serialized.executionResult } : {}),
+      ...(serialized.failedRecords ? { failedRecords: serialized.failedRecords } : {}),
+    }
+  },
+})
+
 export const metaAiTools = [
   listAgentsTool,
   describeAgentTool,
   updateTaskPlanTool,
+  citeSourcesTool,
+  getPendingActionTool,
 ]
 
 export default metaAiTools

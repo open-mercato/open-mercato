@@ -52,7 +52,7 @@ function profileSnapshot() {
 
 function buildCtx(record: Record<string, unknown>) {
   return {
-    auth: { tenantId: TENANT, orgId: ORG },
+    auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
     container: {
       resolve: (name: string) => {
@@ -64,6 +64,7 @@ function buildCtx(record: Record<string, unknown>) {
             }),
           }
         }
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`unexpected resolve: ${name}`)
       },
     },
@@ -99,7 +100,7 @@ describe('WMS inventory profile events', () => {
     await handler.execute({ id: 'profile-1' }, buildCtx(record))
 
     expect(record.deletedAt).toBeInstanceOf(Date)
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.deleted', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.deleted', expectedPayload, { tenantId: TENANT, organizationId: ORG })
   })
 
   it('routes the deleted event to the enricher and availability cache invalidation subscribers', () => {
@@ -120,7 +121,7 @@ describe('WMS inventory profile events', () => {
     } as any)
 
     expect(record.deletedAt).toBeInstanceOf(Date)
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.deleted', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.deleted', expectedPayload, { tenantId: TENANT, organizationId: ORG })
   })
 
   it('emits wms.inventory_profile.created when a profile delete is undone', async () => {
@@ -136,7 +137,7 @@ describe('WMS inventory profile events', () => {
     } as any)
 
     expect(record.deletedAt).toBeNull()
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.created', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.created', expectedPayload, { tenantId: TENANT, organizationId: ORG })
   })
 
   it('emits wms.inventory_profile.updated when a profile update is undone', async () => {
@@ -152,6 +153,6 @@ describe('WMS inventory profile events', () => {
     } as any)
 
     expect(record.defaultStrategy).toBe('fifo')
-    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.updated', expectedPayload)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_profile.updated', expectedPayload, { tenantId: TENANT, organizationId: ORG })
   })
 })

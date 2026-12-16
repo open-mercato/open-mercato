@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CredentialsService } from '../../integrations/lib/credentials-service'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
@@ -18,7 +19,10 @@ import {
   type TelemetrySpanAttributes,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { groupableCode } from '@open-mercato/shared/lib/telemetry/error-code'
-import type { SyncRun } from '../data/entities'
+import { SyncRun } from '../data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { buildAccessSubject, systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('data_sync').child({ component: 'sync-engine' })
 
@@ -100,7 +104,7 @@ type EngineDeps = {
   integrationCredentialsService: CredentialsService
   integrationLogService: IntegrationLogService
   integrationStateService?: IntegrationStateService
-  progressService: ProgressService
+  progressService: ProgressService | null
 }
 
 /** Repeated on every batch span so a rooted batch trace identifies its run on its own. */
@@ -210,6 +214,18 @@ async function* withHeartbeat<T>(source: AsyncIterable<T>, tick: () => void, int
   }
 }
 
+export function resolveDataSyncExportAccessSubject(scope: SyncScope, carried?: AccessSubject | null): AccessSubject {
+  if (carried) return carried
+  const principal = scope.userId
+    ? buildAccessSubject({
+      auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+      requiredFeatures: [],
+      effectiveOrganizationId: scope.organizationId,
+    })
+    : null
+  return principal ?? systemAccessSubject(scope.tenantId, 'data-sync-export')
+}
+
 export function createSyncEngine(deps: EngineDeps) {
   const { syncRunService, integrationCredentialsService, integrationLogService, integrationStateService, progressService } = deps
 
@@ -220,8 +236,16 @@ export function createSyncEngine(deps: EngineDeps) {
     })
   }
 
+  async function isRunCancelled(run: SyncRun, scope: SyncScope): Promise<boolean> {
+    if (progressService && run.progressJobId) {
+      return progressService.isCancellationRequested(run.progressJobId, scope.tenantId, scope.organizationId)
+    }
+    const persistedRun = await syncRunService.getRun(run.id, scope, { disableIdentityMap: true })
+    return persistedRun?.status === 'cancelled'
+  }
+
   async function updateProgress(progressJobId: string | null | undefined, processedCount: number, totalCount: number | null, scope: SyncScope): Promise<void> {
-    if (!progressJobId) return
+    if (!progressService || !progressJobId) return
 
     await progressService.updateProgress(
       progressJobId,
@@ -245,7 +269,7 @@ export function createSyncEngine(deps: EngineDeps) {
   // items, which adapters may explode several-per-source-record (Akeneo yields a product
   // plus its variants), so seeding from them would overshoot the total and pin the bar.
   async function seedProcessedCount(progressJobId: string | null | undefined, scope: SyncScope): Promise<number> {
-    if (!progressJobId) return 0
+    if (!progressService || !progressJobId) return 0
     const job = await progressService.getJob(progressJobId, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
@@ -255,7 +279,7 @@ export function createSyncEngine(deps: EngineDeps) {
   }
 
   function makeHeartbeatTick(progressJobId: string | null | undefined, scope: SyncScope): () => void {
-    const touchJobHeartbeat = progressService.touchJobHeartbeat?.bind(progressService)
+    const touchJobHeartbeat = progressService?.touchJobHeartbeat?.bind(progressService)
     if (!progressJobId || !touchJobHeartbeat) return () => {}
     let inFlight = false
     return () => {
@@ -278,24 +302,39 @@ export function createSyncEngine(deps: EngineDeps) {
     }
   }
 
+  async function isPersistedRunCancelled(runId: string, scope: SyncScope): Promise<boolean> {
+    const persistedRun = await findOneWithDecryption(
+      deps.em.fork(),
+      SyncRun,
+      { id: runId, organizationId: scope.organizationId, tenantId: scope.tenantId, deletedAt: null },
+      undefined,
+      scope,
+    )
+    return persistedRun?.status === 'cancelled'
+  }
+
   // Rides the heartbeat timer, which is the only thing that runs while the adapter is still
   // producing a batch — the engine's own cancellation check sits in the batch handler and is
   // reached only after a yield. Since that timer now spans the consumer body too, a cancel is
   // also observed during the per-batch bookkeeping rather than waiting out the next read.
   // Swallows its own errors because it runs on a timer, where an unhandled rejection is fatal,
   // and stops polling once it has aborted.
-  function makeCancellationTick(progressJobId: string | null | undefined, scope: SyncScope, controller: AbortController): () => void {
-    if (!progressJobId) return () => {}
+  function makeCancellationTick(run: SyncRun, scope: SyncScope, controller: AbortController): () => void {
+    const progressJobId = run.progressJobId
+    const checkCancelled = progressService && progressJobId
+      ? () => progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)
+      : () => isPersistedRunCancelled(run.id, scope)
     let inFlight = false
     return () => {
       if (inFlight || controller.signal.aborted) return
       inFlight = true
-      progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)
+      checkCancelled()
         .then((cancelled) => {
           if (cancelled) controller.abort()
         })
         .catch((error) => {
           logger.warn('Cancellation poll failed', {
+            runId: run.id,
             progressJobId,
             error: error instanceof Error ? error.message : String(error),
           })
@@ -479,7 +518,7 @@ export function createSyncEngine(deps: EngineDeps) {
       return
     }
 
-    if (run.progressJobId) {
+    if (progressService && run.progressJobId) {
       if (status === 'completed') {
         await progressService.completeJob(
           run.progressJobId,
@@ -617,7 +656,7 @@ export function createSyncEngine(deps: EngineDeps) {
         updatedCount: run.updatedCount,
         skippedCount: run.skippedCount,
         failedCount: run.failedCount,
-      })
+      }, organizationEventScope(scope))
       return
     }
 
@@ -629,7 +668,7 @@ export function createSyncEngine(deps: EngineDeps) {
         direction: run.direction,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      })
+      }, organizationEventScope(scope))
       return
     }
 
@@ -641,7 +680,7 @@ export function createSyncEngine(deps: EngineDeps) {
       error: error ?? null,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    })
+    }, organizationEventScope(scope))
   }
 
   return {
@@ -652,7 +691,7 @@ export function createSyncEngine(deps: EngineDeps) {
         return
       }
       if (run.status === 'cancelled') {
-        if (run.progressJobId) {
+        if (progressService && run.progressJobId) {
           await progressService.markCancelled(run.progressJobId, {
             tenantId: scope.tenantId,
             organizationId: scope.organizationId,
@@ -691,7 +730,7 @@ export function createSyncEngine(deps: EngineDeps) {
         resumed,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      })
+      }, organizationEventScope(scope))
       await updateOperationalState({
         integrationId: run.integrationId,
         status: 'degraded',
@@ -713,7 +752,7 @@ export function createSyncEngine(deps: EngineDeps) {
         },
       })
 
-      if (run.progressJobId) {
+      if (progressService && run.progressJobId) {
         await progressService.startJob(run.progressJobId, {
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
@@ -735,7 +774,7 @@ export function createSyncEngine(deps: EngineDeps) {
       // Declared outside the try because both the catch and the completion path below read it.
       const cancellation = new AbortController()
       const heartbeat = makeHeartbeatTick(run.progressJobId, scope)
-      const pollCancellation = makeCancellationTick(run.progressJobId, scope, cancellation)
+      const pollCancellation = makeCancellationTick(run, scope, cancellation)
 
       try {
         const streamResult = await forEachBatch(
@@ -748,6 +787,7 @@ export function createSyncEngine(deps: EngineDeps) {
               mapping,
               scope: { organizationId: scope.organizationId, tenantId: scope.tenantId },
               runId: run.id,
+              requestedBy: scope.userId,
               parameters: (run.parameters ?? {}) as RunParameters,
               signal: cancellation.signal,
             }),
@@ -768,7 +808,7 @@ export function createSyncEngine(deps: EngineDeps) {
               'data_sync.batch_size': batch.items.length,
             })
 
-            if (cancellation.signal.aborted || (run.progressJobId && await progressService.isCancellationRequested(run.progressJobId, scope.tenantId, scope.organizationId))) {
+            if (cancellation.signal.aborted || await isRunCancelled(run, scope)) {
               await finalizeRun(run.id, 'cancelled', scope, undefined, operationalTelemetry)
               return 'stop'
             }
@@ -822,6 +862,11 @@ export function createSyncEngine(deps: EngineDeps) {
               },
             })
 
+            if (!streamReportedDone && (cancellation.signal.aborted || await isRunCancelled(run, scope))) {
+              await finalizeRun(run.id, 'cancelled', scope, undefined, operationalTelemetry)
+              return 'stop'
+            }
+
             return 'continue'
           },
         )
@@ -874,14 +919,19 @@ export function createSyncEngine(deps: EngineDeps) {
       await finalizeRun(run.id, 'completed', scope, undefined, operationalTelemetry)
     },
 
-    async runExport(runId: string, batchSize: number, scope: SyncScope): Promise<void> {
+    async runExport(
+      runId: string,
+      batchSize: number,
+      scope: SyncScope,
+      options: { accessSubject?: AccessSubject | null } = {},
+    ): Promise<void> {
       const run = await syncRunService.getRun(runId, scope)
       if (!run) {
         logger.warn('Skipping stale export job for missing run', { runId })
         return
       }
       if (run.status === 'cancelled') {
-        if (run.progressJobId) {
+        if (progressService && run.progressJobId) {
           await progressService.markCancelled(run.progressJobId, {
             tenantId: scope.tenantId,
             organizationId: scope.organizationId,
@@ -920,7 +970,7 @@ export function createSyncEngine(deps: EngineDeps) {
         resumed,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      })
+      }, organizationEventScope(scope))
       await updateOperationalState({
         integrationId: run.integrationId,
         status: 'degraded',
@@ -942,7 +992,7 @@ export function createSyncEngine(deps: EngineDeps) {
         },
       })
 
-      if (run.progressJobId) {
+      if (progressService && run.progressJobId) {
         await progressService.startJob(run.progressJobId, {
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
@@ -963,7 +1013,7 @@ export function createSyncEngine(deps: EngineDeps) {
       // Declared outside the try because both the catch and the completion path below read it.
       const cancellation = new AbortController()
       const heartbeat = makeHeartbeatTick(run.progressJobId, scope)
-      const pollCancellation = makeCancellationTick(run.progressJobId, scope, cancellation)
+      const pollCancellation = makeCancellationTick(run, scope, cancellation)
 
       try {
         const streamResult = await forEachBatch(
@@ -978,6 +1028,7 @@ export function createSyncEngine(deps: EngineDeps) {
               runId: run.id,
               parameters: (run.parameters ?? {}) as RunParameters,
               signal: cancellation.signal,
+              accessSubject: resolveDataSyncExportAccessSubject(scope, options.accessSubject),
             }),
             // `finally` so a synchronous throw from the heartbeat cannot also stop cancellation
             // from being observed for the rest of the run.
@@ -996,7 +1047,7 @@ export function createSyncEngine(deps: EngineDeps) {
               'data_sync.batch_size': batch.results.length,
             })
 
-            if (cancellation.signal.aborted || (run.progressJobId && await progressService.isCancellationRequested(run.progressJobId, scope.tenantId, scope.organizationId))) {
+            if (cancellation.signal.aborted || await isRunCancelled(run, scope)) {
               await finalizeRun(run.id, 'cancelled', scope, undefined, operationalTelemetry)
               return 'stop'
             }
@@ -1044,6 +1095,11 @@ export function createSyncEngine(deps: EngineDeps) {
                 cursor: batch.cursor,
               },
             })
+
+            if (!streamReportedDone && (cancellation.signal.aborted || await isRunCancelled(run, scope))) {
+              await finalizeRun(run.id, 'cancelled', scope, undefined, operationalTelemetry)
+              return 'stop'
+            }
 
             return 'continue'
           },

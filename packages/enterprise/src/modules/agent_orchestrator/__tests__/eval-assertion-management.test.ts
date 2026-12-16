@@ -2,6 +2,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { seedDefaultEvalAssertions } from '../lib/eval/defaultAssertions'
 import { runLlmJudgeForRun, type JudgeFn } from '../lib/eval/llmJudge'
 import { AgentRun, AgentEvalAssertion, AgentEvalResult } from '../data/entities'
+import { judgeRubricSchema } from '../lib/eval/judgeRubric'
+import { parseScorerConfig } from '../lib/eval/registry'
 
 const SCOPE = { tenantId: 'tenant-1', organizationId: 'org-1' }
 
@@ -76,7 +78,8 @@ describe('eval assertion management (F9)', () => {
       expect(judge!.severity).toBe('warn')
       expect(judge!.enabled).toBe(false)
       expect(judge!.appliesTo).toBe('*')
-      expect((judge!.config as { rubric?: string }).rubric).toEqual(expect.any(String))
+      expect(judgeRubricSchema.safeParse(judge!.config).success).toBe(true)
+      expect(parseScorerConfig('llm_judge', judge!.config).ok).toBe(true)
     })
 
     it('is idempotent — re-seeding does not duplicate the example', async () => {

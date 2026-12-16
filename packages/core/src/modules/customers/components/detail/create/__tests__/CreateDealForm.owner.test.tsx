@@ -28,6 +28,7 @@ jest.mock('next/link', () => {
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallbackOrParams?: string | Record<string, string | number>) =>
     typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
+  useOptionalLocale: () => 'en',
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
@@ -44,12 +45,15 @@ jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({
   useCurrentUserId: () => mockCurrentUserId,
 }))
 
+jest.mock('../../DealTypeField', () => ({ DealTypeField: () => null }))
+
 jest.mock('../../DealForm', () => {
   const textField = z.preprocess((value) => (typeof value === 'string' ? value : ''), z.string())
   return {
-    dealFormSchema: z.object({
+    dealExactFormSchema: z.object({
       title: z.string().trim().min(1, 'customers.people.detail.deals.titleRequired'),
       status: textField,
+      dealType: textField.transform((value) => value || null),
       pipelineId: textField,
       pipelineStageId: textField,
       valueCurrency: textField,
@@ -68,6 +72,14 @@ jest.mock('../useDealPipelines', () => ({
 
 // Surfaces the two values under test so the assertions do not depend on the real
 // picker's async roster fetch.
+jest.mock('../../../formConfig', () => {
+  const ReactForMock = require('react') as typeof React
+  return {
+    DictionarySelectField: ({ value }: { value?: string }) =>
+      ReactForMock.createElement('div', { role: 'combobox', 'aria-label': 'Status' }, value ?? ''),
+  }
+})
+
 jest.mock('../DealDetailsFields', () => {
   const ReactForMock = require('react') as typeof React
   return {

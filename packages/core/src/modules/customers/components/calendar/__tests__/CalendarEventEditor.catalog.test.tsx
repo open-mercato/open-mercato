@@ -3,15 +3,18 @@
 import * as React from 'react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { calendarEventTypes } from '../../../calendar-event-types'
+import { calendarEventTypes, type CalendarEventTypePanelProps } from '../../../calendar-event-types'
+import { findConflicts } from '../../../lib/calendar/conflicts'
 import type { ScopedCalendarEventType } from '../../../lib/calendar/eventTypeResolver'
+import { mapInteractionToCalendarItem } from '../../../lib/calendar/mapItem'
 import { buildCalendarItem } from './fixtures'
-import * as timezoneHelpers from '../../../lib/calendar/timezone'
+import * as timezoneHelpers from '@open-mercato/core/helpers/calendar/timezone'
 
 const crudPropsMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const confirmMock = jest.fn()
 const groupSetValueMock = jest.fn()
+const fetchCalendarCandidatesMock = jest.fn()
 let renderGroups = false
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -48,7 +51,18 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   },
 }))
 
-jest.mock('../editor/EventTypePanel', () => ({ EventTypePanel: () => <div data-testid="type-panel" /> }))
+jest.mock('../editor/EventTypePanel', () => ({
+  EventTypePanel: ({ definition, capabilities, setValue }: CalendarEventTypePanelProps) => (
+    <div data-testid="type-panel">
+      {capabilities.resourcesEnabled && definition.behavior.fields.resources ? (
+        <button type="button" onClick={() => setValue('resources', [])}>Remove resource</button>
+      ) : null}
+    </div>
+  ),
+}))
+jest.mock('../useCalendarItems', () => ({
+  fetchCalendarCandidates: (...args: unknown[]) => fetchCalendarCandidatesMock(...args),
+}))
 
 const visitType: ScopedCalendarEventType = {
   ...calendarEventTypes[0]!,
@@ -89,7 +103,51 @@ describe('CalendarEventEditor catalog host', () => {
     apiCallOrThrowMock.mockReset()
     confirmMock.mockReset()
     groupSetValueMock.mockReset()
+    fetchCalendarCandidatesMock.mockReset().mockResolvedValue({ payloads: [] })
     catalogState = { status: 'ready', items: [visitType] }
+  })
+
+  it.each([
+    { reason: 'the event type hides the picker', resourcesEnabled: true, typeAllowsResources: false, switchType: false },
+    { reason: 'the resources module is unavailable', resourcesEnabled: false, typeAllowsResources: true, switchType: false },
+    { reason: 'a type switch hides the picker after an unsaved removal', resourcesEnabled: true, typeAllowsResources: true, switchType: true },
+  ])('matches the grid for retained resources when $reason', async ({ resourcesEnabled, typeAllowsResources, switchType }) => {
+    renderGroups = true
+    const editableType = {
+      ...meetingType,
+      behavior: { ...meetingType.behavior, fields: { ...meetingType.behavior.fields, resources: typeAllowsResources } },
+    }
+    const note = calendarEventTypes.find((type) => type.key === 'note')!
+    const hiddenType = { ...meetingType, ...note, behavior: { ...note.behavior, fields: { ...note.behavior.fields, resources: false } } }
+    catalogState = { status: 'ready', items: [editableType, hiddenType] }
+    const interaction = {
+      id: 'retained-booking',
+      interactionType: 'meeting',
+      title: 'Retained booking',
+      status: 'planned',
+      scheduledAt: '2026-08-10T12:00:00.000Z',
+      timezone: 'UTC',
+      linkedEntities: [{ id: 'room-1', type: 'resource', label: 'Boardroom' }],
+    }
+    const overlapping = { ...interaction, id: 'other-booking', title: 'Overlapping booking', scheduledAt: '2026-08-10T12:15:00.000Z' }
+    const item = mapInteractionToCalendarItem(interaction, {})!
+    const other = mapInteractionToCalendarItem(overlapping, {})!
+    fetchCalendarCandidatesMock.mockResolvedValue({ payloads: [interaction, overlapping] })
+
+    expect(findConflicts([item, other]).get(item.id)).toEqual([other.id])
+    renderWithProviders(
+      <CalendarEventEditor open mode="edit" item={item} resourcesEnabled={resourcesEnabled} onOpenChange={() => {}} onSaved={() => {}} />,
+    )
+
+    const warning = /Overlapping booking \(Boardroom\)/
+    if (switchType) {
+      await screen.findByText(warning)
+      fireEvent.click(screen.getByRole('button', { name: 'Remove resource' }))
+      await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument())
+      fireEvent.click(screen.getByRole('button', { name: 'Note', exact: true }))
+    }
+
+    expect(await screen.findByText(warning)).toBeInTheDocument()
   })
 
   it('builds selected-type fields in the module and keeps the shared CrudForm generic', async () => {
@@ -118,6 +176,47 @@ describe('CalendarEventEditor catalog host', () => {
       expect(props?.injectionSpotId).toBe('crud-form:customers.customer_interaction')
       expect(props?.initialValues).toMatchObject({ updatedAt: '2026-09-29T12:00:00.000Z' })
     })
+  })
+
+  it('submits a meeting with no related record', async () => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({ ...(props.initialValues as Record<string, unknown>), title: 'Internal standup' })
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({ method: 'POST' }))
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body)).toMatchObject({
+      title: 'Internal standup',
+      entityId: null,
+      dealId: null,
+    })
+  })
+
+  it('still requires a related record for email', async () => {
+    const email = calendarEventTypes.find((type) => type.key === 'email')!
+    catalogState = { status: 'ready', items: [{ ...meetingType, ...email }] }
+    renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await expect(submit({ ...(props.initialValues as Record<string, unknown>), title: 'Customer email' })).rejects.toMatchObject({
+      fieldErrors: { relatedTo: 'Select a person or company to link this event' },
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('clears a deal from a meeting without a primary CRM record', async () => {
+    renderGroups = true
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({ dealId: 'deal-1' })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    const clear = await screen.findByRole('button', { name: 'Clear related record' })
+    fireEvent.click(clear)
+    expect(groupSetValueMock).toHaveBeenCalledWith('dealId', null)
+    expect(clear).not.toBeInTheDocument()
   })
 
   it('uses configured behavior for a mixed-case stored key and preserves that key on save', async () => {
@@ -226,6 +325,66 @@ describe('CalendarEventEditor catalog host', () => {
       const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
       expect(props.initialValues).toMatchObject({ category: 'visit', kind: visitType.behavior.baseKind })
     })
+  })
+
+  it('keeps the edit form hidden until the catalog and custom fields are ready', async () => {
+    catalogState = { status: 'loading', items: [] }
+    const item = buildCalendarItem({
+      interactionType: 'visit',
+      raw: { id: 'item-1', interactionType: 'visit', status: 'planned' },
+    })
+    const view = renderWithProviders(
+      <CalendarEventEditor open mode="edit" item={item} typeLabels={{}} onOpenChange={() => {}} onSaved={() => {}} />,
+    )
+    await act(async () => {})
+
+    expect(crudPropsMock).not.toHaveBeenCalled()
+    expect(document.getElementById('customers-calendar-event-editor')).not.toBeInTheDocument()
+    expect(screen.getByText('customers.calendar.editor.catalogLoading')).toBeInTheDocument()
+
+    catalogState = { status: 'ready', items: [visitType] }
+    view.rerender(
+      <CalendarEventEditor open mode="edit" item={item} typeLabels={{}} onOpenChange={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => {
+      const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+      expect(props.fields).toEqual([expect.objectContaining({ id: 'cf_visit_notes' })])
+    })
+    expect(screen.queryByText('customers.calendar.editor.catalogLoading')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { scenario: 'preserves untouched legacy scheduling fields on a location-only edit', editSchedule: false },
+    { scenario: 'saves explicitly edited scheduling fields on a legacy event', editSchedule: true },
+  ])('$scenario', async ({ editSchedule }) => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({
+      raw: { id: 'item-1', interactionType: 'meeting', status: 'planned', timezone: null, allDay: null },
+    })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const initialValues = props.initialValues as Record<string, unknown>
+    const timezone = initialValues.timezone === 'UTC' ? 'Europe/Warsaw' : 'UTC'
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({
+        ...initialValues,
+        relatedTo: { id: 'person-1', kind: 'person', label: 'Person' },
+        location: 'Conference room',
+        ...(editSchedule ? { timezone, allDay: true } : {}),
+      })
+    })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
+    expect(apiCallOrThrowMock.mock.calls[0]?.[1].method).toBe('PUT')
+    expect(payload).toMatchObject({ id: item.id, location: 'Conference room' })
+    if (editSchedule) {
+      expect(payload).toMatchObject({ timezone, allDay: true, time: '00:00' })
+    } else {
+      expect(payload).not.toHaveProperty('timezone')
+      expect(payload).not.toHaveProperty('allDay')
+    }
   })
 
   it('saves the chosen timezone and rejects a DST gap without sending a write', async () => {

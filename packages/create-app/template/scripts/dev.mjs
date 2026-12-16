@@ -27,6 +27,7 @@ import {
   stripAnsi,
 } from './dev-splash-helpers.mjs'
 import { purgeAppBuildCaches } from './dev-cache-purge.mjs'
+import { createEnvFileFromExample } from './dev-env-file.mjs'
 import { readAppEnvFileValues, resolveAppPortPreflight } from './dev-port-preflight.mjs'
 import {
   ensureDevInotifyLimits,
@@ -34,7 +35,7 @@ import {
   resolveRequestedDevBundler,
 } from './dev-inotify-limits.mjs'
 import { DOCKER_PROBE_TIMEOUT_MS, classifyDockerProbe } from './dev-docker-availability.mjs'
-import { killProcessTree } from './dev-shutdown-utils.mjs'
+import { killProcessTree, shutdownProcessTrees } from './dev-shutdown-utils.mjs'
 import {
   MCP_DEFAULT_PORT,
   MCP_HEALTH_POLL_INTERVAL_MS,
@@ -43,6 +44,7 @@ import {
   MCP_MAX_PORT_SELECTION_ATTEMPTS,
   buildManagedMcpAppEnv,
   buildMcpCliArgs,
+  createLazyMcpProxy,
   deriveMcpHealthUrl,
   isFastMcpCrash,
   isManagedMcpReadiness,
@@ -60,8 +62,9 @@ import {
   selectAvailableMcpPort,
   shouldRetryMcpProvisioning,
   shouldStartMcp,
+  shouldStartMcpLazily,
 } from './dev-mcp.mjs'
-import { resolveSpawnCommand } from './dev-spawn-utils.mjs'
+import { resolveMercatoInvocation, resolveSpawnCommand } from './dev-spawn-utils.mjs'
 import { createDevSplashCodingFlow } from './dev-splash-coding-flow.mjs'
 import { createDevSplashGitRepoFlow } from './dev-splash-git-repo-flow.mjs'
 import { assertLocalSplashRequest, resolveSplashBindHost } from './dev-splash-shared.mjs'
@@ -79,6 +82,8 @@ import {
 } from './dev-splash-url.mjs'
 import { resolveDatabaseNameOverride } from './dev-database-url.mjs'
 import { assertDatabaseWriteAllowed } from './dev-database-write-guard.mjs'
+import { assertEncryptionCompatible } from './dev-encryption-preflight.mjs'
+import { adoptFilledEncryptionKey, fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
 import { describeWatchMode, parseWatchScopeArgs, resolveWatchScope } from './watch-scope.mjs'
 import {
@@ -255,9 +260,12 @@ const appOnly = args.includes('--app-only')
 // zero Docker calls, so the OpenCode container refresh is skipped entirely.
 const noInfra = args.includes('--no-infra')
 const withMcp = shouldStartMcp({ args, env: process.env, appOnly })
+const mcpLazy = withMcp && shouldStartMcpLazily(process.env)
 let mcpPort = resolveMcpPort(process.env)
 const preferredMcpPort = mcpPort
 const mcpKeyFilePath = resolveMcpKeyFilePath(process.env, process.cwd())
+let mcpProxy = null
+let mcpChildPort = null
 // Watch-scope CLI flags (e.g. `--watch=auto-optimized`, `--watch-popular`) are
 // translated into env vars and forwarded to the spawned package watcher, which
 // reads `OM_WATCH_SCOPE` / `OM_WATCH_PACKAGES`. CLI flags win over a pre-set env.
@@ -293,6 +301,7 @@ const standaloneRuntimeScript = path.join(process.cwd(), 'scripts', 'dev-runtime
 const monorepoPackageWatchScript = path.join(process.cwd(), 'scripts', 'watch-packages.mjs')
 const monorepoAppDir = path.join(process.cwd(), 'apps', 'mercato')
 const monorepoAppDevScript = path.join(monorepoAppDir, 'scripts', 'dev.mjs')
+const mcpCliCwd = isMonorepo ? monorepoAppDir : process.cwd()
 const warmupReadyFilePath = path.join(
   process.cwd(),
   isMonorepo ? 'apps/mercato/.mercato/dev-warmup-ready.json' : '.mercato/dev-warmup-ready.json',
@@ -559,6 +568,8 @@ function spawnCommand(command, commandArgs, options = {}) {
     cwd: options.cwd ?? process.cwd(),
     env: {
       ...process.env,
+      ...devSession?.childEnv,
+      OM_DEV_PROCESS_OWNER_PID: String(process.pid),
       TURBO_NO_UPDATE_NOTIFIER: '1',
       ...(teeActive && process.stdout.isTTY && !process.env.FORCE_COLOR ? { FORCE_COLOR: '1' } : {}),
       ...options.env,
@@ -855,15 +866,17 @@ function buildAppDevEnv(options = {}) {
     // the gateway keeps the public one.
     ...(gatewayMode && devUpstreamPort ? { PORT: String(devUpstreamPort) } : {}),
   })
-  if (isMonorepo) {
-    // `yarn workspace ... dev` used to inject the workspace binaries into PATH.
-    // Preserve that contract for the direct Node child so nested `mercato`
-    // generator/server spawns still resolve without retaining a Yarn process.
-    env.PATH = [path.join(process.cwd(), 'node_modules', '.bin'), process.env.PATH]
-      .filter(Boolean)
-      .join(path.delimiter)
-  }
+  if (isMonorepo) env.PATH = buildWorkspaceBinPath()
   return env
+}
+
+// `yarn workspace ... <bin>` used to inject the workspace binaries into PATH.
+// Preserve that contract for direct Node children so nested `mercato`
+// generator/server spawns still resolve without retaining a Yarn process.
+function buildWorkspaceBinPath() {
+  return [path.join(process.cwd(), 'node_modules', '.bin'), process.env.PATH]
+    .filter(Boolean)
+    .join(path.delimiter)
 }
 
 function launchStandaloneDev(options = {}) {
@@ -960,8 +973,8 @@ function recordManagedRuntimeExit(exitCode, signal) {
 
 function ensureStandaloneEnvFile() {
   if (!fs.existsSync('.env') && fs.existsSync('.env.example')) {
-    fs.copyFileSync('.env.example', '.env')
-    const message = '[setup] Copied .env.example to .env'
+    createEnvFileFromExample('.env.example', '.env')
+    const message = '📄 Copied .env.example to .env'
     console.log(message)
     updateSplashState({
       detail: 'Project files are ready',
@@ -971,7 +984,7 @@ function ensureStandaloneEnvFile() {
   }
 
   if (fs.existsSync('.env')) {
-    console.log('[setup] Keeping existing .env')
+    console.log('📄 Keeping existing .env')
     updateSplashState({
       detail: 'Project files are ready',
       activity: 'Project files are ready',
@@ -985,8 +998,8 @@ function resolveDatabaseEnvFilePath() {
     : path.join(process.cwd(), '.env')
 }
 
-async function guardDatabaseMutation(commandArgs, env = {}) {
-  if (!['db:migrate', 'initialize'].includes(commandArgs?.[0])) return
+async function guardDatabaseMutation(commandArgs, env = {}, { fillKey = true } = {}) {
+  if (!['db:migrate', 'initialize', 'mcp:ensure-api-key'].includes(commandArgs?.[0])) return
   const result = await assertDatabaseWriteAllowed({
     projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
     env: { ...process.env, ...env },
@@ -994,6 +1007,31 @@ async function guardDatabaseMutation(commandArgs, env = {}) {
   })
   if (result?.connectionEnv) { Object.assign(process.env, result.connectionEnv); Object.assign(env, result.connectionEnv) }
   if (result?.argument && !args.includes(result.argument)) args.push(result.argument)
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
+  const compatibility = await assertEncryptionCompatible({
+    projectDir,
+    env: { ...process.env, ...env },
+  })
+  console.log(`🔒 encryption preflight: ${compatibility.status}`)
+  if (fillKey) {
+    await fillFreshInstallEncryptionKey({
+      envPath: path.join(projectDir, '.env'),
+      env: compatibility.settings,
+      projectDir,
+    })
+  }
+  for (const key of ['OM_LOGIN_DEMO_ACCOUNTS', 'OM_LOGIN_DEMO_TENANT_ID', 'OM_LOGIN_DEMO_ORGANIZATION_ID']) {
+    if (process.env[key] === undefined && env[key] === undefined) {
+      delete compatibility.settings[key]
+    }
+  }
+  Object.assign(process.env, compatibility.settings)
+  Object.assign(env, compatibility.settings)
+}
+
+function adoptKeyFilledByInitialize(...targets) {
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
+  adoptFilledEncryptionKey({ envPath: path.join(projectDir, '.env'), env: process.env, targets })
 }
 
 async function applyDatabaseNameOverrideIfRequested() {
@@ -1507,7 +1545,7 @@ function waitForRecoveryChildExit(child) {
 }
 
 async function runRecoveryCommand(label, commandArgs) {
-  await guardDatabaseMutation(commandArgs)
+  await guardDatabaseMutation(commandArgs, {}, { fillKey: false })
   console.log(`🔨 ${label}...`)
   updateSplashState({ phase: label, detail: 'Recovery action in progress', activity: `${label} started` })
 
@@ -1710,22 +1748,12 @@ function shutdown(exitCode = 0) {
   shuttingDown = true
   announceShutdown()
 
-  const alive = Array.from(children).filter((child) => child.exitCode == null && child.signalCode == null)
-  if (alive.length === 0) {
-    void finalizeDevProcess(exitCode)
-    return
-  }
-
-  for (const child of alive) {
-    killProcessTree(child, 'SIGTERM')
-  }
-
-  setTimeout(() => {
-    for (const child of alive) {
-      killProcessTree(child, 'SIGKILL')
-    }
-    void finalizeDevProcess(exitCode)
-  }, 3000)
+  void shutdownProcessTrees(children, devSession)
+    .then((stopped) => {
+      if (!stopped) console.warn('Could not confirm all dev processes exited. Check the recorded session before restarting.')
+    })
+    .catch((error) => console.warn('Dev process cleanup failed:', error))
+    .finally(() => finalizeDevProcess(exitCode))
 }
 
 function waitForClose(child) {
@@ -2373,7 +2401,13 @@ function sleepUnlessShuttingDown(ms) {
 }
 
 function spawnMcpCommand(subcommandArgs, label, onLine) {
-  return spawnCommand(yarnCommand, buildMcpCliArgs(subcommandArgs, { isMonorepo }), {
+  const invocation = resolveMercatoInvocation({ cwd: mcpCliCwd })
+  return spawnCommand(invocation.command, [...invocation.args, ...buildMcpCliArgs(subcommandArgs)], {
+    cwd: mcpCliCwd,
+    env: {
+      ...(isMonorepo ? { PATH: buildWorkspaceBinPath() } : {}),
+      MCP_SERVER_API_KEY_FILE: mcpKeyFilePath,
+    },
     label,
     logFile: getDevRunnerLog(),
     mirrorOutput: verbose,
@@ -2384,6 +2418,7 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
 }
 
 async function provisionMcpApiKey() {
+  await guardDatabaseMutation(['mcp:ensure-api-key'], {}, { fillKey: false })
   try {
     fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true })
   } catch (error) {
@@ -2421,8 +2456,9 @@ async function provisionMcpApiKey() {
       console.warn('   ↳ if Docker created .mercato/mcp-shared as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
     } else if (looksLikeMissingKeyOwner(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — the key owner (superadmin) could not be resolved.')
-      console.warn('   ↳ set OM_INIT_SUPERADMIN_EMAIL in apps/mercato/.env to the email you sign into /backend with, then restart.')
-      console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
+      const envFile = isMonorepo ? 'apps/mercato/.env' : '.env'
+      console.warn(`   ↳ set OM_INIT_SUPERADMIN_EMAIL in ${envFile} to the email you sign into /backend with, then restart.`)
+      if (isMonorepo) console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
     } else if (looksLikeUninitializedDatabase(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — is the database initialized and reachable? Run `yarn infra:up`, then `yarn db:migrate && yarn initialize`.')
     } else {
@@ -2455,7 +2491,7 @@ async function waitForMcpHealthy(child, port, isListening) {
         childExitCode: child.exitCode,
         childSignalCode: child.signalCode,
         attemptedPort: port,
-        currentPort: mcpPort,
+        currentPort: mcpChildPort,
         responseOk: response.ok,
       })) return true
     } catch {
@@ -2467,9 +2503,11 @@ async function waitForMcpHealthy(child, port, isListening) {
 }
 
 async function fetchOpencodeMcpStatus() {
-  const baseUrl = (process.env.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
+  const baseUrl = (process.env.OPENCODE_URL?.trim() || appDotEnv.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
+  const password = process.env.OPENCODE_PASSWORD || appDotEnv.OPENCODE_PASSWORD
+  const headers = password ? { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } : undefined
   try {
-    const response = await fetch(`${baseUrl}/mcp`, { signal: AbortSignal.timeout(3000) })
+    const response = await fetch(`${baseUrl}/mcp`, { headers, redirect: 'error', signal: AbortSignal.timeout(3000) })
     if (!response.ok) return null
     const body = await response.json().catch(() => null)
     const status = body?.['open-mercato']?.status
@@ -2578,18 +2616,67 @@ async function checkOpencodeMcpWiring() {
   }
 }
 
+async function refreshOpencodeMcpBinding() {
+  if (opencodeKeyRefreshNeeded || opencodeEndpointRefreshNeeded) {
+    const refreshReason = opencodeKeyRefreshNeeded && opencodeEndpointRefreshNeeded
+      ? 'MCP API key and endpoint changed'
+      : opencodeKeyRefreshNeeded
+        ? 'MCP API key was rotated'
+        : `MCP selected port ${mcpPort}`
+    opencodeKeyRefreshNeeded = false
+    opencodeEndpointRefreshNeeded = false
+    if (restartOpencodeContainer(refreshReason)) {
+      await sleepUnlessShuttingDown(30_000)
+    }
+  }
+  void checkOpencodeMcpWiring()
+}
+
+function readKnownMcpApiKeys() {
+  let provisioned = ''
+  try {
+    provisioned = fs.readFileSync(mcpKeyFilePath, 'utf8').trim()
+  } catch {}
+  return [provisioned, (process.env.MCP_SERVER_API_KEY ?? appDotEnv.MCP_SERVER_API_KEY)?.trim() ?? '']
+}
+
+// The armed proxy is what clients see as the ready endpoint (the key file is
+// final and requests are held until the server is up), so OpenCode is
+// refreshed here rather than when the server first becomes healthy.
+async function armLazyMcpEndpoint() {
+  mcpProxy.arm(readKnownMcpApiKeys())
+  const armedMessage = `MCP armed on http://localhost:${mcpPort}/mcp — the server starts on first request (OM_DEV_MCP_LAZY=0 starts it eagerly)`
+  console.log(`🔌 ${armedMessage}`)
+  updateSplashState({ activity: armedMessage })
+  void refreshOpencodeMcpBinding()
+  await mcpProxy.firstUse
+  if (shuttingDown) return
+  const startMessage = 'MCP first request received — starting the MCP server'
+  console.log(`🔌 ${startMessage}`)
+  updateSplashState({ activity: startMessage })
+}
+
 async function runMcpLifecycle() {
   let fastCrashes = 0
   let bindRaceAttempts = 0
+  let awaitingFirstUse = mcpProxy !== null
   while (!shuttingDown) {
     const provisioned = await provisionMcpApiKey()
     if (!provisioned || shuttingDown) return
 
+    const lazyFirstStart = awaitingFirstUse
+    if (awaitingFirstUse) {
+      awaitingFirstUse = false
+      await armLazyMcpEndpoint()
+      if (shuttingDown) return
+    }
+
     const startedAt = Date.now()
     const capturedLines = []
-    const attemptedPort = mcpPort
+    const attemptedPort = mcpProxy ? await reserveLoopbackPort() : mcpPort
+    mcpChildPort = attemptedPort
     let childListening = false
-    const devMcpHost = resolveDevMcpHost({ env: process.env })
+    const devMcpHost = mcpProxy ? '127.0.0.1' : resolveDevMcpHost({ env: process.env })
     const mcpArgs = ['mcp:serve-http', '--port', String(attemptedPort), ...(devMcpHost ? ['--host', devMcpHost] : [])]
     const child = spawnMcpCommand(mcpArgs, 'MCP server', (line) => {
       capturedLines.push(line)
@@ -2599,26 +2686,16 @@ async function runMcpLifecycle() {
 
     void waitForMcpHealthy(child, attemptedPort, () => childListening).then(async (healthy) => {
       if (!healthy || shuttingDown) return
-      if (child.exitCode !== null || attemptedPort !== mcpPort) return
-      const readyMessage = `MCP server ready on http://localhost:${attemptedPort}/mcp`
+      if (child.exitCode !== null || attemptedPort !== mcpChildPort) return
+      mcpProxy?.setUpstream({ host: '127.0.0.1', port: attemptedPort })
+      const readyMessage = `MCP server ready on http://localhost:${mcpPort}/mcp`
       console.log(`🔌 ${readyMessage}`)
       updateSplashState({ activity: readyMessage })
-      if (opencodeKeyRefreshNeeded || opencodeEndpointRefreshNeeded) {
-        const refreshReason = opencodeKeyRefreshNeeded && opencodeEndpointRefreshNeeded
-          ? 'MCP API key and endpoint changed'
-          : opencodeKeyRefreshNeeded
-            ? 'MCP API key was rotated'
-            : `MCP selected port ${attemptedPort}`
-        opencodeKeyRefreshNeeded = false
-        opencodeEndpointRefreshNeeded = false
-        if (restartOpencodeContainer(refreshReason)) {
-          await sleepUnlessShuttingDown(30_000)
-        }
-      }
-      void checkOpencodeMcpWiring()
+      if (!lazyFirstStart) await refreshOpencodeMcpBinding()
     })
 
     const result = await waitForClose(child)
+    mcpProxy?.setUpstream(null)
     if (shuttingDown || isGracefulShutdownResult(result)) return
 
     const exitCode = resolveChildExitCode(result)
@@ -2628,6 +2705,10 @@ async function runMcpLifecycle() {
         console.error(`❌ MCP could not bind after ${bindRaceAttempts} port-selection attempts.`)
         console.error('   ↳ stop the process racing for local ports, set MCP_PORT to an available port, or restart the dev runner.')
         return
+      }
+      if (mcpProxy) {
+        console.warn(`❗ MCP internal port ${attemptedPort} was claimed before startup completed; retrying on another port.`)
+        continue
       }
       const previousPort = attemptedPort
       mcpPort = await selectAvailableMcpPort(0)
@@ -2659,10 +2740,13 @@ function startMcpRuntime() {
   mcpRuntimeStarted = true
   void runMcpLifecycle().catch((error) => {
     console.warn(`❗ MCP runtime stopped unexpectedly: ${error instanceof Error ? error.message : String(error)}`)
+  }).finally(() => {
+    void mcpProxy?.close()
   })
 }
 
 async function applyPendingMigrationsBestEffort() {
+  try {
   if (!shouldAutoMigrateOnDev()) return
   await guardDatabaseMutation(['db:migrate'])
   console.log('💾 Applying database migrations...')
@@ -2677,6 +2761,10 @@ async function applyPendingMigrationsBestEffort() {
   if (resolveChildExitCode(result) !== 0) {
     console.warn('❗ Database migrations were not applied (database unreachable or migration failed).')
     console.warn('   ↳ start the infra containers with `yarn infra:up`, then run `yarn db:migrate` (opt out of this check with OM_DEV_AUTO_MIGRATE=0)')
+  }
+  } catch (error) {
+    if (error?.name !== 'EncryptionCompatibilityError') throw error
+    console.warn('[setup] Automatic migrations were skipped because encryption compatibility could not be verified. Restore the configured encryption keys and service access before running setup.')
   }
 }
 
@@ -2801,6 +2889,7 @@ async function runGreenfieldDev() {
   await runStage('🧬 Greenfield generate artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
   await runStage('🧱 Greenfield rebuild packages', ['build:packages'], { stageCurrent: 3, stageTotal: 5 })
   await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', '--reinstall'], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2812,6 +2901,7 @@ async function runClassicGreenfieldDev() {
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['build:packages'])
   await runRawYarnCommand(['initialize', '--', '--reinstall'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2834,6 +2924,7 @@ async function runStandaloneSetup() {
     reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'],
     { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true },
   )
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev({
     stageCurrent: 4,
     stageTotal: 5,
@@ -2854,6 +2945,7 @@ async function runClassicStandaloneSetup() {
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['db:migrate'])
   await runRawYarnCommand(reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev()
 }
 
@@ -2870,10 +2962,41 @@ async function runClassicStandaloneDev() {
   launchStandaloneDev()
 }
 
+// The proxy binds where the eager server would: the dev runner's --host, else
+// MCP_HTTP_HOST from the app's `.env` (what `mcp:serve-http` reads), else
+// loopback. Owning the port from the start means a later bind race can no
+// longer move the endpoint under the app or OpenCode.
+function resolveLazyMcpProxyHost() {
+  const devHost = resolveDevMcpHost({ env: process.env })
+  if (devHost) return devHost
+  try {
+    return parseEnv(fs.readFileSync(path.join(mcpCliCwd, '.env'), 'utf8')).MCP_HTTP_HOST?.trim() || '127.0.0.1'
+  } catch {
+    return '127.0.0.1'
+  }
+}
+
+async function listenLazyMcpProxy() {
+  mcpProxy = createLazyMcpProxy({
+    trustedPeers: ['127.0.0.1', '::1', ...(process.env.OM_DEV_MCP_TRUSTED_PEERS ?? '').split(',')],
+  })
+  const host = resolveLazyMcpProxyHost()
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await mcpProxy.listen(mcpPort, host)
+      return
+    } catch (error) {
+      if (error?.code !== 'EADDRINUSE' || attempt >= MCP_MAX_PORT_SELECTION_ATTEMPTS) throw error
+      mcpPort = await selectAvailableMcpPort(0)
+    }
+  }
+}
+
 async function prepareMcpEndpoint() {
   if (!withMcp) return true
   try {
     mcpPort = await selectAvailableMcpPort(preferredMcpPort)
+    if (mcpLazy) await listenLazyMcpProxy()
   } catch (error) {
     console.error(`❌ Unable to select an MCP port: ${error instanceof Error ? error.message : String(error)}`)
     shutdown(1)

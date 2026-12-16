@@ -1,5 +1,6 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -31,7 +32,8 @@ export default function CreateSalesDocumentPage() {
   const searchParams = useSearchParams()
   const t = useT()
   const requestedKind = searchParams.get('kind')
-  const fromInboxAction = searchParams.get('fromInboxAction')
+  const inboxEnabled = useModuleEnabled('inbox_ops')
+  const fromInboxAction = inboxEnabled === false ? null : searchParams.get('fromInboxAction')
   const initialKind = requestedKind === 'order' ? 'order' : requestedKind === 'quote' ? 'quote' : undefined
 
   const inboxDraft = React.useMemo<InboxDraft | null>(() => {
@@ -117,7 +119,10 @@ export default function CreateSalesDocumentPage() {
   return (
     <Page>
       <PageBody>
+        {/* A different ?kind= is a different document: remount so the form values and the
+            kind the form tracks for its lines card reset together. */}
         <SalesDocumentForm
+          key={initialKind ?? 'quote'}
           onCreated={handleCreated}
           isSubmitting={false}
           initialKind={initialKind}

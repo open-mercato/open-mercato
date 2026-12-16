@@ -9,11 +9,20 @@ import {
 } from '../commands/ingest-inbound-message'
 import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { preservePushState } from '../lib/push-state'
+import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError } from '../lib/error-classification'
 import { writeIngestDeadLetter } from '../lib/dead-letter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
+import { formatInboundSourceIssuesError, isInboundSourceIssueError, readStoredInboundSources } from '../lib/inbound-sources'
+import {
+  assertInboundSourcesVersion,
+  isInboundSourcesChangedError,
+  withInboundSourcesFence,
+} from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'gmail-history-sync' })
 
@@ -111,17 +120,20 @@ export default async function handle(
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch {
       credentials = {}
     }
   }
   const refreshed = await refreshCredentialsIfNeeded(
-    { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+    { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
     { credentialsService },
   )
   credentials = refreshed.credentials
 
+  const startingCursor = structuredClone(syncState(channel.channelState))
+  const startingInboundSourcesUpdatedAt = channel.inboundSourcesUpdatedAt?.getTime() ?? null
+  const inboundSources = readStoredInboundSources(channel.inboundSources)
   let page
   try {
     page = await adapter.applyPushNotification({
@@ -129,6 +141,7 @@ export default async function handle(
       scope: { tenantId: scope.tenantId, organizationId: channel.organizationId ?? null },
       channelState: (channel.channelState as Record<string, unknown> | null) ?? {},
       notification: job.payload.notification as unknown as Record<string, unknown>,
+      ...(inboundSources ? { inboundSources } : {}),
     })
   } catch (err) {
     const classification = classifyOutboundError(err)
@@ -144,33 +157,50 @@ export default async function handle(
     const commandCtx = {
       container: containerProxy as never,
       auth: null,
+      tenantId: scope.tenantId,
       organizationScope: null,
       selectedOrganizationId: scope.organizationId ?? null,
       organizationIds: scope.organizationId ? [scope.organizationId] : null,
     }
-    for (const message of messages) {
-      try {
-        const input: IngestInboundMessageInput = {
-          channelId: channel.id,
-          providerKey: channel.providerKey,
-          channelType: channel.channelType,
-          scope: { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
-          message,
+    const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async () => {
+      for (const message of messages) {
+        try {
+          const input: IngestInboundMessageInput = {
+            channelId: channel.id,
+            providerKey: channel.providerKey,
+            channelType: channel.channelType,
+            scope: { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+            message,
+            expectedInboundSourcesVersion: startingInboundSourcesUpdatedAt,
+          }
+          await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+            input,
+            ctx: commandCtx as never,
+          })
+        } catch (err) {
+          if (isInboundSourcesChangedError(err)) throw err
+          const classification = classifyOutboundError(err)
+          if (classification.transient) {
+            // Per-message commit semantics from Spec B: re-throw so queue
+            // retry re-runs from a safe point.
+            throw err
+          }
+          logger.warn('permanent ingest failure for channel', { channelId: channel.id, reason: classification.message })
+          await writeIngestDeadLetter({
+            em,
+            scope,
+            channel,
+            message,
+            err,
+            errorMessage: classification.message,
+            guard: (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesUpdatedAt),
+          })
         }
-        await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-          input,
-          ctx: commandCtx as never,
-        })
-      } catch (err) {
-        const classification = classifyOutboundError(err)
-        if (classification.transient) {
-          // Per-message commit semantics from Spec B: re-throw so queue
-          // retry re-runs from a safe point.
-          throw err
-        }
-        logger.warn('permanent ingest failure for channel', { channelId: channel.id, reason: classification.message })
-        await writeIngestDeadLetter({ em, scope, channel, message, err, errorMessage: classification.message })
       }
+    })
+    if (!fenced.current) {
+      logger.info('inbound sources changed during push sync; discarding the rest of the page', { channelId: channel.id })
+      return
     }
   }
 
@@ -184,11 +214,22 @@ export default async function handle(
       // the decoded cursor wholesale: a blind spread would retain a stale
       // `pendingHistoryPageToken` after a completed drain and mis-route the next
       // push notification.
-      channel.channelState = preservePushState(channel.channelState, decoded)
-      channel.lastPolledAt = new Date()
-      await em.flush()
+      const committed = await withLockedChannel(em, { ...channel, ...scope }, async (current, transaction) => {
+        if (!current.isActive || current.status !== 'connected' || !sameSyncState(startingCursor, current.channelState)) return false
+        if ((current.inboundSourcesUpdatedAt?.getTime() ?? null) !== startingInboundSourcesUpdatedAt) return false
+        current.channelState = preservePushState(current.channelState, decoded)
+        current.lastPolledAt = new Date()
+        const sourceIssues = Array.isArray(page.sourceIssues) ? page.sourceIssues : []
+        if (sourceIssues.length > 0) current.lastError = formatInboundSourceIssuesError(sourceIssues)
+        else if (isInboundSourceIssueError(current.lastError)) current.lastError = null
+        await transaction.flush()
+        return true
+      })
+      if (!committed) return
     } catch (err) {
       logger.warn('failed to persist next cursor for channel', { channelId: channel.id, err })
+      getTelemetryRuntime()?.reportError(err, { module: 'communication_channels', code: 'communication_channels.push_cursor_commit_failed', attributes: { channelId: channel.id } })
+      return
     }
   }
 

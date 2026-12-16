@@ -5,6 +5,7 @@ import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { buildSafeRedirectResponse } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 
 type AuthTokenClaims = {
   userId: string | null
@@ -54,7 +55,11 @@ function extractAuthTokenClaims(token: string | null): AuthTokenClaims {
 
 export async function POST(req: Request) {
   const sessToken = parseCookie(req, 'session_token')
-  const authToken = parseCookie(req, 'auth_token')
+  const authorization = (req.headers.get('authorization') || '').trim()
+  const bearerToken = authorization.toLowerCase().startsWith('bearer ')
+    ? authorization.slice(7).trim()
+    : null
+  const authToken = bearerToken || parseCookie(req, 'auth_token')
   if (!sessToken && !authToken) return buildSafeRedirectResponse(req, '/login', 303)
   const claims = extractAuthTokenClaims(authToken)
   let sessionRevoked = false
@@ -74,20 +79,20 @@ export async function POST(req: Request) {
     }
   }
   if (claims.userId) {
+    const scope = { tenantId: claims.tenantId, organizationId: claims.organizationId }
     void emitAuthEvent('auth.logout', {
       id: claims.userId,
-      tenantId: claims.tenantId,
-      organizationId: claims.organizationId,
+      ...scope,
       sessionId: claims.sessionId,
       sessionRevoked,
       at: new Date().toISOString(),
-    }, { persistent: true }).catch(() => undefined)
+    }, { persistent: true, ...scope }).catch(() => undefined)
   }
   const res = buildSafeRedirectResponse(req, '/login', 303)
   res.cookies.set('auth_token', '', { path: '/', maxAge: 0 })
   res.cookies.set('session_token', '', { path: '/', maxAge: 0 })
-  res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
-  res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
   return res
 }
 
@@ -101,7 +106,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Invalidate session and redirect',
-      description: 'Revokes the session identified by the `auth_token` sid claim and the `session_token` cookie, clears both cookies together with the organization-scope cookies (`om_selected_org`, `om_selected_tenant`), and redirects the browser to the login page. A valid access token is not required, so a logout submitted after the access token expired still revokes the remember-me refresh session. A request that carries neither session cookie is only redirected.',
+      description: 'Revokes the session identified by the staff bearer JWT (preferred) or `auth_token` cookie sid claim and the `session_token` cookie, clears both cookies together with the organization-scope cookies (`om_selected_org`, `om_selected_tenant`), and redirects the browser to the login page. A valid access token is not required, so a logout submitted after the access token expired still revokes the remember-me refresh session. A request that carries neither bearer credentials nor a session cookie is only redirected.',
       responses: [
         { status: 303, description: 'See Other: navigate to login with GET after logout', mediaType: 'text/html' },
       ],

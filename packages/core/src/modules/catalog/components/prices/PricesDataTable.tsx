@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -13,8 +14,10 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { useBatchLabels } from './useBatchLabels'
 import { normalizePriceRecord, type NormalizedPriceRecord } from './normalizePriceRecord'
 
@@ -53,11 +56,17 @@ function formatQuantityRange(row: PriceRow, t: TranslateFn): string {
 
 export default function PricesDataTable({ productId }: { productId?: string } = {}) {
   const t = useT()
+  const locale = useLocale()
+  const { channelsPath, customersPath, customerPaths } = useCatalogCommercialLookups()
+  const resolvedCustomerPaths = React.useMemo(
+    () => (customerPaths?.length ? customerPaths : (customersPath ? [customersPath] : [])),
+    [customerPaths, customersPath],
+  )
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [canManage, setCanManage] = React.useState(false)
 
   React.useEffect(() => {
@@ -141,7 +150,10 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
     const label = typeof item.displayName === 'string' ? item.displayName : (typeof item.display_name === 'string' ? item.display_name : id)
     return { id, label }
   }, [])
-  const customerLabels = useBatchLabels('/api/customers/people', customerIds, mapCustomer)
+  // A price rule's customerId can resolve against any customer lookup path
+  // contributed by the Customers module (people and companies), or stay
+  // disabled when Customers is not installed.
+  const customerLabels = useBatchLabels(resolvedCustomerPaths, customerIds, mapCustomer)
 
   const channelIds = React.useMemo(() => rows.map((row) => row.channelId).filter((id): id is string => !!id), [rows])
   const mapChannel = React.useCallback((item: Record<string, unknown>) => {
@@ -150,7 +162,7 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
     const label = typeof item.name === 'string' ? item.name : id
     return { id, label }
   }, [])
-  const channelLabels = useBatchLabels('/api/sales/channels', channelIds, mapChannel)
+  const channelLabels = useBatchLabels(channelsPath, channelIds, mapChannel)
 
   const handleDelete = React.useCallback(async (row: PriceRow) => {
     const confirmed = await confirm({
@@ -250,8 +262,8 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
         if (!price.startsAt && !price.endsAt) {
           return <span className="text-sm text-muted-foreground">{t('catalog.prices.list.validity.always', 'Always')}</span>
         }
-        const from = price.startsAt ? new Date(price.startsAt).toLocaleDateString() : null
-        const until = price.endsAt ? new Date(price.endsAt).toLocaleDateString() : null
+        const from = formatDisplayDate(price.startsAt, locale)
+        const until = formatDisplayDate(price.endsAt, locale)
         const label = from && until
           ? t('catalog.prices.list.validity.range', '{{from}} – {{until}}', { from, until })
           : from
@@ -265,7 +277,7 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
         )
       },
     },
-  ], [t, variantLabels, productLabels, customerLabels, channelLabels])
+  ], [locale, t, variantLabels, productLabels, customerLabels, channelLabels])
 
   return (
     <>

@@ -272,7 +272,15 @@ describe('SyncRunsDashboardPage ?from= prefill', () => {
     mockApi()
     renderWithProviders(<SyncRunsDashboardPage />)
 
-    await waitFor(() => expect(routerReplaceMock).toHaveBeenCalledWith('/backend/data-sync'))
+    await waitFor(() => expect(routerReplaceMock).toHaveBeenCalledWith('/backend/data-sync', { scroll: false }))
+  })
+
+  it('preserves active ?search when stripping ?from= after prefill', async () => {
+    searchParams = new URLSearchParams('from=run-9&search=erp')
+    mockApi()
+    renderWithProviders(<SyncRunsDashboardPage />)
+
+    await waitFor(() => expect(routerReplaceMock).toHaveBeenCalledWith('/backend/data-sync?search=erp', { scroll: false }))
   })
 
   it('fetches the source run exactly once', async () => {

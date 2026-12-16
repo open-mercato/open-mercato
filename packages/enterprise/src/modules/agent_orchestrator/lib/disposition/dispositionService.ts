@@ -1,6 +1,7 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { buildProposalAuditCorrelation } from './proposalAuditCorrelation'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AgentGuardrailCheck, AgentProposal, AgentSpan } from '../../data/entities'
 import type { AutoDispositionBlock, ProposalOption } from '../../data/validators'
@@ -11,6 +12,7 @@ import type {
 } from '../../commands/dispose'
 import { invalidateAgentProposalCache } from '../crudCache'
 import { resolveTenantAutoApprovalPolicy } from './tenantAutoApprovalPolicy'
+import { resolveServerActionRisk } from '../runtime/actionVocabulary'
 import {
   autoApprovable,
   evaluateAutoApproval,
@@ -53,6 +55,12 @@ export type DispositionCtx = {
    * workflows §6.4 visibility model is a task nobody can act on.
    */
   review?: AgentDispositionReview
+  /**
+   * The action-type → command id map the effector will run the proposal with
+   * (`executeProposal`'s `actionCommandMap`). The server risk tier is read from the
+   * mapped command; absent, an action type is looked up as a command id itself.
+   */
+  actionCommandMap?: Readonly<Record<string, string>>
 }
 
 export type DispositionOutcome =
@@ -80,7 +88,7 @@ export { autoApprovable, evaluateAutoApproval }
  *
  * - Auto-approve (confidence ≥ threshold, not `alwaysAsk`): dispose through the
  *   audited `agent_orchestrator.proposals.dispose` Command with the internal
- *   `auto_approved` verdict (`dispositionBy = 'rule:threshold'`, `skipResume`),
+ *   `auto_approved` verdict (`dispositionRule = 'threshold'`, `skipResume`),
  *   then return `{ kind:'auto_approved' }`. The Command emits
  *   `proposal.disposed`. NO `proposal.ready` is emitted and the executor
  *   proceeds without parking (avoids a park-before-signal race).
@@ -114,6 +122,7 @@ export class DispositionServiceImpl implements DispositionService {
     const decision = evaluateAutoApproval({
       options,
       onResult,
+      trustedActionRisk: (action) => resolveServerActionRisk(action.type, ctx.actionCommandMap),
       ...(await this.resolvePolicyEvidence(proposal)),
     })
     if (decision.kind === 'approve') {
@@ -124,6 +133,9 @@ export class DispositionServiceImpl implements DispositionService {
 
   /**
    * The run-level evidence the policy weighs beside the model's own confidence.
+   *
+   * Guardrails pass only when this run has no `block` row and no `warn` row an
+   * integrity rule flagged with `holdsAutoApproval`.
    *
    * Every read here is best-effort and fails CLOSED in the direction that matters:
    * a guardrail table we cannot read reports `guardrailsPassed: false` (an
@@ -142,11 +154,15 @@ export class DispositionServiceImpl implements DispositionService {
     let guardrailsPassed = false
     let traceComplete = false
     try {
-      const [blocked, spanCount] = await Promise.all([
+      // An integrity rule asks for a human by marking its `warn` row
+      // `holds_auto_approval`. Shadow mode never sets it, and grounding and
+      // injection warns never carry it, so neither holds a proposal.
+      const [blocked, heldWarns, spanCount] = await Promise.all([
         em.count(AgentGuardrailCheck, { ...scope, agentRunId: proposal.runId, result: 'block' }),
-        em.count(AgentSpan, { ...scope, agentRunId: proposal.runId }),
+        em.count(AgentGuardrailCheck, { ...scope, agentRunId: proposal.runId, result: 'warn', holdsAutoApproval: true }),
+        em.count(AgentSpan, { ...scope, agentRunId: proposal.runId, kind: { $in: ['llm', 'tool'] } }),
       ])
-      guardrailsPassed = blocked === 0
+      guardrailsPassed = blocked === 0 && heldWarns === 0
       // A run that left no trace at all cannot be audited after the fact, and an
       // unauditable mutation is exactly what auto-approval must not produce.
       traceComplete = spanCount > 0
@@ -172,10 +188,12 @@ export class DispositionServiceImpl implements DispositionService {
     const commandCtx: CommandRuntimeContext = {
       container: this.container,
       auth: null,
+      tenantId: proposal.tenantId,
       organizationScope: null,
       selectedOrganizationId: proposal.organizationId,
       organizationIds: [proposal.organizationId],
       systemActor: true,
+      auditCorrelation: buildProposalAuditCorrelation(proposal),
     }
     await commandBus.execute<DisposeProposalCommandInput, DisposeProposalCommandResult>(
       'agent_orchestrator.proposals.dispose',
@@ -185,7 +203,7 @@ export class DispositionServiceImpl implements DispositionService {
           tenantId: proposal.tenantId,
           organizationId: proposal.organizationId,
           disposition: 'auto_approved',
-          dispositionBy: 'rule:threshold',
+          dispositionRule: 'threshold',
           selectedOptionId: option.id,
           skipResume: true,
         },

@@ -1,14 +1,20 @@
+import { createHash, randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import {
   clearCapturedSystemEmails,
   isChannelSeedingAvailable,
+  listCapturedSystemEmails,
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { pollOnboardingStatus } from './helpers/statusPolling'
+
+const legacyAdminEmail = 'piotr@catchthetornado.com'
 
 // `onboarding_requests.email` is encrypted at rest, so a plaintext `where email = $1` matches
 // nothing. `email_hash` is the deterministic lookup key the service itself uses; the candidate
@@ -24,8 +30,9 @@ async function deleteOnboardingRequest(email: string): Promise<void> {
   }).catch(() => undefined)
 }
 
-async function markOnboardingReady(email: string, tenantId: string, organizationId: string, userId: string): Promise<void> {
+async function bindOnboardingWorkspace(email: string, tenantId: string, organizationId: string, userId: string, verificationToken: string): Promise<void> {
   const lookup = emailLookup(email)
+  const tokenHash = createHash('sha256').update(verificationToken).digest('hex')
   await withClient(async (client) => {
     const result = await client.query(
       `update onboarding_requests
@@ -33,13 +40,24 @@ async function markOnboardingReady(email: string, tenantId: string, organization
            tenant_id = $2,
            organization_id = $3,
            user_id = $4,
-           preparation_completed_at = now(),
+           token_hash = $5,
+           preparation_completed_at = null,
            ready_email_sent_at = null
        where ${lookup.clause}`,
-      [lookup.values, tenantId, organizationId, userId],
+      [lookup.values, tenantId, organizationId, userId, tokenHash],
     )
-    // Fail loudly here rather than let the status call 404 three assertions later.
-    expect(result.rowCount, `markOnboardingReady should match the onboarding request for ${email}`).toBeGreaterThan(0)
+    expect(result.rowCount, 'the onboarding request should be bound to the workspace').toBe(1)
+  })
+}
+
+async function markOnboardingReady(email: string): Promise<void> {
+  const lookup = emailLookup(email)
+  await withClient(async (client) => {
+    const result = await client.query(
+      `update onboarding_requests set preparation_completed_at = now() where ${lookup.clause}`,
+      [lookup.values],
+    )
+    expect(result.rowCount, 'workspace preparation should be marked complete').toBe(1)
   })
 }
 
@@ -54,11 +72,12 @@ test.describe('TC-ONBOARDING-EMAIL-001: Onboarding emails use system channel', (
     const stamp = Date.now()
     const onboardingEmail = `qa-onboarding-email-${stamp}@example.test`
     const feedbackEmail = `qa-demo-feedback-${stamp}@example.test`
-    const adminEmail = process.env.ADMIN_EMAIL ?? 'piotr@catchthetornado.com'
+    const adminEmail = process.env.ADMIN_EMAIL?.trim()
+    const notificationCaptureRecipient = adminEmail || legacyAdminEmail
 
     await seedSystemEmailChannel(request, token)
     await clearCapturedSystemEmails(request, token, { systemRecipient: onboardingEmail })
-    await clearCapturedSystemEmails(request, token, { systemRecipient: adminEmail })
+    await clearCapturedSystemEmails(request, token, { systemRecipient: notificationCaptureRecipient })
 
     try {
       const start = await request.post('/api/onboarding/onboarding', {
@@ -85,21 +104,29 @@ test.describe('TC-ONBOARDING-EMAIL-001: Onboarding emails use system channel', (
       expect(verificationEmail.scope.tenantId).toBe('system')
       expect(verificationEmail.content.bodyFormat).toBe('html')
 
-      await waitForCapturedSystemEmail(
-        request,
-        token,
-        (email) => String(email.metadata?.to ?? '').includes('@') && email.metadata?.subject === 'New self-service onboarding request',
-        { description: 'onboarding admin email', systemRecipient: adminEmail },
-      )
+      if (adminEmail) {
+        await waitForCapturedSystemEmail(
+          request,
+          token,
+          (email) => email.metadata?.to === adminEmail && email.metadata?.subject === 'New self-service onboarding request',
+          { description: 'onboarding admin email', systemRecipient: adminEmail },
+        )
+      } else {
+        const captured = await listCapturedSystemEmails(request, token, { systemRecipient: legacyAdminEmail })
+        expect(captured.some((email) => email.metadata?.subject === 'New self-service onboarding request'
+          && [email.content.text, email.content.html].some((body) => body?.includes(onboardingEmail)))).toBe(false)
+      }
 
-      await markOnboardingReady(onboardingEmail, scope.tenantId, scope.organizationId, scope.userId)
+      const verificationToken = randomBytes(32).toString('hex')
+      await bindOnboardingWorkspace(onboardingEmail, scope.tenantId, scope.organizationId, scope.userId, verificationToken)
+      const verification = await request.get(`/api/onboarding/onboarding/verify?token=${verificationToken}`, { maxRedirects: 0 })
+      expect(verification.status()).toBe(307)
+      expect(verification.headers().location).toContain(`/onboarding/preparing?tenant=${scope.tenantId}`)
+
+      await markOnboardingReady(onboardingEmail)
       await clearCapturedSystemEmails(request, token)
 
-      const status = await request.get(`/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(scope.tenantId)}`, {
-        headers: {
-          cookie: `om_login_tenant=${encodeURIComponent(scope.tenantId)}`,
-        },
-      })
+      const status = await pollOnboardingStatus(request, scope.tenantId)
       expect(status.status()).toBe(200)
       const readyEmail = await waitForCapturedSystemEmail(
         request,
@@ -120,14 +147,20 @@ test.describe('TC-ONBOARDING-EMAIL-001: Onboarding emails use system channel', (
           marketingConsent: false,
         },
       })
-      expect(feedback.status()).toBe(200)
+      const demoModeEnabled = parseBooleanWithDefault(process.env.DEMO_MODE, true)
+      expect(feedback.status()).toBe(demoModeEnabled ? 200 : 404)
 
-      await waitForCapturedSystemEmail(
-        request,
-        token,
-        (email) => String(email.metadata?.to ?? '').includes('@') && email.metadata?.subject === `Demo feedback from ${feedbackEmail}`,
-        { description: 'demo feedback admin email', systemRecipient: adminEmail },
-      )
+      if (demoModeEnabled && adminEmail) {
+        await waitForCapturedSystemEmail(
+          request,
+          token,
+          (email) => email.metadata?.to === adminEmail && email.metadata?.subject === `Demo feedback from ${feedbackEmail}`,
+          { description: 'demo feedback admin email', systemRecipient: adminEmail },
+        )
+      } else if (demoModeEnabled) {
+        const captured = await listCapturedSystemEmails(request, token, { systemRecipient: legacyAdminEmail })
+        expect(captured.some((email) => email.metadata?.subject === `Demo feedback from ${feedbackEmail}`)).toBe(false)
+      }
     } finally {
       await deleteOnboardingRequest(onboardingEmail)
     }

@@ -52,6 +52,7 @@ export type PackCandidate = {
 
 export type PackResult = {
   routedSources: ContextRoutedSource[]
+  routedCandidates: PackCandidate[]
   prunedSources: ContextPrunedSource[]
   sources: ContextProvenance[]
   tokensUsed: number
@@ -71,6 +72,7 @@ export function packCandidates(
   tokenBudget: number,
 ): PackResult {
   const routedSources: ContextRoutedSource[] = []
+  const routedCandidates: PackCandidate[] = []
   const prunedSources: ContextPrunedSource[] = []
   const sources: ContextProvenance[] = []
   let tokensUsed = 0
@@ -83,6 +85,7 @@ export function packCandidates(
   for (const candidate of mandatory) {
     tokensUsed += candidate.tokens
     routedSources.push(toRouted(candidate))
+    routedCandidates.push(candidate)
     sources.push(candidate.provenance)
   }
 
@@ -90,6 +93,7 @@ export function packCandidates(
     if (tokensUsed + candidate.tokens <= tokenBudget) {
       tokensUsed += candidate.tokens
       routedSources.push(toRouted(candidate))
+      routedCandidates.push(candidate)
       sources.push(candidate.provenance)
     } else {
       prunedSources.push({
@@ -100,7 +104,7 @@ export function packCandidates(
     }
   }
 
-  return { routedSources, prunedSources, sources, tokensUsed }
+  return { routedSources, routedCandidates, prunedSources, sources, tokensUsed }
 }
 
 function toRouted(candidate: PackCandidate): ContextRoutedSource {
@@ -110,5 +114,6 @@ function toRouted(candidate: PackCandidate): ContextRoutedSource {
     tokens: candidate.tokens,
     ...(candidate.hit.locator ? { locator: candidate.hit.locator } : {}),
     ...(candidate.hit.score !== undefined ? { score: candidate.hit.score } : {}),
+    ...(candidate.hit.retrieval ? { retrieval: candidate.hit.retrieval } : {}),
   }
 }
