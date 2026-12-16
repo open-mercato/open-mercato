@@ -40,7 +40,7 @@ import { emitAgentOrchestratorEvent } from '../events'
 import { disposeProposalCommand, type DisposeProposalCommandInput } from '../commands/dispose'
 import { cancelEvalRunCommand, completeEvalRunCommand } from '../commands/evalRuns'
 import { recomputeProcessInstance } from '../lib/processes/processProjection'
-import { executeCaseRun } from '../lib/eval/evalReplayService'
+import { executeCaseRun, resolveAbandonedCaseRunLimitMs } from '../lib/eval/evalReplayService'
 import handleProcessEventTrigger from '../subscribers/process-event-trigger'
 
 const EXPLICIT_URL = process.env.OM_WORKFLOWS_PG_URL ?? ''
@@ -410,6 +410,46 @@ maybe('agent_orchestrator write races on PostgreSQL', () => {
       const stored = await orm.em.fork().findOne(AgentEvalSuiteRun, { id: suiteRunId }, { fields: ['id', 'status', 'errorCount'] })
       expect(stored).toMatchObject({ status: 'completed', errorCount: 1 })
       expect(emittedEvents('agent_orchestrator.eval_suite_run.completed')).toHaveLength(1)
+    })
+
+    test('a worker finishing a stale case while the abandoned-case sweep runs wins', async () => {
+      const { suiteRunId, caseRunId } = await seedSuiteRun('running', 'running')
+      const staleSince = new Date(Date.now() - 2 * resolveAbandonedCaseRunLimitMs())
+      await orm.em.fork().nativeUpdate(AgentEvalCaseRun, { id: caseRunId }, { updatedAt: staleSince })
+      const finishingWorker = await holdOpen(async (tx) => {
+        await tx.nativeUpdate(
+          AgentEvalCaseRun,
+          { id: caseRunId, status: 'running' },
+          { status: 'passed', passed: true, score: 1, updatedAt: new Date() },
+        )
+      })
+
+      const complete = track(completeEvalRunCommand.execute({ ...scope, suiteRunId }, commandCtx()))
+      await sleep(BLOCKED_PROBE_MS)
+      expect(complete.settled).toBe(false)
+
+      await finishingWorker.commit()
+      const result = await complete.promise
+      expect(result).toMatchObject({ status: 'completed', errorCount: 0 })
+      const caseRun = await orm.em
+        .fork()
+        .findOne(AgentEvalCaseRun, { id: caseRunId }, { fields: ['id', 'status', 'errorMessage'] })
+      expect(caseRun?.status).toBe('passed')
+      expect(caseRun?.errorMessage ?? null).toBeNull()
+    })
+
+    test('the abandoned-case sweep marks a stale running case as error and the suite completes', async () => {
+      const { suiteRunId, caseRunId } = await seedSuiteRun('running', 'running')
+      const staleSince = new Date(Date.now() - 2 * resolveAbandonedCaseRunLimitMs())
+      await orm.em.fork().nativeUpdate(AgentEvalCaseRun, { id: caseRunId }, { updatedAt: staleSince })
+
+      const result = await completeEvalRunCommand.execute({ ...scope, suiteRunId }, commandCtx())
+
+      expect(result).toMatchObject({ status: 'completed', errorCount: 1 })
+      const caseRun = await orm.em
+        .fork()
+        .findOne(AgentEvalCaseRun, { id: caseRunId }, { fields: ['id', 'status', 'errorMessage'] })
+      expect(caseRun).toMatchObject({ status: 'error', errorMessage: '[internal] eval_case_worker_lost' })
     })
 
     test('a case run claimed by another worker is left alone', async () => {

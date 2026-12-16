@@ -9,6 +9,7 @@ import {
   AgentRun,
 } from '../data/entities'
 import { cancelEvalRunCommand, completeEvalRunCommand, startEvalRunCommand } from '../commands/evalRuns'
+import { resolveAbandonedCaseRunLimitMs } from '../lib/eval/evalReplayService'
 import {
   EVAL_SET_FORMAT,
   EVAL_SET_FORMAT_VERSION,
@@ -418,6 +419,101 @@ describe('evalRuns.complete — case runs still in flight', () => {
     expect(result.status).toBe('completed')
     expect(result.errorCount).toBe(1)
     expect(emitted()).toHaveLength(1)
+  })
+})
+
+describe('evalRuns.complete — case runs abandoned by a dead worker', () => {
+  const MINUTE = 60_000
+  const envKeys = ['OM_AGENT_RUN_TIMEOUT_MS', 'OM_OPENCODE_RUN_TIMEOUT_MS'] as const
+  const savedEnv: Record<string, string | undefined> = {}
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * MINUTE)
+
+  function seedWithRunningCase(updatedAt: Date) {
+    return createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1, updatedAt: minutesAgo(60) },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'running', updatedAt },
+      ],
+    })
+  }
+
+  beforeEach(() => {
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key]
+      delete process.env[key]
+    }
+  })
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = savedEnv[key]
+    }
+  })
+
+  it('marks a case running past the stale limit as error and completes the suite with it counted', async () => {
+    const { em, storeFor } = seedWithRunningCase(minutesAgo(16))
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun)[1]).toMatchObject({
+      status: 'error',
+      errorMessage: '[internal] eval_case_worker_lost',
+    })
+    expect(storeFor(AgentEvalCaseRun)[0].status).toBe('passed')
+    expect(result.status).toBe('completed')
+    expect(result.errorCount).toBe(1)
+    expect(storeFor(AgentEvalSuiteRun)[0]).toMatchObject({ status: 'completed', errorCount: 1 })
+  })
+
+  it('leaves a case running for less than the stale limit alone and keeps the suite open', async () => {
+    const { em, storeFor } = seedWithRunningCase(minutesAgo(14))
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun)[1].status).toBe('running')
+    expect(storeFor(AgentEvalCaseRun)[1].errorMessage).toBeUndefined()
+    expect(result.status).toBe('running')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('running')
+  })
+
+  it('derives the stale limit from OM_AGENT_RUN_TIMEOUT_MS', async () => {
+    process.env.OM_AGENT_RUN_TIMEOUT_MS = String(10 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(30 * MINUTE)
+
+    const fresh = seedWithRunningCase(minutesAgo(29))
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(fresh.em))
+    expect(fresh.storeFor(AgentEvalCaseRun)[1].status).toBe('running')
+
+    const stale = seedWithRunningCase(minutesAgo(31))
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(stale.em))
+    expect(stale.storeFor(AgentEvalCaseRun)[1].status).toBe('error')
+    expect(result).toMatchObject({ status: 'completed', errorCount: 1 })
+  })
+
+  it('uses the longer of the native and OpenCode run timeouts, defaulting to 15 minutes', () => {
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(15 * MINUTE)
+    process.env.OM_AGENT_RUN_TIMEOUT_MS = String(MINUTE)
+    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(2 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(6 * MINUTE)
+    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(10 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(30 * MINUTE)
+  })
+
+  it('does not touch case runs of another suite', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-other', suiteRunId: CASE_B, ...SCOPE, status: 'running', updatedAt: minutesAgo(60) },
+      ],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun)[1].status).toBe('running')
   })
 })
 

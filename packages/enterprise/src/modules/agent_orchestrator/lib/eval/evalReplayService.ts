@@ -3,6 +3,9 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { resolveNativeRunTimeoutMs, resolveOpenCodeRunTimeoutMs } from '../runtime/runTimeouts'
 import {
   AgentEvalAssertion,
   AgentEvalCase,
@@ -480,6 +483,56 @@ async function claimCaseRun(
       score: current.score ?? null,
     },
   }
+}
+
+export const EVAL_CASE_WORKER_LOST = 'eval_case_worker_lost'
+const ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER = 3
+
+/**
+ * How long a case run may stay `running` before it counts as abandoned. A run
+ * past its deadline is aborted and finishes as `error`, so three run deadlines
+ * (the run, its scoring and a margin) cannot be reached by a live worker.
+ */
+export function resolveAbandonedCaseRunLimitMs(): number {
+  return ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER * Math.max(resolveNativeRunTimeoutMs(), resolveOpenCodeRunTimeoutMs())
+}
+
+type CaseRunEncryption = Pick<TenantDataEncryptionService, 'encryptEntityPayload'>
+
+/**
+ * Marks the suite's case runs left `running` by a worker that died mid-case as
+ * `error`, so the suite can complete with them counted. They are never reset to
+ * `pending`: a re-run would charge inference and start an agent run a second
+ * time. One conditional UPDATE: a worker that finishes the case concurrently
+ * holds the row and commits a terminal status first, so the sweep matches nothing.
+ */
+export async function markAbandonedCaseRuns(
+  container: AwilixContainer,
+  suiteRunId: string,
+  scope: EvalScope,
+  now: Date = new Date(),
+): Promise<number> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const errorMessage = `[internal] ${EVAL_CASE_WORKER_LOST}`
+  const encryption = tryResolve<CaseRunEncryption>(container, 'tenantEncryptionService')
+  const sealed = typeof encryption?.encryptEntityPayload === 'function'
+    ? await encryption.encryptEntityPayload(
+        'agent_orchestrator:agent_eval_case_run',
+        { errorMessage },
+        scope.tenantId,
+        scope.organizationId,
+      )
+    : { errorMessage }
+  return em.nativeUpdate(
+    AgentEvalCaseRun,
+    {
+      suiteRunId,
+      ...scope,
+      status: 'running',
+      updatedAt: { $lt: new Date(now.getTime() - resolveAbandonedCaseRunLimitMs()) },
+    },
+    { status: 'error', errorMessage: sealed.errorMessage as string, updatedAt: now },
+  )
 }
 
 async function runCase(

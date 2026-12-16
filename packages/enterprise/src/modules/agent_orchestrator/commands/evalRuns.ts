@@ -8,7 +8,12 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../data/entities'
-import { aggregateSuiteRun, compareToBaseline, resolveBaselineSuiteRun } from '../lib/eval/evalReplayService'
+import {
+  aggregateSuiteRun,
+  compareToBaseline,
+  markAbandonedCaseRuns,
+  resolveBaselineSuiteRun,
+} from '../lib/eval/evalReplayService'
 import { resolveSuiteAgentVersion } from '../lib/eval/suiteAgentVersion'
 import {
   EvalSetTooLargeError,
@@ -322,6 +327,10 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
     // `result.safetyRegressions.length` throw, or fail OPEN under optional
     // chaining, for any caller that raced the worker to the same suite.
     if (isTerminalSuiteStatus(suiteRun.status)) return finishedSuiteRunResult(suiteRun)
+
+    // A case run whose worker died mid-case stays `running` forever and would keep
+    // the suite open below; past the stale limit it is marked `error` and counted.
+    await markAbandonedCaseRuns(ctx.container, suiteRun.id, scope)
 
     // A case run claimed by another worker may still be in flight. Completing now
     // would aggregate without it and emit `completed` with a partial score, so the
