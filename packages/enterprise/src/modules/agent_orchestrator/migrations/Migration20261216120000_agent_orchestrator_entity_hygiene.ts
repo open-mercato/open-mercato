@@ -71,10 +71,8 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
     // ── agent_eval_case_runs, agent_run_artifacts: both are updated in place, so they carry updated_at ──
     this.addSql(`alter table "agent_eval_case_runs" add column "updated_at" timestamptz not null default now();`)
     this.addSql(`update "agent_eval_case_runs" set "updated_at" = "created_at";`)
-    this.addSql(`alter table "agent_eval_case_runs" alter column "updated_at" drop default;`)
     this.addSql(`alter table "agent_run_artifacts" add column "updated_at" timestamptz not null default now();`)
     this.addSql(`update "agent_run_artifacts" set "updated_at" = coalesce("deleted_at", "created_at");`)
-    this.addSql(`alter table "agent_run_artifacts" alter column "updated_at" drop default;`)
   }
 
   override down(): void {

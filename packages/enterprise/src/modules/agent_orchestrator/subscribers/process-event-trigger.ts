@@ -146,6 +146,7 @@ export default async function handle(
       const recent = await em.findOne(
         ProcessInstance,
         {
+          tenantId,
           organizationId,
           processDefinitionId: definition.id,
           triggeredByKind: 'event',

@@ -356,7 +356,9 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                       <span title={proposal.dispositionRule ?? undefined}>{t('agent_orchestrator.audit.operator.rule')}</span>
                     )
                   ) : proposal.dispositionByUserId == null ? (
-                    <span className="text-muted-foreground">{t('agent_orchestrator.traces.detail.notDisposed')}</span>
+                    <span className="text-muted-foreground">
+                      {proposal.disposition === 'pending' ? t('agent_orchestrator.traces.detail.notDisposed') : '—'}
+                    </span>
                   ) : (
                     <span title={proposal.dispositionByUserId}>{proposal.dispositionByName ?? proposal.dispositionByUserId}</span>
                   )}

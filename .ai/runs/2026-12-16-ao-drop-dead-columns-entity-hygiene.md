@@ -82,6 +82,8 @@ snapshot is updated alongside. Each step changes the entity, its writers/readers
 - Snapshot is hand-maintained; verified by an offline `yarn db:generate` run that reports `agent_orchestrator: no changes` (unrelated modules' output discarded) and by the snapshot assertions in `entity-hygiene-dropped-fields.test.ts`.
 - `process_instances.triggered_by_ref` is `varchar(255)` rather than 200: an event-pattern ref can be 255 characters long.
 - `agent_run_sessions` TTL defaults to 120 minutes, the per-run session token lifetime.
+- Rolling the migration back gives file-imported eval cases a random `source_id` and drops `external_key`; the pre-migration import code would then re-create those cases. `down()` is a schema rollback, not a lossless one.
+- `updated_at` on `agent_eval_case_runs` / `agent_run_artifacts` keeps a `now()` database default so raw-SQL writers (integration fixtures) keep working.
 
 ## Progress
 

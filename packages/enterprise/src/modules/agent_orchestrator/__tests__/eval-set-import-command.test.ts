@@ -326,6 +326,10 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(storeFor(AgentEvalCase)).toHaveLength(2)
     expect(legacy).toMatchObject({ externalKey: 'banned-01', sourceId: null, expected: { overall: 'pass' } })
     expect(result.undo.updatedCases[0]).toMatchObject({ externalKey: null, sourceId: deterministicCaseId(AGENT, 'banned-01') })
+
+    const logEntry = await logEntryFor(result, em)
+    await importEvalSetCommand.undo!({ input: { tenantId: TENANT, organizationId: ORG, file: null }, ctx: makeCtx(em), logEntry })
+    expect(legacy).toMatchObject({ externalKey: null, sourceId: deterministicCaseId(AGENT, 'banned-01') })
   })
 
   it('approve stamps the caller on new and existing drafts', async () => {

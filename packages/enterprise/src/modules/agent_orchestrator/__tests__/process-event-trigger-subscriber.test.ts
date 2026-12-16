@@ -226,7 +226,8 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
     storeFor(ProcessInstance).push({
       id: 'recent-1',
       processDefinitionId: TASK_ID,
-      organizationId: ORG,
+      tenantId: TENANT,
+        organizationId: ORG,
       status: 'completed',
       createdAt: new Date(),
       triggeredBy: { kind: 'event', ref: 'claims.claim.reported' },
@@ -246,7 +247,8 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
     storeFor(ProcessInstance).push({
       id: 'event-started',
       processDefinitionId: TASK_ID,
-      organizationId: ORG,
+      tenantId: TENANT,
+        organizationId: ORG,
       status: 'running',
       createdAt: new Date(now - 30_000),
       triggeredByKind: 'event',
@@ -256,6 +258,7 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
       storeFor(ProcessInstance).push({
         id: `manual-${index}`,
         processDefinitionId: TASK_ID,
+        tenantId: TENANT,
         organizationId: ORG,
         status: 'running',
         createdAt: new Date(now - 1_000 + index),
@@ -276,6 +279,7 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
       {
         id: 'other-event',
         processDefinitionId: TASK_ID,
+        tenantId: TENANT,
         organizationId: ORG,
         status: 'running',
         createdAt: new Date(),
@@ -285,6 +289,7 @@ describe('process-event-trigger subscriber (declared triggers list)', () => {
       {
         id: 'stale',
         processDefinitionId: TASK_ID,
+        tenantId: TENANT,
         organizationId: ORG,
         status: 'running',
         createdAt: new Date(Date.now() - 120_000),
