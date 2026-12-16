@@ -76,3 +76,4 @@ Design only. The prototype simulates provider responses. Implementation must ver
 ## Changelog
 
 - 2026-12-15 — Proposed provider selection and account recovery in Calendar Hub.
+- 2026-12-16 — Implemented in PR #12649: calendar provider catalog (`GET /api/calendar_sync/providers`), provider connect UMES spot (`calendar_sync:providers:connect`), OAuth policy + subject-bound reconnect in `communication_channels`, Calendar Hub setup/recovery/disconnect UX, UMES entry widgets for CRM calendar header and Communication Channels notice, 5-locale i18n, and unit + Playwright coverage.

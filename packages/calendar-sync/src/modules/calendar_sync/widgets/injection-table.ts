@@ -3,6 +3,8 @@ import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/
 export const injectionTable: ModuleInjectionTable = {
   'menu:topbar:profile-dropdown': 'calendar_sync.injection.profile-calendar-sync-menu',
   'calendar:customers.item-sources': 'calendar_sync.injection.calendar-source',
+  'calendar:customers.header-actions': 'calendar_sync.injection.calendar-header-connect',
+  'profile:communication-channels:notice': 'calendar_sync.injection.communication-channels-hub-link',
   'crud-form:customers.customer_interaction:fields': 'calendar_sync.injection.editor-sync',
 }
 

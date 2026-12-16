@@ -11,6 +11,7 @@ import { calendarSetupsQuerySchema } from '../../data/validators'
 import { readChannelRowsByIds } from '../../lib/channel-reader'
 import { deriveSetupState } from '../../lib/lifecycle'
 import { getCalendarProviderAdapter } from '../../lib/provider'
+import { isCalendarProviderAvailable } from '../../lib/provider-catalog'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['calendar_sync.connect'] },
@@ -90,35 +91,60 @@ export async function GET(req: Request) {
       auth.tenantId,
     )
 
-    const pendingSetups = pageSetups.map((setup) => {
+    const pendingSetups = await Promise.all(pageSetups.map(async (setup) => {
       const channel = channels.get(setup.channelId) ?? null
       const providerKey = channel?.providerKey ?? 'unknown'
       const adapter = getCalendarProviderAdapter(providerKey)
+      const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`
+      const providerAvailable = await isCalendarProviderAvailable(container, providerKey, {
+        tenantId: auth.tenantId!,
+        organizationId: setup.organizationId ?? channel?.organizationId ?? auth.orgId ?? null,
+      })
       return {
         channelId: setup.channelId,
         providerKey,
-        providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${providerKey}`,
+        providerLabelKey,
+        providerSuiteLabelKey: adapter?.suiteLabelKey ?? providerLabelKey,
+        providerIcon: adapter?.icon ?? null,
+        providerAvailable,
+        accountIdentifier: channel?.externalIdentifier ?? null,
         attempts: setup.attempts,
         lastAttemptAt: setup.lastAttemptAt?.toISOString() ?? null,
         lastError: setup.lastError ?? null,
         retryAfterAt: setup.retryAfterAt?.toISOString() ?? null,
         state: deriveSetupState(channel, setup),
       }
-    })
+    }))
 
-    const organizationRequiredConnections = orgLessConnections.map((conn) => {
+    const orgRequiredChannels = await readChannelRowsByIds(
+      em,
+      orgLessConnections.map((c) => c.channelId),
+      auth.tenantId,
+    )
+
+    const organizationRequiredConnections = await Promise.all(orgLessConnections.map(async (conn) => {
       const adapter = getCalendarProviderAdapter(conn.providerKey)
+      const channel = orgRequiredChannels.get(conn.channelId) ?? null
+      const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`
+      const providerAvailable = await isCalendarProviderAvailable(container, conn.providerKey, {
+        tenantId: auth.tenantId!,
+        organizationId: auth.orgId ?? null,
+      })
       return {
         id: conn.id,
         channelId: conn.channelId,
         providerKey: conn.providerKey,
-        providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`,
+        providerLabelKey,
+        providerSuiteLabelKey: adapter?.suiteLabelKey ?? providerLabelKey,
+        providerIcon: adapter?.icon ?? null,
+        providerAvailable,
+        accountIdentifier: channel?.externalIdentifier ?? null,
         externalCalendarId: conn.externalCalendarId,
         status: conn.status,
         lastError: conn.lastError ?? 'organization_required',
         guidanceCode: 'organization_required' as const,
       }
-    })
+    }))
 
     const last = pageSetups[pageSetups.length - 1]
     const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.channelId) : undefined
@@ -154,6 +180,10 @@ export const openApi = {
                 channelId: z.string().uuid(),
                 providerKey: z.string(),
                 providerLabelKey: z.string(),
+                providerSuiteLabelKey: z.string().optional(),
+                providerIcon: z.string().nullable().optional(),
+                providerAvailable: z.boolean().optional(),
+                accountIdentifier: z.string().nullable().optional(),
                 attempts: z.number().int(),
                 lastAttemptAt: z.string().nullable(),
                 lastError: z.string().nullable(),
@@ -167,6 +197,10 @@ export const openApi = {
                 channelId: z.string().uuid(),
                 providerKey: z.string(),
                 providerLabelKey: z.string(),
+                providerSuiteLabelKey: z.string().optional(),
+                providerIcon: z.string().nullable().optional(),
+                providerAvailable: z.boolean().optional(),
+                accountIdentifier: z.string().nullable().optional(),
                 externalCalendarId: z.string(),
                 status: z.string(),
                 lastError: z.string(),

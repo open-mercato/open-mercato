@@ -4,9 +4,11 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/communication_channels/extension-points'
 import { getImportHistoryLimits } from '@open-mercato/core/modules/communication_channels/lib/import-history-limits'
 import { OAUTH_RESULT_QUERY_PARAM, stripOAuthResultParams } from '@open-mercato/core/modules/communication_channels/lib/oauth-result'
+import { isCalendarOnlyChannelType } from '@open-mercato/core/modules/communication_channels/lib/provider-policy'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -188,8 +190,20 @@ export default function ProfileCommunicationChannelsPage() {
     }
   }, [reloadKey, t])
 
-  const reauthRows = rows.filter((r) => r.status === 'requires_reauth')
-  const showAutomaticSyncOff = !automaticSyncEnabled && rows.some((r) => !r.supportsRealtimePush)
+  // Filter calendar-only channels out of Communication Channels at the
+  // presentation boundary — they are managed in their own dedicated hub.
+  const visibleRows = React.useMemo(
+    () => rows.filter((row) => !isCalendarOnlyChannelType(row.channelType)),
+    [rows],
+  )
+  const hasCalendarChannels = React.useMemo(
+    () => rows.some((row) => isCalendarOnlyChannelType(row.channelType)),
+    [rows],
+  )
+  const profileNoticeSpotId = extensionPoints.hosts.profileNotice.spotId
+  const profileNoticeContext = React.useMemo(() => ({ hasCalendarChannels }), [hasCalendarChannels])
+  const reauthRows = visibleRows.filter((r) => r.status === 'requires_reauth')
+  const showAutomaticSyncOff = !automaticSyncEnabled && visibleRows.some((r) => !r.supportsRealtimePush)
 
   const reloadChannels = React.useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -733,6 +747,8 @@ export default function ProfileCommunicationChannelsPage() {
           </Alert>
         ) : null}
 
+        <InjectionSpot spotId={profileNoticeSpotId} context={profileNoticeContext} data={{}} />
+
         <DataTable<ChannelRow>
           title={t('communication_channels.profile.tableTitle', 'Your channels')}
           titleHeadingLevel={2}
@@ -746,7 +762,7 @@ export default function ProfileCommunicationChannelsPage() {
           // scrolls the Channel column away — so you could no longer see which
           // channel the open menu belonged to (#6717).
           stickyActionsColumn
-          data={rows}
+          data={visibleRows}
           isLoading={isLoading}
           error={errorMessage}
           emptyState={t(

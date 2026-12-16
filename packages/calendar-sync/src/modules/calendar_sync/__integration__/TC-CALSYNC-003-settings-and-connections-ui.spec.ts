@@ -31,9 +31,15 @@ test.describe('TC-CALSYNC-003 user connections page and org settings UI hydratio
     try {
       await login(page, 'admin')
 
-      // User connections page
+      // User connections page (Calendar Hub)
       await page.goto('/backend/profile/calendar-sync')
-      await expect(page.getByRole('heading', { name: /Calendar Sync/i }).first()).toBeVisible()
+      await expect(page.getByRole('heading', { name: /Calendar Hub/i }).first()).toBeVisible()
+
+      const providersRes = await apiRequest(request, 'GET', '/api/calendar_sync/providers', { token })
+      expect(providersRes.status()).toBe(200)
+      const providersBody = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(providersRes)
+      expect(Array.isArray(providersBody?.items)).toBe(true)
+      expect(JSON.stringify(providersBody)).not.toContain('clientSecret')
 
       // Org settings page
       await page.goto('/backend/calendar-sync/settings')

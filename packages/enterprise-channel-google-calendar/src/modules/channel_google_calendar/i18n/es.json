@@ -1,9 +1,16 @@
 {
   "channel_google_calendar.conference.googleMeet": "Videollamada de Google Meet",
-  "channel_google_calendar.connect.button": "Conectar Calendario de Google",
-  "channel_google_calendar.connect.checkingSetup": "Comprobando configuración del Calendario de Google…",
   "channel_google_calendar.connect.connecting": "Conectando…",
-  "channel_google_calendar.connect.retrySetup": "Reintentar",
-  "channel_google_calendar.connect.setupUnavailable": "No se pudo comprobar la configuración del Calendario de Google.",
-  "channel_google_calendar.label": "Calendario de Google"
+  "channel_google_calendar.consent.cancel": "Cancelar",
+  "channel_google_calendar.consent.continue": "Continuar con Google",
+  "channel_google_calendar.consent.continueReconnect": "Continuar con Google",
+  "channel_google_calendar.consent.effects": "Open Mercato puede leer eventos de tu calendario principal y escribir las reuniones que elijas sincronizar. Tus compañeros ven Ocupado para eventos ajenos al CRM por defecto.",
+  "channel_google_calendar.consent.forbidden": "No tienes permiso para conectar cuentas personales. Contacta a tu administrador para solicitar el permiso de conexión de canales.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Abrir configuración de integración de Google Calendar",
+  "channel_google_calendar.consent.reconnectAccount": "Reconectando cuenta: {account}",
+  "channel_google_calendar.consent.separateEmail": "El acceso a Gmail es independiente y no se solicita ni se modifica al conectar Google Calendar.",
+  "channel_google_calendar.consent.setupRequired": "OAuth de Google Calendar aún no está configurado para este espacio de trabajo. Contacta a tu administrador para completar la configuración.",
+  "channel_google_calendar.consent.subtitle": "Google Calendar · Calendario principal",
+  "channel_google_calendar.label": "Calendario de Google",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
 }

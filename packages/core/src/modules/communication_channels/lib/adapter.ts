@@ -569,6 +569,12 @@ export interface ExchangeOAuthCodeResult {
   credentials: Record<string, unknown>
   /** External identifier (e.g. user's email) → `CommunicationChannel.externalIdentifier`. */
   externalIdentifier?: string
+  /**
+   * Immutable provider-issued account subject (for example OIDC `sub`).
+   * Used to reuse the exact channel across email renames and bind reconnects
+   * without matching on display email alone.
+   */
+  providerSubject?: string
   /** Suggested display name for the new channel. */
   displayName?: string
   /** Optional access-token expiry timestamp. */
@@ -663,6 +669,13 @@ export interface ValidateCredentialsResult {
 export interface ChannelAdapter {
   readonly providerKey: string
   readonly channelType: 'whatsapp' | 'slack' | 'email' | 'sms' | 'calendar' | string
+
+  /**
+   * Optional additional RBAC features required to initiate/complete OAuth or manage
+   * per-user channels for this provider (beyond `communication_channels.connect_user_channel`).
+   * For example, calendar providers declare `['calendar_sync.connect']`.
+   */
+  readonly requiredConnectFeatures?: readonly string[]
 
   /**
    * Optional ordered fallback provider keys checked by `resolveOAuthClientCredentials`

@@ -21,7 +21,7 @@ const calendarSyncIcon = React.createElement(
 export const metadata = {
   requireAuth: true,
   requireFeatures: ['calendar_sync.connect'],
-  pageTitle: 'Calendar sync',
+  pageTitle: 'Calendar Hub',
   pageTitleKey: 'calendar_sync.connections.pageTitle',
   pageGroup: 'Account',
   pageGroupKey: 'profile.sections.account',
@@ -30,6 +30,6 @@ export const metadata = {
   pageContext: 'profile' as const,
   breadcrumb: [
     { label: 'Profile', labelKey: 'calendar_sync.nav.profile' },
-    { label: 'Calendar sync', labelKey: 'calendar_sync.connections.pageTitle' },
+    { label: 'Calendar Hub', labelKey: 'calendar_sync.connections.pageTitle' },
   ],
 } as const

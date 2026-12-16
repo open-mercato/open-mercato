@@ -25,6 +25,8 @@ const fakeExpansionPageStateSchema = z.object({
 export type FakeAdapterOptions = {
   providerKey?: string
   labelKey?: string
+  suiteLabelKey?: string
+  icon?: string
   timezone?: string | null
   capabilities?: Partial<CalendarProviderCapabilities>
   pageSize?: number
@@ -42,6 +44,8 @@ export type FakeAdapterOptions = {
 export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
   readonly providerKey: string
   readonly labelKey: string
+  readonly suiteLabelKey?: string
+  readonly icon?: string
   readonly capabilities: CalendarProviderCapabilities
   readonly providerStateSchema = fakeProviderStateSchema
 
@@ -59,6 +63,8 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
   constructor(options: FakeAdapterOptions = {}) {
     this.providerKey = options.providerKey ?? 'fake_calendar'
     this.labelKey = options.labelKey ?? 'calendar_sync.providers.fake'
+    this.suiteLabelKey = options.suiteLabelKey
+    this.icon = options.icon
     this.timezone = options.timezone ?? 'UTC'
     this.pageSize = options.pageSize ?? 50
     this.instancePageSize = options.instancePageSize ?? 2

@@ -53,13 +53,30 @@ test.describe('TC-GCAL-001 Enterprise Google Calendar provider OAuth, webhook, a
       )
     }
 
-    // 3. Connect widget renders inside the Connect channel menu on /backend/profile/communication-channels
+    // 3. Calendar provider moved from Communication Channels to Calendar Hub:
+    //    Communication Channels shows the Calendar Hub link and no Google Calendar connect button,
+    //    while Calendar Hub opens provider selection -> Google Workspace consent widget.
     const pageErrors: string[] = []
     page.on('pageerror', (err) => pageErrors.push(err.message))
     await login(page, 'admin')
+
     await page.goto('/backend/profile/communication-channels')
-    await page.getByRole('button', { name: /Connect channel/i }).first().click()
-    await expect(page.getByRole('button', { name: /Connect Google Calendar/i }).first()).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('link', { name: /Open Calendar Hub/i }).first()).toBeVisible({ timeout: 10_000 })
+    const connectChannelBtn = page.getByRole('button', { name: /Connect channel/i }).first()
+    if (await connectChannelBtn.isVisible().catch(() => false)) {
+      await connectChannelBtn.click()
+      await expect(page.getByRole('button', { name: /Connect Google Calendar/i })).toHaveCount(0)
+    }
+
+    await page.goto('/backend/profile/calendar-sync')
+    await expect(page.getByRole('heading', { name: /Calendar Hub/i }).first()).toBeVisible({ timeout: 10_000 })
+    const connectCalendarBtn = page.getByRole('button', { name: /Connect calendar/i }).first()
+    await expect(connectCalendarBtn).toBeVisible({ timeout: 10_000 })
+    await connectCalendarBtn.click()
+    await expect(page.getByTestId('calendar-provider-picker-dialog')).toBeVisible()
+    await page.getByRole('button', { name: /Select Google Workspace/i }).click()
+    await expect(page.getByTestId('google-calendar-consent-widget')).toBeVisible()
+    await expect(page.getByRole('button', { name: /Continue with Google/i })).toBeVisible()
     expect(pageErrors).toEqual([])
   })
 })

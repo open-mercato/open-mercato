@@ -19,6 +19,7 @@ import { CalendarConnection } from '../../data/entities'
 import { calendarConnectionUpdateSchema } from '../../data/validators'
 import { readChannelRowsByIds } from '../../lib/channel-reader'
 import { getCalendarProviderAdapter } from '../../lib/provider'
+import { isCalendarProviderAvailable } from '../../lib/provider-catalog'
 import '../../commands/connection'
 
 export const metadata = {
@@ -91,15 +92,30 @@ export async function GET(req: Request) {
     }
 
     const counts = await readConnectionCounts(em, logService, auth.tenantId, connections)
-    const items = connections.map((conn) => {
+    const availabilityCache = new Map<string, boolean>()
+    const items = await Promise.all(connections.map(async (conn) => {
       const adapter = getCalendarProviderAdapter(conn.providerKey)
       const channel = channels.get(conn.channelId)
       const notificationsActive = channel?.channelState?.pushStatus === 'active'
+      const availKey = `${conn.providerKey}:${conn.organizationId ?? ''}`
+      let providerAvailable = availabilityCache.get(availKey)
+      if (providerAvailable === undefined) {
+        providerAvailable = await isCalendarProviderAvailable(container, conn.providerKey, {
+          tenantId: auth.tenantId!,
+          organizationId: conn.organizationId ?? rbacOrganizationId ?? auth.orgId ?? null,
+        })
+        availabilityCache.set(availKey, providerAvailable)
+      }
+      const providerLabelKey = adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`
       return {
         id: conn.id,
         channelId: conn.channelId,
         providerKey: conn.providerKey,
-        providerLabelKey: adapter?.labelKey ?? `calendar_sync.providers.${conn.providerKey}`,
+        providerLabelKey,
+        providerSuiteLabelKey: adapter?.suiteLabelKey ?? providerLabelKey,
+        providerIcon: adapter?.icon ?? null,
+        providerAvailable,
+        accountIdentifier: channel?.externalIdentifier ?? null,
         externalCalendarId: conn.externalCalendarId,
         status: conn.status,
         shareEventDetails: conn.shareEventDetails,
@@ -114,7 +130,7 @@ export async function GET(req: Request) {
         privacyChangedKeptCount: counts.privacy.get(conn.id) ?? 0,
         updatedAt: conn.settingsUpdatedAt.toISOString(),
       }
-    })
+    }))
 
     return NextResponse.json({
       items,
@@ -199,6 +215,10 @@ const connectionItemSchema = z.object({
   channelId: z.string().uuid(),
   providerKey: z.string(),
   providerLabelKey: z.string(),
+  providerSuiteLabelKey: z.string().optional(),
+  providerIcon: z.string().nullable().optional(),
+  providerAvailable: z.boolean().optional(),
+  accountIdentifier: z.string().nullable().optional(),
   externalCalendarId: z.string(),
   status: z.enum(['active', 'paused', 'error', 'requires_reauth']),
   shareEventDetails: z.boolean(),

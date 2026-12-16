@@ -5,8 +5,11 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CommunicationChannel } from '../../../../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../lib/access-control'
+import { ChannelAccessDeniedError, assertCanManageChannel, channelOrgScopeWhere } from '../../../../lib/access-control'
+import { getChannelAdapter } from '../../../../lib/adapter-registry-singleton'
+import { resolveProviderRequiredConnectFeatures } from '../../../../lib/provider-policy'
 import {
   COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID,
   type DeleteChannelInput,
@@ -68,13 +71,22 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     {
       id,
       tenantId: auth.tenantId as string,
-      organizationId,
+      ...channelOrgScopeWhere(organizationId),
       deletedAt: null,
     },
     undefined,
     dscope,
   )
   if (!channel) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  // Non-calendar channels retain exact organization match unless tenant-wide (userId == null).
+  if (
+    channelOrgId !== organizationId &&
+    (channel as { channelType?: string }).channelType !== 'calendar' &&
+    (channel as { userId?: string | null }).userId != null
+  ) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
 
@@ -88,6 +100,14 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
     userFeatures = []
+  }
+
+  const adapter = getChannelAdapter(channel.providerKey)
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(
+    adapter ?? { channelType: channel.channelType },
+  )
+  if (extraRequiredFeatures.length > 0 && !authorizeFeatures(extraRequiredFeatures, { grantedFeatures: userFeatures })) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   try {
     assertCanManageChannel(
@@ -119,7 +139,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   const input: DeleteChannelInput = {
     channelId: id,
     userId: auth.sub as string,
-    scope: { tenantId: auth.tenantId as string, organizationId },
+    scope: { tenantId: auth.tenantId as string, organizationId: channelOrgId },
   }
   const { result } = await commandBus.execute<DeleteChannelInput, DeleteChannelResult>(
     COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID,

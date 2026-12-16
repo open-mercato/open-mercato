@@ -59,6 +59,12 @@ export const extensionPoints = defineModuleExtensionPoints({
       dataContract: 'customers.calendar.item-sources.v1',
       source: 'components/calendar/CalendarScreen.tsx',
     }),
+    calendarHeaderActions: injectionExtensionHost({
+      family: 'generic',
+      spotId: 'calendar:customers.header-actions',
+      supported: ['render-widget'],
+      source: 'components/calendar/CalendarHeader.tsx',
+    }),
     calendarExternalItemDetails: componentExtensionHost({
       componentId: 'section:customers.calendar-peek.external-details',
       propsContract: 'customers.calendar.external-item-details.v1',

@@ -10,7 +10,7 @@ const widget: InjectionMenuItemWidget = {
     {
       id: 'calendar-sync-profile-link',
       labelKey: 'calendar_sync.connections.pageTitle',
-      label: 'Calendar sync',
+      label: 'Calendar Hub',
       icon: 'CalendarDays',
       href: '/backend/profile/calendar-sync',
       features: ['calendar_sync.connect'],

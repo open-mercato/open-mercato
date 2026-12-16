@@ -1,9 +1,16 @@
 {
   "channel_google_calendar.conference.googleMeet": "Google Meet-Videokonferenz",
-  "channel_google_calendar.connect.button": "Google Kalender verbinden",
-  "channel_google_calendar.connect.checkingSetup": "Google Kalender-Einrichtung wird geprüft…",
   "channel_google_calendar.connect.connecting": "Verbindung wird hergestellt…",
-  "channel_google_calendar.connect.retrySetup": "Erneut versuchen",
-  "channel_google_calendar.connect.setupUnavailable": "Google Kalender-Einrichtung konnte nicht geprüft werden.",
-  "channel_google_calendar.label": "Google Kalender"
+  "channel_google_calendar.consent.cancel": "Abbrechen",
+  "channel_google_calendar.consent.continue": "Mit Google fortfahren",
+  "channel_google_calendar.consent.continueReconnect": "Mit Google fortfahren",
+  "channel_google_calendar.consent.effects": "Open Mercato kann Termine aus deinem Hauptkalender lesen und Besprechungen schreiben, die du synchronisieren möchtest. Teammitglieder sehen für Nicht-Kundentermine standardmäßig Beschäftigt.",
+  "channel_google_calendar.consent.forbidden": "Du hast keine Berechtigung, persönliche Konten zu verbinden. Bitte deinen Administrator um die Kanalverbindungsberechtigung.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Google Kalender-Integrationseinrichtung öffnen",
+  "channel_google_calendar.consent.reconnectAccount": "Konto wird erneut verbunden: {account}",
+  "channel_google_calendar.consent.separateEmail": "Der Zugriff auf Gmail ist getrennt und wird beim Verbinden von Google Kalender weder angefordert noch geändert.",
+  "channel_google_calendar.consent.setupRequired": "Google Kalender OAuth ist für diesen Arbeitsbereich noch nicht konfiguriert. Wende dich an deinen Administrator, um die Einrichtung abzuschließen.",
+  "channel_google_calendar.consent.subtitle": "Google Kalender · Hauptkalender",
+  "channel_google_calendar.label": "Google Kalender",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
 }

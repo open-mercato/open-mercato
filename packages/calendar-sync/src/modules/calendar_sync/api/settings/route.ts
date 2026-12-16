@@ -14,6 +14,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { CalendarSyncSettings } from '../../data/entities'
 import { calendarSyncSettingsUpdateSchema } from '../../data/validators'
 import { DEFAULT_CALENDAR_SYNC_SETTINGS } from '../../commands/settings'
+import { listCalendarProviderCatalog } from '../../lib/provider-catalog'
 import '../../commands/settings'
 
 export const metadata = {
@@ -40,10 +41,25 @@ export async function GET(req: Request) {
       deletedAt: null,
     })
 
+    const catalog = await listCalendarProviderCatalog({
+      container,
+      tenantId: auth.tenantId,
+      organizationId,
+      checkUserConnectPermission: false,
+    })
+    const providerStatuses = catalog.map((item) => ({
+      providerKey: item.providerKey,
+      suiteLabelKey: item.suiteLabelKey,
+      labelKey: item.labelKey,
+      integrationId: item.integrationId,
+      configured: item.availability === 'ready',
+    }))
+
     if (!row) {
       return NextResponse.json({
         ...DEFAULT_CALENDAR_SYNC_SETTINGS,
         updatedAt: null,
+        providerStatuses,
       })
     }
     return NextResponse.json({
@@ -52,6 +68,7 @@ export async function GET(req: Request) {
       autoCreateExcludedDomains: row.autoCreateExcludedDomains,
       autoCreateMaxAttendees: row.autoCreateMaxAttendees,
       updatedAt: row.updatedAt.toISOString(),
+      providerStatuses,
     })
   } catch (err) {
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
@@ -142,6 +159,15 @@ const settingsResponseSchema = z.object({
   autoCreateMaxAttendees: z.number().int(),
   updatedAt: z.string().nullable(),
   resyncHint: z.boolean().optional(),
+  providerStatuses: z.array(
+    z.object({
+      providerKey: z.string(),
+      suiteLabelKey: z.string(),
+      labelKey: z.string(),
+      integrationId: z.string(),
+      configured: z.boolean(),
+    }),
+  ).optional(),
 })
 
 export const openApi = {

@@ -5,9 +5,9 @@ const widget: InjectionWidgetModule<Record<string, unknown>, Record<string, unkn
   metadata: {
     id: 'channel_google_calendar.injection.connect',
     title: 'Connect Google Calendar',
-    description: 'Starts the per-user Google Calendar OAuth connection flow.',
-    features: ['communication_channels.connect_user_channel'],
-    priority: 115,
+    description: 'Consent and authorization action for Google Workspace / Google Calendar in Calendar Hub.',
+    features: ['calendar_sync.connect'],
+    priority: 100,
     enabled: true,
   },
   Widget: ConnectGoogleCalendarWidget,

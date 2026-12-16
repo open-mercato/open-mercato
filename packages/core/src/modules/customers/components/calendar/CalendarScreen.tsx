@@ -64,6 +64,67 @@ const EMPTY_FILTERS: CalendarFiltersValue = { types: [], status: null, ownerUser
 type EditorState = { open: boolean; mode: 'create' | 'edit'; item: CalendarItem | null }
 
 const MANAGE_FEATURE = 'customers.interactions.manage'
+const CALENDAR_VIEW_STATE_STORAGE_PREFIX = 'om.customers.calendar.viewState.v1'
+
+type PersistedCalendarViewState = {
+  view?: CalendarView
+  anchor?: string
+  agendaHorizonDays?: number
+  preset?: CalendarRangePreset | null
+  tab?: CalendarTab
+  searchText?: string
+  filters?: CalendarFiltersValue
+}
+
+function calendarViewStateKey(userId: string | null): string {
+  return `${CALENDAR_VIEW_STATE_STORAGE_PREFIX}:${userId || 'anon'}`
+}
+
+function readPersistedCalendarViewState(userId: string | null): PersistedCalendarViewState | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(calendarViewStateKey(userId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return null
+    const next: PersistedCalendarViewState = {}
+    if (parsed.view === 'day' || parsed.view === 'week' || parsed.view === 'month' || parsed.view === 'agenda') {
+      next.view = parsed.view
+    }
+    if (typeof parsed.anchor === 'string' && !Number.isNaN(new Date(parsed.anchor).getTime())) {
+      next.anchor = parsed.anchor
+    }
+    if (typeof parsed.agendaHorizonDays === 'number' && Number.isFinite(parsed.agendaHorizonDays) && parsed.agendaHorizonDays > 0) {
+      next.agendaHorizonDays = parsed.agendaHorizonDays
+    }
+    if (
+      parsed.preset === null ||
+      parsed.preset === 'thisWeek' ||
+      parsed.preset === 'next7' ||
+      parsed.preset === 'thisMonth' ||
+      parsed.preset === 'next30'
+    ) {
+      next.preset = parsed.preset
+    }
+    if (parsed.tab === 'all' || parsed.tab === 'meetings' || parsed.tab === 'events') {
+      next.tab = parsed.tab
+    }
+    if (typeof parsed.searchText === 'string') {
+      next.searchText = parsed.searchText
+    }
+    if (parsed.filters && typeof parsed.filters === 'object') {
+      const f = parsed.filters as Record<string, unknown>
+      next.filters = {
+        types: Array.isArray(f.types) ? f.types.filter((v): v is string => typeof v === 'string') : [],
+        status: typeof f.status === 'string' ? f.status : null,
+        ownerUserId: typeof f.ownerUserId === 'string' ? f.ownerUserId : null,
+      }
+    }
+    return next
+  } catch {
+    return null
+  }
+}
 
 function useCanManageInteractions(): boolean {
   const [canManage, setCanManage] = React.useState(false)
@@ -123,12 +184,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const [anchor, setAnchor] = React.useState<Date>(() => new Date())
   const [agendaHorizonDays, setAgendaHorizonDays] = React.useState(DEFAULT_AGENDA_HORIZON_DAYS)
   const [preset, setPreset] = React.useState<CalendarRangePreset | null>('thisWeek')
-
-  React.useEffect(() => {
-    if (window.innerWidth >= PHONE_BREAKPOINT_PX) return
-    setView('day')
-    setPreset(null)
-  }, [])
+  const [viewStateHydrated, setViewStateHydrated] = React.useState(false)
   const [tab, setTab] = React.useState<CalendarTab>('all')
   const [searchText, setSearchText] = React.useState('')
   const [debouncedSearch, setDebouncedSearch] = React.useState('')
@@ -141,6 +197,45 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const [highlightItemId, setHighlightItemId] = React.useState<string | null>(null)
   const [hasLoadedOnce, setHasLoadedOnce] = React.useState(false)
   const { preferences, setPreferences, hydrated: preferencesHydrated, userId: currentUserId } = useCalendarPreferences()
+
+  // Hydrate persisted schedule filters / view state so navigating to Calendar Hub and back preserves filters.
+  React.useEffect(() => {
+    const persisted = readPersistedCalendarViewState(currentUserId)
+    if (persisted) {
+      if (persisted.view) setView(persisted.view)
+      if (persisted.anchor) setAnchor(new Date(persisted.anchor))
+      if (persisted.agendaHorizonDays) setAgendaHorizonDays(persisted.agendaHorizonDays)
+      if (persisted.preset !== undefined) setPreset(persisted.preset)
+      if (persisted.tab) setTab(persisted.tab)
+      if (persisted.searchText !== undefined) {
+        setSearchText(persisted.searchText)
+        setDebouncedSearch(persisted.searchText)
+      }
+      if (persisted.filters) setFilters(persisted.filters)
+    } else if (typeof window !== 'undefined' && window.innerWidth < PHONE_BREAKPOINT_PX) {
+      setView('day')
+      setPreset(null)
+    }
+    setViewStateHydrated(true)
+  }, [currentUserId])
+
+  React.useEffect(() => {
+    if (!viewStateHydrated || typeof window === 'undefined') return
+    try {
+      const payload: PersistedCalendarViewState = {
+        view,
+        anchor: anchor.toISOString(),
+        agendaHorizonDays,
+        preset,
+        tab,
+        searchText,
+        filters,
+      }
+      window.sessionStorage.setItem(calendarViewStateKey(currentUserId), JSON.stringify(payload))
+    } catch {
+      // Ignore storage quota/private mode errors
+    }
+  }, [viewStateHydrated, currentUserId, view, anchor, agendaHorizonDays, preset, tab, searchText, filters])
 
   const { widgets: itemSourceWidgets } = useInjectionWidgets(extensionPoints.hosts.calendarItemSources.spotId)
   const externalSources = React.useMemo(
@@ -574,7 +669,11 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <CalendarHeader view={view} anchor={anchor} onNewEvent={canManage ? openCreateEditor : undefined} />
+      <CalendarHeader
+        view={view}
+        anchor={anchor}
+        onNewEvent={canManage ? openCreateEditor : undefined}
+      />
       <CalendarToolbar
         view={view}
         anchor={anchor}

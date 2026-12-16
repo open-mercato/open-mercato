@@ -10,12 +10,12 @@ export default async function CalendarSyncProfilePage() {
         <div className="space-y-6">
           <div>
             <h1 className="text-xl font-semibold text-foreground">
-              {translate('calendar_sync.connections.pageTitle', 'Calendar sync')}
+              {translate('calendar_sync.connections.pageTitle', 'Calendar Hub')}
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">
               {translate(
                 'calendar_sync.connections.pageDescription',
-                'Manage your connected external calendars, privacy visibility, and sync defaults.',
+                'Manage the calendars you sync with Open Mercato.',
               )}
             </p>
           </div>

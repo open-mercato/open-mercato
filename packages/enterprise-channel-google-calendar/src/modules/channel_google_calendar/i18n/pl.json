@@ -1,9 +1,16 @@
 {
   "channel_google_calendar.conference.googleMeet": "Spotkanie Google Meet",
-  "channel_google_calendar.connect.button": "Połącz Kalendarz Google",
-  "channel_google_calendar.connect.checkingSetup": "Sprawdzanie konfiguracji Kalendarza Google…",
   "channel_google_calendar.connect.connecting": "Łączenie…",
-  "channel_google_calendar.connect.retrySetup": "Spróbuj ponownie",
-  "channel_google_calendar.connect.setupUnavailable": "Nie udało się sprawdzić konfiguracji Kalendarza Google.",
-  "channel_google_calendar.label": "Kalendarz Google"
+  "channel_google_calendar.consent.cancel": "Anuluj",
+  "channel_google_calendar.consent.continue": "Kontynuuj z Google",
+  "channel_google_calendar.consent.continueReconnect": "Kontynuuj z Google",
+  "channel_google_calendar.consent.effects": "Open Mercato może odczytywać wydarzenia z głównego kalendarza i zapisywać wybrane spotkania do synchronizacji. Współpracownicy domyślnie widzą status Zajęty dla wydarzeń spoza CRM.",
+  "channel_google_calendar.consent.forbidden": "Nie masz uprawnień do łączenia kont osobistych. Poproś administratora o uprawnienie do łączenia kanałów.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Otwórz konfigurację integracji Kalendarza Google",
+  "channel_google_calendar.consent.reconnectAccount": "Ponowne łączenie konta: {account}",
+  "channel_google_calendar.consent.separateEmail": "Dostęp do Gmaila jest oddzielny i nie jest wymagany ani zmieniany podczas łączenia Kalendarza Google.",
+  "channel_google_calendar.consent.setupRequired": "OAuth Kalendarza Google nie jest jeszcze skonfigurowany dla tej przestrzeni roboczej. Skontaktuj się z administratorem, aby dokończyć konfigurację.",
+  "channel_google_calendar.consent.subtitle": "Kalendarz Google · Główny kalendarz",
+  "channel_google_calendar.label": "Kalendarz Google",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
 }

@@ -53,6 +53,7 @@ const PUSH_STATE_KEYS = [
 export class GoogleCalendarChannelAdapter implements ChannelAdapter {
   readonly providerKey = 'google_calendar'
   readonly channelType = 'calendar' as const
+  readonly requiredConnectFeatures = ['calendar_sync.connect'] as const
   readonly oauthClientFallbackProviderKeys = ['gmail'] as const
   readonly pushStateKeys = PUSH_STATE_KEYS
   readonly capabilities: ChannelCapabilities = {
@@ -119,6 +120,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
 
     let email: string | undefined
     let displayName: string | undefined
+    let providerSubject: string | undefined
     try {
       const info = await fetchGoogleUserInfo(token.access_token, {
         transport: this.transport,
@@ -127,6 +129,7 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
       })
       email = info.email?.trim() || undefined
       displayName = info.name?.trim() || email
+      providerSubject = info.sub?.trim() || undefined
     } catch (err) {
       if (err instanceof GoogleHttpError) {
         if (err.status === 401 || (err.status === 403 && isInsufficientScope403(err.body))) {
@@ -154,8 +157,10 @@ export class GoogleCalendarChannelAdapter implements ChannelAdapter {
         ...(email ? { email } : {}),
       },
       externalIdentifier: email ?? 'primary',
+      ...(providerSubject ? { providerSubject } : {}),
       displayName: displayName ?? 'Google Calendar',
       ...(expiresAt ? { expiresAt } : {}),
+      ...(providerSubject ? { initialChannelState: { providerSubject } } : {}),
     }
   }
 

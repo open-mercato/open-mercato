@@ -1,0 +1,218 @@
+/** @jest-environment node */
+
+import { POST } from '../route'
+import { decryptOAuthState } from '../../../../../../lib/oauth-state'
+
+const mockGetAuthFromRequest = jest.fn()
+const mockResolveOAuthClientCredentials = jest.fn()
+const mockGetChannelAdapter = jest.fn()
+const mockFindOneWithDecryption = jest.fn()
+const mockUserHasAllFeatures = jest.fn()
+const mockIsEnabled = jest.fn()
+const mockBuildOAuthAuthorizeUrl = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => ({
+    resolve: (token: string) => {
+      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+      if (token === 'integrationStateService') return { isEnabled: mockIsEnabled }
+      if (token === 'integrationCredentialsService') return { resolve: jest.fn() }
+      if (token === 'em') return { fork: () => ({}) }
+      return null
+    },
+  })),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
+}))
+
+jest.mock('../../../../../../lib/adapter-registry-singleton', () => ({
+  getChannelAdapter: (...args: unknown[]) => mockGetChannelAdapter(...args),
+}))
+
+jest.mock('../../../../../../lib/oauth-client-config', () => ({
+  resolveOAuthClientCredentials: (...args: unknown[]) => mockResolveOAuthClientCredentials(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/url', () => ({
+  toAbsoluteUrl: (_req: unknown, path: string) => `https://app.example.test${path}`,
+}))
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG_ID = '33333333-3333-4333-8333-333333333333'
+const USER_ID = '44444444-4444-4444-8444-444444444444'
+const OTHER_USER_ID = '55555555-5555-4555-8555-555555555555'
+const CHANNEL_ID = '66666666-6666-4666-8666-666666666666'
+
+function parseStateCookie(setCookie: string | null): string {
+  const match = (setCookie ?? '').match(/om_cc_oauth_state=([^;]+)/)
+  return match ? decodeURIComponent(match[1]) : ''
+}
+
+describe('POST /api/communication_channels/oauth/[provider]/initiate — calendar policy & reconnect binding', () => {
+  const prevSecret = process.env.OM_HUB_OAUTH_STATE_KEY
+
+  beforeAll(() => {
+    process.env.OM_HUB_OAUTH_STATE_KEY = 'calendar-initiate-test-secret-0123456789'
+  })
+
+  afterAll(() => {
+    if (prevSecret !== undefined) process.env.OM_HUB_OAUTH_STATE_KEY = prevSecret
+    else delete process.env.OM_HUB_OAUTH_STATE_KEY
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+    })
+    mockGetChannelAdapter.mockReturnValue({
+      providerKey: 'google_calendar',
+      channelType: 'calendar',
+      requiredConnectFeatures: ['calendar_sync.connect'],
+      oauthClientFallbackProviderKeys: ['gmail'],
+      buildOAuthAuthorizeUrl: mockBuildOAuthAuthorizeUrl,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockIsEnabled.mockResolvedValue(true)
+    mockResolveOAuthClientCredentials.mockResolvedValue({
+      clientId: 'gcal-client-id',
+      clientSecret: 'gcal-client-secret',
+    })
+    mockBuildOAuthAuthorizeUrl.mockResolvedValue({
+      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=s',
+    })
+  })
+
+  it('denies direct calendar OAuth initiate when caller lacks calendar_sync.connect', async () => {
+    mockUserHasAllFeatures.mockResolvedValue(false)
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync' }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(403)
+    const body = await res.json()
+    expect(body.code).toBe('missing_required_feature')
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+  })
+
+  it('rejects disabled calendar providers with 409 provider_disabled', async () => {
+    mockIsEnabled.mockResolvedValue(false)
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ returnUrl: '/backend/profile/calendar-sync' }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('provider_disabled')
+    expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()
+  })
+
+  it('binds reconnectChannelId, expectedSubject, and loginHint when caller owns the target channel', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'google_calendar',
+      externalIdentifier: 'alex@example.org',
+      channelState: { providerSubject: 'sub-alex-123' },
+    })
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        returnUrl: '/backend/profile/calendar-sync',
+        reconnectChannelId: CHANNEL_ID,
+      }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(200)
+    expect(mockBuildOAuthAuthorizeUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ loginHint: 'alex@example.org' }),
+    )
+    const state = decryptOAuthState(parseStateCookie(res.headers.get('set-cookie')))
+    expect(state?.reconnectChannelId).toBe(CHANNEL_ID)
+    expect(state?.expectedSubject).toBe('sub-alex-123')
+    expect(state?.returnUrl).toBe('/backend/profile/calendar-sync')
+    expect(state?.organizationId).toBe(ORG_ID)
+  })
+
+  it('rejects reconnectChannelId belonging to another user', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: OTHER_USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'google_calendar',
+      externalIdentifier: 'other@example.org',
+    })
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reconnectChannelId: CHANNEL_ID }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(404)
+    expect((await res.json()).code).toBe('reconnect_target_invalid')
+  })
+
+  it('rejects reconnectChannelId for a different organization', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+      providerKey: 'google_calendar',
+      externalIdentifier: 'alex@example.org',
+    })
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reconnectChannelId: CHANNEL_ID }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('organization_mismatch')
+  })
+
+  it('rejects reconnectChannelId for a different provider', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: CHANNEL_ID,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'gmail',
+      externalIdentifier: 'alex@example.org',
+    })
+
+    const req = new Request('https://app.example.test/api/communication_channels/oauth/google_calendar/initiate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reconnectChannelId: CHANNEL_ID }),
+    })
+
+    const res = await POST(req, { params: { provider: 'google_calendar' } })
+    expect(res.status).toBe(404)
+    expect((await res.json()).code).toBe('reconnect_target_invalid')
+  })
+})

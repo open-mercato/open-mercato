@@ -1,14 +1,21 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CommunicationChannel } from '../../../../../data/entities'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+import {
+  resolveActiveOrganizationIdFromRequest,
+  resolveProviderRequiredConnectFeatures,
+} from '../../../../../lib/provider-policy'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   COMMUNICATION_CHANNELS_OAUTH_STATE_TTL_MS,
@@ -37,7 +44,24 @@ const initiateBodySchema = z.object({
   }).optional(),
   /** Optional pre-filled email — Google `login_hint`. */
   loginHint: z.string().email().optional(),
+  /** Optional owned channel id to bind server-side for reconnect flows. */
+  reconnectChannelId: z.string().uuid().optional(),
 })
+
+type RbacServiceLike = {
+  userHasAllFeatures: (
+    userId: string,
+    features: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+type IntegrationStateServiceLike = {
+  isEnabled: (
+    integrationId: string,
+    scope: { organizationId: string; tenantId: string },
+  ) => Promise<boolean>
+}
 
 type RouteContext = {
   params: Promise<{ provider: string }> | { provider: string }
@@ -113,6 +137,133 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+  const activeOrganizationId = resolveActiveOrganizationIdFromRequest(req, auth as { orgId?: string | null })
+
+  // Enforce provider-specific connect policy (for example `calendar_sync.connect`
+  // for calendar providers) alongside the route's `connect_user_channel` gate.
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
+  if (extraRequiredFeatures.length > 0) {
+    const rbac = (() => {
+      try {
+        return container.resolve('rbacService') as RbacServiceLike
+      } catch {
+        return null
+      }
+    })()
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+      return NextResponse.json(
+        { error: 'Forbidden', code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+    const allowed = await rbac.userHasAllFeatures(auth.sub as string, extraRequiredFeatures, {
+      tenantId: auth.tenantId as string,
+      organizationId: activeOrganizationId,
+    })
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Forbidden', code: 'missing_required_feature' },
+        { status: 403 },
+      )
+    }
+  }
+
+  // Reject disabled provider integrations when state service is available.
+  if (activeOrganizationId) {
+    const stateService = (() => {
+      try {
+        return container.resolve('integrationStateService') as IntegrationStateServiceLike
+      } catch {
+        return null
+      }
+    })()
+    if (stateService && typeof stateService.isEnabled === 'function') {
+      const enabled = await stateService.isEnabled(`channel_${provider}`, {
+        tenantId: auth.tenantId as string,
+        organizationId: activeOrganizationId,
+      })
+      if (!enabled) {
+        return NextResponse.json(
+          {
+            error: `${provider} integration is currently disabled.`,
+            code: 'provider_disabled',
+          },
+          { status: 409 },
+        )
+      }
+    }
+  }
+
+  // Server-side reconnect binding: validate owner, tenant, organization, and
+  // provider before issuing the OAuth state cookie.
+  let boundReconnectChannelId: string | undefined
+  let boundExpectedSubject: string | undefined
+  let reconnectOrgId: string | null | undefined
+  let resolvedLoginHint = body.loginHint
+  if (body.reconnectChannelId) {
+    const em = (() => {
+      try {
+        return (container.resolve('em') as EntityManager).fork()
+      } catch {
+        return null
+      }
+    })()
+    if (!em) {
+      return NextResponse.json({ error: 'Reconnect unavailable' }, { status: 500 })
+    }
+    const targetChannel = await findOneWithDecryption(
+      em,
+      CommunicationChannel,
+      {
+        id: body.reconnectChannelId,
+        tenantId: auth.tenantId as string,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: auth.tenantId as string, organizationId: activeOrganizationId },
+    )
+    if (
+      !targetChannel ||
+      targetChannel.userId !== (auth.sub as string) ||
+      targetChannel.providerKey !== provider
+    ) {
+      return NextResponse.json(
+        { error: 'Channel not found', code: 'reconnect_target_invalid' },
+        { status: 404 },
+      )
+    }
+    const targetOrgId = targetChannel.organizationId ?? null
+    if (targetOrgId !== null && activeOrganizationId !== null && targetOrgId !== activeOrganizationId) {
+      return NextResponse.json(
+        { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
+        { status: 403 },
+      )
+    }
+    if (targetOrgId !== null && activeOrganizationId === null) {
+      return NextResponse.json(
+        { error: 'Channel belongs to a different organization', code: 'organization_mismatch' },
+        { status: 403 },
+      )
+    }
+    boundReconnectChannelId = targetChannel.id
+    reconnectOrgId = targetOrgId
+    const storedSubject =
+      targetChannel.channelState &&
+      typeof targetChannel.channelState === 'object' &&
+      typeof (targetChannel.channelState as Record<string, unknown>).providerSubject === 'string'
+        ? ((targetChannel.channelState as Record<string, unknown>).providerSubject as string).trim()
+        : ''
+    if (storedSubject) {
+      boundExpectedSubject = storedSubject
+    }
+    if (!resolvedLoginHint && targetChannel.externalIdentifier && targetChannel.externalIdentifier.includes('@')) {
+      const parsedHint = z.string().email().safeParse(targetChannel.externalIdentifier.trim())
+      if (parsedHint.success) {
+        resolvedLoginHint = parsedHint.data
+      }
+    }
+  }
+
   const credentialsService = (() => {
     try {
       return container.resolve('integrationCredentialsService') as CredentialsServiceLike
@@ -127,7 +278,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // the adapter (which would throw a cryptic Zod "expected string" message).
   const credentials = await resolveOAuthClientCredentials(credentialsService, provider, {
     tenantId: auth.tenantId as string,
-    organizationId: (auth as { orgId?: string | null }).orgId ?? null,
+    organizationId: activeOrganizationId,
   }, {
     requireComplete: true,
     fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys,
@@ -144,14 +295,17 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const redirectUri = defaultRedirectUri(req, provider)
+  const effectiveOrgId = boundReconnectChannelId ? (reconnectOrgId ?? null) : activeOrganizationId
   let stateEnvelope: ReturnType<typeof createOAuthState>
   try {
     stateEnvelope = createOAuthState({
       userId: auth.sub as string,
       tenantId: auth.tenantId as string,
-      organizationId: (auth as { orgId?: string | null }).orgId ?? null,
+      organizationId: effectiveOrgId,
       providerKey: provider,
       returnUrl: normalizeOAuthReturnUrl(body.returnUrl, DEFAULT_OAUTH_RETURN_URL),
+      reconnectChannelId: boundReconnectChannelId,
+      expectedSubject: boundExpectedSubject,
     })
   } catch (err) {
     const response = oauthStateErrorResponse(err)
@@ -168,10 +322,9 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       credentials,
       scope: {
         tenantId: auth.tenantId as string,
-        organizationId:
-          (auth as { orgId?: string | null }).orgId ?? (auth.tenantId as string),
+        organizationId: effectiveOrgId ?? (auth.tenantId as string),
       },
-      loginHint: body.loginHint,
+      loginHint: resolvedLoginHint,
     })
   } catch (err) {
     const stateErrorResponse = oauthStateErrorResponse(err)
@@ -221,11 +374,14 @@ export const openApi = {
     POST: {
       summary: 'Start a per-user channel OAuth flow',
       tags: ['CommunicationChannels'],
+      requestBody: { contentType: 'application/json', schema: initiateBodySchema },
       responses: [
         { status: 200, description: 'Authorize URL + state cookie set' },
         { status: 400, description: 'Invalid provider or unsupported (no OAuth)' },
         { status: 401, description: 'Unauthorized' },
-        { status: 409, description: 'OAuth client configuration is missing or incomplete' },
+        { status: 403, description: 'Missing required provider permission or organization mismatch' },
+        { status: 404, description: 'Unknown provider or reconnect target not found' },
+        { status: 409, description: 'OAuth client configuration is missing/incomplete or provider disabled' },
         { status: 422, description: 'Invalid request body' },
         { status: 500, description: 'OAuth state secret missing or state encryption failed' },
         { status: 502, description: 'Adapter failed to build authorize URL' },

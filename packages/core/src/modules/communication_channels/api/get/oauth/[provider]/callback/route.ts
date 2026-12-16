@@ -4,9 +4,18 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getAppBaseUrl, toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createConnectedChannelRow, MailboxAlreadyConnectedError } from '../../../../../lib/connect-channel'
+import {
+  ChannelSubjectMismatchError,
+  createConnectedChannelRow,
+  MailboxAlreadyConnectedError,
+  ReconnectTargetInvalidError,
+} from '../../../../../lib/connect-channel'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+import {
+  resolveActiveOrganizationIdFromRequest,
+  resolveProviderRequiredConnectFeatures,
+} from '../../../../../lib/provider-policy'
 import {
   COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME,
   consumeOAuthStateOnce,
@@ -46,6 +55,14 @@ type CredentialsServiceLike = Pick<ChannelCredentialsService, 'saveInstance'> & 
   ) => Promise<void>
 }
 
+type RbacServiceLike = {
+  userHasAllFeatures: (
+    userId: string,
+    features: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
 function redirectWithFlash(
   req: Request,
   returnUrl: string,
@@ -79,8 +96,45 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const stateParam = url.searchParams.get('state') ?? ''
   const error = url.searchParams.get('error')
 
+  const auth = await getAuthFromRequest(req)
+  const cookieValue = req.headers.get('cookie') ?? ''
+  const stateCookie = parseCookie(cookieValue, COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME)
+
+  // Handle provider-side cancellation / error (e.g. `error=access_denied`).
+  // Verify the state cookie when possible so the user returns to the page that
+  // started the flow (such as Calendar Hub) instead of losing context, and
+  // consume the state nonce when valid so cancelled states cannot be replayed.
   if (error) {
-    return redirectWithFlash(req, DEFAULT_OAUTH_RETURN_URL, { type: 'error', code: error, provider })
+    let errorReturnUrl = DEFAULT_OAUTH_RETURN_URL
+    if (auth?.sub && auth.tenantId && stateCookie) {
+      try {
+        const verified = verifyOAuthState({
+          cookie: stateCookie,
+          expectedUserId: auth.sub as string,
+          expectedProviderKey: provider,
+          expectedState: stateParam || undefined,
+        })
+        if (verified.tenantId === auth.tenantId) {
+          errorReturnUrl = normalizeOAuthReturnUrl(verified.returnUrl, DEFAULT_OAUTH_RETURN_URL)
+          try {
+            const container = await createRequestContainer()
+            const cache = (() => { try { return container.resolve('cache') } catch { return null } })()
+            if (
+              cache &&
+              typeof (cache as OAuthStateConsumeStore).has === 'function' &&
+              typeof (cache as OAuthStateConsumeStore).set === 'function'
+            ) {
+              await consumeOAuthStateOnce(cache as OAuthStateConsumeStore, verified)
+            }
+          } catch {
+            // Best-effort consumption on cancellation error
+          }
+        }
+      } catch {
+        // Fall back safely to default returnUrl on invalid/expired state
+      }
+    }
+    return redirectWithFlash(req, errorReturnUrl, { type: 'error', code: error, provider })
   }
   if (!code || !stateParam) {
     return redirectWithFlash(req, DEFAULT_OAUTH_RETURN_URL, {
@@ -90,7 +144,6 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     })
   }
 
-  const auth = await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {
     return redirectWithFlash(req, DEFAULT_OAUTH_RETURN_URL, {
       type: 'error',
@@ -107,9 +160,6 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       provider,
     })
   }
-
-  const cookieValue = req.headers.get('cookie') ?? ''
-  const stateCookie = parseCookie(cookieValue, COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME)
 
   let statePayload
   try {
@@ -142,6 +192,20 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
 
   const returnUrl = normalizeOAuthReturnUrl(statePayload.returnUrl, DEFAULT_OAUTH_RETURN_URL)
 
+  // Detect organization switch between initiate and callback.
+  const currentOrgId = resolveActiveOrganizationIdFromRequest(req, auth as { orgId?: string | null })
+  const stateOrgId = statePayload.organizationId ?? null
+  if (
+    (currentOrgId !== null && stateOrgId !== null && currentOrgId !== stateOrgId) ||
+    (adapter.channelType === 'calendar' && currentOrgId !== null && stateOrgId === null)
+  ) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'organization_mismatch',
+      provider,
+    })
+  }
+
   // Exchange the code via the adapter.
   const container = await createRequestContainer()
 
@@ -164,6 +228,40 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       code: errCode,
       provider,
     })
+  }
+
+  // Enforce connect permissions on the callback leg too (for example
+  // `calendar_sync.connect` + `communication_channels.connect_user_channel`).
+  const extraRequiredFeatures = resolveProviderRequiredConnectFeatures(adapter)
+  const rbac = (() => {
+    try {
+      return container.resolve('rbacService') as RbacServiceLike
+    } catch {
+      return null
+    }
+  })()
+  if (extraRequiredFeatures.length > 0) {
+    const requiredFeatures = Array.from(
+      new Set(['communication_channels.connect_user_channel', ...extraRequiredFeatures]),
+    )
+    if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'forbidden',
+        provider,
+      })
+    }
+    const allowed = await rbac.userHasAllFeatures(auth.sub as string, requiredFeatures, {
+      tenantId: statePayload.tenantId,
+      organizationId: statePayload.organizationId ?? null,
+    })
+    if (!allowed) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'forbidden',
+        provider,
+      })
+    }
   }
   const credentialsService = (() => {
     try {
@@ -247,6 +345,20 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       },
     }))
 
+  // Fast-fail subject mismatch when state bound an expectedSubject for reconnect
+  // before touching the database or persisting credentials.
+  const exchangeSubject =
+    typeof exchange.providerSubject === 'string' && exchange.providerSubject.trim().length > 0
+      ? exchange.providerSubject.trim()
+      : null
+  if (statePayload.expectedSubject && exchangeSubject !== statePayload.expectedSubject) {
+    return redirectWithFlash(req, returnUrl, {
+      type: 'error',
+      code: 'account_mismatch',
+      provider,
+    })
+  }
+
   const externalIdentifier = exchange.externalIdentifier ?? null
   const displayName = exchange.displayName ?? externalIdentifier ?? `${provider} channel`
   // Fail-safe: if credentials persistence failed (no `credentialsRef` available),
@@ -265,10 +377,26 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       persistCredentials,
       userId: auth.sub as string,
       scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
-      adoptUnidentifiedChannel: Boolean(externalIdentifier),
+      adoptUnidentifiedChannel: Boolean(externalIdentifier) && !statePayload.reconnectChannelId,
       initialChannelState: exchange.initialChannelState,
+      ...(exchangeSubject ? { providerSubject: exchangeSubject } : {}),
+      ...(statePayload.reconnectChannelId ? { reconnectChannelId: statePayload.reconnectChannelId } : {}),
     })
   } catch (err) {
+    if (err instanceof ChannelSubjectMismatchError) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'account_mismatch',
+        provider,
+      })
+    }
+    if (err instanceof ReconnectTargetInvalidError) {
+      return redirectWithFlash(req, returnUrl, {
+        type: 'error',
+        code: 'reconnect_target_invalid',
+        provider,
+      })
+    }
     // Same mailbox already connected via another provider — don't create a second
     // channel that double-ingests every message; send the user back with a flash.
     if (err instanceof MailboxAlreadyConnectedError) {

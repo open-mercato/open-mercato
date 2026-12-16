@@ -6,6 +6,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
+import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
 
 export const metadata = {
   path: '/communication_channels/oauth/[provider]/status',
@@ -42,7 +43,10 @@ export async function GET(_req: Request, context: RouteContext): Promise<Respons
   const container = await createRequestContainer()
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
   const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
-  const canConnect = await rbac.userHasAllFeatures(auth.sub, metadata.GET.requireFeatures, scope)
+  const requiredFeatures = Array.from(
+    new Set([...metadata.GET.requireFeatures, ...resolveProviderRequiredConnectFeatures(adapter)]),
+  )
+  const canConnect = await rbac.userHasAllFeatures(auth.sub, requiredFeatures, scope)
   if (!canConnect) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
   }
@@ -54,7 +58,16 @@ export async function GET(_req: Request, context: RouteContext): Promise<Respons
   let credentials: Awaited<ReturnType<typeof resolveOAuthClientCredentials>>
   try {
     credentials = await resolveOAuthClientCredentials(
-      service, provider.data, scope, { failOnReadError: true, requireComplete: true },
+      service,
+      provider.data,
+      scope,
+      {
+        failOnReadError: true,
+        requireComplete: true,
+        ...(adapter.oauthClientFallbackProviderKeys?.length
+          ? { fallbackProviderKeys: adapter.oauthClientFallbackProviderKeys }
+          : {}),
+      },
     )
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, {

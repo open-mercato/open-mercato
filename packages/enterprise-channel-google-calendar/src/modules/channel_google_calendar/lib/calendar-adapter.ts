@@ -68,7 +68,9 @@ function isBadSyncOrPageToken400(err: unknown): boolean {
 
 export class GoogleCalendarProviderAdapter implements CalendarProviderAdapter {
   readonly providerKey = 'google_calendar'
+  readonly suiteLabelKey = 'channel_google_calendar.suiteLabel'
   readonly labelKey = 'channel_google_calendar.label'
+  readonly icon = 'google'
   readonly providerStateSchema = googleProviderStateSchema
   readonly capabilities: CalendarProviderCapabilities = {
     changeNotifications: true,

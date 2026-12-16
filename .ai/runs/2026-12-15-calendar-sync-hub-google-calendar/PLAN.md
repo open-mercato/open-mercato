@@ -32,6 +32,8 @@
 | 7 | 7.3 | Wire workspace deps, modules.ts, template sync, Dockerfile, env examples, and enterprise docs | inline | done | step 7.3 |
 | 8 | 8.1 | Add Playwright integration tests for customers, communication_channels, hub, and Google provider | inline | done | step 8.1 |
 | 8 | 8.2 | Add documentation, spec updates, and second-provider (CalDAV/Graph) readiness tests | inline | done | step 8.2 |
+| 9 | 9.1 | Implement Calendar Hub provider setup spec (#12669): OAuth policy, subject binding, catalog API, hub UX, UMES widgets, Google Calendar widget move, 5-locale i18n, and unit/Playwright tests | inline | in-progress | — |
+| 9 | 9.2 | Run 2-3 rounds of om-auto-review-pr (--autofix) and om-auto-qa-pr with browser evidence, resolve CI and conflicts, prepare #12649 for merge | inline | pending | — |
 
 ## Goal
 

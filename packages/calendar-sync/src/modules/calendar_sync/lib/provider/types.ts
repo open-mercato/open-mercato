@@ -203,6 +203,10 @@ export type ListInstancesResult = {
 export interface CalendarProviderAdapter {
   providerKey: string
   labelKey: string
+  /** Optional suite label key (for example "Google Workspace" for Google Calendar). */
+  suiteLabelKey?: string
+  /** Optional provider icon identifier kept in the provider package (for example "google"). */
+  icon?: string
   capabilities: CalendarProviderCapabilities
   providerStateSchema: z.ZodType
   predictIcalUid?(idempotencyKey: string): string
