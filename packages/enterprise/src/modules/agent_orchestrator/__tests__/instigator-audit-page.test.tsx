@@ -34,7 +34,9 @@ function entry(overrides: Record<string, unknown>) {
     resourceKind: 'customers.deal',
     resourceId: DEAL_ID,
     actorUserId: AGENT_ID,
+    actorUserName: null,
     onBehalfOfUserId: HUMAN_ID,
+    onBehalfOfUserName: null,
     createdAt: '2026-10-28T10:00:00.000Z',
     via: 'via_agent',
     agentRunId: null,
@@ -52,23 +54,24 @@ beforeEach(() => {
 })
 
 describe('InstigatorAuditChainPage', () => {
-  it('resolves the instigator, agent and deal through the existing scoped endpoints', async () => {
+  it('renders server-resolved user names and resolves deal labels without calling /api/auth/users', async () => {
     mockedApiCall.mockImplementation(async (path) => {
       if (path === CHAIN_URL) {
         return apiResponse({
           humanUserId: HUMAN_ID,
+          humanUserName: 'Taylor Auditor',
           items: [
-            entry({ id: 'deal-entry' }),
-            entry({ id: 'other-entry', resourceKind: 'customers.company', resourceId: OTHER_RESOURCE_ID }),
+            entry({ id: 'deal-entry', actorUserName: 'agent@example.test', onBehalfOfUserName: 'Taylor Auditor' }),
+            entry({
+              id: 'other-entry',
+              resourceKind: 'customers.company',
+              resourceId: OTHER_RESOURCE_ID,
+              actorUserName: 'agent@example.test',
+              onBehalfOfUserName: 'Taylor Auditor',
+            }),
           ],
           total: 2,
         })
-      }
-      if (path.startsWith('/api/auth/users?')) {
-        return apiResponse({ items: [
-          { id: HUMAN_ID, name: 'Taylor Auditor', email: 'taylor@example.test' },
-          { id: AGENT_ID, email: 'agent@example.test' },
-        ] })
       }
       return apiResponse({ items: [{ id: DEAL_ID, title: 'Sample renewal' }] })
     })
@@ -81,19 +84,22 @@ describe('InstigatorAuditChainPage', () => {
     expect(screen.getByText('ABCDEF02').getAttribute('title')).toBe(OTHER_RESOURCE_ID)
     expect(mockedApiCall.mock.calls.map(([path]) => path)).toEqual([
       CHAIN_URL,
-      `/api/auth/users?ids=${HUMAN_ID}%2C${AGENT_ID}&pageSize=2`,
       `/api/customers/deals?ids=${DEAL_ID}&pageSize=1`,
     ])
+    expect(mockedApiCall.mock.calls.some(([path]) => String(path).startsWith('/api/auth/users'))).toBe(false)
   })
 
-  it('keeps the audit entries readable when labels are missing or forbidden', async () => {
+  it('keeps the audit entries readable when user names are unresolved or deal labels are forbidden', async () => {
     mockedApiCall.mockImplementation(async (path) => {
       if (path === CHAIN_URL) {
-        return apiResponse({ humanUserId: HUMAN_ID, items: [entry({ id: 'deal-entry' })], total: 1 })
+        return apiResponse({
+          humanUserId: HUMAN_ID,
+          humanUserName: null,
+          items: [entry({ id: 'deal-entry' })],
+          total: 1,
+        })
       }
-      return path.startsWith('/api/auth/users?')
-        ? apiResponse({ items: [] })
-        : apiResponse(null, 403)
+      return apiResponse(null, 403)
     })
 
     renderWithProviders(<InstigatorAuditChainPage params={{ humanUserId: HUMAN_ID }} />, { dict })

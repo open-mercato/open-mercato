@@ -9,7 +9,7 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { loadAuditDealLabels, loadAuditUserLabels } from '../../../../components/auditLabels'
+import { loadAuditDealLabels } from '../../../../components/auditLabels'
 import { shortCaseId } from '../../../../components/subjectRef'
 import { formatDateTime } from '../../../../components/types'
 import {
@@ -27,7 +27,9 @@ type InstigatorEntry = {
   resourceKind: string | null
   resourceId: string | null
   actorUserId: string | null
+  actorUserName?: string | null
   onBehalfOfUserId: string | null
+  onBehalfOfUserName?: string | null
   createdAt: string | null
   via: 'direct' | 'via_agent'
   agentRunId: string | null
@@ -40,15 +42,21 @@ const ENTRY_LINK_CLASS = 'text-xs font-medium text-foreground underline-offset-4
 
 type InstigatorResponse = {
   humanUserId: string
+  humanUserName?: string | null
   items: InstigatorEntry[]
   total: number
 }
 
 type InstigatorChain = {
   humanUserId: string
+  humanUserName: string | null
   items: InstigatorEntry[]
-  userLabels: ReadonlyMap<string, string>
   dealLabels: ReadonlyMap<string, string>
+}
+
+function userLabel(name: string | null | undefined, id: string | null) {
+  if (name) return name
+  return id ? shortCaseId(id) : '—'
 }
 
 export default function InstigatorAuditChainPage({ params }: { params?: { humanUserId?: string } }) {
@@ -59,10 +67,6 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const data = chain?.humanUserId === humanUserId ? chain : null
-
-  function userLabel(id: string | null) {
-    return id ? data?.userLabels.get(id) ?? shortCaseId(id) : '—'
-  }
 
   React.useEffect(() => {
     let cancelled = false
@@ -81,13 +85,13 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
         setIsLoading(false)
         return
       }
+      const humanUserName = call.result?.humanUserName ?? null
       const items = call.result?.items ?? []
-      const [userLabels, dealLabels] = await Promise.all([
-        loadAuditUserLabels([humanUserId, ...items.flatMap((entry) => [entry.actorUserId, entry.onBehalfOfUserId])]),
-        loadAuditDealLabels(items.filter((entry) => entry.resourceKind === 'customers.deal').map((entry) => entry.resourceId)),
-      ])
+      const dealLabels = await loadAuditDealLabels(
+        items.filter((entry) => entry.resourceKind === 'customers.deal').map((entry) => entry.resourceId),
+      )
       if (cancelled) return
-      setChain({ humanUserId, items, userLabels, dealLabels })
+      setChain({ humanUserId, humanUserName, items, dealLabels })
       setIsLoading(false)
     }
     if (humanUserId) void load()
@@ -105,7 +109,8 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
             {t('agent_orchestrator.identity.audit.description')}
           </p>
           <p className="text-xs text-muted-foreground">
-            {t('agent_orchestrator.identity.audit.instigator')}: <span title={humanUserId}>{userLabel(humanUserId)}</span>
+            {t('agent_orchestrator.identity.audit.instigator')}:{' '}
+            <span title={humanUserId}>{userLabel(data?.humanUserName, humanUserId)}</span>
           </p>
 
           {isLoading ? (
@@ -143,8 +148,8 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
                       })}
                     >
                       {t('agent_orchestrator.identity.audit.chain', {
-                        agent: userLabel(entry.actorUserId),
-                        human: userLabel(entry.onBehalfOfUserId),
+                        agent: userLabel(entry.actorUserName, entry.actorUserId),
+                        human: userLabel(entry.onBehalfOfUserName, entry.onBehalfOfUserId),
                       })}
                     </p>
                   ) : null}
