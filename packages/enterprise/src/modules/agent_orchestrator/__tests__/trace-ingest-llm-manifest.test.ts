@@ -1,6 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { AgentSpan } from '../data/entities'
+import { AgentRun, AgentSpan } from '../data/entities'
 import {
   TRACE_INGEST_LLM_BODY_MAX_BYTES,
   TRACE_INGEST_MANIFEST_KNOWLEDGE_MAX,
@@ -395,7 +395,7 @@ describe('trace ingest — llm content at full', () => {
 })
 
 describe('trace ingest — manifest', () => {
-  it('appends one run.manifest system span with the integration invoker and the resolved capture', async () => {
+  it('appends one run.manifest system span with the resolved capture policy and the run facts on the run row', async () => {
     const { em, storeFor } = createFakeEm()
     const manifest = {
       definitionHash: HASH,
@@ -419,14 +419,17 @@ describe('trace ingest — manifest', () => {
     expect(attributes).toMatchObject({
       'om.runtime': 'external',
       'om.agent.id': 'support.triage',
-      'om.agent.definition_hash': HASH,
       'om.tools.names': ['customers.get', 'search.query'],
       'om.model.declared': 'gpt-5-mini',
       'om.knowledge': { 'rules.rule_set': '2026-10-20.3' },
-      'om.invoker': { kind: 'integration', userId: null, apiKeyId: null, ownerUserId: null },
-      'om.capture': FULL_CAPTURE,
+      'om.capture': { source: 'tenant', retentionDays: 14, redactPii: true },
     })
+    expect(attributes['om.capture']).not.toHaveProperty('level')
     expect(attributes['om.agent.source']).toBeUndefined()
+    for (const key of ['om.agent.definition_hash', 'om.invoker', 'om.correlation_id']) {
+      expect(attributes).not.toHaveProperty([key])
+    }
+    expect(storeFor(AgentRun)[0]).toMatchObject({ invokerKind: 'integration', captureLevel: 'full', definitionHash: HASH })
   })
 
   it('omits facts the adapter did not report and om.capture when no capture was resolved', async () => {
@@ -438,6 +441,52 @@ describe('trace ingest — manifest', () => {
     expect(attributes['om.agent.source']).toBe('file')
     expect(attributes['om.agent.definition_hash']).toBeUndefined()
     expect(attributes['om.capture']).toBeUndefined()
+  })
+
+  it('stamps the integration invoker, capture level, definition hash and correlation id on the run columns', async () => {
+    const { em, storeFor } = createFakeEm()
+    const bareHash = 'cd'.repeat(32)
+    await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { correlationId: 'corr-ext-1' } }), {
+      capture: METADATA_CAPTURE,
+    })
+    await ingestTrace(
+      em,
+      SCOPE,
+      payloadWith({}, { manifest: { definitionHash: bareHash, correlationId: 'corr-ext-2' } }),
+      { capture: FULL_CAPTURE },
+    )
+
+    const runs = storeFor(AgentRun)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      invokerKind: 'integration',
+      captureLevel: 'metadata',
+      definitionHash: `sha256:${bareHash}`,
+      correlationId: 'corr-ext-1',
+    })
+  })
+
+  it('fills the capture level from a later batch when the first batch resolved no capture policy', async () => {
+    const { em, storeFor } = createFakeEm()
+    await ingestTrace(em, SCOPE, payloadWith({}))
+    expect(storeFor(AgentRun)[0].captureLevel ?? null).toBeNull()
+
+    await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { agentSource: 'file' } }), { capture: FULL_CAPTURE })
+
+    const runs = storeFor(AgentRun)
+    expect(runs).toHaveLength(1)
+    expect(runs[0].captureLevel).toBe('full')
+  })
+
+  it('leaves the run columns empty when the adapter reports no manifest facts', async () => {
+    const { em, storeFor } = createFakeEm()
+    await ingestTrace(em, SCOPE, payloadWith({}, { manifest: { correlationId: 'x'.repeat(129) } }))
+
+    const [run] = storeFor(AgentRun)
+    expect(run).toMatchObject({ invokerKind: 'integration' })
+    expect(run.captureLevel ?? null).toBeNull()
+    expect(run.correlationId ?? null).toBeNull()
+    expect(run.definitionHash ?? null).toBeNull()
   })
 
   it('marks a manifest-only payload as needing the capture policy', () => {

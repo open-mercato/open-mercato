@@ -78,6 +78,8 @@ export const OM_LLM_ATTRIBUTES = {
   paramsDefaults: 'om.params.defaults',
   /** Requested settings the provider reported as unsupported and dropped (e.g. temperature on reasoning models). */
   paramsIgnored: 'om.params.ignored',
+  /** Optional runner-classified step role (e.g. `structured_output_repair`). */
+  stepKind: 'om.step.kind',
 } as const
 
 /** Call settings a provider can drop with an `unsupported` warning; names match the AI SDK `feature` values. */
@@ -219,6 +221,7 @@ const TYPED_ATTRIBUTE_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   [OM_LLM_ATTRIBUTES.captureFidelity]: z.enum(CAPTURE_FIDELITIES),
   [OM_LLM_ATTRIBUTES.paramsDefaults]: booleanSchema,
   [OM_LLM_ATTRIBUTES.paramsIgnored]: z.preprocess(toStringList, z.array(z.enum(IGNORABLE_CALL_SETTINGS)).min(1)),
+  [OM_LLM_ATTRIBUTES.stepKind]: textSchema,
 }
 
 export type LlmRequestParameters = {
@@ -274,6 +277,7 @@ export type LlmSpanMetadata = {
   contentResponseBytes?: number
   contentStatus?: ContentStatus
   fidelity?: CaptureFidelity
+  stepKind?: string
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -375,6 +379,7 @@ export function readLlmSpanMetadata(attributes: unknown): LlmSpanMetadata {
       contentResponseBytes: readTypedNumber(attributes, OM_LLM_ATTRIBUTES.contentResponseBytes),
       contentStatus: readTyped<ContentStatus>(attributes, OM_LLM_ATTRIBUTES.contentStatus),
       fidelity: readTyped<CaptureFidelity>(attributes, OM_LLM_ATTRIBUTES.captureFidelity),
+      stepKind: readTypedString(attributes, OM_LLM_ATTRIBUTES.stepKind),
     }
     return compact(metadata)
   } catch {
