@@ -25,9 +25,10 @@ Migrate enterprise UI date and timestamp displays (`security`, `sso`, `agent_orc
   - `backend/processes/definitions/TriggerEditor.tsx` (`formatNextRuns`)
   - `components/types.ts` (`formatDateTime`, `formatTimeShort` with zone awareness for instants)
   - `components/processKpis/ProcessKpiPanel.tsx` (`snapshot.computedAt`)
-- **Maintenance & Data Exit (`packages/enterprise/src/modules/{maintenance,data_exit}/`):**
+- **Maintenance, Data Exit & Database Usage (`packages/enterprise/src/modules/{maintenance,data_exit,database_usage}/`):**
   - `maintenance/widgets/injection/maintenance-status/widget.client.tsx` (`formatUntil`)
   - `data_exit/components/format.ts` (`formatDateTime`) and client callers passing `locale` + `useDateLocaleSettings()`
+  - `database_usage/components/formatters.ts` (`formatSnapshotTimestamp`), `UsagePageHeader.tsx`, and `EntityDetailDrawer.tsx`
 - **Tests & Docs:**
   - Focused unit tests verifying tenant pattern, timezone, and formatting locale resolution across enterprise helpers/components.
   - Self-contained Playwright integration tests verifying live enterprise screens reflect tenant date/time settings and clean up/restore settings afterward.
@@ -66,6 +67,8 @@ Migrate enterprise UI date and timestamp displays (`security`, `sso`, `agent_orc
 
 ## Progress
 
+PR: #12813
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Migrate Enterprise Date & Time Display Call Sites
@@ -81,6 +84,6 @@ Migrate enterprise UI date and timestamp displays (`security`, `sso`, `agent_orc
 
 ### Phase 3: Validation, Review/Autofix & Browser QA Rounds
 
-- [ ] 3.1 Run validation gate and integration tests
-- [ ] 3.2 Run review autofix and browser QA screenshot rounds
-- [ ] 3.3 Finalize PR and close original PR #8729
+- [x] 3.1 Run validation gate and integration tests — 485701c908
+- [x] 3.2 Run review autofix and browser QA screenshot rounds — 279802f08b
+- [x] 3.3 Finalize PR and close original PR #8729 — 279802f08b
