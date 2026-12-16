@@ -102,6 +102,8 @@ export const GLOBAL_PURGE_TABLES: Readonly<Record<string, string>> = {
   backup_runs: 'Instance-scoped whole-database backup execution ledger.',
   enterprise_kms_bindings: 'Singleton instance KMS driver binding metadata.',
   enterprise_kms_maintenance_checkpoints: 'Instance-level KMS key maintenance checkpoints.',
+  agent_pricing_discrepancies: 'Instance-wide model price discrepancy ledger with no tenant ownership.',
+  onboarding_existing_account_notices: 'Instance-wide onboarding notice throttle keyed by email hash.',
   scheduler_trigger_heartbeats: 'Instance scheduler worker heartbeat table.',
 }
 
