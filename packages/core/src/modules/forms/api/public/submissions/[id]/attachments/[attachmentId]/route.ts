@@ -16,8 +16,8 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AttachmentService } from '../../../../../../services/attachment-service'
 import { resolveRuntimePrincipal } from '../../../../../../lib/runtime-principal'
 import {
+  buildAttachmentDownloadResponse,
   mapAttachmentError,
-  SANDBOXED_DOWNLOAD_HEADERS,
 } from '../../../../../attachment-helpers'
 import { buildPublicRateLimitKey, enforcePublicRateLimit } from '../../../../rate-limit'
 
@@ -53,15 +53,7 @@ export async function GET(
       submissionId,
       attachmentId,
     })
-    const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
-    return new NextResponse(result.bytes as unknown as BodyInit, {
-      status: 200,
-      headers: {
-        'content-type': result.contentType || 'application/octet-stream',
-        'content-disposition': `attachment; filename="${safeName}"`,
-        ...SANDBOXED_DOWNLOAD_HEADERS,
-      },
-    })
+    return buildAttachmentDownloadResponse(result)
   } catch (error) {
     return mapAttachmentError(error)
   }

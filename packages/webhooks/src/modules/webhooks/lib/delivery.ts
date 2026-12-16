@@ -3,7 +3,11 @@ import { buildWebhookHeaders, generateMessageId } from '@open-mercato/shared/lib
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { emitWebhooksEvent } from '../events'
+<<<<<<< HEAD
 import { enqueueWebhookDelivery } from './queue'
+=======
+import { enqueueWebhookDeliveryFromJob } from './queue'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from './integration-state'
 import { sanitizeWebhookCustomHeaders } from './custom-headers'
 import {
@@ -342,7 +346,7 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
 
     if (input.scheduleRetries) {
       try {
-        await enqueueWebhookDelivery(
+        await enqueueWebhookDeliveryFromJob(
           {
             deliveryId: delivery.id,
             tenantId: delivery.tenantId,

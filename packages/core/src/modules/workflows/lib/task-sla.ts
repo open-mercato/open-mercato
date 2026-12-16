@@ -18,7 +18,12 @@
  * scheduling arithmetic is unit-testable without a workflow.
  */
 
+<<<<<<< HEAD
 import type { EntityManager } from '@mikro-orm/core'
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { LockMode, type EntityManager } from '@mikro-orm/core'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import type { AwilixContainer } from 'awilix'
 import { StepInstance, UserTask, WorkflowInstance } from '../data/entities'
 import type { TaskOnBreach, TaskReminder } from '../data/validators'
@@ -615,7 +620,7 @@ async function emitTaskSlaEvent(
         tenantId: options.tenantId,
         organizationId: options.organizationId,
       },
-      { persistent: true }
+      { persistent: true, ...organizationEventScope(options) }
     )
   } catch (error) {
     logger.error('Failed to emit task SLA event', {

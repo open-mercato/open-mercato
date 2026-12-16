@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { compare as bcryptCompare } from 'bcryptjs'
 import { z } from 'zod'
@@ -85,27 +86,46 @@ export async function POST(req: Request) {
   // bcrypt comparison and return the same generic 401 — lockout/deactivation guidance is
   // conveyed out-of-band (e.g. email), never in the synchronous response.
   if (!user || !user.passwordHash || !(await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId))) {
+<<<<<<< HEAD
     await bcryptCompare(password, TIMING_EQUALIZATION_HASH)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }).catch(() => undefined)
+=======
+    await getPasswordHasher().equalizeTiming(password)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (!user.isActive) {
+<<<<<<< HEAD
     await bcryptCompare(password, TIMING_EQUALIZATION_HASH)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }).catch(() => undefined)
+=======
+    await getPasswordHasher().equalizeTiming(password)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (customerUserService.checkLockout(user)) {
+<<<<<<< HEAD
     await bcryptCompare(password, TIMING_EQUALIZATION_HASH)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(() => undefined)
+=======
+    await getPasswordHasher().equalizeTiming(password)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   const passwordValid = await customerUserService.verifyPassword(user, password)
   if (!passwordValid) {
     await customerUserService.incrementFailedAttempts(user)
+<<<<<<< HEAD
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_password', tenantId }).catch(() => undefined)
+=======
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_password', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
@@ -114,16 +134,33 @@ export async function POST(req: Request) {
       email,
       reason: 'email_not_verified',
       tenantId,
+<<<<<<< HEAD
     }).catch(() => undefined)
+=======
+    }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   await customerUserService.resetFailedAttempts(user)
   await customerUserService.updateLastLoginAt(user)
 
+<<<<<<< HEAD
   if (compoundKey) {
     await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
   }
+=======
+      if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
+        void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+        return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
+      }
+      await customerUserService.updateLastLoginAt(user)
+      // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
+      // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
+      if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
+        await customerUserService.rehashPasswordIfNeeded(user, password)
+      }
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 
   const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
     tenantId,

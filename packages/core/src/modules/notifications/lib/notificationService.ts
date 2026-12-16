@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
@@ -156,8 +161,14 @@ async function findScopedNotificationOrThrow(
   return notification
 }
 
+// Recipient-targeted browser events without an organization use the SSE bridge's legacy
+// audience (tenant plus recipients). Their wildcard subscribers still receive no routing scope.
+function notificationSseScope(source: NotificationTenantContext) {
+  return source.organizationId == null ? undefined : organizationEventScope(source)
+}
+
 async function emitNotificationSseEvents(
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> },
   notifications: Notification[],
   ctx: NotificationServiceContext,
 ): Promise<void> {
@@ -172,7 +183,7 @@ async function emitNotificationSseEvents(
     organizationId: normalizeOrgScope(ctx.organizationId),
     recipientUserIds: visibleRecipientUserIds,
     count: visible.length,
-  })
+  }, notificationSseScope(ctx))
 
   for (const notification of visible) {
     await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
@@ -180,7 +191,7 @@ async function emitNotificationSseEvents(
       organizationId: notification.organizationId ?? null,
       recipientUserId: notification.recipientUserId,
       notification: toNotificationDto(notification),
-    })
+    }, notificationSseScope(notification))
   }
 }
 
@@ -262,7 +273,7 @@ export interface NotificationService {
 
 export interface NotificationServiceDeps {
   em: EntityManager
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> }
+  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
   commandBus?: {
     execute: (
       commandId: string,
@@ -361,7 +372,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           organizationId: notification.organizationId ?? null,
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
-        })
+        }, notificationSseScope(notification))
       }
 
       return notification
@@ -542,7 +553,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
-        })
+        }, organizationEventScope(notification))
       }
 
       return notification
@@ -585,14 +596,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
-        })
+        }, organizationEventScope(notification))
 
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
-        })
+        }, notificationSseScope(notification))
       }
 
       return updatedRows.length
@@ -611,7 +622,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         notificationId: notification.id,
         userId: ctx.userId,
         tenantId: ctx.tenantId,
-      })
+      }, organizationEventScope(notification))
 
       return notification
     },
@@ -642,7 +653,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         userId: ctx.userId,
         tenantId: ctx.tenantId,
         status: targetStatus,
-      })
+      }, organizationEventScope(notification))
 
       return notification
     },
@@ -772,7 +783,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         actionId: input.actionId,
         userId: ctx.userId,
         tenantId: ctx.tenantId,
-      })
+      }, organizationEventScope(notification))
 
       return { notification, result }
     },
@@ -898,7 +909,7 @@ export function resolveNotificationService(container: {
   resolve: (name: string) => unknown
 }): NotificationService {
   const em = container.resolve('em') as EntityManager
-  const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown) => Promise<void> }
+  const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
 
   // commandBus may not be registered in all contexts, so resolve it safely
   let commandBus: NotificationServiceDeps['commandBus']

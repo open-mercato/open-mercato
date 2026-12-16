@@ -38,13 +38,18 @@ beforeAll(() => {
 
 const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const userId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const logoutEventOptions = {
+  persistent: true,
+  tenantId: 'tttttttt-tttt-4ttt-8ttt-tttttttttttt',
+  organizationId: 'oooooooo-oooo-4ooo-8ooo-oooooooooooo',
+}
 
 function buildAuthToken(overrides: Record<string, unknown> = {}): string {
   return signJwt({
     sub: userId,
     sid: sessionId,
-    tenantId: 'tttttttt-tttt-4ttt-8ttt-tttttttttttt',
-    orgId: 'oooooooo-oooo-4ooo-8ooo-oooooooooooo',
+    tenantId: logoutEventOptions.tenantId,
+    orgId: logoutEventOptions.organizationId,
     email: 'user@example.test',
     roles: ['admin'],
     ...overrides,
@@ -78,6 +83,64 @@ describe('POST /api/auth/logout — session revocation', () => {
     expect(setCookie).toContain('session_token=;')
   })
 
+<<<<<<< HEAD
+=======
+  it.each(['Bearer', 'bearer', 'BEARER'])('revokes a %s-only authenticated session', async (scheme) => {
+    const res = await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST',
+      headers: { authorization: `${scheme} ${buildAuthToken()}` },
+    }))
+
+    expect(deleteSessionById).toHaveBeenCalledWith(sessionId)
+    expect(deleteSessionByToken).not.toHaveBeenCalled()
+    expect(res.status).toBe(303)
+    expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', expect.objectContaining({
+      id: userId,
+      sessionId,
+      sessionRevoked: true,
+    }), logoutEventOptions)
+  })
+
+  it('prefers bearer credentials over an unrelated auth cookie, like staff authentication', async () => {
+    const cookieSessionId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${buildAuthToken()}`,
+        cookie: buildCookieHeader({ auth_token: buildAuthToken({
+          sid: cookieSessionId,
+          tenantId: 'different-tenant',
+          orgId: 'different-organization',
+        }) }),
+      },
+    }))
+
+    expect(deleteSessionById).toHaveBeenCalledTimes(1)
+    expect(deleteSessionById).toHaveBeenCalledWith(sessionId)
+    expect(mockEmitAuthEvent).toHaveBeenCalledWith(
+      'auth.logout',
+      expect.objectContaining({ id: userId, sessionId }),
+      logoutEventOptions,
+    )
+  })
+
+  it.each([
+    'invalid-token',
+    { type: 'customer' },
+    { sid: undefined },
+    { exp: 1 },
+  ])('does not revoke sessions from an unusable bearer token', async (token) => {
+    const res = await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${typeof token === 'string' ? token : buildAuthToken(token)}` },
+    }))
+
+    expect(deleteSessionById).not.toHaveBeenCalled()
+    expect(deleteSessionByToken).not.toHaveBeenCalled()
+    expect(res.status).toBe(303)
+  })
+
+>>>>>>> 0df499da1b (fix(webhooks): scope outbound delivery and bound response reads (#12503))
   it('revokes the remember-me session_token cookie as well when present', async () => {
     const authToken = buildAuthToken()
     const req = new Request('http://localhost/api/auth/logout', {
@@ -161,7 +224,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
       sessionId,
       sessionRevoked: true,
       at: expect.any(String),
-    }, { persistent: true })
+    }, logoutEventOptions)
   })
 
   it('reports sessionRevoked false when server-side revocation failed', async () => {
@@ -175,7 +238,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.logout',
       expect.objectContaining({ id: userId, sessionRevoked: false }),
-      { persistent: true },
+      logoutEventOptions,
     )
     expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=;')
   })
@@ -197,7 +260,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.logout',
       expect.objectContaining({ id: userId, sessionId: null }),
-      { persistent: true },
+      logoutEventOptions,
     )
   })
 
