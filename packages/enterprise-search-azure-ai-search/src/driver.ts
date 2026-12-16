@@ -327,6 +327,8 @@ export async function createAzureAiSearchDriver(settings: AzureSearchSettings): 
     }
   }
 
+  if (shared && settings.autoCreateIndex) await ensureIndex(sharedIndex)
+
   return {
     id: 'open-mercato/azure-ai-search',
     async ensureReady() {

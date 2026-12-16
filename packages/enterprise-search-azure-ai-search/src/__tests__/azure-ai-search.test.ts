@@ -1,3 +1,4 @@
+import { FullTextSearchStrategy, SearchService } from '@open-mercato/search'
 import type { FullTextSearchDocument } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { resolveFulltextProvider } from '@open-mercato/search/fulltext/provider'
 import { createAzureAiSearchProvider } from '../index'
@@ -305,4 +306,42 @@ it('probes without mutating and sanitizes authentication and timeout errors', as
   await expect(driver.search('term', { tenantId: 'tenant-a' })).rejects.toMatchObject({
     code: 'timeout', retryable: true,
   })
+})
+
+it('creates the missing shared index before the consuming service checks availability', async () => {
+  let created = false
+  mockGetIndex.mockRejectedValueOnce({ statusCode: 404 })
+  mockCreateIndex.mockImplementationOnce(async () => {
+    created = true
+    return {}
+  })
+  mockCount.mockImplementation(async () => {
+    if (!created) throw Object.assign(new Error('[internal] Azure index is missing'), { statusCode: 404 })
+    return 0
+  })
+  const active = await resolve({ ...settings, autoCreateIndex: true })
+  const service = new SearchService({
+    strategies: [new FullTextSearchStrategy(active.driver, undefined, active.definition.capabilities, active.probe)],
+    resolveEntityStrategies: () => ['fulltext'],
+  })
+
+  await service.index(document('first'))
+
+  expect(mockCreateIndex).toHaveBeenCalledTimes(1)
+  expect(mockCreateIndex).toHaveBeenCalledWith(expect.objectContaining({ name: 'om-documents' }), expect.any(Object))
+  expect(mockUpload).toHaveBeenCalledTimes(1)
+  expect(mockUpload.mock.calls[0][0]).toEqual([expect.objectContaining({
+    id: key('first'), tenantId: 'tenant-a', recordId: 'first', organizationId: 'org-a',
+  })])
+})
+
+it('fails closed when automatic shared-index provisioning lacks permission', async () => {
+  mockGetIndex.mockRejectedValueOnce({ statusCode: 403 })
+
+  await expect(resolve({ ...settings, autoCreateIndex: true })).rejects.toMatchObject({
+    code: 'auth_failed', retryable: false,
+  })
+
+  expect(mockCreateIndex).not.toHaveBeenCalled()
+  expect(mockUpload).not.toHaveBeenCalled()
 })
