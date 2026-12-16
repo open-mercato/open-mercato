@@ -218,7 +218,7 @@ export async function listModelHistory(
   tenantId: string | null,
   provider: string,
   model: string,
-): Promise<Array<PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean }>> {
+): Promise<Array<PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean; updatedAt: string | null }>> {
   const rows = await findWithDecryption(
     em,
     AgentModelPriceSchedule,
@@ -231,10 +231,11 @@ export async function listModelHistory(
     notes: row.notes ?? null,
     retiredAt: row.deletedAt ? row.deletedAt.toISOString() : null,
     tenantScoped: row.tenantId != null,
+    updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
   }))
   const static_ = [...envSchedules(), ...builtinSchedules()]
     .filter((schedule) => schedule.model === model && (!schedule.provider || schedule.provider === provider))
-    .map((schedule) => ({ ...schedule, notes: null, retiredAt: null, tenantScoped: false }))
+    .map((schedule) => ({ ...schedule, notes: null, retiredAt: null, tenantScoped: false, updatedAt: null }))
   return [...fromDb, ...static_].sort((left, right) => right.effectiveFrom.localeCompare(left.effectiveFrom))
 }
 

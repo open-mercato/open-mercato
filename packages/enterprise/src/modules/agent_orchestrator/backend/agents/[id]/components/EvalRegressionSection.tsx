@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../../components/types'
 import { evalSuiteOutcomeVariant, formatPassScore } from '../../../../components/evalRunTypes'
 import {
@@ -41,6 +42,8 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [trend, setTrend] = React.useState<EvalTrend | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -49,6 +52,14 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
   const [headRunId, setHeadRunId] = React.useState<string>('')
 
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setTrend(null)
+      setDataset(ALL_DATASETS)
+      setBaseRunId('')
+      setHeadRunId('')
+    }
     if (!active) return
     let cancelled = false
     setIsLoading(true)
@@ -58,13 +69,17 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
       .then((call) => {
         if (cancelled) return
         if (!call.ok || !call.result) {
+          setTrend(null)
           setError(t('agent_orchestrator.evalRegression.trend.error'))
           return
         }
         setTrend(call.result)
       })
       .catch(() => {
-        if (!cancelled) setError(t('agent_orchestrator.evalRegression.trend.error'))
+        if (!cancelled) {
+          setTrend(null)
+          setError(t('agent_orchestrator.evalRegression.trend.error'))
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false)
@@ -72,7 +87,7 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
     return () => {
       cancelled = true
     }
-  }, [active, agentId, reloadToken, t])
+  }, [active, agentId, reloadToken, t, scopeVersion])
 
   const datasets = React.useMemo(() => {
     const keys = new Set<string>()
