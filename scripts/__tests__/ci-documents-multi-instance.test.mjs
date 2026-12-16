@@ -1,39 +1,36 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import path from 'node:path'
+import test from 'node:test'
+import { parse } from 'yaml'
 
-const ROOT = path.resolve(import.meta.dirname, '..', '..')
-const CI_YML = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')
-
-function extractDocumentsMultiInstanceJob() {
-  const start = CI_YML.indexOf('\n  documents-multi-instance:\n')
-  assert.notEqual(start, -1, 'documents-multi-instance job should exist in ci.yml')
-  const rest = CI_YML.slice(start + 1)
-  const nextJobMatch = rest.match(/\n  [a-z0-9_-]+:\n/)
-  return nextJobMatch ? rest.slice(0, nextJobMatch.index) : rest
-}
+const workflow = parse(fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'))
 
 test('documents-multi-instance runs on blacksmith-4vcpu-ubuntu-2404', () => {
-  const job = extractDocumentsMultiInstanceJob()
-  assert.match(job, /^\s+runs-on:\s*blacksmith-4vcpu-ubuntu-2404\b/m)
+  const job = workflow.jobs['documents-multi-instance']
+  assert.ok(job, 'documents-multi-instance job should exist in ci.yml')
+  assert.equal(job['runs-on'], 'blacksmith-4vcpu-ubuntu-2404')
 })
 
 test('documents-multi-instance gates !cancelled() post-checkout steps on checkout success', () => {
-  const job = extractDocumentsMultiInstanceJob()
-  assert.match(job, /- name: Checkout repository\s+id: checkout\b/)
+  const job = workflow.jobs['documents-multi-instance']
+  assert.ok(job, 'documents-multi-instance job should exist in ci.yml')
+  const steps = job.steps ?? []
 
-  const afterCheckout = job.split('- name: Checkout repository')[1]
-  assert.ok(afterCheckout, 'expected steps after Checkout repository')
+  const checkoutIndex = steps.findIndex((step) => step.name === 'Checkout repository')
+  assert.notEqual(checkoutIndex, -1, 'expected Checkout repository step')
+  assert.equal(steps[checkoutIndex].id, 'checkout', 'Checkout repository step must declare id: checkout')
 
-  const cancelledConditions = [...afterCheckout.matchAll(/^\s+if:\s*(.+!cancelled\(\).+)$/gm)]
-  assert.ok(cancelledConditions.length > 0, 'expected !cancelled() post-checkout steps')
+  const cancelledSteps = steps
+    .slice(checkoutIndex + 1)
+    .filter((step) => typeof step.if === 'string' && step.if.includes('!cancelled()'))
 
-  for (const [, condition] of cancelledConditions) {
+  assert.ok(cancelledSteps.length > 0, 'expected !cancelled() post-checkout steps')
+
+  for (const step of cancelledSteps) {
     assert.match(
-      condition,
+      step.if,
       /steps\.checkout\.outcome\s*==\s*'success'/,
-      `expected steps.checkout.outcome == 'success' in condition: ${condition}`,
+      `expected steps.checkout.outcome == 'success' in step "${step.name}": ${step.if}`,
     )
   }
 })

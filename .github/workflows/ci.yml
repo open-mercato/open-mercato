@@ -1455,7 +1455,6 @@ jobs:
           echo "core-timezone · ${SCOPE_REASON:-out of scope}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout repository
-        id: checkout
         if: env.IN_SCOPE == 'true'
         uses: actions/checkout@v7
         with:
