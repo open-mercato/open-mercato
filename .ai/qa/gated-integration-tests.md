@@ -24,6 +24,19 @@ never print or commit its values.
 Check the Playwright report for `skipped`. Each spec states its skip reason, for example
 `requires the app server to run with OM_MCP_MUTATION_MODE=deny`.
 
+## Exclusive key rotation
+
+Run `TC-ENC-KEY-003` against a disposable single-web-process app. The CLI opens an
+instance-wide maintenance window and checks that the registered writer drains.
+
+```bash
+maintenance_state=$(mktemp -d)
+OM_INTEGRATION_MAINTENANCE_EXCLUSIVE=1 OM_MAINTENANCE_STORE=file \
+  OM_MAINTENANCE_STATE_DIR="$maintenance_state" OM_MAINTENANCE_EXPECTED_PROCESSES=web=1 \
+  OM_ENABLE_ENTERPRISE_MODULES=true OM_INTEGRATION_SPECS=TC-ENC-KEY-003 \
+  yarn test:integration:ephemeral --screenshots --no-reuse-env
+```
+
 ## Groups
 
 | Group | Needs | Specs | Run when you change |

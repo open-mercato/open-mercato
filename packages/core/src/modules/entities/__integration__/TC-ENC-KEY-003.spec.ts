@@ -10,7 +10,10 @@ import { deleteGeneralEntityIfExists, readJsonSafe } from '@open-mercato/core/he
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { createDerivedKeyKmsService } from '@open-mercato/shared/lib/encryption/kms'
 
-export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'entities', 'search'] }
+export const integrationMeta = {
+  dependsOnModules: ['auth', 'directory', 'entities', 'search'],
+  requiredEnvVars: ['OM_INTEGRATION_MAINTENANCE_EXCLUSIVE'],
+}
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
@@ -172,7 +175,10 @@ test.describe('TC-ENC-KEY-003: tenant key rotation with vector:vector_search map
       // Child 1: rotate the fixture tenant off fixtureOldKey onto fixtureNewKey with pinned LOOKUP_HASH_PEPPER.
       const rotationRun = await runTrackedChild(
         activeChildren,
-        [cliBin, 'entities', 'rotate-encryption-key', '--tenant', tenantId, '--acknowledge-unprotected-key-rotation'],
+        [
+          cliBin, 'entities', 'rotate-encryption-key', '--tenant', tenantId,
+          '--acknowledge-unprotected-key-rotation', '--enter-maintenance', '--exit-maintenance',
+        ],
         {
           cwd: runtimeAppRoot,
           env: buildIsolatedChildEnv({
