@@ -1,8 +1,9 @@
 ---
-date: 2026-12-16
 pr: 12786
+surface: "Custom domain routing & customer_domain_mappings lifecycle (STABLE §7, §8)"
+classification: STABLE
 waiver_by: "@pkarw"
-category: "DB Schema & Custom Domain Routing Lifecycle (STABLE)"
+spec: .ai/specs/implemented/2026-04-08-portal-custom-domain-routing.md
 ---
 
 ## Emergency Security Exception: Require DNS TXT Ownership Proof for Legacy Custom Domains (#9146)
