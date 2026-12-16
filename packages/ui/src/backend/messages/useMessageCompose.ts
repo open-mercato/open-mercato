@@ -692,7 +692,8 @@ export function useMessageCompose({
 
     try {
       let nextAttachmentIds = attachmentIds
-      const replyWithoutAttachmentAccess = replyAttachmentAccessDenied
+      const replyWithoutAttachmentAccess = variant === 'reply'
+        && !showAttachmentSection
         && attachmentIds.length === 0
         && exposedReplyAttachmentRecordRef.current !== attachmentRecordId
       if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess) {
@@ -800,7 +801,7 @@ export function useMessageCompose({
     messageId,
     onOpenChange,
     onSuccess,
-    replyAttachmentAccessDenied,
+    showAttachmentSection,
     replyOperation,
     sendDraftOperation,
     submitting,
