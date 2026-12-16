@@ -1,5 +1,6 @@
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asScopedService, defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { validateAdapterCapabilities } from '@open-mercato/core/modules/communication_channels/lib/adapter-compat'
 import {
@@ -44,7 +45,7 @@ function registerWithActivation(
     channelGoogleCalendarProviderAdapter: asValue(createGoogleCalendarProviderAdapter()),
     channelGoogleCalendarHealthCheck: asScopedService((scope) =>
       createGoogleCalendarHealthCheck(
-        scope.resolve('integrationCredentialsService', { allowUnregistered: true }),
+        tryResolve<Parameters<typeof createGoogleCalendarHealthCheck>[0]>(scope, 'integrationCredentialsService'),
         getGoogleCalendarChannelAdapter(),
       ),
     ),
