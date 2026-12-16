@@ -248,6 +248,12 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+function assertLocationAcceptsStock(location: WarehouseLocation) {
+  if (!location.isActive) {
+    throw new CrudHttpError(422, { error: 'inactive_location' })
+  }
+}
+
 async function loadEffectiveProfileForVariant(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -607,6 +613,9 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = inventoryReservationCreateSchema.parse(rawInput ?? {})
+    if (input.sourceType === 'checkout') {
+      throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+    }
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const result = await resolveReservationService(ctx).reserveInTransaction(resolveEm(ctx), ctx, input)
@@ -661,7 +670,9 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
-    const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input)
+    const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input, {
+      rejectSourceTypes: ['checkout'],
+    })
     if (result.alreadyReleased) {
       throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
     }
@@ -710,6 +721,9 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       const reservation = await requireReservation(trx, ctx, input.reservationId, scope, true)
+      if (reservation.sourceType === 'checkout') {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
@@ -888,6 +902,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1073,6 +1088,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(location)
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1274,6 +1290,7 @@ export async function applyInventoryMoveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(targetLocation)
   // Persist movement before mutating balances so unique-constraint replay cannot
   // leave skewed source/target on-hand and still report a fresh write.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1489,6 +1506,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',

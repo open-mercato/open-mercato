@@ -289,11 +289,12 @@ const leadTagMap: TagMap<'customer' | 'hot' | 'inactive' | 'renewal'> = {
 - For filters, use `FilterBar`/`FilterOverlay` with async option loaders; keep `pageSize` at or below 100.
 - Support exports using `buildCrudExportUrl` and pass `exportOptions` to `DataTable`.
 - Use `RowActions` for per-row actions; navigate via `onRowClick` or action links.
-- Keep paging, sorting and filters in component state. For custom fetching, include `useOrganizationScopeVersion()` (`@open-mercato/shared/lib/frontend/useOrganizationScope`) in query keys or effect deps. `router.refresh()` alone won't refetch. Use `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) for `?search=` permalinks.
+- Keep paging, sorting and filters in component state; `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) for `?search=` permalinks.
+- An org/tenant switch clears React Query and remounts page content. MUST NOT cache org data in module globals or a private `QueryClient` unless keyed by `useOrganizationScopeVersion()`; chrome outside page content needs that hook.
 - Keep `extensionTableId` stable and deterministic.
 - Prefer `showSaveViewButton` for "Save view" affordances; build your own on `viewApiRef`/`onColumnsDirtyChange` only for a host with a custom `toolbar`. Never patch `DataTable`. See `apps/docs/docs/framework/admin-ui/perspectives.mdx`.
 - Render injected row actions and bulk actions through `RowActions`/bulk handlers so they follow the same guard and i18n behavior as built-ins.
-- For mutating bulk actions, show operation progress in `ProgressTopBar`: return `{ ok, progressJobId }` from server/queued actions, or use shared bulk helpers that emit client-local progress events for browser-bound loops. MUST NOT add custom per-page progress bars for DataTable bulk work.
+- Mutating bulk actions show progress in `ProgressTopBar`: return `{ ok, progressJobId }` from server actions; browser loops MUST use `runBulkDelete`/`runClientBulkOperation` (`@open-mercato/ui/backend/utils/clientBulkOperation`), which stop on an org switch. No per-page progress bars.
 - Prefer server-side `ProgressJob` + queue workers for bulk work that may exceed one second, touch many records, call external services, or should continue after navigation. Use client-local progress only for short in-page loops that intentionally preserve response-side metadata such as undo headers.
 
 ### Using DataTable in Portal Pages

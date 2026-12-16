@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { isDecimalInput, isNegativeDecimal, withDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import { moneyInputSchema as sharedMoneyInputSchema } from '@open-mercato/shared/lib/money'
+import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 
 const uuid = () => z.string().uuid()
 
@@ -346,6 +347,71 @@ export const customerCreditAccountUpdateSchema = customerCreditAccountUpdateBase
   })
 
 export type CustomerCreditAccountUpdateInput = z.infer<typeof customerCreditAccountUpdateSchema>
+
+// Staff request schemas for the credit-account routes (spec §9). The account currency is
+// `creditLimit.currencyCode` on create and the stored account currency on update; scope,
+// customer and currency fields are never taken from a request body.
+export const creditLimitInputSchema = nonNegativeCreditLimitSchema
+
+const creditAccountRequestHoldShape = {
+  isOnHold: z.boolean().optional(),
+  holdReason: clearableStringSchema(2000),
+}
+
+export const customerCreditAccountCreateRequestBaseSchema = z
+  .object({
+    customerId: uuid(),
+    creditLimit: creditLimitInputSchema,
+    ...creditAccountRequestHoldShape,
+  })
+  .strict()
+
+export const customerCreditAccountCreateRequestSchema = customerCreditAccountCreateRequestBaseSchema.refine(
+  creditAccountHoldReasonRequiredWhenOnHold,
+  { message: 'holdReason is required when isOnHold is true', path: ['holdReason'] },
+)
+
+export type CustomerCreditAccountCreateRequest = z.infer<typeof customerCreditAccountCreateRequestSchema>
+
+export const customerCreditAccountUpdateRequestSchema = z.object({
+  id: uuid(),
+  creditLimit: creditLimitInputSchema.optional(),
+  ...creditAccountRequestHoldShape,
+})
+
+export type CustomerCreditAccountUpdateRequest = z.infer<typeof customerCreditAccountUpdateRequestSchema>
+
+const CREDIT_ACCOUNT_IDS_FILTER_MAX = 100
+
+const creditAccountIdsFilterSchema = z
+  .string()
+  .refine(isUuidListParam, { message: 'ids must be a comma-separated list of UUIDs' })
+  .refine((value) => splitIdListParam(value).length <= CREDIT_ACCOUNT_IDS_FILTER_MAX, {
+    message: `ids accepts at most ${CREDIT_ACCOUNT_IDS_FILTER_MAX} values`,
+  })
+
+export const customerCreditAccountListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(50),
+    id: uuid().optional(),
+    customerId: uuid().optional(),
+    currencyCode: creditAccountCurrencyCodeSchema.optional(),
+    isOnHold: z.string().optional(),
+    ids: creditAccountIdsFilterSchema.optional(),
+    sortField: z.string().optional(),
+    sortDir: z.enum(['asc', 'desc']).optional(),
+  })
+  .passthrough()
+
+export type CustomerCreditAccountListQuery = z.infer<typeof customerCreditAccountListQuerySchema>
+
+export const customerCreditLedgerListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export type CustomerCreditLedgerListQuery = z.infer<typeof customerCreditLedgerListQuerySchema>
 
 export const customerCreditAccountDeleteSchema = z.object({
   id: uuid(),

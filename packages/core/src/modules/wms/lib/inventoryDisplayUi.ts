@@ -20,6 +20,7 @@ const RESERVATION_SOURCE_TYPE_FALLBACKS: Record<string, string> = {
   order: 'Sales order',
   transfer: 'Transfer',
   manual: 'Manual',
+  checkout: 'Checkout',
 }
 
 const REFERENCE_TYPE_FALLBACKS: Record<string, string> = {

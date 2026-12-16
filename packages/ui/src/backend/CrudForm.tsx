@@ -94,7 +94,7 @@ import {
   resolveFieldIssueTranslation,
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
-import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { getCurrentOrganizationScopeVersion, registerOrganizationSwitchGuard } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { withApiResponseObserver, withScopedApiRequestHeaders } from './utils/apiCall'
 import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
@@ -1319,6 +1319,19 @@ function CrudFormImpl<
       navigationConfirmPendingRef.current = false
     }
   }, [allowNextNavigation, confirm, t])
+
+  React.useEffect(() => {
+    return registerOrganizationSwitchGuard(async () => {
+      if (!isDirtyRef.current || submitNavigationBypassRef.current) return true
+      return confirm({
+        title: t('ui.forms.unsavedChangesTitle', 'Discard unsaved changes?'),
+        description: t('ui.forms.organizationSwitch.unsavedChangesDescription', 'Your edits will be lost if you switch the organization now.'),
+        confirmText: t('ui.forms.organizationSwitch.discardAndSwitch', 'Discard and switch'),
+        cancelText: t('ui.forms.unsavedChangesKeep', 'Keep editing'),
+        variant: 'destructive',
+      })
+    }, { priority: 10 })
+  }, [confirm, t])
 
   React.useEffect(() => {
     // Navigation protection runs when the form is tracking dirty state.
