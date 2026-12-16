@@ -1222,6 +1222,19 @@
   "wms.search.profile.productScoped": "Zakres produktu",
   "wms.search.profile.variantScoped": "Zakres wariantu",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Utworzono z przyjęcia towaru w zakupach {goodsReceiptId}",
+<<<<<<< HEAD
+=======
+  "wms.validation.catalogProduct.deleteHasStock": "Wariant tego produktu nadal ma zapasy lub otwarte rezerwacje w magazynie. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed usunięciem produktu.",
+  "wms.validation.catalogVariant.deleteHasStock": "Ten wariant nadal ma zapasy lub otwarte rezerwacje w magazynie. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed jego usunięciem.",
+  "wms.validation.location.deleteHasChildren": "Ta lokalizacja nadal ma lokalizacje podrzędne. Przenieś je lub usuń przed archiwizacją.",
+  "wms.validation.location.deleteHasStock": "Ta lokalizacja nadal zawiera zapasy. Zwolnij jej rezerwacje i alokacje, a następnie przenieś lub skoryguj stan do zera przed archiwizacją.",
+  "wms.validation.location.deleteMovedConflict": "Ta lokalizacja została właśnie przeniesiona do innego magazynu. Spróbuj ponownie.",
+  "wms.validation.location.moveHasChildren": "Ta lokalizacja nadal ma lokalizacje podrzędne. Przenieś je lub usuń, zanim przeniesiesz tę lokalizację do innego magazynu.",
+  "wms.validation.location.moveHasStock": "Ta lokalizacja nadal zawiera zapasy. Zwolnij jej rezerwacje i alokacje, a następnie przenieś zapasy lub skoryguj je do zera, zanim przeniesiesz lokalizację do innego magazynu.",
+  "wms.validation.location.parentCycle": "Lokalizacji nie można umieścić pod nią samą ani pod jedną z jej lokalizacji podrzędnych.",
+  "wms.validation.location.parentWarehouseMismatch": "Lokalizacja nadrzędna musi należeć do tego samego magazynu.",
+  "wms.validation.warehouse.deleteHasStock": "Ten magazyn nadal zawiera zapasy. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed archiwizacją.",
+>>>>>>> fadaef00a2 (fix(wms): harden organization/permission scoping, location integrity guards, and stock KPI accuracy (#12771))
   "wms.validation.warehouse.inactivePrimary": "Nieaktywne magazyny nie mogą być oznaczone jako główne.",
   "wms.validation.warehouse.primaryConflict": "Inny magazyn został właśnie oznaczony jako główny dla tej organizacji. Spróbuj ponownie.",
   "wms.widgets.catalog.inventoryProfile.defaultStrategy": "Strategia rotacji",
