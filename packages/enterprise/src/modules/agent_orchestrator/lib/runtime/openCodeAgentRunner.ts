@@ -290,6 +290,7 @@ export class OpenCodeAgentRunner {
       runId,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
+      ttlMs: SESSION_TTL_MINUTES * 60_000,
     })
 
     // Tool/skill calls observed on the SSE stream during this run. Collected here
