@@ -9,6 +9,7 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import {
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
+  isHashOnlySearchField,
   isLongTextSearchField,
   normalizeSearchPolicyFieldName,
   resolveEntitySearchFieldPolicy,
@@ -43,6 +44,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { AGGREGATE_SEARCH_FIELD } from './document'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
@@ -73,7 +75,9 @@ export async function runReadCommittedTransaction<T>(
 }
 
 export function isTokenExcludedEntityType(entityType: string): boolean {
-  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType) || isReservedSystemEntityType(entityType)
+  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType)
+    || isReservedSystemEntityType(entityType)
+    || isQueryIndexEntityExcluded(entityType)
 }
 
 const warnedNonUuidEntityTypes = new Set<string>()
@@ -476,6 +480,15 @@ function buildParentCopiedFieldSet(
   return set
 }
 
+function hasIdentifierSuffix(field: string): boolean {
+  return field.endsWith('_id') || field.endsWith('.id')
+}
+
+function isExcludedIdentifier(field: string, entityType: string | null): boolean {
+  if (field === 'id' || field === 'tenant_id' || field === 'organization_id') return true
+  return hasIdentifierSuffix(field) && (!entityType || !isHashOnlySearchField(entityType, field))
+}
+
 function shouldIndexField(
   field: string,
   value: unknown,
@@ -486,7 +499,7 @@ function shouldIndexField(
   if (typeof value !== 'string' && !Array.isArray(value)) return false
   const lower = field.toLowerCase()
   if (lower === AGGREGATE_SEARCH_FIELD) return false
-  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return false
+  if (isExcludedIdentifier(lower, entityType)) return false
   if (lower.endsWith('_at')) return false
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return false
   if (isSearchFieldBlocklisted(field, entityType, config)) return false
@@ -546,7 +559,7 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
       ? 'encrypted'
       : 'plaintext'
     const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
-    const enablePartials = isLongText ? longTextPartials : config.enablePartials
+    const enablePartials = !hasIdentifierSuffix(lowerField) && (isLongText ? longTextPartials : config.enablePartials)
     const values = collectTextValues(rawValue)
     const seen = new Set<string>()
     let fieldTokenCount = 0
@@ -649,7 +662,7 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
       tenant_id: scope.tenantId,
       field,
       token_hash: hash,
-      token: config.storeRawTokens ? token : null,
+      token: config.storeRawTokens && !hasIdentifierSuffix(field.toLowerCase()) ? token : null,
     })
     if (capturePairs) {
       debugPairs.push({ field, hash })
@@ -677,7 +690,7 @@ function isUnconditionallyNonIndexableSearchField(
 ): boolean {
   const lower = field.toLowerCase()
   if (lower === AGGREGATE_SEARCH_FIELD) return true
-  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return true
+  if (isExcludedIdentifier(lower, entityType)) return true
   if (lower.endsWith('_at')) return true
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return true
   if (isSearchFieldBlocklisted(field, entityType, config)) return true

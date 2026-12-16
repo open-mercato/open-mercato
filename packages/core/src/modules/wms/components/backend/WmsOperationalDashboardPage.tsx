@@ -23,6 +23,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
 import {
@@ -38,6 +39,7 @@ import type {
   OperationalDashboardExpiryLotRow,
   OperationalDashboardKpi,
   OperationalDashboardPayload,
+  OperationalDashboardTrendPoint,
 } from '../../lib/loadOperationalDashboard'
 import {
   formatInventoryMovementActivitySubtitle,
@@ -155,6 +157,16 @@ function formatActivitySubtitle(
 
 function createDateTimeFormatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat(locale, options)
+}
+
+export function formatTrendMonthLabel(
+  point: Pick<OperationalDashboardTrendPoint, 'month' | 'monthStart'>,
+  formatter: Intl.DateTimeFormat,
+): string {
+  if (!point.monthStart) return point.month
+  const parsed = new Date(point.monthStart)
+  if (Number.isNaN(parsed.getTime())) return point.month
+  return formatter.format(parsed)
 }
 
 export function resolveDashboardFirstRunMode(input: {
@@ -348,6 +360,7 @@ function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
     setMoveOpen(true)
   }, [])
 
+  const displayTimeZone = useDisplayTimeZone()
   const activityTimeFormatter = React.useMemo(
     () =>
       createDateTimeFormatter(locale, {
@@ -355,8 +368,9 @@ function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: displayTimeZone,
       }),
-    [locale],
+    [displayTimeZone, locale],
   )
 
   const lastUpdatedFormatter = React.useMemo(
@@ -364,16 +378,28 @@ function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
       createDateTimeFormatter(locale, {
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: displayTimeZone,
       }),
-    [locale],
+    [displayTimeZone, locale],
   )
 
+  // `expiresAt` is a day picked in a date input and stored as UTC midnight: read it in UTC.
   const expiryDateFormatter = React.useMemo(
     () =>
       createDateTimeFormatter(locale, {
         month: '2-digit',
         day: '2-digit',
         year: '2-digit',
+        timeZone: 'UTC',
+      }),
+    [locale],
+  )
+
+  const trendMonthFormatter = React.useMemo(
+    () =>
+      createDateTimeFormatter(locale, {
+        month: 'short',
+        timeZone: 'UTC',
       }),
     [locale],
   )
@@ -552,11 +578,11 @@ function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
   const monthlyTrendData = React.useMemo(
     () =>
       (dashboardQuery.data?.monthlyTrends ?? []).map((point) => ({
-        month: point.month,
+        month: formatTrendMonthLabel(point, trendMonthFormatter),
         receive: point.receive,
         allocate: point.allocate,
       })),
-    [dashboardQuery.data?.monthlyTrends],
+    [dashboardQuery.data?.monthlyTrends, trendMonthFormatter],
   )
 
   const expiryLotsByCategory = React.useMemo(() => {

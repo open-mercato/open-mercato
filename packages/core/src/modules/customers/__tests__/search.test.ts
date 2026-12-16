@@ -258,4 +258,142 @@ describe('customers search config', () => {
       expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'principal' }))
     })
   })
+
+  describe('per-context customer entity cache isolation (#11197)', () => {
+    test('immediately reflects updated customer name and email on subsequent search indexing', async () => {
+      const commentConfig = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_comment')!
+      const personConfig = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_person_profile')!
+      let currentEntity = {
+        id: 'entity-mutable-1',
+        kind: 'person',
+        display_name: 'Old Name',
+        primary_email: 'old.pii@example.com',
+      }
+      const queryEngine = {
+        query: jest.fn(async () => ({ items: [currentEntity] })),
+      }
+
+      const firstComment = await commentConfig.buildSource!({
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        queryEngine: queryEngine as any,
+        record: { id: 'comment-1', entity_id: 'entity-mutable-1', body: 'Initial note' },
+        customFields: {},
+      })
+      expect(firstComment?.presenter?.title).toBe('Old Name')
+      expect(firstComment?.text).toContain('Customer: Old Name')
+
+      // Simulate customer PII update / erasure
+      currentEntity = {
+        id: 'entity-mutable-1',
+        kind: 'person',
+        display_name: 'Updated Name',
+        primary_email: 'updated.pii@example.com',
+      }
+
+      const secondComment = await commentConfig.buildSource!({
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        queryEngine: queryEngine as any,
+        record: { id: 'comment-1', entity_id: 'entity-mutable-1', body: 'Follow-up note' },
+        customFields: {},
+      })
+      expect(secondComment?.presenter?.title).toBe('Updated Name')
+      expect(secondComment?.text).toContain('Customer: Updated Name')
+      expect(JSON.stringify(secondComment)).not.toContain('Old Name')
+      expect(JSON.stringify(secondComment)).not.toContain('old.pii@example.com')
+
+      const refreshedPerson = await personConfig.formatResult!({
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        queryEngine: queryEngine as any,
+        record: { id: 'profile-mutable-1', entity_id: 'entity-mutable-1' },
+        customFields: {},
+      })
+      expect(refreshedPerson?.title).toBe('Updated Name')
+      expect(queryEngine.query).toHaveBeenCalledTimes(3)
+    })
+
+    test('does not negatively cache null lookups within the same or subsequent contexts', async () => {
+      const commentConfig = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_comment')!
+      const query = jest.fn()
+        .mockResolvedValueOnce({ items: [] })
+        .mockResolvedValueOnce({
+          items: [
+            {
+              id: 'entity-transient-null',
+              kind: 'person',
+              display_name: 'Recovered Customer',
+              primary_email: 'recovered@example.com',
+            },
+          ],
+        })
+      const sharedCtx: SearchBuildContext = {
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        queryEngine: { query } as any,
+        record: { id: 'comment-null-1', entity_id: 'entity-transient-null', body: 'Transient miss' },
+        customFields: {},
+      }
+
+      const firstPresenter = await commentConfig.formatResult!(sharedCtx)
+      expect(firstPresenter?.title).toBe('Customer note')
+
+      // Re-using the same context must retry instead of serving a negatively cached null.
+      const secondPresenter = await commentConfig.formatResult!(sharedCtx)
+      expect(secondPresenter?.title).toBe('Recovered Customer')
+      expect(query).toHaveBeenCalledTimes(2)
+    })
+
+    test('never shares decrypted customer PII across separate indexing contexts or tenants', async () => {
+      const commentConfig = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_comment')!
+      const tenantAQuery = jest.fn(async () => ({
+        items: [
+          {
+            id: 'shared-entity-id',
+            kind: 'person',
+            display_name: 'Tenant A Secret Name',
+            primary_email: 'secret-a@tenant-a.example',
+            primary_phone: '+1-555-0100',
+          },
+        ],
+      }))
+      const tenantBQuery = jest.fn(async () => ({ items: [] }))
+
+      const tenantACtx: SearchBuildContext = {
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-a',
+        organizationId: 'org-a',
+        queryEngine: { query: tenantAQuery } as any,
+        record: { id: 'comment-a', entity_id: 'shared-entity-id', body: 'Note A' },
+        customFields: {},
+      }
+      const tenantBCtx: SearchBuildContext = {
+        container: encryptionPolicyContainer,
+        tenantId: 'tenant-b',
+        organizationId: 'org-b',
+        queryEngine: { query: tenantBQuery } as any,
+        record: { id: 'comment-b', entity_id: 'shared-entity-id', body: 'Note B' },
+        customFields: {},
+      }
+
+      const tenantAResult = await commentConfig.buildSource!(tenantACtx)
+      expect(tenantAResult?.presenter?.title).toBe('Tenant A Secret Name')
+      // Within the same context, resolveUrl reuses the per-context cache without extra query.
+      const tenantAUrl = await commentConfig.resolveUrl!(tenantACtx)
+      expect(tenantAUrl).toBe('/backend/customers/people-v2/shared-entity-id#notes')
+      expect(tenantAQuery).toHaveBeenCalledTimes(1)
+
+      // Separate context must query independently and never see Tenant A's decrypted PII.
+      const tenantBResult = await commentConfig.buildSource!(tenantBCtx)
+      expect(tenantBQuery).toHaveBeenCalledTimes(1)
+      expect(tenantBResult?.presenter).toBeUndefined()
+      expect(JSON.stringify(tenantBResult)).not.toContain('Tenant A Secret Name')
+      expect(JSON.stringify(tenantBResult)).not.toContain('secret-a@tenant-a.example')
+    })
+  })
 })

@@ -71,7 +71,7 @@ function identifierMatchesLookup(
 }
 
 export type IntegrationCredentialsDeleter = {
-  deleteForUser?: (input: { tenantId: string; userId: string }) => Promise<number>
+  deleteForUser?: (input: { tenantId: string; userId: string; organizationId?: string | null }) => Promise<number>
 }
 
 type ResolvedChannelRecords = {
@@ -343,6 +343,7 @@ export function createCommunicationChannelsPrivacyHandler(
             channelType: ch.channelType,
             displayName: ch.displayName,
             externalIdentifier: ch.externalIdentifier ?? null,
+            inboundSources: ch.inboundSources ?? null,
             status: ch.status,
             isActive: ch.isActive,
             createdAt: toIso(ch.createdAt),
@@ -488,6 +489,8 @@ export function createCommunicationChannelsPrivacyHandler(
           ch.credentialsRef = null
           ch.externalIdentifier = null
           ch.channelState = null
+          ch.inboundSources = null
+          ch.inboundSourcesUpdatedAt = now
           ch.lastError = 'privacy-erased'
           ch.lastPolledAt = now
         }
@@ -528,6 +531,7 @@ export function createCommunicationChannelsPrivacyHandler(
           await integrationCredentialsService.deleteForUser({
             tenantId: request.scope.tenantId,
             userId: request.subject.id,
+            ...(request.scope.organizationId ? { organizationId: request.scope.organizationId } : {}),
           })
         }
 

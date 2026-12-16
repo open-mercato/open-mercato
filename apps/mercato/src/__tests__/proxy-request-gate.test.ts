@@ -16,9 +16,13 @@ jest.mock('@open-mercato/documents/contentSecurityPolicy', () => ({
 }))
 
 import { proxy } from '@/proxy'
+import { proxy as templateProxy } from '../../../../packages/create-app/template/src/proxy'
+
+const originalEnv = { ...process.env }
 
 afterEach(() => {
   unregisterRequestGate('proxy-test-gate')
+  process.env = { ...originalEnv }
 })
 
 describe('proxy request gate', () => {
@@ -63,5 +67,53 @@ describe('proxy request gate', () => {
     })
     const response = await proxy(new NextRequest('http://localhost/'))
     expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'")
+  })
+})
+
+describe('proxy guided-tour CSP frame-ancestors', () => {
+  it.each([
+    ['apps/mercato proxy', proxy],
+    ['create-app template proxy', templateProxy],
+  ])('includes configured guided-tour frame ancestors in %s when enabled', async (_label, handler) => {
+    process.env.GUIDED_TOUR_ENABLED = 'true'
+    process.env.GUIDED_TOUR_EMBEDDED_ENABLED = 'true'
+    process.env.GUIDED_TOUR_ALLOWED_ORIGINS = 'https://docs.example.com, https://portal.example.com'
+    delete process.env.OM_DEV_SERVER_LOOPBACK_FRAMING
+
+    const response = await handler(new NextRequest('http://localhost/backend'))
+    const csp = response.headers.get('Content-Security-Policy') ?? ''
+
+    expect(csp).toContain("frame-ancestors 'self' https://docs.example.com https://portal.example.com")
+  })
+
+  it.each([
+    ['apps/mercato proxy', proxy],
+    ['create-app template proxy', templateProxy],
+  ])('combines loopback framing and guided-tour frame ancestors in %s', async (_label, handler) => {
+    process.env.OM_DEV_SERVER_LOOPBACK_FRAMING = '1'
+    process.env.GUIDED_TOUR_ENABLED = 'true'
+    process.env.GUIDED_TOUR_EMBEDDED_ENABLED = 'true'
+    process.env.GUIDED_TOUR_ALLOWED_ORIGINS = 'https://docs.example.com'
+
+    const response = await handler(new NextRequest('http://localhost/backend'))
+    const csp = response.headers.get('Content-Security-Policy') ?? ''
+
+    expect(csp).toContain("frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://docs.example.com")
+  })
+
+  it.each([
+    ['apps/mercato proxy', proxy],
+    ['create-app template proxy', templateProxy],
+  ])('keeps frame-ancestors restricted to self in %s when embedded guided tours are disabled', async (_label, handler) => {
+    process.env.GUIDED_TOUR_ENABLED = 'true'
+    process.env.GUIDED_TOUR_EMBEDDED_ENABLED = 'false'
+    process.env.GUIDED_TOUR_ALLOWED_ORIGINS = 'https://docs.example.com'
+    delete process.env.OM_DEV_SERVER_LOOPBACK_FRAMING
+
+    const response = await handler(new NextRequest('http://localhost/backend'))
+    const csp = response.headers.get('Content-Security-Policy') ?? ''
+
+    expect(csp).toContain("frame-ancestors 'self';")
+    expect(csp).not.toContain('https://docs.example.com')
   })
 })

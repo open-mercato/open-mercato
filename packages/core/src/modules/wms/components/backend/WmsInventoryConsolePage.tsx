@@ -17,6 +17,7 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { Boxes, Package, Route, ShieldCheck, Warehouse as WarehouseIcon, X } from 'lucide-react'
 import { E } from '#generated/entities.ids.generated'
@@ -152,9 +153,10 @@ function useInventoryDisplayFormatters() {
     () => createInventoryQuantityFormatter(locale),
     [locale],
   )
+  const displayTimeZone = useDisplayTimeZone()
   const dateTimeFormatter = React.useMemo(
-    () => createInventoryDateTimeFormatter(locale),
-    [locale],
+    () => createInventoryDateTimeFormatter(locale, undefined, displayTimeZone),
+    [displayTimeZone, locale],
   )
   return { quantityFormatter, dateTimeFormatter }
 }
@@ -902,15 +904,16 @@ export function InventoryReservationsSection({
   const rowActions = React.useCallback(
     (row: InventoryReservationRow) => {
       const status = (row.status ?? '').trim().toLowerCase()
+      const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
-      if (access.canAllocate && status === 'active') {
+      if (access.canAllocate && status === 'active' && !isSystemOnlySource) {
         items.push({
           id: 'allocate',
           label: t('wms.backend.inventory.reservations.actions.allocate', 'Allocate'),
           onSelect: () => void handleAllocate(row),
         })
       }
-      if (access.canRelease && status === 'active') {
+      if (access.canRelease && status === 'active' && !isSystemOnlySource) {
         items.push({
           id: 'release',
           label: t('wms.backend.inventory.reservations.actions.release', 'Release'),

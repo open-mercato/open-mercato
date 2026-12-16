@@ -91,6 +91,8 @@ export class CommunicationChannel {
     | 'status'
     | 'lastError'
     | 'channelState'
+    | 'inboundSources'
+    | 'inboundSourcesUpdatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -195,6 +197,22 @@ export class CommunicationChannel {
    */
   @Property({ name: 'channel_state', type: 'json', nullable: true })
   channelState?: Record<string, unknown> | null
+
+  /**
+   * Provider sources the channel reads inbound mail from: IMAP mailbox paths or
+   * Gmail label ids. `null` keeps the provider default (INBOX). Written only by
+   * the inbound-sources route; see .ai/specs/2026-11-29-channel-inbound-sources.md.
+   */
+  @Property({ name: 'inbound_sources', type: 'json', nullable: true })
+  inboundSources?: string[] | null
+
+  /**
+   * Version of `inboundSources`. Unlike `updatedAt` it does not move on polls, so
+   * it backs the setting's stale-write check and lets a poll that started from
+   * the previous setting discard its commit.
+   */
+  @Property({ name: 'inbound_sources_updated_at', type: Date, nullable: true })
+  inboundSourcesUpdatedAt?: Date | null
 
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string

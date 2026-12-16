@@ -1075,6 +1075,55 @@ export class ActionLogService {
     }
   }
 
+  async findByOperationId(
+    operationId: string,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<ActionLog | null> {
+    const trimmed = typeof operationId === 'string' ? operationId.trim() : ''
+    if (!trimmed) return null
+    const db = this.em.getKysely<any>()
+    let query = db
+      .selectFrom('action_logs')
+      .select(['id'])
+      .where('deleted_at', 'is', null)
+      .where(sql`jsonb_typeof(context_json)`, '=', 'object')
+      .where(sql`context_json->>'operationId'`, '=', trimmed)
+    if (scope?.tenantId) query = query.where('tenant_id', '=', scope.tenantId)
+    if (scope?.organizationId) query = query.where('organization_id', '=', scope.organizationId)
+    const row = await query.orderBy('created_at', 'desc').limit(1).executeTakeFirst()
+    if (row?.id) {
+      const entry = await this.em.fork().findOne(ActionLog, { id: String(row.id), deletedAt: null })
+      if (!entry) return null
+      return this.decryptDetachedEntry(entry)
+    }
+
+    // Encrypted-at-rest fallback: when tenant encryption wraps `context_json` as a ciphertext
+    // JSONB string, SQL `->>'operationId'` cannot inspect it directly. Scan recent scoped
+    // entries in bounded batches and match against the decrypted `contextJson.operationId`.
+    const batchSize = 100
+    const maxScan = 500
+    const where: Record<string, unknown> = { deletedAt: null }
+    if (scope?.tenantId) where.tenantId = scope.tenantId
+    if (scope?.organizationId) where.organizationId = scope.organizationId
+    for (let offset = 0; offset < maxScan; offset += batchSize) {
+      const candidates = await this.em.fork().find(ActionLog, where as FilterQuery<ActionLog>, {
+        orderBy: { createdAt: 'DESC' },
+        limit: batchSize,
+        offset,
+      })
+      if (!candidates.length) break
+      for (const candidate of candidates) {
+        const decrypted = await this.decryptDetachedEntry(candidate)
+        const ctx = decrypted.contextJson
+        if (ctx && typeof ctx === 'object' && (ctx as Record<string, unknown>).operationId === trimmed) {
+          return decrypted
+        }
+      }
+      if (candidates.length < batchSize) break
+    }
+    return null
+  }
+
   async latestUndoableForResource(params: {
     actorUserId: string
     tenantId?: string | null

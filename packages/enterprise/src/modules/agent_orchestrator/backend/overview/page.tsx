@@ -9,11 +9,11 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgent,
   formatNumber,
@@ -33,6 +33,7 @@ import { agentAvatarIcon } from '../../components/agentChips'
 import { SystemHealthTile } from '../../components/SystemHealthTile'
 import { StartHereGuide } from '../../components/StartHereGuide'
 import { isAgentPreviewUiEnabled } from '../../lib/featureFlags'
+import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 
 type Health = 'good' | 'watch' | 'poor' | 'new'
 type ListResponse = { items?: Array<Record<string, unknown>>; total?: number }
@@ -121,6 +122,8 @@ export default function AgentFleetOverviewPage() {
   const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [windowKey, setWindowKey] = React.useState<OverviewWindowKey>(() => windowKeyFrom(searchParams?.get('window') ?? null))
   const [metrics, setMetrics] = React.useState<OverviewMetricsView | null>(null)
   const [pendingProposals, setPendingProposals] = React.useState<ProposalView[]>([])
@@ -139,6 +142,18 @@ export default function AgentFleetOverviewPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setMetrics(null)
+      setPendingProposals([])
+      setPendingRuns(new Map())
+      setAgentLabels(new Map())
+      setAgentKinds(new Map())
+      setAgentIcons(new Map())
+      setAgentIds([])
+      setAgentMetrics(new Map())
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -153,6 +168,9 @@ export default function AgentFleetOverviewPage() {
         if (cancelled) return
         const overview = overviewCall.ok && overviewCall.result ? mapOverviewMetrics(overviewCall.result) : null
         if (!overview) {
+          setMetrics(null)
+          setPendingProposals([])
+          setPendingRuns(new Map())
           setError(t('agent_orchestrator.overview.error'))
           return
         }
@@ -245,7 +263,7 @@ export default function AgentFleetOverviewPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [t, refreshKey, windowKey])
+  }, [t, refreshKey, windowKey, scopeVersion])
 
   // Live-refresh KPIs + needs-attention queue on any proposal lifecycle change
   // (DOM Event Bridge, tenant/org-scoped server-side), coalesced so an event
@@ -302,6 +320,14 @@ export default function AgentFleetOverviewPage() {
       })
       .sort((a, b) => b.runs - a.runs)
   }, [agentIds, agentMetrics, agentLabels, agentIcons, agentKinds])
+
+  const [showIdleAgents, setShowIdleAgents] = React.useState(false)
+  const idleAgentCount = React.useMemo(() => trust.filter((row) => row.status === 'new').length, [trust])
+  const foldIdleAgents = idleAgentCount > 0 && idleAgentCount < trust.length
+  const visibleTrust = React.useMemo(
+    () => (foldIdleAgents && !showIdleAgents ? trust.filter((row) => row.status !== 'new') : trust),
+    [trust, foldIdleAgents, showIdleAgents],
+  )
 
   const stuck = React.useMemo<StuckRow[]>(() => {
     return pendingProposals
@@ -397,7 +423,8 @@ export default function AgentFleetOverviewPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <SystemHealthTile />
             </div>
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-status-tracker"
               title={t('agent_orchestrator.overview.empty')}
               description={t('agent_orchestrator.overview.emptyDescription')}
             />
@@ -436,7 +463,7 @@ export default function AgentFleetOverviewPage() {
                 {pendingState !== 'ok' ? (
                   <PanelNote state={pendingState} onRetry={triggerReload} />
                 ) : stuck.length === 0 ? (
-                  <p className="px-2 py-6 text-center text-sm text-muted-foreground">{t('agent_orchestrator.overview.stuck.empty', 'Nothing stuck right now')}</p>
+                  <IllustratedEmptyState compact kind="hr-status-tracker" title={t('agent_orchestrator.overview.stuck.empty', 'Nothing stuck right now')} />
                 ) : (
                   // Six nowrap headers can out-measure a 3/5 panel; without a
                   // scroll container the Panel's `overflow-hidden` silently ate
@@ -508,7 +535,7 @@ export default function AgentFleetOverviewPage() {
                 {trustState !== 'ok' ? (
                   <PanelNote state={trustState} onRetry={triggerReload} />
                 ) : trust.length === 0 ? (
-                  <p className="px-2 py-6 text-center text-sm text-muted-foreground">{t('agent_orchestrator.overview.trust.empty', 'No agents yet')}</p>
+                  <IllustratedEmptyState compact title={t('agent_orchestrator.overview.trust.empty', 'No agents yet')} />
                 ) : (
                   // `table-fixed` is what makes the declared widths hold and lets the
                   // agent column absorb the remainder. Under the default auto layout the
@@ -542,7 +569,7 @@ export default function AgentFleetOverviewPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {trust.map((row) => (
+                      {visibleTrust.map((row) => (
                         <TableRow
                           key={row.id}
                           tabIndex={0}
@@ -579,6 +606,23 @@ export default function AgentFleetOverviewPage() {
                       ))}
                     </TableBody>
                   </Table>
+                  {foldIdleAgents ? (
+                    <div className="border-t border-border px-2 pt-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="w-full justify-center text-muted-foreground"
+                        aria-expanded={showIdleAgents}
+                        data-testid="overview-trust-idle-toggle"
+                        onClick={() => setShowIdleAgents((value) => !value)}
+                      >
+                        {showIdleAgents
+                          ? t('agent_orchestrator.overview.trust.hideIdle')
+                          : t('agent_orchestrator.overview.trust.showIdle', undefined, { count: idleAgentCount })}
+                      </Button>
+                    </div>
+                  ) : null}
                   </div>
                 )}
               </Panel>

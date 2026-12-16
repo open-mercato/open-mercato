@@ -13,6 +13,7 @@ import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
@@ -87,7 +88,7 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel, Tenant, Organization],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'fallback_test',
@@ -98,6 +99,8 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
     processes.push(schemaOrm)
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Encryption test organization' })
     for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
       em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
     }

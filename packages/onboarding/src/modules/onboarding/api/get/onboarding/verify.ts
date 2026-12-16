@@ -31,6 +31,7 @@ import {
   isProvisioningLeaseActive,
   startProvisioningLeaseHeartbeat,
   type ProvisioningLease,
+  ONBOARDING_PROCESSING_LOCK_MS,
 } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
@@ -177,9 +178,8 @@ async function handleGet(req: Request) {
     }
     return redirectToLogin(baseUrl, request.tenantId)
   }
-  const lockWindowMs = 15 * 60 * 1000
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
-  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
+  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
   if (processingFresh) {
     const recovered = await completeProvisionedRequest(request)
     if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
@@ -201,6 +201,10 @@ async function handleGet(req: Request) {
     // provisioning, which would throw USER_EXISTS and could strand the request (#2742).
     const currentService = new OnboardingService(em.fork())
     const current = await currentService.findById(request.id)
+    if (current && (
+      current.tokenHash !== request.tokenHash ||
+      (current.status === 'pending' && current.expiresAt <= new Date())
+    )) return redirectWithStatus(baseUrl, 'invalid')
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)

@@ -269,6 +269,58 @@ for (const locale of ['en', 'pl']) {
       })
     })
 
+    test('requires an explicit local role for every added mapping', async ({ page, request }) => {
+      test.setTimeout(120_000)
+      const dict = loadDictionary(locale)
+      const emptyLocalRoleMessage = dict['sso.admin.roles.error.emptyLocalRole']
+      expect(emptyLocalRoleMessage).toBeTruthy()
+      await withCeilingFixture(request, async (fixture) => {
+        await signInAsManager(page, fixture, locale)
+        await openConfig(page, fixture, dict)
+        await page.getByRole('button', { name: dict['sso.admin.tab.roles'], exact: true }).click()
+
+        const localRoleSelect = page.getByRole('combobox')
+        await expect(localRoleSelect.locator('option', { hasText: fixture.managerRoleName })).toHaveCount(1, { timeout: 15_000 })
+        await expect(localRoleSelect).toHaveValue('')
+        await expect(localRoleSelect.locator('option[value=""]')).toHaveText(emptyLocalRoleMessage)
+        await expect(localRoleSelect.locator('option[value=""]')).toBeDisabled()
+
+        const idpRoleInput = page.getByPlaceholder(dict['sso.admin.roles.idpRolePlaceholder'])
+        const addButton = page.getByRole('button', { name: dict['common.add'], exact: true })
+        const errorParagraph = page.locator('p', { hasText: emptyLocalRoleMessage })
+
+        await idpRoleInput.fill('idp-explicit-1')
+        await addButton.click()
+        await expect(errorParagraph).toBeVisible()
+        await expect(page.getByText('idp-explicit-1', { exact: true })).toHaveCount(0)
+        await expect(page.getByTestId('sso-role-mappings-unsaved')).toHaveCount(0)
+
+        await localRoleSelect.selectOption(fixture.managerRoleName)
+        await expect(errorParagraph).toHaveCount(0)
+        await addButton.click()
+        await expect(page.getByText('idp-explicit-1', { exact: true })).toBeVisible()
+        await expect(page.getByTestId('sso-role-mappings-unsaved')).toBeVisible()
+        await expect(localRoleSelect).toHaveValue('')
+
+        await idpRoleInput.fill('idp-explicit-2')
+        await idpRoleInput.press('Enter')
+        await expect(errorParagraph).toBeVisible()
+        await expect(page.getByText('idp-explicit-2', { exact: true })).toHaveCount(0)
+
+        const accepted = waitForConfigWrite(page, fixture)
+        await page.getByRole('button', { name: dict['common.save'], exact: true }).click()
+        expect((await accepted).status()).toBe(200)
+        await expect(page.getByText(dict['sso.admin.roles.saved']).first()).toBeVisible()
+
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await page.getByRole('button', { name: dict['sso.admin.tab.roles'], exact: true }).click()
+        await expect(localRoleSelect.locator('option', { hasText: fixture.managerRoleName })).toHaveCount(1, { timeout: 15_000 })
+        await expect(localRoleSelect).toHaveValue('')
+        await expect(page.getByText('idp-explicit-1', { exact: true })).toBeVisible()
+        await expect(page.getByText('idp-explicit-2', { exact: true })).toHaveCount(0)
+      })
+    })
+
     test('shows the translated refusal for General save and Activate on an over-privileged config', async ({ page, request }) => {
       test.setTimeout(120_000)
       const dict = loadDictionary(locale)
