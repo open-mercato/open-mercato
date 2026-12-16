@@ -326,6 +326,27 @@ describe('usePersonTasks merged customer task reads', () => {
     expect(result.current.tasks).toEqual([])
   })
 
+  it('sends injected fields separately from legacy create and update metadata', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: makeRows(1), total: 1, page: 1, pageSize: PAGE_SIZE })
+    const { result } = await renderTasks()
+    const task = result.current.tasks[0]
+    const payload = {
+      base: { title: 'Task', priority: 2 },
+      custom: { severity: 'high' },
+      extra: { severity: 'injected', reminderOffset: 0 },
+    }
+    await act(async () => { await result.current.createTask(payload) })
+    await act(async () => { await result.current.updateTask(task, payload) })
+
+    const metadata = { severity: 'high', priority: 2 }
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)).toEqual({
+      entityId: 'person-1', title: 'Task', injectedFields: payload.extra, todoCustom: metadata,
+    })
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[1][1].body)).toEqual({
+      id: task.todoId, linkId: task.id, title: 'Task', injectedFields: payload.extra, customFields: metadata,
+    })
+  })
+
   it.each(['canceled', 'in_progress', 'waiting'])('preserves native %s status during a title-only edit', async (status) => {
     const updatedAt = '2026-10-16T10:00:00.000Z'
     readApiResultOrThrowMock.mockResolvedValue({
@@ -355,10 +376,12 @@ describe('usePersonTasks merged customer task reads', () => {
     await act(async () => {
       await result.current.updateTask(result.current.tasks[0], {
         base: { title: 'Renamed', status: 'waiting' },
+        extra: { reminderOffset: null },
         custom: { shared_with_leadership: false, empty_text: null, empty_list: [], existing_flag: false },
       })
     })
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)
+    expect(payload.injectedFields).toEqual({ reminderOffset: null })
     expect(payload.customValues).toEqual({ existing_flag: false })
     expect(result.current.tasks[0].customValues).toMatchObject({ existing_flag: false })
   })

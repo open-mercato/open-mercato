@@ -8,6 +8,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+const mockGetCustomerAuthFromRequest = jest.fn()
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
+  getCustomerAuthFromRequest: (...args: unknown[]) => mockGetCustomerAuthFromRequest(...args),
+}))
+
 type FakeRow = Record<string, any>
 
 function matchesWhere(row: FakeRow, where: Record<string, unknown>): boolean {
@@ -373,6 +378,8 @@ function getUndoHandler() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockGetCustomerAuthFromRequest.mockReset()
+  mockGetCustomerAuthFromRequest.mockResolvedValue(null)
   seededCarts = []
   seededCartLines = []
   seededMergeLogs = []
@@ -750,6 +757,98 @@ describe('cart.merge — §7.1 policy rows', () => {
     const absorbedCart = seededCarts.find((row) => row.id === 'cart-target')!
     expect(absorbedCart.status).toBe('merged')
     expect(absorbedCart.resolvedAt).not.toBeNull()
+  })
+})
+
+// §8.4 (D-R5-21): the TARGET cart is bound at the route edge (`resolveCurrentCart`) before
+// this command runs; these cases cover the SOURCE basket the command resolves itself from
+// `sourceToken`.
+describe('cart.merge — §8.4 sourceToken identity binding (D-R5-21)', () => {
+  async function captureMergeError(sourceToken: string, request: Request | undefined): Promise<unknown> {
+    const handler = getMergeHandler()
+    const em = makeEm()
+    const ctx = { ...makeCtx({ em }), request }
+    try {
+      await handler.execute(
+        { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken, routeContext: makeRouteContext() },
+        ctx,
+      )
+    } catch (err) {
+      return err
+    }
+    return undefined
+  }
+
+  function seedIdentifiedSource(customerUserId: string): void {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('other-buyer-token'), customerUserId }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '2', lineNumber: 1 }),
+      makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-2', quantity: '3', lineNumber: 1 }),
+    ]
+    seededProducts = [makeProductFixture({ id: 'product-1' }), makeProductFixture({ id: 'product-2' })]
+  }
+
+  function expectNothingMerged(): void {
+    expect(seededMergeLogs).toHaveLength(0)
+    const guestCart = seededCarts.find((row) => row.id === 'cart-guest')!
+    expect(guestCart.status).toBe('active')
+    expect(guestCart.tokenHash).toBe(hashCartToken('other-buyer-token'))
+    expect(seededCartLines.filter((row) => row.cartId === 'cart-target')).toHaveLength(1)
+    expect(seededCarts.find((row) => row.id === 'cart-target')!.tokenHash).toBe('target-token-hash')
+  }
+
+  it('404s when sourceToken resolves another buyer\'s identified basket and the requester has no session', async () => {
+    seedIdentifiedSource('customer-user-other-buyer')
+    mockGetCustomerAuthFromRequest.mockResolvedValue(null)
+
+    const captured = await captureMergeError('other-buyer-token', new Request('https://example.com'))
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(404)
+    expect((captured as { body: Record<string, unknown> }).body).toEqual({ error: '[internal] source cart not found' })
+    expectNothingMerged()
+  })
+
+  it('404s when sourceToken resolves another buyer\'s identified basket even with the requester\'s own valid session', async () => {
+    seedIdentifiedSource('customer-user-other-buyer')
+    mockGetCustomerAuthFromRequest.mockResolvedValue({ sub: 'customer-user-1', type: 'customer' })
+
+    const captured = await captureMergeError('other-buyer-token', new Request('https://example.com'))
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(404)
+    expectNothingMerged()
+  })
+
+  it('404s for an identified source when the command context carries no request', async () => {
+    seedIdentifiedSource('customer-user-1')
+
+    const captured = await captureMergeError('other-buyer-token', undefined)
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(404)
+    expect(mockGetCustomerAuthFromRequest).not.toHaveBeenCalled()
+    expectNothingMerged()
+  })
+
+  it('merges normally when sourceToken resolves an identified basket of the same buyer as the presented session', async () => {
+    seedIdentifiedSource('customer-user-1')
+    mockGetCustomerAuthFromRequest.mockResolvedValue({ sub: 'customer-user-1', type: 'customer' })
+    const handler = getMergeHandler()
+    const em = makeEm()
+    const ctx = { ...makeCtx({ em }), request: new Request('https://example.com') }
+
+    const result = await handler.execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'other-buyer-token', routeContext: makeRouteContext() },
+      ctx,
+    )
+
+    expect(result.mergeSummary.strategy).toBe('sum')
+    expect(result.mergeSummary.counts.merged).toBe(1)
+    expect(mockGetCustomerAuthFromRequest).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -1324,6 +1423,117 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
     expect(targetCart.tokenHash).toBe('target-token-hash')
   })
 
+  it('refuses a guest source that another buyer identified before the locks granted: 404, no activity stamp, nothing merged (§8.4)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token'), customerId: null, customerUserId: null, buyerDigest: 'digest-guest' }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1', lineNumber: 1 })]
+    seededProducts = [makeProductFixture({ id: 'product-1' })]
+    mockGetCustomerAuthFromRequest.mockResolvedValue({ sub: 'customer-user-1', type: 'customer' })
+    const activityBefore = seededCarts.map((row) => row.lastActivityAt)
+
+    const handler = getMergeHandler()
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-guest') {
+        row.customerUserId = 'other-customer-user'
+        row.buyerDigest = 'digest-other-buyer'
+      }
+    })
+
+    let captured: unknown
+    try {
+      await handler.execute(
+        { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+        { ...makeCtx({ em }), request: new Request('https://example.com') },
+      )
+    } catch (err) {
+      captured = err
+    }
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(404)
+    expect((captured as { body: Record<string, unknown> }).body).toEqual({ error: '[internal] source cart not found' })
+    expect(mockGetCustomerAuthFromRequest).toHaveBeenCalledTimes(1)
+    expect(em.rollback).toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(seededCarts.map((row) => row.lastActivityAt)).toEqual(activityBefore)
+    expect(seededMergeLogs).toHaveLength(0)
+    expect(seededCartLines.filter((row) => row.cartId === 'cart-target')).toHaveLength(0)
+    const guestCart = seededCarts.find((row) => row.id === 'cart-guest')!
+    expect(guestCart.status).toBe('active')
+    expect(guestCart.customerUserId).toBe('other-customer-user')
+    expect(guestCart.tokenHash).toBe(hashCartToken('guest-plain-token'))
+    const targetCart = seededCarts.find((row) => row.id === 'cart-target')!
+    expect(targetCart.status).toBe('active')
+    expect(targetCart.tokenHash).toBe('target-token-hash')
+  })
+
+  it('refuses a TARGET that another buyer identified before the locks granted: 404, no activity stamp, nothing merged (§8.4)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '2', lineNumber: 1 }),
+      makeLineFixture({ id: 'line-guest-2', cartId: 'cart-guest', productId: 'product-2', quantity: '5', lineNumber: 1 }),
+    ]
+    seededProducts = [makeProductFixture({ id: 'product-1' }), makeProductFixture({ id: 'product-2' })]
+    mockGetCustomerAuthFromRequest.mockResolvedValue(null)
+    const activityBefore = seededCarts.map((row) => row.lastActivityAt)
+
+    const handler = getMergeHandler()
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-target') row.customerUserId = 'other-customer-user'
+    })
+
+    let captured: unknown
+    try {
+      await handler.execute(
+        { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', targetTokenHash: 'target-token-hash', routeContext: makeRouteContext({ customerUserId: null }) },
+        { ...makeCtx({ em }), request: new Request('https://example.com') },
+      )
+    } catch (err) {
+      captured = err
+    }
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(404)
+    expect((captured as { body: Record<string, unknown> }).body).toEqual({ error: '[internal] cart not found' })
+    expect(em.rollback).toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(seededCarts.map((row) => row.lastActivityAt)).toEqual(activityBefore)
+    expect(seededMergeLogs).toHaveLength(0)
+    expect(seededCartLines.filter((row) => row.cartId === 'cart-target')).toHaveLength(1)
+    expect(seededCarts.find((row) => row.id === 'cart-target')!.tokenHash).toBe('target-token-hash')
+    expect(seededCarts.find((row) => row.id === 'cart-guest')!.status).toBe('active')
+  })
+
+  it('refuses an undo whose survivor another buyer identified before the locks granted: 404, nothing restored (§8.4)', async () => {
+    seedMergedPair()
+    const handler = getUndoHandler()
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-target') row.customerUserId = 'other-customer-user'
+    })
+
+    let captured: unknown
+    try {
+      await handler.execute({ cartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, routeContext: makeRouteContext() }, makeCtx({ em }))
+    } catch (err) {
+      captured = err
+    }
+
+    expect(isCrudHttpError(captured)).toBe(true)
+    expect((captured as { status: number }).status).toBe(404)
+    expect((captured as { body: Record<string, unknown> }).body).toEqual({ error: '[internal] cart not found' })
+    expect(seededCartLines.find((row) => row.id === 'line-target-1')!.quantity).toBe('5')
+    expect(seededCarts.find((row) => row.id === 'cart-guest')!.status).toBe('merged')
+    expect(seededMergeLogs[0].undoneAt ?? null).toBeNull()
+  })
+
   it('re-reads the survivor inside the line locks and refuses without restoring when checkout locked it after the pre-checks (#9183)', async () => {
     seedMergedPair()
     const handler = getUndoHandler()
@@ -1538,6 +1748,7 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
     expect(isCrudHttpError(captured)).toBe(true)
     expect((captured as { status: number }).status).toBe(404)
     expect((captured as { body?: Record<string, unknown> }).body).toEqual({ error: '[internal] cart not found' })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(seededMergeLogs).toHaveLength(0)
     expect(seededCarts.find((row) => row.id === 'cart-guest')!.status).toBe('active')
     expect(seededCarts.find((row) => row.id === 'cart-guest')!.tokenHash).toBe(hashCartToken('guest-plain-token'))
@@ -1566,6 +1777,34 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
 
     expect(result.mergeSummary.strategy).toBe('replace')
     expect(seededMergeLogs).toHaveLength(1)
+  })
+
+  it.each([
+    ['currencyCode', 'JPY'],
+    ['storeId', 'other-store'],
+  ] as const)('refuses a merge when the source cart %s changed before locking', async (field, value) => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-guest') row[field] = value
+    })
+
+    await expect(getMergeHandler().execute(
+      {
+        targetCartId: 'cart-target',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        sourceToken: 'guest-plain-token',
+        targetTokenHash: 'target-token-hash',
+        routeContext: makeRouteContext(),
+      },
+      makeCtx({ em }),
+    )).rejects.toMatchObject({ status: 400, body: { code: 'cart_merge_scope_mismatch' } })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(seededMergeLogs).toHaveLength(0)
   })
 
   it('re-prices the survivor inside the merge transaction, before the locks are released', async () => {
@@ -1602,6 +1841,20 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
 
     expect(events).toEqual(['lock', 'lock', 'reprice', 'commit'])
     expect(seededCartLines.find((row) => row.id === 'line-target-1')!.quantity).toBe('2')
+  })
+
+  it('refuses to undo when the survivor currency changed after looking up its precision', async () => {
+    seedMergedPair()
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-target') row.currencyCode = 'JPY'
+    })
+
+    await expect(getUndoHandler().execute(
+      { cartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, routeContext: makeRouteContext() },
+      makeCtx({ em }),
+    )).rejects.toMatchObject({ status: 409, body: { code: 'cart_currency_changed' } })
+    expect(seededMergeLogs[0].undoneAt ?? null).toBeNull()
   })
 
   it('refuses the undo with the no-oracle 404 when the survivor token rotated before the locks granted (§8.3)', async () => {

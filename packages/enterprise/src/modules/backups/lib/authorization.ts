@@ -67,6 +67,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_schedule_id: 'Schedule identifier does not belong to the backups module.',
   duplicate_schedule_id: 'Duplicate schedule identifier in request.',
   enqueue_failed: 'Failed to enqueue the backup job.',
+  unknown_destination: 'The selected backup destination is not declared in the environment.',
+  target_unavailable: 'The backup destination target for this archive is not currently configured.',
+  destination_not_configured: 'The selected backup destination is not fully configured.',
 }
 
 function readTrimmedString(value: unknown): string | null {

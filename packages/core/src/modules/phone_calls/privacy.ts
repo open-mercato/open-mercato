@@ -17,6 +17,15 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase'],
     },
+    {
+      id: 'phone_calls.transcripts',
+      subjectKinds: ['customers:person'],
+      tables: ['phone_call_transcript_versions'],
+      handler: 'phoneCallsTranscriptPrivacyHandler',
+      eraseMode: 'delete',
+      identifierKinds: ['email', 'phone'],
+      capabilities: ['export'],
+    },
   ],
 }
 

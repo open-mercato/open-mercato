@@ -2,14 +2,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { StaffTeamMember } from '../../../../data/entities'
 import {
   computeCollabProjectsKpis,
   computePmProjectsKpis,
@@ -94,13 +93,7 @@ export async function GET(req: Request) {
     const pmAccess = await resolveFeatureAccess(container, auth.sub, [MANAGE_FEATURE], { tenantId, organizationId })
     const isPm = pmAccess.allowed
 
-    const staffMember = await findOneWithDecryption(
-      em.fork(),
-      StaffTeamMember,
-      { userId: auth.sub, tenantId, organizationId, deletedAt: null },
-      {},
-      { tenantId, organizationId },
-    )
+    const staffMember = await findCurrentTimesheetStaffMember(em.fork(), auth, { tenantId, organizationId })
 
     if (isPm) {
       const result = await computePmProjectsKpis({

@@ -28,6 +28,7 @@
 //     and update undo payloads capture `demotedPrimariesBefore` so undo restores
 //     the previous primary flag on affected siblings.
 // =============================================================================
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
@@ -644,14 +645,13 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
 }
 
 /** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` (commands/shared.ts) or the reservation service's `requireScopedWarehouse` can commit new stock between this check and the archive write. */
-async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeContext, warehouse: Warehouse): Promise<void> {
+async function assertWarehouseHasNoStock(em: EntityManager, warehouse: Warehouse): Promise<void> {
   const stockedBalance = await findOneWithDecryption(
     em,
     InventoryBalance,
     {
       warehouse: warehouse.id,
       tenantId: warehouse.tenantId,
-      organizationId: warehouse.organizationId,
       deletedAt: null,
       $or: [
         { quantityOnHand: { $ne: '0' } },
@@ -659,8 +659,8 @@ async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeC
         { quantityAllocated: { $ne: '0' } },
       ],
     },
-    undefined,
-    resolveScope(ctx, { tenantId: warehouse.tenantId, organizationId: warehouse.organizationId }),
+    { fields: ['id'] },
+    { tenantId: warehouse.tenantId },
   )
   if (!stockedBalance) return
   const { translate } = await resolveTranslations()
@@ -671,6 +671,69 @@ async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeC
     ),
     code: 'warehouse_has_stock',
   })
+}
+
+/** Call inside the transaction that sets `deletedAt`, after locking the warehouse and location rows (lockWarehousesInOrder, then lockLocationsInOrder), so archiving a location and a concurrent stock write into it serialize. */
+async function assertLocationHasNoStock(
+  em: EntityManager,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
+): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      location: location.id,
+      tenantId: location.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: location.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.location.deleteHasStock',
+      'This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before archiving it.',
+    ),
+    code: 'location_has_stock',
+  })
+}
+
+async function assertLocationHasNoStockOutsideWarehouse(
+  em: EntityManager,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
+  warehouseId: string,
+): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      location: location.id,
+      warehouse: { $ne: warehouseId },
+      tenantId: location.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: location.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.location.moveHasStock',
+    'This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before moving the location to another warehouse.',
+  )
+  throw new CrudHttpError(409, { error: message, code: 'location_has_stock', fieldErrors: { warehouseId: message } })
 }
 
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
@@ -913,6 +976,43 @@ async function throwLocationMovedConflict(): Promise<never> {
   })
 }
 
+async function isLocationInParentChain(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  locationId: string,
+  candidateParentId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  const resolvedScope = resolveScope(ctx, scope)
+  const visited = new Set<string>()
+  let currentId: string | null = candidateParentId
+  while (currentId && !visited.has(currentId)) {
+    if (currentId === locationId) return true
+    visited.add(currentId)
+    const current: WarehouseLocation | null = await findOneWithDecryption(
+      em,
+      WarehouseLocation,
+      { id: currentId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { refresh: true },
+      resolvedScope,
+    )
+    const parent: WarehouseLocation | string | null | undefined = current?.parent
+    currentId = parent ? (typeof parent === 'string' ? parent : parent.id) : null
+  }
+  return false
+}
+
+async function throwLocationParentCycle(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(422, {
+    error: translate(
+      'wms.validation.location.parentCycle',
+      'A location cannot be placed under itself or one of its own child locations.',
+    ),
+    code: 'location_parent_cycle',
+  })
+}
+
 async function assertLocationHasNoLiveChildren(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -937,6 +1037,17 @@ async function assertLocationHasNoLiveChildren(
   })
 }
 
+async function throwLocationParentWarehouseMismatch(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(422, {
+    error: translate(
+      'wms.validation.location.parentWarehouseMismatch',
+      'Parent location must belong to the same warehouse.',
+    ),
+    code: 'location_parent_warehouse_mismatch',
+  })
+}
+
 async function resolveParentLocation(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -948,9 +1059,31 @@ async function resolveParentLocation(
   const parent = await loadLocation(em, ctx, parentId, options)
   const parentWarehouseId = getLocationWarehouseId(parent)
   if (parentWarehouseId !== warehouseId) {
-    throw new CrudHttpError(422, { error: 'Parent location must belong to the same warehouse.' })
+    await throwLocationParentWarehouseMismatch()
   }
   return parent
+}
+
+async function assertNoChildLocationsOutsideWarehouse(
+  em: EntityManager,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId' | 'organizationId'>,
+  warehouseId: string,
+): Promise<void> {
+  const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
+  const child = await findOneWithDecryption(
+    em,
+    WarehouseLocation,
+    { parent: location.id, warehouse: { $ne: warehouseId }, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!child) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.location.moveHasChildren',
+    'This location still has child locations. Move or delete them before moving this location to another warehouse.',
+  )
+  throw new CrudHttpError(409, { error: message, code: 'location_has_children', fieldErrors: { warehouseId: message } })
 }
 
 const createWarehouseCommand: CommandHandler<
@@ -1024,7 +1157,7 @@ const createWarehouseCommand: CommandHandler<
       warehouseId: warehouse.id,
       tenantId: warehouse.tenantId,
       organizationId: warehouse.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(warehouse)).catch(() => undefined)
     return {
       warehouseId: warehouse.id,
       updatedAt: isoOrNull(warehouse.updatedAt),
@@ -1071,7 +1204,7 @@ const createWarehouseCommand: CommandHandler<
             if (!record) return
             ensureTenantScope(ctx, record.tenantId)
             ensureOrganizationScope(ctx, record.organizationId)
-            if (!record.deletedAt) await assertWarehouseHasNoStock(em, ctx, record)
+            if (!record.deletedAt) await assertWarehouseHasNoStock(em, record)
             record.deletedAt = new Date()
           },
           async () => {
@@ -1172,7 +1305,7 @@ const updateWarehouseCommand: CommandHandler<
       warehouseId: warehouse.id,
       tenantId: warehouse.tenantId,
       organizationId: warehouse.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(warehouse)).catch(() => undefined)
     return {
       warehouseId: warehouse.id,
       ...(demotedPrimariesBefore.length > 0 ? { demotedPrimariesBefore } : {}),
@@ -1301,7 +1434,7 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
       [
         async () => {
           warehouse = await loadWarehouse(em, ctx, warehouseId, { lock: true })
-          await assertWarehouseHasNoStock(em, ctx, warehouse)
+          await assertWarehouseHasNoStock(em, warehouse)
         },
         () => {
           warehouse.deletedAt = new Date()
@@ -1427,7 +1560,7 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
       warehouseId: typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id,
       tenantId: zone.tenantId,
       organizationId: zone.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(zone)).catch(() => undefined)
     return { zoneId: zone.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1495,7 +1628,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
       warehouseId: typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id,
       tenantId: zone.tenantId,
       organizationId: zone.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(zone)).catch(() => undefined)
     return { zoneId: zone.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1594,7 +1727,13 @@ async function restoreLocationFromSnapshot(
     // rather than blocking the undo (the audit log still records the original
     // parent id for manual reconciliation).
     const parentWarehouseId = candidateParent ? getLocationWarehouseId(candidateParent) : null
-    if (parentWarehouseId === before.warehouseId) parentRef = candidateParent
+    if (
+      candidateParent &&
+      parentWarehouseId === before.warehouseId &&
+      !(await isLocationInParentChain(em, ctx, before.id, candidateParent.id, scope))
+    ) {
+      parentRef = candidateParent
+    }
   }
   if (!record) {
     const created = em.create(WarehouseLocation, {
@@ -1615,6 +1754,10 @@ async function restoreLocationFromSnapshot(
     })
     em.persist(created)
   } else {
+    if (getLocationWarehouseId(record) !== before.warehouseId) {
+      await assertNoChildLocationsOutsideWarehouse(em, record, before.warehouseId)
+      await assertLocationHasNoStockOutsideWarehouse(em, record, before.warehouseId)
+    }
     record.warehouse = warehouseRef
     record.parent = parentRef
     record.code = before.code
@@ -1669,7 +1812,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
       warehouseId: getLocationWarehouseId(location),
       tenantId: location.tenantId,
       organizationId: location.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(location)).catch(() => undefined)
     return { locationId: location.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1713,6 +1856,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
             await throwLocationMovedConflict()
           }
           await assertLocationHasNoLiveChildren(em, ctx, locked)
+          await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
         },
       ],
@@ -1771,6 +1915,10 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
           }
           const warehouseId = warehouse ? warehouse.id : currentWarehouseId
           const warehouseChanged = warehouseId !== currentWarehouseId
+          if (warehouseChanged) {
+            await assertNoChildLocationsOutsideWarehouse(em, location, warehouseId)
+            await assertLocationHasNoStockOutsideWarehouse(em, location, warehouseId)
+          }
           let parent = location.parent ?? null
           if (parsed.parentId !== undefined) {
             if (!parsed.parentId) {
@@ -1781,7 +1929,10 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
               ensureTenantScope(ctx, lockedParent.tenantId)
               ensureOrganizationScope(ctx, lockedParent.organizationId)
               if (getLocationWarehouseId(lockedParent) !== warehouseId) {
-                throw new CrudHttpError(422, { error: 'Parent location must belong to the same warehouse.' })
+                await throwLocationParentWarehouseMismatch()
+              }
+              if (await isLocationInParentChain(em, ctx, location.id, lockedParent.id, scope)) {
+                await throwLocationParentCycle()
               }
               parent = lockedParent
             }
@@ -1814,7 +1965,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       warehouseId: getLocationWarehouseId(updatedLocation),
       tenantId: updatedLocation.tenantId,
       organizationId: updatedLocation.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(updatedLocation)).catch(() => undefined)
     return { locationId: updatedLocation.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1867,6 +2018,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
             await throwLocationMovedConflict()
           }
           await assertLocationHasNoLiveChildren(em, ctx, locked)
+          await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
         },
       ],
@@ -1927,7 +2079,7 @@ function emitInventoryProfileEvent(
     catalogVariantId: profile.catalogVariantId ?? null,
     tenantId: profile.tenantId,
     organizationId: profile.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(profile)).catch(() => undefined)
 }
 
 const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfileCreateInput, { profileId: string }> = {

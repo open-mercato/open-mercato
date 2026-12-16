@@ -14,11 +14,13 @@ export const privacy: PrivacyModuleDeclaration = {
         'agent_guardrail_checks',
         'agent_proposals',
         'agent_corrections',
+        'agent_run_reviews',
         'agent_run_sessions',
         'agent_run_artifacts',
         'agent_eval_cases',
         'agent_eval_case_runs',
         'agent_eval_results',
+        'agent_eval_set_snapshots',
       ],
       handler: 'agentOrchestratorPrivacyHandler',
       eraseMode: 'delete',
@@ -62,6 +64,24 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     agent_metric_rollups: {
       reason: 'Aggregated agent performance metrics with no per-person content.',
+    },
+    agent_model_price_schedules: {
+      reason: 'Model price catalog versions (provider, model, per-meter rates, effective dates, notes); global or tenant-scoped pricing configuration with no subject personal data.',
+    },
+    agent_pricing_discrepancies: {
+      reason: 'Instance-wide price-source disagreement ledger (provider, model, meter, compared rates); resolved_by is a staff audit reference. No subject personal data.',
+    },
+    agent_pricing_discrepancy_reviews: {
+      reason: 'Per-organization accept/dismiss decision on a price discrepancy; resolved_by is a staff audit reference retained with the pricing history. No subject personal data.',
+    },
+    agent_pricing_watched_models: {
+      reason: 'Per-organization list of tracked provider/model ids; configuration only, no personal data.',
+    },
+    agent_trace_content_retention_cursors: {
+      reason: 'Per-organization position (row id and timestamp) of the trace content retention sweep; operational state, no personal data.',
+    },
+    agent_trace_exports: {
+      reason: 'Per-run OTel export outcome ledger (status, error code, destination kind, attempt count); no trace content and no personal data.',
     },
   },
 }

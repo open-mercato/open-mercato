@@ -72,7 +72,7 @@ interceptor rejection carrying an **integer status in 400–599**. The bound is 
 | `makeCrudRoute` handlers (`POST`/`PUT`/`PATCH`/`DELETE`) | ✅ via `handleError` | The `beforeExecute` path. |
 | `POST /api/audit_logs/audit-logs/actions/undo` | ✅ | The only route in the repository that undoes a command — the `beforeUndo` path. |
 | Routes calling `commandBus.execute` with their own `catch` | ✅ (#5097) | 67 core routes map the rejection inline, ahead of their generic fallback; the 5 checkout routes, 7 enterprise-security routes and 2 documents routes inherit it from their module-level error mappers (`handleCheckoutRouteError`, `mapSudoError`, `mapMfaError`, `mapEnforcementError`, `mapSecurityUsersError`, `handleDocumentsRouteError`); and the single `channel-discord` route (`api/channels/[id]/ai-auto-reply`) maps it inline ahead of its rethrow. |
-| Routes with a `commandBus.execute` call **no** `catch` can receive (17) | ❌ | The rejection propagates out of the handler, so there is nothing to map it in — they answer with the framework's unhandled-error response. Listed in `ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS` in `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`; giving them error handling is a behavior change of its own, tracked as a follow-up in #5435. |
+| Routes with a `commandBus.execute` call **no** `catch` can receive | ❌ | The rejection propagates out of the handler, so there is nothing to map it in — they answer with the framework's unhandled-error response. Listed in `ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS` in `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`; giving them error handling is a behavior change of its own, tracked as a follow-up in #5435. |
 | Batch routes with a per-item failure list (2) | ❌ by design | `eudr/api/plots/import` and `eudr/api/product-mappings/suggestions/apply` reach the bus only from inside a per-item `try/catch` that records the failure in `failed[]` and continues, so a rejection never reaches the route-level `catch`. Their contract is `HTTP 200` with a per-item failure entry, and it is deliberately unchanged; they carry no route-level mapper branch, because one would be unreachable for bus rejections. Listed in `ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING`. |
 | App catch-all (`apps/mercato/src/app/api/[...slug]/route.ts`) | ❌ | Keeps its narrow tenant-guard mapping; it is not a general error handler. |
 
@@ -90,21 +90,21 @@ the uncaught list is asserted in **both** directions (every route with an unreac
 listed route still has one), and a batch-exempt route must keep every bus call behind at least one `catch` nested inside its
 route-level one, so moving a bus call up to the handler drops it out of the exemption.
 
-Two boundaries the guard does not cover, recorded in its header comment: it scans `packages/core` only, so a future
-`checkout`, `enterprise-security` or `documents` route that owns its `catch` instead of delegating to the shared mapper is
-not caught by it — and neither is a whole new package, which is how the `documents` mapper reached this branch unmapped
-until the base merge that brought #4561 in was reviewed; and a `catch` that swallows rather than rethrows still satisfies
-the chain check when an outer clause maps the rejection — the shape the batch exemption exists for, which has to be
-classified by hand.
+[#5636](https://github.com/open-mercato/open-mercato/issues/5636) extends the scan to first-party workspace
+package and app module routes. The guard follows named local and imported helpers that receive the
+caught error, including aliases for imports. Existing module mappers need no exception. The check
+still relies on explicit review for dynamic routing and for nested catches that swallow errors. It
+also does not see route files not named `route.ts` (for example `planner/api/availability-weekly.ts`)
+or a bus call made inside a helper imported from another file (for example
+`devices/api/deviceOps.ts`, `customers/api/entity-roles-factory.ts`); both boundaries are recorded
+in the guard's header comment.
 
-That first boundary bit twice, not once. The base merge of 2026-08-26 brought in `packages/channel-discord` —
-a fifth package, created after this branch opened — carrying one bus-calling route whose `catch` mapped `isCrudHttpError`
-and rethrew everything else. Nothing in the guard could have failed on it, and a cross-package scan done by hand two days
-earlier had correctly reported no such route existed. The route adopted the branch during that merge, but a boundary that
-has now been crossed by two of the last three new packages is a guard-scope problem rather than a review-diligence one:
-widening the scan to `packages/*/src/modules` requires the chain walk to follow a `catch` that delegates to a module-level
-mapper in another file, which is a guard rewrite of its own and is tracked as a follow-up in
-[#5636](https://github.com/open-mercato/open-mercato/issues/5636).
+Eleven Agent Orchestrator handlers adopt the existing mapper after their structured CRUD error
+branch. Their success responses, scopes, and statusless error handling are unchanged. Trace ingestion
+continues to use the framework response for an uncaught command error, and its route is included in
+the checked exemption.
+The guided-tours state route (`PUT /api/guided_tours/states/:tourId`), which arrived from the base
+after the scan was widened, maps the rejection after its structured CRUD error branch as well.
 
 ## Non-goals
 
@@ -121,7 +121,7 @@ mapper in another file, which is a guard rewrite of its own and is tracked as a 
   wrapper would only inline the `NextResponse.json(...)` call while splitting the idiom away from the two
   transports that shipped first. Where a module already funnels route errors through one mapper
   (checkout, enterprise security), the branch went into that mapper instead of into each route.
-- **Routes without their own error handling keep the framework response.** The seventeen routes with a
+- **Routes without their own error handling keep the framework response.** Routes with a
   bus call no `catch` can receive still surface an unhandled error; adding a `catch` to them changes how
   every other failure is answered, which is out of scope for a status-mapping change. Tracked in #5435
   rather than left only in a test constant.
@@ -192,8 +192,9 @@ instead of a generic 500. Omitting `status` keeps the historical behaviour.
 | Bus forwarding | `packages/shared/src/lib/commands/__tests__/command-bus.test.ts` | A registered interceptor blocking a real `commandBus.execute` — status and derived body forwarded, explicit body forwarded verbatim, no status leaves both undefined, and the command never executes. |
 | CRUD transport | `packages/shared/src/lib/crud/__tests__/crud-factory.test.ts` | A real `makeCrudRoute` POST returning 500 (no status), 422 (status), the explicit body, and 500 again for an out-of-range status. |
 | Undo transport | `packages/core/src/modules/audit_logs/api/__tests__/undo.route.test.ts` | 409 with the message, 422 with an explicit body, generic 400 without a status, generic 400 for an unrelated failure. |
-| Direct-`execute` adoption (#5097) | `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts` | Static guard, six assertions: the scan finds a non-trivial route set; every **catch chain** that can receive a command-bus failure consults the mapper (path-scoped, so a partially-migrated file fails); the uncaught-call list matches the AST exactly in both directions; the batch exemption carries no stale entries; every batch-exempt route still keeps its bus calls behind a per-item `catch`; and no route sits in both exemptions. |
+| Direct-`execute` adoption (#5097) | `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts` | Static guard: the scan finds a non-trivial route set; every **catch chain** that can receive a command-bus failure consults the mapper (path-scoped, so a partially-migrated file fails); the uncaught-call list matches the AST exactly in both directions; the batch exemption carries no stale entries; every batch-exempt route still keeps its bus calls behind a per-item `catch`; and no route sits in both exemptions. |
 | Direct-`execute` behavior (#5097) | One route test per module family with edited routes: `audit_logs` (redo), `auth` (profile PUT), `customers` (todos), `dictionaries` (entries reorder), `directory` (organization-branding), `feature_toggles` (overrides), `messages` (reply), `resources` (tags assign), `sales` (quotes accept), `staff` (leave-requests accept), `translations` (entity PUT), `warranty_claims` (transition, plus the portal withdraw action), `wms` (warehouse-assignment DELETE) | Each asserts both directions: 422 with the explicit body, and the route's own historical answer for a statusless rejection — generic 400, generic 500, adapter headers preserved (customers), or a rethrow (messages reply and the warranty-claims portal actions, whose catches rethrow unmapped errors). `communication_channels` has no edited route: all nine of its bus call sites are in the uncaught list, and the same is true of the two `auth` ACL routes (`api/roles/acl`, `api/users/acl`) that #5365 added to the base after this change was written. |
 | Batch-route behavior (#5097) | `packages/core/src/modules/eudr/api/plots/import/__tests__/route.interceptor.test.ts` and `packages/core/src/modules/eudr/api/product-mappings/suggestions/apply/__tests__/route.interceptor.test.ts` — one per batch-exempt route, so the exemption rests on observed behavior for both rather than on one route plus an assumption about its twin | Pins what the batch exemption actually buys: an interceptor block on one item — with or without a status — stays a `failed[]` entry on an `HTTP 200` while the rest of the batch proceeds, and a failure raised outside the per-item loop still reaches the route-level generic 500. |
 | Module-level mappers (#5097) | `packages/checkout/src/modules/checkout/api/__tests__/helpers.error-mapping.test.ts`, `packages/enterprise/src/modules/security/api/__tests__/error-mapping.interceptor.test.ts`, `packages/documents/src/modules/documents/api/__tests__/error-mapping.interceptor.test.ts` | Status-carrying rejection, message-derived body, statusless rejection keeping the generic 500, and `CrudHttpError` still mapped first. |
-| Out-of-scan-scope package (#5097) | `packages/channel-discord/src/modules/channel_discord/api/channels/[id]/ai-auto-reply/__tests__/route.interceptor.test.ts` — the only bus-calling route in a package the static guard does not scan, so behaviour is what pins it | The rethrow shape: a status-carrying rejection is answered verbatim and the route's `afterSuccess` side effect does not run; a statusless one keeps the historical rethrow. |
+| Workspace route expansion (#5636) | Static guard, `agent_orchestrator/__tests__/selected-organization-routes.test.ts` and `guided_tours/__tests__/states-route.test.ts` | Imported helpers must receive the caught error. A proposal disposition and a tour-state save return the explicit mapped status and response body. A statusless rejection keeps its existing fallback (rethrow, or the tour route's generic 500). |
+| Discord route (#5097) | `packages/channel-discord/src/modules/channel_discord/api/channels/[id]/ai-auto-reply/__tests__/route.interceptor.test.ts` | A status-carrying rejection is answered verbatim and the route's `afterSuccess` side effect does not run. A statusless rejection keeps the historical rethrow. |

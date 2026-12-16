@@ -1,4 +1,5 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import {
   buildQuery,
@@ -39,13 +40,30 @@ async function loadCrudOptionsByIds<T>(
     .filter((option): option is CrudFieldOption => option !== null)
 }
 
+const OPTIONAL_LOOKUP_HEADERS = { 'x-om-forbidden-redirect': '0' }
+
+function readStringList(value: unknown): string[] | null {
+  return Array.isArray(value) ? value.map((entry) => String(entry)) : null
+}
+
+function buildSilentForbiddenError(body: unknown): ForbiddenError {
+  const payload = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const message = typeof payload.error === 'string' ? payload.error : undefined
+  return new ForbiddenError(message, {
+    requiredFeatures: readStringList(payload.requiredFeatures),
+    requiredRoles: readStringList(payload.requiredRoles),
+  })
+}
+
 export async function resolveCatalogVariantLabel(catalogVariantId: string): Promise<string | null> {
   const id = catalogVariantId.trim()
   if (!id) return null
   const params = buildQuery({ page: 1, pageSize: 1, id })
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
     `/api/catalog/variants?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
   )
+  if (call.status === 403) throw buildSilentForbiddenError(call.result)
   if (!call.ok) return null
   const item = call.result?.items?.[0]
   if (!item) return null
@@ -530,6 +548,13 @@ export async function resolveZoneWarehouseId(zoneId: string): Promise<string | n
   return option?.label ?? null
 }
 
+function fetchAssigneeUsers(params: string) {
+  return apiCall<PagedResponse<AuthUserListRow>>(
+    `/api/auth/users?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
+  ).catch(() => null)
+}
+
 export async function loadAssigneeOptions(
   query?: string,
   fallback?: { userId: string; label: string },
@@ -546,8 +571,8 @@ export async function loadAssigneeOptions(
     pageSize: 50,
     search: query?.trim() || undefined,
   })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) {
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) {
     return {
       options: fallbackOption,
       canListUsers: false,
@@ -573,8 +598,8 @@ export async function loadAssigneeOptions(
 
 export async function resolveAssigneeLabel(userId: string): Promise<string | null> {
   const params = buildQuery({ page: 1, pageSize: 1, id: userId.trim() })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) return null
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) return null
   const item = call.result?.items?.[0]
   if (!item?.id) return null
   const email = item.email?.trim() || item.id
