@@ -1,5 +1,4 @@
 import { resolveCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
-import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
@@ -1244,23 +1243,5 @@ describe('post-factor continuation gate resolution', () => {
     expect(response.status).toBe(401)
     expect(foreignGate.evaluate).not.toHaveBeenCalled()
     expect(harness.sessionService.createSession).not.toHaveBeenCalled()
-  })
-
-  test('returns 503 with Retry-After and preserves the pending cookie when session issuance hits lock contention', async () => {
-    const harness = createHarness()
-    harness.sessionService.createSession.mockRejectedValueOnce(
-      new AdvisoryLockUnavailableError('deadline', 'synthetic-lock-key'),
-    )
-
-    const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
-
-    expect(response.status).toBe(503)
-    expect(response.headers.get('retry-after')).toBe('1')
-    expect(response.headers.get('cache-control')).toBe('no-store')
-    expect(setCookieHeader(response)).toBe('')
-    await expect(readBody(response)).resolves.toEqual({
-      ok: false,
-      error: 'Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.',
-    })
   })
 })

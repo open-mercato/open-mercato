@@ -88,9 +88,10 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
   try {
     session = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
   } catch (error: unknown) {
+    if (!input.sessionUnavailableRetry) throw error
     const unavailableResponse = await sessionIssuanceUnavailableResponse(
       error,
-      input.sessionUnavailableRetry ?? 'same-request',
+      input.sessionUnavailableRetry,
     )
     await input.onSessionUnavailable?.()
     return unavailableResponse

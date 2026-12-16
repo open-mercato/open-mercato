@@ -261,9 +261,7 @@ async function issuePortalMfaSession(
     services: { customerSessionService, customerRbacService },
     extraBody: { ...extraBody, redirect: buildPortalDashboardRedirect(context.claims.orgSlug) },
     onEventError: (error) => logger.warn('Portal MFA sign-in event emission failed', { err: error }),
-    sessionUnavailableRetry: 'same-request',
   })
-  if (response.status >= 400) return response
   const clearCookie = buildClearPortalMfaPendingCookie()
   response.cookies.set(clearCookie.name, clearCookie.value, {
     httpOnly: true,

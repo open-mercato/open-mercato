@@ -233,9 +233,22 @@ describe('issueCustomerSessionResponse', () => {
       user,
       tenantId,
       services: services(),
+      sessionUnavailableRetry: 'same-request',
       onSessionUnavailable,
     })).rejects.toBe(error)
     expect(onSessionUnavailable).not.toHaveBeenCalled()
     expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+
+  it('propagates AdvisoryLockUnavailableError when sessionUnavailableRetry is omitted', async () => {
+    const error = new AdvisoryLockUnavailableError('deadline', 'synthetic-lock-key')
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(issueCustomerSessionResponse({
+      request: makeRequest(),
+      user,
+      tenantId,
+      services: services(),
+    })).rejects.toBe(error)
   })
 })
