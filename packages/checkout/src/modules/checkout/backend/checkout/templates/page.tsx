@@ -44,6 +44,7 @@ export default function CheckoutTemplatesPage() {
   const locale = useLocale()
   const [rows, setRows] = React.useState<TemplateRow[]>([])
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
@@ -67,6 +68,7 @@ export default function CheckoutTemplatesPage() {
 
   const loadRows = React.useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     const params = new URLSearchParams({
       page: String(page),
       pageSize: '25',
@@ -85,7 +87,9 @@ export default function CheckoutTemplatesPage() {
       setTotalPages(1)
       setTotalIsCapped(false)
       const { message } = normalizeCrudServerError(error)
-      flash(message || t('checkout.admin.templates.flash.loadError'), 'error')
+      const resolvedMessage = message || t('checkout.admin.templates.flash.loadError')
+      setLoadError(resolvedMessage)
+      flash(resolvedMessage, 'error')
     } finally {
       setLoading(false)
     }
@@ -134,6 +138,7 @@ export default function CheckoutTemplatesPage() {
           columns={columns}
           data={rows}
           isLoading={loading}
+          error={loadError}
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('checkout.admin.templates.searchPlaceholder')}

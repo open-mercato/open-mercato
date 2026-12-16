@@ -32,7 +32,7 @@ jest.mock('@open-mercato/ui/primitives/badge', () => ({ Badge: () => null }))
 jest.mock('@open-mercato/ui/backend/filters/ListEmptyState', () => ({ ListEmptyState: () => null }))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({ RowActions: () => null }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: { isLoading?: boolean; data?: unknown[] }) => {
+  DataTable: (props: { isLoading?: boolean; data?: unknown[]; error?: unknown }) => {
     mockDataTable(props)
     return null
   },
@@ -58,7 +58,7 @@ import CheckoutTransactionsPage from '../transactions/page'
 
 const selectionInvalidMessage = 'Your selected organization is no longer available. Please re-select an organization and try again.'
 
-function lastDataTableProps(): { isLoading?: boolean; data?: unknown[] } {
+function lastDataTableProps(): { isLoading?: boolean; data?: unknown[]; error?: unknown } {
   const calls = mockDataTable.mock.calls
   return calls[calls.length - 1]?.[0] ?? {}
 }
@@ -88,6 +88,7 @@ describe.each(pages)('checkout %s list load errors', (_name, PageComponent, endp
     await waitFor(() => expect(mockFlash).toHaveBeenCalledWith(selectionInvalidMessage, 'error'))
     await waitFor(() => expect(lastDataTableProps().isLoading).toBe(false))
     expect(lastDataTableProps().data).toEqual([])
+    expect(lastDataTableProps().error).toBe(selectionInvalidMessage)
   })
 
   it('falls back to the translated list error when the failure carries no message', async () => {
@@ -97,6 +98,7 @@ describe.each(pages)('checkout %s list load errors', (_name, PageComponent, endp
 
     await waitFor(() => expect(mockFlash).toHaveBeenCalledWith(fallbackKey, 'error'))
     await waitFor(() => expect(lastDataTableProps().isLoading).toBe(false))
+    expect(lastDataTableProps().error).toBe(fallbackKey)
   })
 
   it('reloads the list when the organization scope changes', async () => {
@@ -115,5 +117,6 @@ describe.each(pages)('checkout %s list load errors', (_name, PageComponent, endp
     await waitFor(() => expect(listCalls()).toHaveLength(2))
     await waitFor(() => expect(lastDataTableProps().data).toHaveLength(1))
     expect(lastDataTableProps().isLoading).toBe(false)
+    expect(lastDataTableProps().error).toBeNull()
   })
 })

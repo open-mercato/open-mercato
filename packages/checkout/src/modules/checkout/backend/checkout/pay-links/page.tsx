@@ -69,6 +69,7 @@ export default function CheckoutPayLinksPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
   const { runMutation } = useGuardedMutation<{
     entityType: string
@@ -102,6 +103,7 @@ export default function CheckoutPayLinksPage() {
 
   const loadRows = React.useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     const params = new URLSearchParams({
       page: String(page),
       pageSize: '25',
@@ -121,7 +123,9 @@ export default function CheckoutPayLinksPage() {
       setTotalPages(1)
       setTotalIsCapped(false)
       const { message } = normalizeCrudServerError(error)
-      flash(message || t('checkout.admin.payLinks.flash.loadError'), 'error')
+      const resolvedMessage = message || t('checkout.admin.payLinks.flash.loadError')
+      setLoadError(resolvedMessage)
+      flash(resolvedMessage, 'error')
     } finally {
       setLoading(false)
     }
@@ -226,6 +230,7 @@ export default function CheckoutPayLinksPage() {
           onFiltersClear={() => { setFilters({}); setPage(1) }}
           pagination={{ page, pageSize: 25, total, totalPages, totalIsCapped, onPageChange: setPage }}
           isLoading={loading}
+          error={loadError}
           perspective={{ tableId: extensionPoints.hosts.linksTable.tableId }}
           actions={(
             <Button asChild>
