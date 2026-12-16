@@ -1,0 +1,25 @@
+<!--meta
+{
+  "id": "s07-wybierz-odbior", "order": 7.3, "label": "07c Kontrola faktury — wybierz odbiór usługi",
+  "task": "Księgowa wybiera z listy odbiór usługi powiązany z zamówieniem PO-2026-1094, aby domknąć porównanie trójstronne.",
+  "base": "s07-brak-odbioru", "overlay": "modal center",
+  "refs": ["Figma 14:36259"],
+  "notes": ["Lista pokazuje tylko odbiory dla zamówienia z faktury; wyszukiwarka filtruje po numerze. Domyślnie zaznaczony jest odbiór, który pokrywa całą ilość z faktury. \"Powiąż odbiór\" prowadzi do pełnego porównania (ekran 07)."]
+}
+meta-->
+<div class="fin-modal w-440 s07-dialog" role="dialog" aria-labelledby="s07-wybierz-title">
+  <div class="fin-modal-head"><div><b id="s07-wybierz-title">Wybierz odbiór usługi</b><small>Faktura FV/88/09/2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s07-brak-odbioru"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-search"><svg><use href="#ic-search"/></svg><span>Szukaj numeru odbioru</span></div>
+    <div class="s07-list-label">Odbiory dla PO-2026-1094</div>
+    <div class="s07-options" role="radiogroup" aria-label="Odbiory dla PO-2026-1094">
+      <div class="fin-option selected"><button class="fin-radio" type="button" role="radio" aria-checked="true" aria-label="OU-2026-0187"></button><div><b>OU-2026-0187</b><small>10 z 10 h na fakturze, 23 września 2026</small></div></div>
+      <div class="fin-option"><button class="fin-radio" type="button" role="radio" aria-checked="false" aria-label="OU-2026-0186"></button><div><b>OU-2026-0186</b><small>8 z 10 h na fakturze, 22 września 2026</small></div></div>
+    </div>
+  </div>
+  <div class="fin-modal-foot">
+    <button class="btn btn-outline" type="button" data-goto="s07-brak-odbioru">Anuluj</button>
+    <a class="btn btn-primary" href="#s07" data-goto="s07">Powiąż odbiór</a>
+  </div>
+</div>

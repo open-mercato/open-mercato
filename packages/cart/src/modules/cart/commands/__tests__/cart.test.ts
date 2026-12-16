@@ -8,6 +8,19 @@ jest.mock('../../events', () => ({
   emitCartEvent: jest.fn(async () => undefined),
 }))
 
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger: Record<string, unknown> = {
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    info: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  }
+  logger.child = () => logger
+  return { createLogger: () => logger }
+})
+
 type FakeCartRow = Record<string, unknown>
 
 let seededCartPromotionApplications: FakeCartRow[] = []
@@ -45,6 +58,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { StorefrontResolutionError } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContext'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import { hashCartToken } from '../../lib/token'
 import type { ResolvedCartRouteContext } from '../../lib/routeContext'
@@ -231,6 +245,9 @@ function makeCtx(opts: {
   catalogScopedProductService?: unknown
   auth?: CommandRuntimeContext['auth']
   selectedOrganizationId?: string | null
+  storeContextService?: unknown
+  systemActor?: boolean
+  tenantId?: string | null
 }): CommandRuntimeContext {
   const registerCalls: unknown[] = []
   return {
@@ -249,6 +266,7 @@ function makeCtx(opts: {
         // a fake container just needs the token to resolve, never reads `auth` itself.
         if (token === 'promotionsService') return opts.promotionsService ?? makeDefaultPromotionsService()
         if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? makeDefaultCatalogScopedProductService()
+        if (token === 'storeContextService') return opts.storeContextService
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn((...args: unknown[]) => {
@@ -260,6 +278,8 @@ function makeCtx(opts: {
     organizationScope: null,
     organizationIds: null,
     request: undefined as any,
+    ...(opts.systemActor !== undefined ? { systemActor: opts.systemActor } : {}),
+    ...(opts.tenantId !== undefined ? { tenantId: opts.tenantId } : {}),
   }
 }
 
@@ -417,6 +437,450 @@ describe('cart.create', () => {
     expect(getCreated()).toBeNull()
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  describe('authenticated path — §6a.4/D-R5-22 trusted buyer-identity fill', () => {
+    const TRUSTED_PERSON_ID = 'bbbbbbbb-0000-4000-8000-000000000002'
+    const TRUSTED_COMPANY_ID = 'aaaaaaaa-0000-4000-8000-000000000001'
+    const TRUSTED_CUSTOMER_USER_ID = 'cccccccc-0000-4000-8000-000000000003'
+    const TRUSTED_GROUP_ID = 'dddddddd-0000-4000-8000-000000000004'
+    const TRUSTED_PRICE_KIND_ID = 'eeeeeeee-0000-4000-8000-000000000005'
+    const TRUSTED_STORE_ID = 'ffffffff-0000-4000-8000-000000000006'
+
+    function makeTrustedInput(overrides: Record<string, unknown> = {}): CartCreateCommandInput {
+      return {
+        channel: 'api',
+        storeId: null,
+        salesChannelId: null,
+        currencyCode: 'USD',
+        locale: 'en-US',
+        taxMode: 'gross',
+        customerId: null,
+        customerUserId: null,
+        email: null,
+        ...overrides,
+      } as CartCreateCommandInput
+    }
+
+    function makeResolvedIdentity(overrides: Record<string, unknown> = {}) {
+      return {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        storeId: null,
+        customerId: TRUSTED_COMPANY_ID,
+        customerIds: [TRUSTED_PERSON_ID, TRUSTED_COMPANY_ID],
+        customerUserId: TRUSTED_CUSTOMER_USER_ID,
+        customerGroupIds: [TRUSTED_GROUP_ID],
+        priceKindId: TRUSTED_PRICE_KIND_ID,
+        taxMode: 'net' as const,
+        currencyCode: 'PLN',
+        buyerDigest: 'resolved-buyer-digest',
+        assortmentScope: { catalogIds: ['catalog-1'] },
+        ...overrides,
+      }
+    }
+
+    function makeStaffCtx(em: unknown, storeContextService?: unknown) {
+      return makeCtx({
+        em,
+        dataEngine: makeDataEngine(),
+        rbacService: { userHasAllFeatures: jest.fn(async () => true) },
+        storeContextService,
+        auth: { sub: 'api-key-1', tenantId: TENANT_ID, orgId: ORG_ID },
+        selectedOrganizationId: ORG_ID,
+      })
+    }
+
+    async function captureError(run: () => Promise<unknown>): Promise<unknown> {
+      try {
+        await run()
+      } catch (error) {
+        return error
+      }
+      throw new Error('[internal] expected the command to throw')
+    }
+
+    afterEach(() => {
+      mockLoggerWarn.mockReset()
+    })
+
+    it('fills customerIds/customerGroupIds/priceKindId/taxMode/buyerDigest from resolveForBuyer and keeps the caller currency', async () => {
+      const resolveForBuyer = jest.fn(async () => makeResolvedIdentity())
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(
+        makeTrustedInput({ customerUserId: TRUSTED_CUSTOMER_USER_ID, currencyCode: 'EUR' }),
+        makeStaffCtx(em, { resolveForBuyer }),
+      )
+
+      expect(resolveForBuyer).toHaveBeenCalledWith({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        customerUserId: TRUSTED_CUSTOMER_USER_ID,
+      })
+      const created = getCreated()!
+      expect(created.customerId).toBe(TRUSTED_COMPANY_ID)
+      expect(created.customerIds).toEqual([TRUSTED_PERSON_ID, TRUSTED_COMPANY_ID])
+      expect(created.customerUserId).toBe(TRUSTED_CUSTOMER_USER_ID)
+      expect(created.customerGroupIds).toEqual([TRUSTED_GROUP_ID])
+      expect(created.priceKindId).toBe(TRUSTED_PRICE_KIND_ID)
+      expect(created.taxMode).toBe('net')
+      expect(created.buyerDigest).toBe('resolved-buyer-digest')
+      expect(created.currencyCode).toBe('EUR')
+      expect(created.assortmentScopeHash).toBeNull()
+    })
+
+    it('passes the cart store and the named customer to resolveForBuyer, and keeps the caller tax mode when none resolves', async () => {
+      const resolveForBuyer = jest.fn(async () => makeResolvedIdentity({ taxMode: null }))
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(
+        makeTrustedInput({ storeId: TRUSTED_STORE_ID, customerId: TRUSTED_COMPANY_ID, taxMode: 'gross' }),
+        makeStaffCtx(em, { resolveForBuyer }),
+      )
+
+      expect(resolveForBuyer).toHaveBeenCalledWith({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        storeId: TRUSTED_STORE_ID,
+        customerId: TRUSTED_COMPANY_ID,
+      })
+      expect(getCreated()!.taxMode).toBe('gross')
+    })
+
+    it('api: falls back to the trusted input when storeContextService is not registered', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(makeTrustedInput({ customerId: TRUSTED_COMPANY_ID }), makeStaffCtx(em))
+
+      const created = getCreated()!
+      expect(created.customerId).toBe(TRUSTED_COMPANY_ID)
+      expect(created.customerIds).toEqual([TRUSTED_COMPANY_ID])
+      expect(created.customerGroupIds).toEqual([])
+      expect(created.priceKindId).toBeNull()
+      expect(created.taxMode).toBe('gross')
+      expect(created.buyerDigest).toBe('')
+    })
+
+    it('api: answers 503 buyer_resolution_unavailable and persists nothing when the service has no resolveForBuyer', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() =>
+        handler!.execute(makeTrustedInput({ customerId: TRUSTED_COMPANY_ID }), makeStaffCtx(em, { resolve: jest.fn() })),
+      )
+
+      expect(isCrudHttpError(error)).toBe(true)
+      expect((error as CrudHttpError).status).toBe(503)
+      expect((error as CrudHttpError).body).toEqual({
+        error: '[internal] buyer_resolution_unavailable',
+        code: 'buyer_resolution_unavailable',
+      })
+      expect(getCreated()).toBeNull()
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('api: maps a resolveForBuyer refusal to its own status and code, logs it, and persists nothing', async () => {
+      const resolveForBuyer = jest.fn(async () => {
+        throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
+      })
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() =>
+        handler!.execute(makeTrustedInput({ customerUserId: TRUSTED_CUSTOMER_USER_ID }), makeStaffCtx(em, { resolveForBuyer })),
+      )
+
+      expect(error).not.toBeInstanceOf(StorefrontResolutionError)
+      expect(isCrudHttpError(error)).toBe(true)
+      expect((error as CrudHttpError).status).toBe(403)
+      expect((error as CrudHttpError).body).toEqual({ error: '[internal] buyer_out_of_scope', code: 'buyer_out_of_scope' })
+      expect(getCreated()).toBeNull()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining('refused'),
+        expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID, channel: 'api', code: 'buyer_out_of_scope' }),
+      )
+    })
+
+    it('api: lets a non-refusal error from resolveForBuyer propagate unchanged', async () => {
+      const failure = new Error('[internal] database down')
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() =>
+        handler!.execute(
+          makeTrustedInput({ customerId: TRUSTED_COMPANY_ID }),
+          makeStaffCtx(em, { resolveForBuyer: jest.fn(async () => { throw failure }) }),
+        ),
+      )
+
+      expect(error).toBe(failure)
+      expect(getCreated()).toBeNull()
+    })
+
+    it('pos follows the api row: a refusal keeps its own status and code', async () => {
+      const resolveForBuyer = jest.fn(async () => {
+        throw new StorefrontResolutionError(404, 'store_not_found')
+      })
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() =>
+        handler!.execute(
+          makeTrustedInput({ channel: 'pos', storeId: TRUSTED_STORE_ID, customerId: TRUSTED_COMPANY_ID }),
+          makeStaffCtx(em, { resolveForBuyer }),
+        ),
+      )
+
+      expect((error as CrudHttpError).status).toBe(404)
+      expect((error as CrudHttpError).body).toEqual({ error: '[internal] store_not_found', code: 'store_not_found' })
+      expect(getCreated()).toBeNull()
+    })
+
+    it('a trusted cart naming no buyer never calls resolveForBuyer', async () => {
+      const resolveForBuyer = jest.fn()
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(makeTrustedInput(), makeStaffCtx(em, { resolveForBuyer }))
+
+      expect(resolveForBuyer).not.toHaveBeenCalled()
+      const created = getCreated()!
+      expect(created.customerId).toBeNull()
+      expect(created.customerIds).toEqual([])
+      expect(created.customerGroupIds).toEqual([])
+      expect(created.priceKindId).toBeNull()
+      expect(created.buyerDigest).toBe('')
+    })
+  })
+
+  describe('trusted systemActor path — D-R5-19/R22', () => {
+    const PAY_LINK_CUSTOMER_ID = 'aaaaaaaa-0000-4000-8000-0000000000a1'
+    const PAY_LINK_CUSTOMER_USER_ID = 'cccccccc-0000-4000-8000-0000000000c1'
+
+    function makePayLinkInput(overrides: Record<string, unknown> = {}): CartCreateCommandInput {
+      return {
+        channel: 'pay_link',
+        storeId: null,
+        salesChannelId: null,
+        currencyCode: 'USD',
+        locale: 'en-US',
+        taxMode: 'net',
+        customerId: PAY_LINK_CUSTOMER_ID,
+        customerUserId: PAY_LINK_CUSTOMER_USER_ID,
+        email: null,
+        ...overrides,
+      } as CartCreateCommandInput
+    }
+
+    function makeSystemCtx(em: unknown, opts: { storeContextService?: unknown; rbacService?: unknown; tenantId?: string | null } = {}) {
+      return makeCtx({
+        em,
+        dataEngine: makeDataEngine(),
+        rbacService: opts.rbacService,
+        storeContextService: opts.storeContextService,
+        auth: null,
+        selectedOrganizationId: ORG_ID,
+        systemActor: true,
+        tenantId: opts.tenantId === undefined ? TENANT_ID : opts.tenantId,
+      })
+    }
+
+    async function captureError(run: () => Promise<unknown>): Promise<unknown> {
+      try {
+        await run()
+      } catch (error) {
+        return error
+      }
+      throw new Error('[internal] expected the command to throw')
+    }
+
+    function expectGuestCart(created: FakeCartRow, taxMode: string) {
+      expect(created.channel).toBe('pay_link')
+      expect(created.customerId).toBeNull()
+      expect(created.customerUserId).toBeNull()
+      expect(created.customerIds).toEqual([])
+      expect(created.customerGroupIds).toEqual([])
+      expect(created.priceKindId).toBeNull()
+      expect(created.buyerDigest).toBe('')
+      expect(created.taxMode).toBe(taxMode)
+    }
+
+    afterEach(() => {
+      mockLoggerWarn.mockReset()
+    })
+
+    it('creates a pay_link cart with no auth and no RBAC check, scoped to the context tenant', async () => {
+      const userHasAllFeatures = jest.fn(async () => false)
+      const resolveForBuyer = jest.fn(async () => ({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        storeId: null,
+        customerId: PAY_LINK_CUSTOMER_ID,
+        customerIds: [PAY_LINK_CUSTOMER_ID],
+        customerUserId: PAY_LINK_CUSTOMER_USER_ID,
+        customerGroupIds: ['group-1'],
+        priceKindId: 'price-kind-1',
+        taxMode: 'gross' as const,
+        currencyCode: null,
+        buyerDigest: 'pay-link-digest',
+      }))
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(
+        makePayLinkInput(),
+        makeSystemCtx(em, { rbacService: { userHasAllFeatures }, storeContextService: { resolveForBuyer } }),
+      )
+
+      expect(userHasAllFeatures).not.toHaveBeenCalled()
+      const created = getCreated()!
+      expect(created.tenantId).toBe(TENANT_ID)
+      expect(created.organizationId).toBe(ORG_ID)
+      expect(created.customerGroupIds).toEqual(['group-1'])
+      expect(created.priceKindId).toBe('price-kind-1')
+      expect(created.buyerDigest).toBe('pay-link-digest')
+      expect(created.taxMode).toBe('gross')
+      expect(mockLoggerWarn).not.toHaveBeenCalled()
+    })
+
+    it('takes the tenant from organizationScope when the context carries no tenantId', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+      const ctx = makeSystemCtx(em, { tenantId: null })
+      ctx.organizationScope = { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID }
+
+      await handler!.execute(makePayLinkInput({ customerId: null, customerUserId: null }), ctx)
+
+      expect(getCreated()!.tenantId).toBe(TENANT_ID)
+    })
+
+    it.each(['pos', 'agent', 'api'] as const)('refuses a system context creating a %s cart with 403 and persists nothing', async (channel) => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() => handler!.execute(makePayLinkInput({ channel }), makeSystemCtx(em)))
+
+      expect(isCrudHttpError(error)).toBe(true)
+      expect((error as CrudHttpError).status).toBe(403)
+      expect(getCreated()).toBeNull()
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('still refuses a storefront cart from a system context', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() => handler!.execute(makePayLinkInput({ channel: 'storefront' }), makeSystemCtx(em)))
+
+      expect(isCrudHttpError(error)).toBe(true)
+      expect(getCreated()).toBeNull()
+    })
+
+    it('rejects with 400 when neither auth nor the context carries a tenant', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() => handler!.execute(makePayLinkInput(), makeSystemCtx(em, { tenantId: null })))
+
+      expect((error as CrudHttpError).status).toBe(400)
+      expect(getCreated()).toBeNull()
+    })
+
+    it('N1: accepts an input tenantId equal to the context tenant', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(makePayLinkInput({ tenantId: TENANT_ID, customerId: null, customerUserId: null }), makeSystemCtx(em))
+
+      expect(getCreated()!.tenantId).toBe(TENANT_ID)
+    })
+
+    it('N1: refuses an input tenantId that differs from the context tenant with 403 before resolving anything', async () => {
+      const resolveForBuyer = jest.fn()
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const error = await captureError(() =>
+        handler!.execute(makePayLinkInput({ tenantId: 'tenant-other' }), makeSystemCtx(em, { storeContextService: { resolveForBuyer } })),
+      )
+
+      expect((error as CrudHttpError).status).toBe(403)
+      expect(resolveForBuyer).not.toHaveBeenCalled()
+      expect(getCreated()).toBeNull()
+    })
+
+    it('N1: refuses a mismatched input tenantId on the authenticated path too', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+      const ctx = makeCtx({
+        em,
+        dataEngine: makeDataEngine(),
+        rbacService: { userHasAllFeatures: jest.fn(async () => true) },
+        auth: { sub: 'api-key-1', tenantId: TENANT_ID, orgId: ORG_ID },
+        selectedOrganizationId: ORG_ID,
+      })
+
+      const error = await captureError(() => handler!.execute(makePayLinkInput({ channel: 'api', tenantId: 'tenant-other' }), ctx))
+
+      expect((error as CrudHttpError).status).toBe(403)
+      expect(getCreated()).toBeNull()
+    })
+
+    it('pay_link guest fallback: no named buyer makes a guest cart without calling resolveForBuyer', async () => {
+      const resolveForBuyer = jest.fn()
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(
+        makePayLinkInput({ customerId: null, customerUserId: null }),
+        makeSystemCtx(em, { storeContextService: { resolveForBuyer } }),
+      )
+
+      expect(resolveForBuyer).not.toHaveBeenCalled()
+      expectGuestCart(getCreated()!, 'net')
+    })
+
+    it('pay_link guest fallback: storeContextService not registered makes a guest cart', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(makePayLinkInput(), makeSystemCtx(em))
+
+      expectGuestCart(getCreated()!, 'net')
+      expect(mockLoggerWarn).not.toHaveBeenCalled()
+    })
+
+    it('pay_link guest fallback: a service without resolveForBuyer makes a guest cart, never 503', async () => {
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      await handler!.execute(makePayLinkInput({ taxMode: 'gross' }), makeSystemCtx(em, { storeContextService: { resolve: jest.fn() } }))
+
+      expectGuestCart(getCreated()!, 'gross')
+    })
+
+    it('pay_link guest fallback: a refusal makes a guest cart and logs a warning naming the cart', async () => {
+      const resolveForBuyer = jest.fn(async () => {
+        throw new StorefrontResolutionError(403, 'buyer_out_of_scope')
+      })
+      const handler = commandRegistry.get<CartCreateCommandInput, CartCreateResult>('cart.create')
+      const { em, getCreated } = makeEm()
+
+      const result = await handler!.execute(makePayLinkInput(), makeSystemCtx(em, { storeContextService: { resolveForBuyer } }))
+
+      const created = getCreated()!
+      expectGuestCart(created, 'net')
+      expect(result.cartId).toBe(created.id)
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining('guest pay_link cart'),
+        { cartId: created.id, tenantId: TENANT_ID, organizationId: ORG_ID, code: 'buyer_out_of_scope' },
+      )
+    })
   })
 })
 

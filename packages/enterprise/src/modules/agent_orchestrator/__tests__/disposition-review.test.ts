@@ -142,7 +142,7 @@ describe('DispositionService — the auto-approve boundary is unchanged', () => 
       expect.objectContaining({
         input: expect.objectContaining({
           disposition: 'auto_approved',
-          dispositionBy: 'rule:threshold',
+          dispositionRule: 'threshold',
           selectedOptionId: 'primary',
         }),
       }),

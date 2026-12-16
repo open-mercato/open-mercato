@@ -139,6 +139,41 @@ describe('GuardrailsCard', () => {
       expect(screen.getByText(dict['agent_orchestrator.traces.detail.integrity.rawError'])).toBeTruthy(),
     )
   })
+
+  it('shows Mark reviewed CTA when eligible and authorized, and renders recorded review summary once reviewed', () => {
+    const onMarkReviewed = jest.fn()
+    const { rerender } = renderCard({
+      isReviewEligible: true,
+      canAcknowledgeReview: true,
+      onMarkReviewed,
+    })
+    const markBtn = screen.getByTestId('guardrails-mark-reviewed')
+    fireEvent.click(markBtn)
+    expect(onMarkReviewed).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <GuardrailsCard
+        checks={[QUOTE_CHECK, SCHEMA_CHECK]}
+        runId={RUN_ID}
+        isReviewEligible
+        canAcknowledgeReview
+        onMarkReviewed={onMarkReviewed}
+        review={{
+          id: 'rev-1',
+          agentRunId: RUN_ID,
+          disposition: 'false_positive',
+          note: 'Expected policy abstention',
+          reviewedByUserId: 'user-1',
+          reviewedByName: 'Alice Reviewer',
+          reviewedAt: '2026-12-15T12:00:00.000Z',
+        }}
+      />,
+    )
+    expect(screen.queryByTestId('guardrails-mark-reviewed')).toBeNull()
+    expect(screen.getByTestId('guardrails-review-summary')).toBeTruthy()
+    expect(screen.getByTestId('guardrails-review-summary-note').textContent).toBe('Expected policy abstention')
+    expect(screen.getByText(dict['agent_orchestrator.traces.detail.review.disposition.false_positive'])).toBeTruthy()
+  })
 })
 
 describe('ProposalOptionList guardrail hold details', () => {
