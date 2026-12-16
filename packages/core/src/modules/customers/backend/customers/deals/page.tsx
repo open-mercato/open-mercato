@@ -1190,7 +1190,7 @@ export default function CustomersDealsPage() {
         },
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDateValue(row.original.createdAt ?? null, t('customers.deals.list.noValue'))}
+            {formatDateValue(row.original.createdAt ?? null, t('customers.deals.list.noValue'), locale)}
           </span>
         ),
       },
