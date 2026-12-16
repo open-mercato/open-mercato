@@ -5,6 +5,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitWmsEvent } from '../../events'
+import { buildMovementIdempotencyKey } from '../../lib/inventoryIdempotency'
 import {
   InventoryBalance,
   InventoryMovement,
@@ -232,6 +233,22 @@ describe('wms inventory cycle count command', () => {
       return em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)
     }
 
+    it('handles a warehouse missing from the requested organization without inspecting a balance', async () => {
+      const em = createEm()
+      findOneWithDecryption.mockResolvedValue(null)
+
+      await expect(runCycleCount(em, 2, 0)).rejects.toMatchObject({ status: 404 })
+      expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+      expect(findOneWithDecryption).toHaveBeenCalledWith(
+        em,
+        Warehouse,
+        { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { tenantId: TENANT, organizationId: ORG },
+      )
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
     it.each([2, 15])('rejects a stale reviewed zero when the count is %s', async (countedQuantity) => {
       const em = createEm()
       const balance = buildBalance('15.0000', '0')
@@ -239,7 +256,7 @@ describe('wms inventory cycle count command', () => {
 
       await expect(runCycleCount(em, countedQuantity, 0)).rejects.toMatchObject({
         status: 409,
-        body: { error: 'stale_balance' },
+        body: { error: 'stale_balance', currentOnHand: '15' },
       } satisfies Partial<CrudHttpError>)
 
       expect(em.transactional).toHaveBeenCalledTimes(1)
@@ -265,13 +282,49 @@ describe('wms inventory cycle count command', () => {
       expect(emitCrudSideEffects).not.toHaveBeenCalled()
     })
 
+    it('replays a posted reviewed count without another write or event after the balance changes', async () => {
+      const em = createEm()
+      const balance = buildBalance('15', '0')
+      mockLookups(balance)
+      let movement: Record<string, unknown> | undefined
+      const findFixture = findOneWithDecryption.getMockImplementation()
+      findOneWithDecryption.mockImplementation((...params) => {
+        if (params[1] === InventoryMovement) {
+          return movement?.idempotencyKey === params[2]?.idempotencyKey ? movement : null
+        }
+        return findFixture?.(...params)
+      })
+
+      const first = await runCycleCount(em, 12, 15)
+      const idempotencyKey = buildMovementIdempotencyKey({
+        referenceType: 'manual',
+        referenceId: REFERENCE_ID,
+        type: 'cycle_count',
+        warehouseId: WAREHOUSE_ID,
+        locationToId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID,
+        quantity: -3,
+      })
+      movement = { id: first.movementId, idempotencyKey }
+      balance.quantityOnHand = '18'
+      em.flush.mockClear()
+      jest.mocked(emitWmsEvent).mockClear()
+      jest.mocked(emitCrudSideEffects).mockClear()
+
+      await expect(runCycleCount(em, 12, 15)).resolves.toEqual(first)
+      expect(balance.quantityOnHand).toBe('18')
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
     it('does not create a missing bucket when the reviewed on-hand was nonzero', async () => {
       const em = createEm()
       mockLookups(null)
 
       await expect(runCycleCount(em, 2, 5)).rejects.toMatchObject({
         status: 409,
-        body: { error: 'stale_balance' },
+        body: { error: 'stale_balance', currentOnHand: '0' },
       })
 
       const lockedReads = findOneWithDecryption.mock.calls.flatMap(([, entity], index) =>
@@ -303,7 +356,7 @@ describe('wms inventory cycle count command', () => {
 
       await expect(runCycleCount(em, 2, '999999999999.9991')).rejects.toMatchObject({
         status: 409,
-        body: { error: 'stale_balance' },
+        body: { error: 'stale_balance', currentOnHand: '999999999999.9992' },
       })
       expect(balance.quantityOnHand).toBe('999999999999.9992')
       expect(em.flush).not.toHaveBeenCalled()

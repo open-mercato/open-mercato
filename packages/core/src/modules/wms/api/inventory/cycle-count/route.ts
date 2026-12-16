@@ -44,7 +44,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 409, description: 'The reviewed on-hand has changed (stale_balance) or the counted quantity is below reserved + allocated stock (insufficient_stock)', schema: errorSchema },
+        {
+          status: 409,
+          description: 'The reviewed on-hand has changed (stale_balance) or the counted quantity is below reserved + allocated stock (insufficient_stock)',
+          schema: errorSchema.extend({ currentOnHand: z.string().optional() }),
+        },
         { status: 422, description: 'Invalid or inactive location', schema: errorSchema },
       ],
     },

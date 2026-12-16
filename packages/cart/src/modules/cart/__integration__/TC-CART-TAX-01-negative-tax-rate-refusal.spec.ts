@@ -54,7 +54,7 @@ const VALID_SHAPE: StoredPriceShape = { taxRate: '20', unitPriceNet: '10', unitP
  * Source: GitHub issue #11352.
  */
 test.describe('TC-CART-TAX-01: negative tax rate on a stored catalog price', () => {
-  test.describe.configure({ mode: 'serial', timeout: 180_000 });
+  test.describe.configure({ mode: 'serial' });
 
   let token: string;
   let store: CartStorefrontFixture;

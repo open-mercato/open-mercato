@@ -119,7 +119,7 @@ function createFallbackTaxRateLoader(
 }
 
 type ResolvedSides = {
-  invalidTaxRate: boolean
+  unpriceable: boolean
   net: number | null
   gross: number | null
   netExact: string | null
@@ -131,10 +131,10 @@ function toSides(
   netExact: string | null,
   grossExact: string | null,
   taxRatePercent: number | null,
-  invalidTaxRate = false,
+  unpriceable = false,
 ): ResolvedSides {
   return {
-    invalidTaxRate,
+    unpriceable,
     net: netExact === null ? null : decimalToNumber(netExact),
     gross: grossExact === null ? null : decimalToNumber(grossExact),
     netExact,
@@ -160,14 +160,23 @@ async function resolveBothSides(
   if (rate === null) return toSides(net0, gross0, null)
   if (compareDecimals(rate, 0) < 0) return toSides(null, null, null, true)
   const ratePercent = decimalToNumber(rate)
-  if (net0 !== null) {
-    return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
+  try {
+    if (net0 !== null) {
+      return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
+    }
+    return toSides(
+      deriveBuyerPriceSide({ amount: gross0 as string, ratePercent: rate, target: 'net', decimalPlaces }),
+      gross0,
+      ratePercent,
+    )
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== '[internal] Decimal result out of range') throw error
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'catalog',
+      code: 'catalog.buyer_price_out_of_range',
+    })
+    return toSides(null, null, null, true)
   }
-  return toSides(
-    deriveBuyerPriceSide({ amount: gross0 as string, ratePercent: rate, target: 'net', decimalPlaces }),
-    gross0,
-    ratePercent,
-  )
 }
 
 function sameExactAmount(left: string | null, right: string | null): boolean {
@@ -201,7 +210,7 @@ async function buildLineTiers(
     const row = rows[index]
     if (!row) continue
     const sides = await resolveBothSides(rowAmountSource(row), fallbackRate, decimalPlaces)
-    if (sides.invalidTaxRate) return []
+    if (sides.unpriceable) return []
     if (sides.netExact === null && sides.grossExact === null) continue
     const previous = collapsed[collapsed.length - 1]
     if (
@@ -258,35 +267,6 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     context: BuyerPricingContext,
     scope: BuyerPricingScope,
   ): Promise<ResolvedLinePrice> {
-    try {
-      return await this.resolvePrice(em, rows, context, scope)
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== '[internal] Decimal result out of range') throw error
-      getTelemetryRuntime()?.reportError(error, {
-        module: 'catalog',
-        code: 'catalog.buyer_price_out_of_range',
-      })
-      return {
-        priceRow: null,
-        amountNet: null,
-        amountGross: null,
-        amountNetExact: null,
-        amountGrossExact: null,
-        taxRatePercent: null,
-        priceIsPromotional: false,
-        currentTier: null,
-        nextTier: null,
-        tiers: [],
-      }
-    }
-  }
-
-  private async resolvePrice(
-    em: EntityManager,
-    rows: PriceRow[],
-    context: BuyerPricingContext,
-    scope: BuyerPricingScope,
-  ): Promise<ResolvedLinePrice> {
     const fallbackRate = createFallbackTaxRateLoader(this.commerceLookup, em, scope, context)
     const decimalPlaces = resolveAmountDecimalPlaces(
       context.currencyDecimalPlaces ?? resolveIsoCurrencyDecimalPlaces(context.currencyCode),
@@ -295,14 +275,17 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     const sides = selected
       ? await resolveBothSides(rowAmountSource(selected), fallbackRate, decimalPlaces)
       : toSides(null, null, null)
-    const priceRow = sides.invalidTaxRate ? null : selected
+    const priceRow = sides.unpriceable ? null : selected
     const priceIsPromotional = isPromotionPriceKind(priceRow)
 
-    const quantities = collectTierQuantities(rows)
-    const tierRows = await this.pricingService.resolvePriceMany(
-      quantities.map((quantity) => ({ rows, context: { ...context, quantity } })),
-    )
-    const tiers = await buildLineTiers(quantities, tierRows, fallbackRate, decimalPlaces)
+    let tiers: LinePriceTier[] = []
+    if (!sides.unpriceable) {
+      const quantities = collectTierQuantities(rows)
+      const tierRows = await this.pricingService.resolvePriceMany(
+        quantities.map((quantity) => ({ rows, context: { ...context, quantity } })),
+      )
+      tiers = await buildLineTiers(quantities, tierRows, fallbackRate, decimalPlaces)
+    }
     const { currentTier, nextTier } = selectCurrentAndNextTier(tiers, context.quantity)
 
     return {

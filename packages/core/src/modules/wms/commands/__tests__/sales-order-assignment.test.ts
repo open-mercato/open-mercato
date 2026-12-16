@@ -40,14 +40,14 @@ function createEm() {
 
 function createCtx(
   em: ReturnType<typeof createEm>,
-  checkSalesOrderExists = jest.fn().mockResolvedValue(true),
+  checkSalesOrderExists: jest.Mock | null = jest.fn().mockResolvedValue(true),
   userHasAllFeatures = jest.fn().mockResolvedValue(true),
 ) {
   return {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
-        if (name === WMS_SALES_ORDER_SCOPE_LOOKUP) return checkSalesOrderExists
+        if (name === WMS_SALES_ORDER_SCOPE_LOOKUP) return checkSalesOrderExists ?? undefined
         if (name === 'rbacService') return { userHasAllFeatures }
         throw new Error(`Unexpected resolve: ${name}`)
       },
@@ -127,6 +127,28 @@ describe('wms sales order warehouse assignment commands', () => {
     expect(em.create).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses assignments while order verification is unavailable', async () => {
+    const em = createEm()
+    em.findOne.mockResolvedValueOnce({
+      id: 'warehouse-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+      isActive: true,
+    })
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')!
+
+    await expect(handler.execute({
+      salesOrderId: 'order-1',
+      warehouseId: 'warehouse-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+    }, createCtx(em, null))).rejects.toMatchObject({
+      status: 503,
+      body: { code: 'sales_order_scope_verification_unavailable' },
+    })
+    expect(em.persist).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -404,6 +426,38 @@ describe('wms sales order warehouse assignment commands', () => {
     expect(missingPrevAssignment.deletedAt).toBeInstanceOf(Date)
     expect(em.flush).toHaveBeenCalledTimes(2)
   })
+
+  it.each(['assign-warehouse', 'unassign-warehouse'])(
+    'checks current reservation permissions in the logged organization before undoing %s',
+    async (action) => {
+      const em = createEm()
+      const userHasAllFeatures = jest.fn().mockResolvedValue(false)
+      const handler = commandRegistry.get(`wms.sales-order.${action}`)!
+      const snapshot = {
+        id: 'assignment-1',
+        salesOrderId: 'order-1',
+        warehouseId: 'warehouse-1',
+        organizationId: 'org-2',
+        tenantId: TENANT,
+        notes: null,
+      }
+      const ctx = {
+        ...createCtx(em, jest.fn(), userHasAllFeatures),
+        organizationScope: { tenantId: TENANT, selectedId: ORG, allowedIds: [ORG, 'org-2'], filterIds: [ORG, 'org-2'] },
+      }
+
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        ctx,
+        logEntry: { commandPayload: { undo: { before: snapshot } } },
+        input: {},
+      } as never)).rejects.toMatchObject({ status: 403 })
+      expect(userHasAllFeatures).toHaveBeenCalledWith(
+        'user-1', ['wms.manage_reservations'], { tenantId: TENANT, organizationId: 'org-2' },
+      )
+      expect(em.findOne).not.toHaveBeenCalled()
+    },
+  )
 
   it('rejects cross-organization assignment undo with 403 before querying', async () => {
     const em = createEm()

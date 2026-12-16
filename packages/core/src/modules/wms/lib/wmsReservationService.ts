@@ -511,8 +511,8 @@ export class WmsReservationService {
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
       const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
-      const targetLotId = targetLotIdInput?.trim().toLowerCase() || undefined
-      const targetSerialNumber = targetSerialNumberInput?.trim() || undefined
+      const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
+      const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
       const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
       const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
@@ -533,7 +533,7 @@ export class WmsReservationService {
           idempotentReplay: true,
         }
       }
-      const findReplay = async (): Promise<InventoryReservation | null> => {
+      const findReplay = async () => {
         const reservation = await findExistingActiveReservationByIdempotencyKey(
           innerTrx,
           scope,
@@ -646,7 +646,11 @@ export class WmsReservationService {
         )
       } catch (error) {
         if (!isUniqueConstraintError(error)) throw error
-        const raced = await findReplay()
+        const raced = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          reservationIdempotencyKey,
+        )
         if (!raced) throw error
         return replay(raced)
       }

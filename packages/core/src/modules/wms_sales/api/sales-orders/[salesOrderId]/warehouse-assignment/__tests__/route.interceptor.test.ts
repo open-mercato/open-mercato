@@ -13,6 +13,7 @@ const commandBusExecuteMock = jest.fn()
 const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const runCustomRouteAfterInterceptorsMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn()
+const loadAssignmentMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -49,8 +50,12 @@ jest.mock('@open-mercato/shared/lib/crud/custom-route-interceptor', () => ({
   runCustomRouteAfterInterceptors: (...args: unknown[]) => runCustomRouteAfterInterceptorsMock(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment', () => ({
+  loadSalesOrderWarehouseAssignmentView: (...args: unknown[]) => loadAssignmentMock(...args),
+}))
+
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
-import { DELETE, PATCH, PUT } from '../route'
+import { DELETE, GET, PATCH, PUT } from '../route'
 
 function deleteRequest(body?: Record<string, string>): Request {
   return new Request(`http://localhost/api/wms/sales-orders/${salesOrderId}/warehouse-assignment`, {
@@ -72,6 +77,29 @@ beforeEach(() => {
     statusCode: response.statusCode,
     body: response.body,
   }))
+})
+
+describe('wms sales-order warehouse assignment read', () => {
+  it.each([
+    ['', organizationId],
+    [`?organizationId=${childOrganizationId}`, childOrganizationId],
+  ])('uses the authorized organization for the lookup with query %j', async (query, expectedOrganizationId) => {
+    loadAssignmentMock.mockResolvedValueOnce(null)
+    const request = new Request(`http://localhost/api/wms/sales-orders/${salesOrderId}/warehouse-assignment${query}`)
+
+    const response = await GET(request, routeContext)
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(
+      query ? { assignment: null, canManageAssignment: true } : { assignment: null },
+    )
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+      userId, ['wms.view'], { tenantId, organizationId: expectedOrganizationId },
+    )
+    expect(loadAssignmentMock).toHaveBeenCalledWith(
+      undefined, salesOrderId, { tenantId, organizationId: expectedOrganizationId },
+    )
+  })
 })
 
 describe.each([
@@ -156,6 +184,7 @@ describe('wms sales-order warehouse-assignment DELETE command interceptor reject
       'wms.sales-order.unassign-warehouse',
       expect.objectContaining({
         input: { salesOrderId, tenantId, organizationId: childOrganizationId },
+        ctx: expect.objectContaining({ selectedOrganizationId: childOrganizationId }),
       }),
     )
   })

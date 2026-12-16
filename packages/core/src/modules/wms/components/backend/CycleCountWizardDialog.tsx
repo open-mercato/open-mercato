@@ -28,7 +28,9 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   buildInventoryMutationReferenceId,
@@ -202,7 +204,18 @@ export function CycleCountWizardDialog({
   const [submitting, setSubmitting] = React.useState(false)
   const [linesPosted, setLinesPosted] = React.useState(0)
   const [autoAdjust, setAutoAdjust] = React.useState(true)
-  const [referenceId] = React.useState(() => buildInventoryMutationReferenceId())
+  const [referenceId, setReferenceId] = React.useState(() => buildInventoryMutationReferenceId())
+  const balanceScopeKey = JSON.stringify([
+    referenceId, access.tenantId, access.organizationId,
+    form.warehouseId.trim(), form.locationId.trim(), form.catalogVariantId.trim(), form.lotId.trim(),
+  ])
+  const reportedBalanceRef = React.useRef<{ scopeKey: string; quantity: string } | null>(null)
+  const loadReviewedOnHand = React.useCallback(async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
+    const reported = reportedBalanceRef.current
+    if (reported?.scopeKey === balanceScopeKey) return reported.quantity
+    reportedBalanceRef.current = null
+    return fetchCycleCountOnHand(input)
+  }, [balanceScopeKey])
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [loadingScopeEstimate, setLoadingScopeEstimate] = React.useState(false)
   const [scopeStats, setScopeStats] = React.useState<{ expectedSkus: number; binCount: number } | null>(
@@ -325,6 +338,7 @@ export function CycleCountWizardDialog({
     setForm(EMPTY_FORM)
     setFieldErrors({})
     setSystemOnHand('0')
+    setReferenceId(buildInventoryMutationReferenceId())
     setLoadingBalance(false)
     setSubmitting(false)
     setAutoAdjust(true)
@@ -356,6 +370,7 @@ export function CycleCountWizardDialog({
     setStep(2)
     setFieldErrors({})
     setSystemOnHand('0')
+    setReferenceId(buildInventoryMutationReferenceId())
     setLoadingBalance(false)
     setBalanceError(null)
     setAutoAdjust(true)
@@ -634,7 +649,7 @@ export function CycleCountWizardDialog({
     let cancelled = false
     setLoadingBalance(true)
     setBalanceError(null)
-    void fetchCycleCountOnHand({
+    void loadReviewedOnHand({
       warehouseId,
       locationId,
       catalogVariantId,
@@ -649,23 +664,18 @@ export function CycleCountWizardDialog({
       .catch((error: unknown) => {
         if (cancelled) return
         setSystemOnHand('0')
-        if (error instanceof BalanceLookupError) {
-          if (error.code === 'LOT_REQUIRED') {
-            setBalanceError(
-              t(
-                'wms.backend.inventory.cycleCount.errors.ambiguousLot',
-                'Select the lot to count at this location.',
-              ),
-            )
-            void seedLotSuggestionsFromCandidates(error.candidateLotIds)
-            return
-          }
+        if (error instanceof BalanceLookupError && error.code === 'LOT_REQUIRED') {
           setBalanceError(
-            t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
+            t(
+              'wms.backend.inventory.cycleCount.errors.ambiguousLot',
+              'Select the lot to count at this location.',
+            ),
           )
+          void seedLotSuggestionsFromCandidates(error.candidateLotIds)
           return
         }
         logger.error('fetchCycleCountOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+        reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_balance_load_failed' })
         setBalanceError(
           t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
         )
@@ -682,6 +692,7 @@ export function CycleCountWizardDialog({
     form.locationId,
     form.lotId,
     form.warehouseId,
+    loadReviewedOnHand,
     open,
     seedLotSuggestionsFromCandidates,
     step,
@@ -822,7 +833,7 @@ export function CycleCountWizardDialog({
 
     setLoadingBalance(true)
     try {
-      const onHand = await fetchCycleCountOnHand({
+      const onHand = await loadReviewedOnHand({
         warehouseId: parsed.data.warehouseId,
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
@@ -842,6 +853,7 @@ export function CycleCountWizardDialog({
         return
       }
       logger.error('fetchCycleCountOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+      reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_balance_load_failed' })
       flash(
         t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
         'error',
@@ -849,7 +861,7 @@ export function CycleCountWizardDialog({
     } finally {
       setLoadingBalance(false)
     }
-  }, [applyValidationErrors, countSchema, form, seedLotSuggestionsFromCandidates, t])
+  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, seedLotSuggestionsFromCandidates, t])
 
   const handlePost = React.useCallback(async () => {
     const parsed = commitSchema.safeParse({ reason: form.reason })
@@ -930,12 +942,16 @@ export function CycleCountWizardDialog({
             body: JSON.stringify(payload),
           })
           if (!call.ok) {
-            const errorBody = await readJsonSafe<{ error?: string; committedQuantity?: string }>(
+            const errorBody = await readJsonSafe<{ error?: string; committedQuantity?: string; currentOnHand?: string }>(
               call.response.clone(),
               null,
             )
             if (call.response.status === 409 && errorBody?.error === 'stale_balance') {
               balanceIsCurrent = false
+              const currentOnHand = decimalStringSchema.safeParse(errorBody.currentOnHand)
+              reportedBalanceRef.current = currentOnHand.success
+                ? { scopeKey: balanceScopeKey, quantity: currentOnHand.data }
+                : null
             }
             if (errorBody?.error === 'insufficient_stock') {
               throw new Error(
@@ -986,6 +1002,7 @@ export function CycleCountWizardDialog({
     access,
     applyValidationErrors,
     autoAdjust,
+    balanceScopeKey,
     commitSchema,
     form,
     mutationContext,

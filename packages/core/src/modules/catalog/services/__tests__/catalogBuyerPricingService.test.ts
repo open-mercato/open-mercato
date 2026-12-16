@@ -139,6 +139,21 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
     })
   })
 
+  it('keeps the winning price when a different quantity tier overflows', async () => {
+    mockReportError.mockClear()
+    const rows = [
+      baseRow({ id: 'tier-1', minQuantity: 1, unitPriceNet: '10', unitPriceGross: null, taxRate: '23' }),
+      baseRow({ id: 'tier-5', minQuantity: 5, unitPriceNet: '9'.repeat(300), unitPriceGross: null, taxRate: '23' }),
+    ]
+
+    const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+    expect(result.priceRow?.id).toBe('tier-1')
+    expect(result.amountGrossExact).toBe('12.3')
+    expect(result.tiers).toEqual([])
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps a large price whose derived side remains within the decimal range', async () => {
     const net = `1${'0'.repeat(299)}`
     const rows = [baseRow({ unitPriceNet: net, unitPriceGross: null, taxRate: '23' })]

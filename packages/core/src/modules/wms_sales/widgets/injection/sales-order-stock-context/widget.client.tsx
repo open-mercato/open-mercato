@@ -12,6 +12,7 @@ import {
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -109,14 +110,19 @@ export default function SalesOrderStockContextWidget(
   const orderId = resolveOrderId(data)
   const wms = data?._wms
   const assignmentPath = orderId ? `/api/wms/sales-orders/${orderId}/warehouse-assignment` : null
+  const mutationScope = JSON.stringify([orderId, organizationId, tenantId])
+  const mutationScopeRef = React.useRef(mutationScope)
+  mutationScopeRef.current = mutationScope
   const scopedAssignmentPath = wms && assignmentPath && organizationId && organizationId !== selectedOrganizationId
     ? `${assignmentPath}?${new URLSearchParams({ organizationId })}`
     : null
   const [selectedWarehouseId, setSelectedWarehouseId] = React.useState<string | null>(null)
-  const [scopedAssignment, setScopedAssignment] = React.useState<{
+  const [scopedAssignment, setScopedAssignment] = React.useState<({
     path: string
-    assignment: WarehouseAssignment | null
-  } | null>(null)
+  } & (
+    | { status: 'loaded'; assignment: WarehouseAssignment | null; canManageAssignment: boolean }
+    | { status: 'error' }
+  )) | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [rerunning, setRerunning] = React.useState(false)
   const [variantLabels, setVariantLabels] = React.useState<Map<string, string>>(new Map())
@@ -133,28 +139,32 @@ export default function SalesOrderStockContextWidget(
   React.useEffect(() => {
     if (!scopedAssignmentPath) return
     const controller = new AbortController()
-    const settle = (assignment: WarehouseAssignment | null) => {
-      if (!controller.signal.aborted) setScopedAssignment({ path: scopedAssignmentPath, assignment })
+    const reportLoadError = () => {
+      if (!controller.signal.aborted) setScopedAssignment({ path: scopedAssignmentPath, status: 'error' })
     }
-    void apiCall<{ assignment?: WarehouseAssignment | null }>(scopedAssignmentPath, {
+    void apiCall<{ assignment: WarehouseAssignment | null; canManageAssignment?: boolean }>(scopedAssignmentPath, {
       signal: controller.signal,
-    }).then(
-      (response) => settle(response.ok ? response.result?.assignment ?? null : null),
-      () => settle(null),
-    )
+    }).then((response) => {
+      if (controller.signal.aborted) return
+      if (!response.ok || response.result?.assignment === undefined) {
+        reportLoadError()
+        return
+      }
+      setScopedAssignment({
+        path: scopedAssignmentPath,
+        status: 'loaded',
+        assignment: response.result.assignment,
+        canManageAssignment: response.result.canManageAssignment === true,
+      })
+    }, reportLoadError)
     return () => controller.abort()
   }, [scopedAssignmentPath])
 
   const currentScopedAssignment = scopedAssignment?.path === scopedAssignmentPath ? scopedAssignment : null
-  const assignedWarehouseId = scopedAssignmentPath
-    ? currentScopedAssignment?.assignment?.warehouseId
-    : wms?.assignedWarehouseId
-  const assignedWarehouseName = scopedAssignmentPath
-    ? currentScopedAssignment?.assignment?.warehouseName
-    : wms?.assignedWarehouseName
-  const isExplicitlyAssigned = scopedAssignmentPath
-    ? !!currentScopedAssignment?.assignment
-    : wms?.isExplicitlyAssigned
+  const scopedWarehouse = currentScopedAssignment?.status === 'loaded' ? currentScopedAssignment.assignment : null
+  const assignedWarehouseId = scopedAssignmentPath ? scopedWarehouse?.warehouseId : wms?.assignedWarehouseId
+  const assignedWarehouseName = scopedAssignmentPath ? scopedWarehouse?.warehouseName : wms?.assignedWarehouseName
+  const isExplicitlyAssigned = scopedAssignmentPath ? !!scopedWarehouse : wms?.isExplicitlyAssigned
 
   React.useEffect(() => {
     setSelectedWarehouseId(isExplicitlyAssigned ? assignedWarehouseId ?? null : null)
@@ -226,7 +236,9 @@ export default function SalesOrderStockContextWidget(
     })()
   }, [stockSummary])
 
-  const canManageAssignment = access.canRelease && !!orderId && !!organizationId && !!tenantId
+  const scopedCanManage = currentScopedAssignment?.status === 'loaded' && currentScopedAssignment.canManageAssignment
+  const canManageAssignment = access.canRelease && !!orderId && !!organizationId && !!tenantId &&
+    (!scopedAssignmentPath || scopedCanManage)
   const assignedLabel =
     assignedWarehouseName ||
     (isExplicitlyAssigned ? assignedWarehouseId : null) ||
@@ -290,28 +302,32 @@ export default function SalesOrderStockContextWidget(
           },
           context: mutationContext,
           mutationPayload,
+          isCurrent: () => mutationScopeRef.current === mutationScope,
+          onSuccess: () => {
+            if (scopedAssignmentPath) {
+              setScopedAssignment({
+                path: scopedAssignmentPath,
+                status: 'loaded',
+                canManageAssignment: true,
+                assignment: warehouseId ? { warehouseId, warehouseName: null } : null,
+              })
+            }
+            emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
+            router.refresh()
+            flash(
+              warehouseId
+                ? t(
+                    'wms.widgets.sales.stockContext.assignSuccess',
+                    'Warehouse assignment saved.',
+                  )
+                : t(
+                    'wms.widgets.sales.stockContext.unassignSuccess',
+                    'Warehouse assignment cleared.',
+                  ),
+              'success',
+            )
+          },
         })
-
-        if (scopedAssignmentPath) {
-          setScopedAssignment({
-            path: scopedAssignmentPath,
-            assignment: warehouseId ? { warehouseId, warehouseName: null } : null,
-          })
-        }
-        emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
-        router.refresh()
-        flash(
-          warehouseId
-            ? t(
-                'wms.widgets.sales.stockContext.assignSuccess',
-                'Warehouse assignment saved.',
-              )
-            : t(
-                'wms.widgets.sales.stockContext.unassignSuccess',
-                'Warehouse assignment cleared.',
-              ),
-          'success',
-        )
       } catch {
         setSelectedWarehouseId(isExplicitlyAssigned ? assignedWarehouseId ?? null : null)
         flash(
@@ -325,7 +341,7 @@ export default function SalesOrderStockContextWidget(
         setSaving(false)
       }
     },
-    [assignedWarehouseId, assignmentPath, isExplicitlyAssigned, mutationContext, orderId, organizationId, router, runMutation, scopedAssignmentPath, t, tenantId],
+    [assignedWarehouseId, assignmentPath, isExplicitlyAssigned, mutationContext, mutationScope, orderId, organizationId, router, runMutation, scopedAssignmentPath, t, tenantId],
   )
 
   const handleRerunReservation = React.useCallback(async () => {
@@ -347,16 +363,19 @@ export default function SalesOrderStockContextWidget(
         },
         context: mutationContext,
         mutationPayload,
+        isCurrent: () => mutationScopeRef.current === mutationScope,
+        onSuccess: () => {
+          emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
+          router.refresh()
+          flash(
+            t(
+              'wms.widgets.sales.stockContext.rerunSuccess',
+              'Reservation re-run triggered. Stock context will refresh shortly.',
+            ),
+            'success',
+          )
+        },
       })
-      emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
-      router.refresh()
-      flash(
-        t(
-          'wms.widgets.sales.stockContext.rerunSuccess',
-          'Reservation re-run triggered. Stock context will refresh shortly.',
-        ),
-        'success',
-      )
     } catch {
       flash(
         t(
@@ -368,7 +387,7 @@ export default function SalesOrderStockContextWidget(
     } finally {
       setRerunning(false)
     }
-  }, [mutationContext, orderId, organizationId, router, runMutation, t, tenantId])
+  }, [mutationContext, mutationScope, orderId, organizationId, router, runMutation, t, tenantId])
 
   if (!wms) return null
 
@@ -411,7 +430,9 @@ export default function SalesOrderStockContextWidget(
             )}
           </dt>
           <dd>
-            {canManageAssignment ? (
+            {currentScopedAssignment?.status === 'error' ? (
+              <ErrorMessage label={t('wms.errors.internalServerError', 'Internal server error')} />
+            ) : canManageAssignment ? (
               <ComboboxInput
                 value={selectedWarehouseId ?? ''}
                 onChange={(value) => {

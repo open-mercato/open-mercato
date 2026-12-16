@@ -170,6 +170,25 @@ describe('fetchCycleCountOnHand', () => {
     await expect(fetchCycleCountOnHand({ ...scope, lotId: 'lot-a' })).resolves.toBe('999999999999.9992')
   })
 
+  it('continues past serial buckets on the first page to find the reviewed bucket', async () => {
+    mockApiCall
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          items: Array.from({ length: 100 }, (_, index) => ({
+            lot_id: 'lot-a', serial_number: `SERIAL-${index}`, quantity_on_hand: '1',
+          })),
+        },
+      } as Awaited<ReturnType<typeof apiCall>>)
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { items: [{ lot_id: 'lot-a', serial_number: null, quantity_on_hand: '3' }] },
+      } as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(fetchCycleCountOnHand({ ...scope, lotId: 'lot-a' })).resolves.toBe('3')
+    expect(mockApiCall).toHaveBeenLastCalledWith(expect.stringContaining('page=2'))
+  })
+
   it('requires an explicit lot before reviewing a lone lot-tracked balance', async () => {
     mockApiCall.mockResolvedValue({
       ok: true,

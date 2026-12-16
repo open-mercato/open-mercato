@@ -13,7 +13,8 @@ let mockGrantedFeatures = ['sales.payments.manage']
 let mockChromeReady = true
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures }, isReady: mockChromeReady }),
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChromePolicy: () => ({ features: mockGrantedFeatures, state: mockChromeReady ? 'ready' : 'pending' }),
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({

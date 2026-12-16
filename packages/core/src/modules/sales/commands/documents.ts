@@ -5342,8 +5342,9 @@ function comparableShipment(shipment: ComparableRecord): ComparableRecord {
 
 function comparablePayment(payment: ComparableRecord): ComparableRecord {
   const allocations = Array.isArray(payment.allocations) ? payment.allocations : [];
+  const { createdAt: _createdAt, ...record } = payment;
   return {
-    ...payment,
+    ...record,
     customFields: customFieldsInAnyOrder(payment.customFields),
     allocations: inAnyOrder(
       allocations.map((allocation: unknown) =>

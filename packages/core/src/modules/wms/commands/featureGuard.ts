@@ -43,6 +43,16 @@ async function callerHoldsFeatures(
   }
 }
 
+export async function hasCommandFeatures(
+  ctx: CommandRuntimeContext,
+  requirement: CommandFeatureRequirement,
+  targetScope?: CommandFeatureScope,
+): Promise<boolean> {
+  if (!ctx.auth) return true
+  const userId = typeof ctx.auth.sub === 'string' && ctx.auth.sub.length > 0 ? ctx.auth.sub : null
+  return userId ? callerHoldsFeatures(ctx, userId, requirement, targetScope) : false
+}
+
 /**
  * Fail-closed for every authenticated caller: a present actor without a user id,
  * a missing rbacService, or a thrown check all deny. A context with no actor at
@@ -56,9 +66,7 @@ export async function assertCommandFeatures(
   requirement: CommandFeatureRequirement,
   targetScope?: CommandFeatureScope,
 ): Promise<void> {
-  if (!ctx.auth) return
-  const userId = typeof ctx.auth.sub === 'string' && ctx.auth.sub.length > 0 ? ctx.auth.sub : null
-  if (userId && (await callerHoldsFeatures(ctx, userId, requirement, targetScope))) return
+  if (await hasCommandFeatures(ctx, requirement, targetScope)) return
   const { translate } = await resolveTranslations()
   throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
 }

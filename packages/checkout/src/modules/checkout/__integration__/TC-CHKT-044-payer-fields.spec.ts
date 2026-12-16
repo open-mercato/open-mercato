@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createFixedTemplateInput,
   deleteCheckoutEntityIfExists,
@@ -170,9 +171,23 @@ test.describe('TC-CHKT-044: Link/template save rejects providers whose required 
       })
       expect(record?.customerFieldsSchema).toEqual(DEFAULT_CUSTOMER_FIELDS)
       expect((await updateLink(request, token, linkId!, { name: 'Renamed safely' })).status()).toBe(200)
+
+      const { tenantId, organizationId } = getTokenContext(token)
+      await withClient(async (client) => {
+        const updated = await client.query(
+          'UPDATE checkout_links SET collect_customer_details = false WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
+          [linkId, tenantId, organizationId],
+        )
+        expect(updated.rowCount).toBe(1)
+      })
+      await expectPayerFieldsRejected(await updateLink(request, token, linkId!, { name: 'Rejected legacy edit' }))
       expect((await updateLink(request, token, linkId!, { status: 'inactive' })).status()).toBe(200)
       const inactive = await apiRequest(request, 'GET', `/api/checkout/links/${linkId}`, { token })
-      expect(await readJsonSafe(inactive)).toMatchObject({ status: 'inactive' })
+      expect(await readJsonSafe(inactive)).toMatchObject({
+        status: 'inactive',
+        name: 'Renamed safely',
+        collectCustomerDetails: false,
+      })
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
       await deleteCheckoutEntityIfExists(request, token, 'templates', templateId)

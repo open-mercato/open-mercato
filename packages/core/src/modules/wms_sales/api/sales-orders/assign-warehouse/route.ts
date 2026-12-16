@@ -52,6 +52,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
         { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
+        {
+          status: 503,
+          description: 'Sales order scope verification is unavailable',
+          schema: errorSchema.extend({ code: z.literal('sales_order_scope_verification_unavailable') }),
+        },
       ],
     },
   },

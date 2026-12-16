@@ -65,7 +65,7 @@ function buildContext({
   return { ctx, em, record, execute }
 }
 
-function getHandler(operation: 'create' | 'update') {
+function getHandler(operation: 'create' | 'update' | 'delete') {
   const handler = commandRegistry.get(`wms.inventoryProfiles.${operation}`)
   if (!handler) throw new Error(`[internal] Inventory profile ${operation} is not registered`)
   return handler
@@ -111,6 +111,23 @@ describe('product-level WMS inventory profiles', () => {
 
     await expect(getHandler('update').execute({ id: profileId, ...patch, defaultUom: 'box' }, ctx)).rejects.toMatchObject(productRefusal)
     expect(execute).toHaveBeenCalledWith(expect.any(String), [targetId, organizationId, tenantId])
+    expect(record).toEqual(original)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each(['update', 'delete'] as const)('rejects undo of %s when it would restore a missing product', async (operation) => {
+    const { ctx, em, record, execute } = buildContext()
+    const before = { ...record, catalogProductId: productId }
+    const original = { ...record }
+
+    await expect(getHandler(operation).undo?.({
+      ctx,
+      input: { id: profileId },
+      logEntry: { commandPayload: { undo: { before } } },
+      undoToken: 'profile-undo',
+    })).rejects.toMatchObject(productRefusal)
+
+    expect(execute).toHaveBeenCalledWith(expect.any(String), [productId, organizationId, tenantId])
     expect(record).toEqual(original)
     expect(em.flush).not.toHaveBeenCalled()
   })

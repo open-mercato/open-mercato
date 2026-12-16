@@ -35,8 +35,12 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({ raiseCrudError: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: jest.fn(async ({ operation }: { operation: () => Promise<void> }) => {
+    runMutation: jest.fn(async ({ operation, onSuccess }: {
+      operation: () => Promise<void>
+      onSuccess?: () => void
+    }) => {
       await operation()
+      onSuccess?.()
     }),
     retryLastMutation: jest.fn(),
   }),
@@ -160,7 +164,7 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
     mockApiCall.mockClear()
     mockApiCall.mockImplementation(async () => ({
       ok: true,
-      result: null,
+      result: { assignment: null, canManageAssignment: true },
       status: 200,
       response: {} as Response,
       cacheStatus: null,
@@ -173,7 +177,7 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
     ['Re-run reservation', 'POST', 're-run-reservation', {}],
   ] as const)('uses the record scope for %s', async (name, method, endpoint, payload) => {
     renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
-    const action = screen.getByRole('button', { name })
+    const action = await screen.findByRole('button', { name })
     await waitFor(() => expect(action).toBeEnabled())
     fireEvent.click(action)
 
@@ -188,7 +192,7 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
 
   it('accepts snake-case record scope', async () => {
     renderWidget('confirmed', { organization_id: 'child-org', tenant_id: 'tenant-1' })
-    fireEvent.click(screen.getByRole('button', { name: 'Re-run reservation' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-run reservation' }))
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledWith(
       '/api/wms/sales-orders/order-1/re-run-reservation',
@@ -201,7 +205,10 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
   it('loads the persisted child assignment and scopes warehouse suggestions to the order', async () => {
     mockApiCall.mockResolvedValueOnce({
       ok: true,
-      result: { assignment: { warehouseId: 'child-warehouse', warehouseName: 'Child warehouse' } },
+      result: {
+        assignment: { warehouseId: 'child-warehouse', warehouseName: 'Child warehouse' },
+        canManageAssignment: true,
+      },
       status: 200,
       response: {} as Response,
       cacheStatus: null,
@@ -215,6 +222,38 @@ describe('SalesOrderStockContextWidget mutation scope', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Search warehouses' }))
     expect(loadWarehouseOptions).toHaveBeenCalledWith('fixture', 'child-org')
+  })
+
+  it('displays the scoped assignment without editing controls when the order grants are read-only', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        assignment: { warehouseId: 'child-warehouse', warehouseName: 'Child warehouse' },
+        canManageAssignment: false,
+      },
+      status: 200,
+      response: {} as Response,
+      cacheStatus: null,
+    })
+    renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
+
+    expect(await screen.findByText('Child warehouse')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Assign warehouse' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Re-run reservation' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the picker unavailable when the scoped assignment cannot be loaded', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      result: null,
+      status: 500,
+      response: {} as Response,
+      cacheStatus: null,
+    })
+    renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Internal server error')
+    expect(screen.queryByRole('button', { name: 'Assign warehouse' })).not.toBeInTheDocument()
   })
 
   it('keeps mutation controls unavailable without an order organization', () => {

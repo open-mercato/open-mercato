@@ -1050,10 +1050,10 @@ type BalanceOnHandScope = {
   lotId?: string | null
 }
 
-async function loadBalanceOnHandRows(input: BalanceOnHandScope): Promise<InventoryBalanceLookupRow[]> {
+async function loadBalanceOnHandRows(input: BalanceOnHandScope, page = 1, pageSize = 20): Promise<InventoryBalanceLookupRow[]> {
   const params = buildQuery({
-    page: 1,
-    pageSize: 20,
+    page,
+    pageSize,
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
@@ -1076,23 +1076,30 @@ export async function fetchBalanceOnHand(input: BalanceOnHandScope): Promise<num
 }
 
 export async function fetchCycleCountOnHand(input: BalanceOnHandScope): Promise<string> {
-  const items = await loadBalanceOnHandRows(input)
-  if (items.length === 0) return '0'
-
   const lotId = normalizeBalanceLotId(input.lotId)
-  const exactRows = items.filter((row) => row.serial_number == null && normalizeBalanceLotId(row.lot_id) === lotId)
-  if (exactRows.length === 1) {
-    const onHand = decimalStringSchema.safeParse(exactRows[0].quantity_on_hand)
-    if (onHand.success) return onHand.data
-  }
+  const candidateLotIds = new Set<string>()
+  const pageSize = 100
+  for (let page = 1; ; page += 1) {
+    const items = await loadBalanceOnHandRows(input, page, pageSize)
+    if (page === 1 && items.length === 0) return '0'
 
-  if (!lotId && exactRows.length === 0) {
-    const candidateLotIds = [...new Set(items.map((row) => normalizeBalanceLotId(row.lot_id)))].filter(
-      (id): id is string => id !== null,
-    )
-    if (candidateLotIds.length > 0) {
-      throw new BalanceLookupError('[internal] Select the lot to count.', 'LOT_REQUIRED', candidateLotIds)
+    const exactRows = items.filter((row) => row.serial_number == null && normalizeBalanceLotId(row.lot_id) === lotId)
+    if (exactRows.length > 0) {
+      const onHand = decimalStringSchema.safeParse(exactRows[0].quantity_on_hand)
+      if (exactRows.length === 1 && onHand.success) return onHand.data
+      throw new BalanceLookupError()
     }
+
+    if (!lotId) {
+      for (const row of items) {
+        const candidate = normalizeBalanceLotId(row.lot_id)
+        if (candidate) candidateLotIds.add(candidate)
+      }
+    }
+    if (items.length < pageSize) break
+  }
+  if (candidateLotIds.size > 0) {
+    throw new BalanceLookupError('[internal] Select the lot to count.', 'LOT_REQUIRED', [...candidateLotIds])
   }
   throw new BalanceLookupError()
 }

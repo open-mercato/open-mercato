@@ -1,7 +1,7 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures } from './featureGuard'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { assertCommandFeatures, withRequiredFeatures } from './featureGuard'
+import type { CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -15,8 +15,10 @@ import {
   type WmsSalesOrderScopeLookup,
 } from '../lib/integrationLabels'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
-import { tryResolve } from '../lib/tryResolve'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+
+const assignmentFeatures = [['wms.manage_reservations']] as const
 
 type AssignmentSnapshot = {
   id: string
@@ -137,11 +139,24 @@ function unwrapAssignmentSnapshot(
   return isAssignmentSnapshot(nested) ? nested : null
 }
 
+async function authorizeAssignmentReplay({
+  operation,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<SalesOrderWarehouseUnassignInput>): Promise<void> {
+  if (operation !== 'undo') return
+  const payload = extractUndoPayload<AssignWarehouseUndoPayload>(logEntry)
+  const snapshot = unwrapAssignmentSnapshot(payload?.after, 'after') ?? unwrapAssignmentSnapshot(payload?.before, 'before')
+  if (!snapshot) return
+  await assertCommandFeatures(ctx, assignmentFeatures, resolveAssignmentFeatureScope(snapshot, ctx))
+}
+
 const assignWarehouseHandler: CommandHandler<
   SalesOrderWarehouseAssignInput,
   { assignmentId: string; warehouseId: string }
 > = {
   id: 'wms.sales-order.assign-warehouse',
+  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
@@ -181,7 +196,11 @@ const assignWarehouseHandler: CommandHandler<
       WMS_SALES_ORDER_SCOPE_LOOKUP,
     )
     if (!checkSalesOrderExists) {
-      throw new CrudHttpError(503, { error: 'Sales order scope verification is unavailable.' })
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: translate('wms.errors.internalServerError', 'Internal server error'),
+        code: 'sales_order_scope_verification_unavailable',
+      })
     }
     const orderExists = await checkSalesOrderExists(
       input.salesOrderId,
@@ -305,6 +324,7 @@ const unassignWarehouseHandler: CommandHandler<
   { ok: true }
 > = {
   id: 'wms.sales-order.unassign-warehouse',
+  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
@@ -399,8 +419,8 @@ const unassignWarehouseHandler: CommandHandler<
 }
 
 export function registerSalesOrderWarehouseAssignmentCommands(): void {
-  registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
-  registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
+  registerCommand(withRequiredFeatures(assignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
+  registerCommand(withRequiredFeatures(unassignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
 }
 
 export const reRunReservationInputSchema = z.object({

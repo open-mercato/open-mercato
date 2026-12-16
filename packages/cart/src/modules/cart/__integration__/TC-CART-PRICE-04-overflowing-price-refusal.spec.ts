@@ -43,8 +43,6 @@ async function setStoredPrice(priceId: string, unitPriceNet: string): Promise<vo
  * the recorded refusal, and a fresh request after the price is corrected must succeed.
  */
 test.describe('TC-CART-PRICE-04: overflowing catalog price refusal', () => {
-  test.describe.configure({ timeout: 120_000 });
-
   let token: string;
   let store: CartStorefrontFixture;
   let product: CartProductFixture;

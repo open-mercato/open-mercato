@@ -2037,6 +2037,20 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
   },
 }
 
+async function validateRestoredInventoryProfileProduct(
+  em: EntityManager,
+  before: ProductInventoryProfileSnapshot,
+  record: ProductInventoryProfile | null,
+): Promise<void> {
+  if (
+    !before.catalogVariantId &&
+    (!record || record.deletedAt || record.catalogVariantId ||
+      record.catalogProductId.toLowerCase() !== before.catalogProductId.toLowerCase())
+  ) {
+    await ensureInventoryProfileProductExists(em, before)
+  }
+}
+
 function restoreInventoryProfileFromSnapshot(em: EntityManager, before: ProductInventoryProfileSnapshot, record: ProductInventoryProfile): void {
   record.catalogProductId = before.catalogProductId
   record.catalogVariantId = before.catalogVariantId
@@ -2189,15 +2203,19 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    let record = await findOneWithDecryption(
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    const record = await findOneWithDecryption(
       em,
       ProductInventoryProfile,
-      { id: before.id },
+      { id: before.id, ...scope },
       undefined,
-      resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
+      scope,
     )
+    await validateRestoredInventoryProfileProduct(em, before, record)
     if (!record) {
-      record = em.create(ProductInventoryProfile, {
+      const restored = em.create(ProductInventoryProfile, {
         id: before.id,
         organizationId: before.organizationId,
         tenantId: before.tenantId,
@@ -2214,10 +2232,8 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       })
-      em.persist(record)
+      em.persist(restored)
     } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
       restoreInventoryProfileFromSnapshot(em, before, record)
     }
     await em.flush()
@@ -2252,15 +2268,19 @@ const deleteProductInventoryProfileCommand: CommandHandler<{ id?: string }, { pr
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    let record = await findOneWithDecryption(
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    const record = await findOneWithDecryption(
       em,
       ProductInventoryProfile,
-      { id: before.id },
+      { id: before.id, ...scope },
       undefined,
-      resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
+      scope,
     )
+    await validateRestoredInventoryProfileProduct(em, before, record)
     if (!record) {
-      record = em.create(ProductInventoryProfile, {
+      const restored = em.create(ProductInventoryProfile, {
         id: before.id,
         organizationId: before.organizationId,
         tenantId: before.tenantId,
@@ -2277,10 +2297,8 @@ const deleteProductInventoryProfileCommand: CommandHandler<{ id?: string }, { pr
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       })
-      em.persist(record)
+      em.persist(restored)
     } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
       restoreInventoryProfileFromSnapshot(em, before, record)
     }
     await em.flush()

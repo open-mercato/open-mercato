@@ -1086,6 +1086,11 @@ Ops/support keep abandoned holds from locking up stock.
 
 ## 18) Changelog
 
+### 2026-12-16 (#9248, #11336)
+
+- Undo of a policy target change validates the previous variant in the policy scope before restoring it. `TC-AVAIL-006` verifies that a deleted target is refused and the current policy is preserved.
+- WMS availability excludes balances belonging to archived warehouses.
+
 ### 2026-12-14 (W2: one sellable computation on the read path)
 - §4.1a: `locationIds` names the real table, `wms_warehouse_locations.id`. The read provider applies `warehouseIds`, keys its 60 s cache on it, and treats `[]` like an omitted field; only the reserve input rejects `[]`.
 - §4.2: the lot and location joins are scoped by the balance's tenant and organization, the staging/dock list comes from `NON_RESERVABLE_LOCATION_TYPES`, and the SQL treats an empty `warehouseIds` or `locationIds` like `null`. A soft-deleted lot is not eligible on the read path (the join's `l.deleted_at IS NULL`); `isLotEligible` on the reserve path checks only status and expiry, a gap left to a follow-up outside W2. New "Aggregation grain" paragraph: the read provider groups by variant (the reference shape kept by W2), the gate groups by `(variant, warehouse)`, and both feed `computeSellableQuantities`. The gate never calls `loadBalanceAggregates`, which runs on a separate pooled connection.
