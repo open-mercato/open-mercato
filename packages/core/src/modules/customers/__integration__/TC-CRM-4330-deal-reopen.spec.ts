@@ -214,7 +214,7 @@ test('uses the inferred legacy pipeline and rejects terminal and unrelated desti
   }
 })
 
-test('a deal editor without the reopen grant lacks the dedicated action', async ({ page, request, baseURL }) => {
+test('a deal editor without the reopen grant cannot reopen through either API', async ({ page, request, baseURL }) => {
   const token = await getAuthToken(request, 'admin')
   const { tenantId, organizationId } = getTokenContext(token)
   const marker = randomUUID()
@@ -251,7 +251,15 @@ test('a deal editor without the reopen grant lacks the dedicated action', async 
     expect((await reopen(request, credentials.token, dealId, null)).status()).toBe(403)
     expect((await apiRequest(request, 'PUT', dealsPath, {
       token: credentials.token, data: { id: dealId, status: 'open' },
+    })).status()).toBe(403)
+    expect((await readDeal(request, token, dealId)).status).toBe('lost')
+    expect((await apiRequest(request, 'PUT', dealsPath, {
+      token: credentials.token, data: { id: dealId, title: `${title} edited` },
     })).status()).toBe(200)
+    expect((await apiRequest(request, 'PUT', dealsPath, {
+      token, data: { id: dealId, status: 'open' },
+    })).status()).toBe(200)
+    expect((await readDeal(request, token, dealId)).status).toBe('open')
   } finally {
     await deleteUserIfExists(request, token, userId)
     await deleteRoleIfExists(request, token, roleId)

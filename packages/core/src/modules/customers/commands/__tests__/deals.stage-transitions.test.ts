@@ -80,6 +80,8 @@ function createMockContext(deps: {
           return em
         case 'dataEngine':
           return engine
+        case 'rbacService':
+          return { userHasAllFeaturesWithEntityManager: jest.fn(async () => true) }
         case 'eventBus':
           return undefined
         default:
@@ -526,7 +528,19 @@ describe('customers.deals.update stage transitions', () => {
     },
   )
 
-  it('clears a stale closure outcome when an update reopens the deal without one', async () => {
+  it.each([
+    ['win', 'won', true, { status: 'open' }, true],
+    ['lost', 'lost', true, { status: 'open' }, true],
+    ['win', 'won', false, { status: 'open' }, true],
+    ['lost', 'lost', false, { status: 'open' }, true],
+    ['closed', null, false, { status: 'open' }, true],
+    ['Won', null, false, { status: 'negotiation' }, true],
+    ['open', 'lost', false, { closureOutcome: null }, true],
+    ['open', 'lost', true, { closureOutcome: null }, true],
+    ['lost', 'lost', false, { title: 'Edited title' }, false],
+    ['lost', 'lost', false, { status: 'closed' }, false],
+    ['open', null, false, { status: 'negotiation' }, false],
+  ] as const)('checks reopen permission for %s / %s (allowed: %s)', async (status, closureOutcome, allowed, update, reopens) => {
     const handler = commandRegistry.get('customers.deals.update') as CommandHandler
     expect(handler).toBeDefined()
 
@@ -536,7 +550,7 @@ describe('customers.deals.update stage transitions', () => {
       tenantId: 'tenant-1',
       title: 'Expansion renewal',
       description: null,
-      status: 'win',
+      status,
       pipelineStage: 'Win',
       pipelineId: '550e8400-e29b-41d4-a716-446655440010',
       pipelineStageId: '550e8400-e29b-41d4-a716-446655440012',
@@ -546,7 +560,7 @@ describe('customers.deals.update stage transitions', () => {
       expectedCloseAt: null,
       ownerUserId: null,
       source: 'Referral',
-      closureOutcome: 'won',
+      closureOutcome,
       lossReasonId: '550e8400-e29b-41d4-a716-446655440021',
       lossNotes: 'Pricing objection',
       createdAt: new Date('2026-04-10T08:00:00.000Z'),
@@ -589,18 +603,44 @@ describe('customers.deals.update stage transitions', () => {
 
     const ctx = createMockContext({ em, dataEngine })
 
-    await handler.execute!(
-      {
-        id: existingDeal.id,
-        status: 'open',
-      },
-      ctx,
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => allowed)
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    ctx.container.resolve = ((token: string) => token === 'rbacService'
+      ? { userHasAllFeaturesWithEntityManager }
+      : resolve(token)) as typeof ctx.container.resolve
+    const execute = () => handler.execute!({ id: existingDeal.id, ...update }, ctx)
+    if (reopens && !allowed) {
+      await expect(execute()).rejects.toMatchObject({ status: 403 })
+      expect(existingDeal.status).toBe(status)
+      expect(existingDeal.closureOutcome).toBe(closureOutcome)
+      expect(existingDeal.lossNotes).toBe('Pricing objection')
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
+    } else {
+      await execute()
+    }
+    if (!reopens) {
+      expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+      expect(existingDeal.status).toBe('status' in update ? update.status : status)
+      expect(existingDeal.closureOutcome).toBe(closureOutcome)
+      expect(existingDeal.lossNotes).toBe('Pricing objection')
+      return
+    }
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+      em, ctx.auth!.sub, ['customers.deals.manage', 'sales.reopen'],
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+    expect(em.findOne).toHaveBeenCalledWith(CustomerDeal, expect.objectContaining({
+      id: existingDeal.id, tenantId: 'tenant-1', organizationId: 'org-1',
+    }), expect.objectContaining({ refresh: true, lockMode: expect.anything() }))
+    if (!allowed) return
 
     expect(existingDeal.status).toBe('open')
     expect(existingDeal.closureOutcome).toBeNull()
-    expect(existingDeal.lossReasonId).toBeNull()
-    expect(existingDeal.lossNotes).toBeNull()
+    if ('status' in update) {
+      expect(existingDeal.lossReasonId).toBeNull()
+      expect(existingDeal.lossNotes).toBeNull()
+    }
   })
 
   it('keeps closure state when a closed deal is saved with the seeded closed status', async () => {
