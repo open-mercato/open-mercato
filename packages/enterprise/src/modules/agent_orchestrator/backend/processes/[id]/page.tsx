@@ -126,6 +126,12 @@ function dayKeyOf(iso: string | null, timeZone?: string | null): string {
   return todayInZone(timeZone, parsed)
 }
 
+function previousCalendarDay(dayKey: string): string {
+  const [year, month, day] = dayKey.split('-').map(Number)
+  if (!year || !month || !day) return ''
+  return new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10)
+}
+
 function dayLabelOf(
   dayKey: string,
   t: ReturnType<typeof useT>,
@@ -133,7 +139,7 @@ function dayLabelOf(
   settings: DisplaySettings,
 ): string {
   const today = todayInZone(settings.timeZone)
-  const yesterday = todayInZone(settings.timeZone, new Date(Date.now() - 24 * 60 * 60 * 1000))
+  const yesterday = previousCalendarDay(today)
   if (dayKey === today) return t('agent_orchestrator.process.today')
   if (dayKey === yesterday) return t('agent_orchestrator.process.yesterday')
   return formatDisplayDate(dayKey, locale, settings) ?? dayKey
