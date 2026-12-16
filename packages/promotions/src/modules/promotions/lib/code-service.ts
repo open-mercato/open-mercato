@@ -416,13 +416,13 @@ export class PromotionCodeService {
    *
    * Idempotent on retry (C14 hardening): checkout's `recover-stuck-submits` worker
    * resumes a crashed submit by re-calling `continueOrderOutcome` from scratch, which
-   * re-invokes this method with the SAME `(codeId, cartId, orderId)` for a use that may
+   * re-invokes this method with the SAME `(codeId, generatedCodeId, cartId, orderId)` for a use that may
    * already have committed in a prior, crashed attempt. Without a guard, a retry would
    * either double-consume a code with remaining global uses, or — for an exhausted/
    * single-use code — fail eligibility on the SECOND call and wrongly cancel an otherwise
    * already-redeemed, valid order (the exact C14 compensation-correctness failure this
    * hardening pass exists to close). A pre-existing, non-reverted `CodeUsage` for this
-   * exact `(codeId, cartId, orderId)` tuple proves the use already landed durably in an
+   * exact `(codeId, generatedCodeId, cartId, orderId)` tuple proves the use already landed durably in an
    * earlier, committed transaction — that case short-circuits before any lock, re-eval or
    * counter increment, returning the same `{ ok: true }` the original call returned.
    *
@@ -432,7 +432,18 @@ export class PromotionCodeService {
    * ledger and the counter untouched.
    */
   async useCode(em: EntityManager, input: UseCodeInput, scope: PromotionsCodeScope): Promise<CodeUseResult> {
+    const voucher = input.type === 'dynamic'
+      ? await em.findOne(GeneratedCode, {
+        codeId: input.codeId,
+        code: input.codeString.trim().toUpperCase(),
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      : null
+    if (input.type === 'dynamic' && !voucher) throw codeInvalidError()
+    const generatedCodeId = voucher?.id ?? null
     const priorUsage = await em.findOne(CodeUsage, {
+      generatedCodeId,
       codeId: input.codeId,
       cartId: input.cartId,
       orderId: input.orderId ?? null,
@@ -464,11 +475,12 @@ export class PromotionCodeService {
           // Re-check the idempotency lookup now that the `Code` row's PESSIMISTIC_WRITE
           // lock serializes concurrent `useCode` calls for this code: a concurrent retry
           // (the C14 crashed-submit-resume scenario this method's own class-level comment
-          // documents) could have committed the SAME `(codeId, cartId, orderId)` usage
+          // documents) could have committed the SAME `(codeId, generatedCodeId, cartId, orderId)` usage
           // between the fast-path check above and this lock being granted. Without this
           // re-check, both callers would pass the unlocked check, then both create a
           // CodeUsage row and double-increment `code.used` for what is really one use.
           const racedUsage = await em.findOne(CodeUsage, {
+            generatedCodeId,
             codeId: input.codeId,
             cartId: input.cartId,
             orderId: input.orderId ?? null,
