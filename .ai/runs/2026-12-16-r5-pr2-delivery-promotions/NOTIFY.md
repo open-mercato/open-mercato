@@ -16,3 +16,7 @@
 ## 2026-12-16T14:44:23Z — final gate
 - validation.commands: build, generate, i18n checks, typecheck and build:app pass; yarn test 123/127 with 4 pre-existing or host-bound failures (cli bc-guard CPU cap, promotions P95 benchmark, core locale/base-commit tests, create-app bwrap). Details in final-gate-checks.md.
 - Integration suite not run locally (no runnable app); CI is the first run of TC-PROM-094/095.
+
+## 2026-12-16T14:52:55Z — review and run end
+- om-auto-review-pr pass (independent reviewer subagent): 1 blocker (TC-PROM-094 radio locator), 5 minors fixed as 5.1–5.4; the applied-with-no-effect major documented as known engine behaviour (plan card QA step); 2 nits left. Re-gate: promotions test + typecheck pass.
+- PR https://github.com/open-mercato/open-mercato/pull/12766 marked ready; lock released.

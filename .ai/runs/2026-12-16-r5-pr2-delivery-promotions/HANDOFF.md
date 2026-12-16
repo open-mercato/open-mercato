@@ -1,16 +1,16 @@
 # Handoff — 2026-12-16-r5-pr2-delivery-promotions
 
-**Last updated:** 2026-12-16T13:32:20Z
+**Last updated:** 2026-12-16T14:52:55Z
 **Branch:** feat/r5-pr2-delivery-promotions
-**PR:** #12766 (draft) https://github.com/open-mercato/open-mercato/pull/12766
-**Current phase/step:** final gate done; PR finalize and review next
-**Last commit:** ff6f812b71 (Step 4.1)
+**PR:** #12766 (ready) https://github.com/open-mercato/open-mercato/pull/12766
+**Current phase/step:** run complete
+**Last commit:** review fixes 5.1–5.4 (22963c9306…4bf9824f54) plus run records
 
 ## What just happened
-- Steps 1.1, 2.1, 3.1, 3.2, 4.1 committed and pushed. Checkpoint 1 recorded in checkpoint-1-checks.md.
+- All Steps and review fixes 5.1–5.4 done; final gate recorded; review posted (comment review, self-approval impossible); PR marked ready; lock released.
 
 ## Next concrete action
-- Finish the final gate (final-gate-checks.md), refresh the PR body and labels, run om-auto-review-pr --autofix, then mark ready.
+- Independent approval and CI on the ready PR; human QA per the QA comment. CH2b builds the Money deliveryCost with resolveCurrency.
 
 ## Blockers / open questions
 - none. Known pre-existing failures: evaluation-engine-performance P95 on the loaded host (also fails with main's engine files), core lint errors in translations/TranslationManager.tsx and warranty_claims actionConflictFixtures.ts (untouched).
