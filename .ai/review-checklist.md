@@ -250,6 +250,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Standalone Jest files import `describe` / `it` or `test` / `expect` / `jest` from `@jest/globals` when the app `tsconfig` does not provide Jest globals, and the focused test command discovers and executes them
 - [ ] Concurrency-sensitive commands have an executable two-contender test plus deterministic-retry assertion; lifecycle tests distinguish create-undo from delete-undo
 - [ ] New API behavior is covered by route-level integration tests
+- [ ] Tests of selected-organization-dependent behavior include a non-superadmin case where selected organization ≠ home organization (`createMultiOrgAdmin`); tests of code with a superadmin-specific branch also keep a superadmin case (missing either is a finding)
 - [ ] Missing test coverage is explicitly called out in review findings with proposed test files/cases
 
 ## 21. Backward Compatibility (Critical)
