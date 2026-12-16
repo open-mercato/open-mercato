@@ -56,6 +56,12 @@ All three original commits are authored by `open-mercato-maintenance[bot] <35280
 
 Runner: local. The 33 Money-checker tests, 67 Microsoft 365 adapter tests and 25 nearest Webhooks response/authorization tests passed. Scoped new-webhook-test typing passes with explicit worktree workspace paths. Native exact-spec collection passes (9 tests across 3 files); live QA remains pending. Earlier collection attempts timed out until exact-spec filtering was supplied; earlier package typing used inherited workspace links and reported missing provider modules. Full-repository tests/typecheck are excluded by the operator lean settings. No original has closed.
 
+## Review and QA rounds
+
+1. First independent source review examined executable head `8b48f5a665` and found one major test-effectiveness defect: pending buttons had changed from Save to Saving…, so an empty locator list skipped disabled assertions; Control+Enter did not establish a duplicate form submission. Autofix `72b79e1187` now asserts exactly two pending controls, verifies each is disabled, dispatches native requestSubmit on the editor form and verifies the submit event occurred. Existing final request-count and full-record assertions remain. Scoped types, native 9-test collection, lessons and whitespace pass. A headless synthetic assertion probe accepts the protected form and rejects enabled pending controls and a removed submit guard; this is assertion evidence, not live product QA. Independent reviewer additionally repeated the Money/MS365 tests and 49 relevant Webhooks tests; those are supplemental source-review evidence.
+2. Follow-up source review and rounds two/three remain pending. No source or synthetic assertion result counts as a completed live QA round.
+3. Live QA has not started: the repository-required isolated environment mode selection is pending. The PARTIAL QA report preserves all unexercised scope, conflict-recovery, duplicate-submit and localized inspector scenarios. No screenshots or QA approval are claimed.
+
 ## Backlog analysis outcome
 
 All 31 snapshot sources have been analyzed against current main. Smaller topical groups are required: commerce authorization; fulfillment/dispatch; record/message clarity; Node/auth enforcement; setup/reset safeguards; Enterprise target authorization; regression reliability; entry-point security; and separately scoped vocabulary, promotions, CSV, agent and design decisions. A maximum basket size of 15 does not justify bundling unrelated or incomplete work.
