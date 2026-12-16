@@ -636,4 +636,29 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
     expect(result.reserved).toMatchObject({ reserved: true, check: { customerId: companyId, creditAccountId: companyAccount.id } })
     expect(result.foreignCompany.customerId).toBe(personId)
   }, CASE_TIMEOUT_MS)
+
+  it('(i) a reserve locks the account row but leaves its updated_at unchanged, so an admin edit gets no false 409', async () => {
+    const account = await seedAccount({ creditLimit: usd('500.00') })
+    const readVersion = async () => {
+      const rows = await database().em.fork().execute<Array<{ version: string }>>(
+        'select updated_at::text as version from customer_credit_accounts where id = ?',
+        [account.id],
+      )
+      return rows[0].version
+    }
+    const versionBefore = await readVersion()
+
+    const reserved = await factoryWithStubbedTerms(database().em.fork()).reserveCredit({
+      scope: SCOPE,
+      buyer: { customerId: account.customerId },
+      amount: usd('120.00'),
+      sourceType: 'checkout',
+      sourceId: randomUUID(),
+      idempotencyKey: `version-${randomUUID()}`,
+    })
+
+    expect(reserved.reserved).toBe(true)
+    expect(await entriesFor({ creditAccountId: account.id })).toHaveLength(1)
+    expect(await readVersion()).toBe(versionBefore)
+  }, CASE_TIMEOUT_MS)
 })
