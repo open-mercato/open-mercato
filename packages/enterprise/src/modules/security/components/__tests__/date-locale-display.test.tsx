@@ -56,6 +56,13 @@ describe('Security module date & time displays follow tenant DateLocaleSettings'
     expect(timeEl).toHaveAttribute('title', '2026-07-13 12:30 OM-DT')
   })
 
+  it('SignInTime preserves tenant zone and pattern on its title tooltip in relative mode', () => {
+    const { container } = renderWithDateSettings(<SignInTime value={instant} />)
+    const timeEl = container.querySelector('time')
+    expect(timeEl).not.toBeNull()
+    expect(timeEl).toHaveAttribute('title', '2026-07-13 12:30 OM-DT')
+  })
+
   it('SignInTime returns em-dash for invalid timestamps', () => {
     const { container } = renderWithDateSettings(<SignInTime value="not-a-date" absolute />)
     expect(container.textContent).toBe('—')

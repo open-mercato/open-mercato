@@ -70,6 +70,7 @@ describe('shared locale-aware formatters (UX consistency pass, Phase 2)', () => 
       expect(formatTimeShort('2026-07-12T22:30:00.000Z', 'Pacific/Kiritimati')).toBe('12:30')
       expect(formatTimeShort('2026-07-12T22:30:00.000Z', 'America/New_York')).toBe('18:30')
       expect(formatTimeShort('2026-07-12T09:07:00', 'Pacific/Kiritimati')).toBe('09:07')
+      expect(formatTimeShort('2026-07-12', 'Pacific/Kiritimati')).toBe('00:00')
     })
 
     it('returns null for null/invalid input', () => {

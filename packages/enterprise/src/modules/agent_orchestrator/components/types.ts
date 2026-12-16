@@ -8,6 +8,7 @@ import { normalizeAgentTags } from '../data/agentTags'
 import { proposalPayloadSource, deriveEnvelopeConfidence, normalizeProposalEnvelope } from '../data/proposalEnvelope'
 import type { AgentType } from '../data/validators'
 import type { AgentTokenUsage, TokenizedFile } from '../lib/tokens/types'
+import { parseISO } from 'date-fns/parseISO'
 import { readGuardEvidence, type RawOutputStatus } from './guardrailEvidence'
 import { formatDisplayDateTime, toZonedWallClock, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
 import { getActiveDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
@@ -1193,10 +1194,10 @@ export function formatDateTime(
 /** Compact HH:mm label for dense timeline rows (locale-neutral 24h clock in the active display timezone). */
 export function formatTimeShort(iso: string | null | undefined, timeZone?: string | null): string | null {
   if (!iso) return null
-  const parsed = Date.parse(iso)
-  if (!Number.isFinite(parsed)) return null
   const trimmed = iso.trim()
-  const raw = new Date(parsed)
+  if (!trimmed) return null
+  const raw = parseISO(trimmed)
+  if (Number.isNaN(raw.getTime())) return null
   const resolvedZone = FLOATING_ISO_RE.test(trimmed)
     ? null
     : (timeZone !== undefined ? timeZone : getActiveDateLocaleSettings().timeZone)

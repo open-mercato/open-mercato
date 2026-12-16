@@ -36,7 +36,7 @@ Migrate enterprise UI date and timestamp displays (`security`, `sso`, `agent_orc
 ### Non-goals
 
 - Do not revert the 5 MFA relative-time files (`MfaMethodCard.tsx`, `MfaProviderMethodListItem.tsx`, `OtpEmailProviderDetails.tsx`, `PasskeyProviderDetails.tsx`, `TotpProviderDetails.tsx`): PR #10016 already localized them with `useDateFnsLocale()` and pinned exact strings in `MfaRelativeTime.locale.test.tsx`.
-- Do not change intentional UTC or high-precision diagnostic formatters (`backups/components/format.ts` `formatUtcTimestamp`, `security/workers/sign-in-notification.ts`, `maintenance/lib/page/render.ts`, `agent_orchestrator/components/trace/TraceExplorer.tsx`, `database_usage/components/formatters.ts`).
+- Do not change intentional UTC formatters (`backups/components/format.ts` `formatUtcTimestamp`, `security/workers/sign-in-notification.ts`, `maintenance/lib/page/render.ts`).
 - No API, schema, migration, ACL, or event contract changes.
 
 ## Risks

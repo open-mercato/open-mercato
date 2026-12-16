@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { DEFAULT_CREDENTIALS, login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createOrganizationFixture,
   deleteOrganizationIfExists,
@@ -19,6 +19,7 @@ import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/i
  * render timestamps using the tenant's configured zone and pattern.
  */
 const SETTINGS_PATH = '/api/configs/date-locale'
+const PROFILE_PATH = '/api/auth/profile'
 const ZONE = 'Pacific/Kiritimati'
 const MARKER = 'omsec'
 // 2028-07-12T22:30:00.000Z is always 2028-07-13 12:30 in Pacific/Kiritimati (UTC+14, no DST).
@@ -33,9 +34,16 @@ test.describe('TC-SEC-DATE-LOCALE-001: Security screens follow tenant date & tim
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(token)
-    const originalSettings = (await (await apiRequest(request, 'GET', SETTINGS_PATH, { token })).json()) as {
-      settings: Record<string, unknown>
-    }
+
+    const originalRes = await apiRequest(request, 'GET', SETTINGS_PATH, { token })
+    expect(originalRes.status()).toBe(200)
+    const originalSettings = await readJsonSafe<{ settings: Record<string, unknown> }>(originalRes)
+    expect(originalSettings?.settings).toBeTruthy()
+
+    const profileRes = await apiRequest(request, 'GET', PROFILE_PATH, { token })
+    expect(profileRes.status()).toBe(200)
+    const originalProfile = await readJsonSafe<{ timezone?: string | null }>(profileRes)
+    const originalPersonalTz = originalProfile?.timezone ?? null
 
     const stamp = randomUUID().slice(0, 8)
     const orgName = `QA SEC DateLocale ${stamp}`
@@ -43,10 +51,18 @@ test.describe('TC-SEC-DATE-LOCALE-001: Security screens follow tenant date & tim
     let policyId: string | null = null
 
     try {
+      if (originalPersonalTz !== null) {
+        const clearTzRes = await apiRequest(request, 'PUT', PROFILE_PATH, {
+          token,
+          data: { timezone: null },
+        })
+        expect(clearTzRes.status()).toBe(200)
+      }
+
       const saved = await apiRequest(request, 'PUT', SETTINGS_PATH, {
         token,
         data: {
-          ...originalSettings.settings,
+          ...originalSettings!.settings,
           timeZone: ZONE,
           dateTimeFormat: `yyyy-MM-dd HH:mm '${MARKER}'`,
         },
@@ -71,24 +87,32 @@ test.describe('TC-SEC-DATE-LOCALE-001: Security screens follow tenant date & tim
       await login(page, 'superadmin')
       await page.goto('/backend/security/enforcement')
 
-      const searchInput = page.getByPlaceholder(/search/i).first()
-      if (await searchInput.isVisible().catch(() => false)) {
-        await searchInput.fill(orgName)
-      }
-      await expect(page.getByText(orgName).first()).toBeVisible({ timeout: 20_000 })
-      await expect(page.getByText(EXPECTED_DEADLINE).first()).toBeVisible({ timeout: 20_000 })
+      const policySearch = page.getByPlaceholder(/search policies/i)
+      await expect(policySearch).toBeVisible({ timeout: 20_000 })
+      await policySearch.fill(orgName)
+      const policyRow = page.locator('tr', { hasText: orgName }).first()
+      await expect(policyRow).toBeVisible({ timeout: 20_000 })
+      await expect(policyRow).toContainText(EXPECTED_DEADLINE)
 
       await page.goto('/backend/security/users')
-      await expect(page.getByRole('table')).toBeVisible({ timeout: 20_000 })
-      await expect(page.getByText(new RegExp(`\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} ${MARKER}`)).first()).toBeVisible({
-        timeout: 20_000,
-      })
+      const userSearch = page.getByPlaceholder(/search users/i)
+      await expect(userSearch).toBeVisible({ timeout: 20_000 })
+      const superadminEmail = DEFAULT_CREDENTIALS.superadmin.email
+      await userSearch.fill(superadminEmail)
+      const userRow = page.locator('tr', { hasText: superadminEmail }).first()
+      await expect(userRow).toBeVisible({ timeout: 20_000 })
+      await expect(userRow).toContainText(new RegExp(`\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} ${MARKER}`))
     } finally {
       if (policyId) {
         await apiRequest(request, 'DELETE', `/api/security/enforcement/${policyId}`, { token }).catch(() => {})
       }
       await deleteOrganizationIfExists(request, token, organizationId)
-      await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
+      if (originalPersonalTz !== null) {
+        await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: originalPersonalTz } }).catch(() => {})
+      }
+      if (originalSettings?.settings) {
+        await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
+      }
     }
   })
 })

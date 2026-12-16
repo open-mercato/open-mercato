@@ -19,6 +19,7 @@ import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/i
  * all dates and timestamps with the tenant settings.
  */
 const SETTINGS_PATH = '/api/configs/date-locale'
+const PROFILE_PATH = '/api/auth/profile'
 const ZONE = 'Pacific/Kiritimati'
 const DATE_MARKER = 'omsso'
 const DATETIME_MARKER = 'omssodt'
@@ -56,9 +57,16 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(token)
-    const originalSettings = (await (await apiRequest(request, 'GET', SETTINGS_PATH, { token })).json()) as {
-      settings: Record<string, unknown>
-    }
+
+    const originalRes = await apiRequest(request, 'GET', SETTINGS_PATH, { token })
+    expect(originalRes.status()).toBe(200)
+    const originalSettings = await readJsonSafe<{ settings: Record<string, unknown> }>(originalRes)
+    expect(originalSettings?.settings).toBeTruthy()
+
+    const profileRes = await apiRequest(request, 'GET', PROFILE_PATH, { token })
+    expect(profileRes.status()).toBe(200)
+    const originalProfile = await readJsonSafe<{ timezone?: string | null }>(profileRes)
+    const originalPersonalTz = originalProfile?.timezone ?? null
 
     const stamp = randomUUID().slice(0, 8)
     const configName = `QA SSO DateLocale ${stamp}`
@@ -68,10 +76,18 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
     let tokenId: string | null = null
 
     try {
+      if (originalPersonalTz !== null) {
+        const clearTzRes = await apiRequest(request, 'PUT', PROFILE_PATH, {
+          token,
+          data: { timezone: null },
+        })
+        expect(clearTzRes.status()).toBe(200)
+      }
+
       const saved = await apiRequest(request, 'PUT', SETTINGS_PATH, {
         token,
         data: {
-          ...originalSettings.settings,
+          ...originalSettings!.settings,
           timeZone: ZONE,
           dateFormat: `dd.MM.yyyy '${DATE_MARKER}'`,
           dateTimeFormat: `yyyy-MM-dd HH:mm '${DATETIME_MARKER}'`,
@@ -103,7 +119,7 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
 
       const detailRes = await apiRequest(request, 'GET', `/api/sso/config/${configId}`, { token })
       expect(detailRes.status()).toBe(200)
-      const detail = (await readJsonSafe<{ createdAt?: string }>(detailRes))
+      const detail = await readJsonSafe<{ createdAt?: string }>(detailRes)
       expect(detail?.createdAt).toBeTruthy()
       const expectedConfigDate = formatDateInZone(detail!.createdAt!, ZONE)
 
@@ -127,33 +143,29 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
         token,
         data: { domain: domainName },
       })
-      let expectedExpiry: string | null = null
-      if (challengeRes.ok()) {
-        const domainsRes = await apiRequest(request, 'GET', `/api/sso/config/${configId}/domains`, { token })
-        const domainsData = await readJsonSafe<{ verification?: Array<{ domain: string; challengeExpiresAt?: string | null }> }>(domainsRes)
-        const challengeExpiresAt = domainsData?.verification?.find((entry) => entry.domain === domainName)?.challengeExpiresAt
-        if (challengeExpiresAt) {
-          expectedExpiry = formatDateTimeInZone(challengeExpiresAt, ZONE)
-        }
-      }
+      expect(challengeRes.ok(), `Domain challenge should succeed (status ${challengeRes.status()})`).toBeTruthy()
+      const domainsRes = await apiRequest(request, 'GET', `/api/sso/config/${configId}/domains`, { token })
+      expect(domainsRes.status()).toBe(200)
+      const domainsData = await readJsonSafe<{ verification?: Array<{ domain: string; challengeExpiresAt?: string | null }> }>(domainsRes)
+      const challengeExpiresAt = domainsData?.verification?.find((entry) => entry.domain === domainName)?.challengeExpiresAt
+      expect(challengeExpiresAt, 'Domain challenge should return challengeExpiresAt').toBeTruthy()
+      const expectedExpiry = formatDateTimeInZone(challengeExpiresAt!, ZONE)
 
       await login(page, 'superadmin')
 
       await page.goto('/backend/sso')
-      const searchInput = page.getByPlaceholder(/search/i).first()
-      if (await searchInput.isVisible().catch(() => false)) {
-        await searchInput.fill(configName)
-      }
-      await expect(page.getByText(configName).first()).toBeVisible({ timeout: 20_000 })
-      await expect(page.getByText(expectedConfigDate).first()).toBeVisible({ timeout: 20_000 })
+      const configSearch = page.getByPlaceholder(/search by name or issuer/i)
+      await expect(configSearch).toBeVisible({ timeout: 20_000 })
+      await configSearch.fill(configName)
+      const configRow = page.locator('tr', { hasText: configName }).first()
+      await expect(configRow).toBeVisible({ timeout: 20_000 })
+      await expect(configRow).toContainText(expectedConfigDate)
 
       await page.goto(`/backend/sso/config/${configId}`)
       await expect(page.getByRole('button', { name: /Provisioning|SCIM/i })).toBeVisible({ timeout: 20_000 })
 
-      if (expectedExpiry) {
-        await page.getByRole('button', { name: /Domains/i }).click()
-        await expect(page.getByText(expectedExpiry).first()).toBeVisible({ timeout: 20_000 })
-      }
+      await page.getByRole('button', { name: /Domains/i }).click()
+      await expect(page.getByText(expectedExpiry).first()).toBeVisible({ timeout: 20_000 })
 
       await page.getByRole('button', { name: /Provisioning|SCIM/i }).click()
       await expect(page.getByText(`QA SCIM Token ${stamp}`).first()).toBeVisible({ timeout: 20_000 })
@@ -166,7 +178,12 @@ test.describe('TC-SSO-UI-003: SSO admin screens follow tenant date & time settin
         await apiRequest(request, 'DELETE', `/api/sso/config/${configId}`, { token }).catch(() => {})
       }
       await deleteOrganizationIfExists(request, token, organizationId)
-      await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
+      if (originalPersonalTz !== null) {
+        await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: originalPersonalTz } }).catch(() => {})
+      }
+      if (originalSettings?.settings) {
+        await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
+      }
     }
   })
 })

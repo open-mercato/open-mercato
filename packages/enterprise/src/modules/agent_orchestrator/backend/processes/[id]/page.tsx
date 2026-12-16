@@ -47,8 +47,8 @@ import {
   type ProcessStateTone,
   type ProcessStep,
 } from '../../../components/processTypes'
-import { formatDisplayDate, todayInZone, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { dayKeyOf, dayLabelOf } from './dayHelpers'
 
 type StageState = 'done' | 'current' | 'upcoming'
 
@@ -116,33 +116,6 @@ function formatAge(iso: string | null, t: ReturnType<typeof useT>): string | nul
   if (days > 0) return t('agent_orchestrator.process.relTimeDh', undefined, { days, hours })
   if (hours > 0) return t('agent_orchestrator.process.relTimeH', undefined, { hours })
   return t('agent_orchestrator.process.relTimeM', undefined, { minutes })
-}
-
-/** Calendar-day key used for the timeline's day dividers. */
-function dayKeyOf(iso: string | null, timeZone?: string | null): string {
-  if (!iso) return ''
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10)
-  return todayInZone(timeZone, parsed)
-}
-
-function previousCalendarDay(dayKey: string): string {
-  const [year, month, day] = dayKey.split('-').map(Number)
-  if (!year || !month || !day) return ''
-  return new Date(Date.UTC(year, month - 1, day - 1)).toISOString().slice(0, 10)
-}
-
-function dayLabelOf(
-  dayKey: string,
-  t: ReturnType<typeof useT>,
-  locale: string,
-  settings: DisplaySettings,
-): string {
-  const today = todayInZone(settings.timeZone)
-  const yesterday = previousCalendarDay(today)
-  if (dayKey === today) return t('agent_orchestrator.process.today')
-  if (dayKey === yesterday) return t('agent_orchestrator.process.yesterday')
-  return formatDisplayDate(dayKey, locale, settings) ?? dayKey
 }
 
 function summarize(proposal: ProposalView, t: ReturnType<typeof useT>): string {

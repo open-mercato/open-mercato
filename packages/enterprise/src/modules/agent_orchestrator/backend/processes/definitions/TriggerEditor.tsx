@@ -56,8 +56,9 @@ function formatNextRuns(
   return {
     ok: true,
     text: result.nextRuns
-      .map((run) => formatDisplayDateTime(run, locale, settings) ?? '')
-      .join(' · '),
+      .map((run) => formatDisplayDateTime(run, locale, settings))
+      .filter((formatted): formatted is string => Boolean(formatted))
+      .join(', '),
   }
 }
 

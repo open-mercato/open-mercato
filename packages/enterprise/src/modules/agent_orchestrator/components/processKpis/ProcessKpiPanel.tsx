@@ -313,13 +313,16 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
               ))}
             </ul>
           )}
-          {snapshot ? (
-            <p className="text-xs text-muted-foreground">
-              {t('agent_orchestrator.kpi.computedAt', 'Computed {date}', {
-                date: formatDisplayDateTime(snapshot.computedAt, locale, dateLocaleSettings) ?? '',
-              })}
-            </p>
-          ) : null}
+          {snapshot ? (() => {
+            const computedAtLabel = formatDisplayDateTime(snapshot.computedAt, locale, dateLocaleSettings)
+            return computedAtLabel ? (
+              <p className="text-xs text-muted-foreground">
+                {t('agent_orchestrator.kpi.computedAt', 'Computed {date}', {
+                  date: computedAtLabel,
+                })}
+              </p>
+            ) : null
+          })() : null}
         </div>
       ) : null}
     </section>
