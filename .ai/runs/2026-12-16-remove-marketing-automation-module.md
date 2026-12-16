@@ -51,13 +51,13 @@ Remove the unshipped Phase 1a `@open-mercato/marketing-automation` module (`pack
 
 ### Phase 1: Remove package and app/template wiring
 
-- [ ] 1.1 Remove packages/marketing-automation and app/template/Docker/ESLint wiring
-- [ ] 1.2 Refresh yarn.lock and install workspace dependencies
+- [x] 1.1 Remove packages/marketing-automation and app/template/Docker/ESLint wiring — `3f25369ef7`
+- [x] 1.2 Refresh yarn.lock and install workspace dependencies — `3f25369ef7`
 
 ### Phase 2: Clean i18n, docs, specs, and baselines
 
-- [ ] 2.1 Remove marketing_automation auth i18n, notification docs, baselines, and specs
-- [ ] 2.2 Rebuild packages and regenerate RLS table inventory
+- [x] 2.1 Remove marketing_automation auth i18n, notification docs, baselines, and specs — `3f25369ef7`
+- [x] 2.2 Rebuild packages and regenerate RLS table inventory — `7a3ed93be3`
 
 ### Phase 3: Validate, review, and finalize
 
