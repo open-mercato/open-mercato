@@ -39,13 +39,15 @@ Browser QA mode is pending on the parent. Do not boot an environment, use a visi
 
 ## Progress
 
+PR: #12854
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Preserve both fixes
 
-- [ ] 1.1 Publish this plan as a watchable draft PR.
-- [ ] 1.2 Carry #12824 with original authorship and source reference.
-- [ ] 1.3 Carry #12838 with original authorship and source reference.
+- [x] 1.1 Publish this plan as a watchable draft PR. — 5179b15b56
+- [x] 1.2 Carry #12824 with original authorship and source reference. — 2ccb6c990a
+- [x] 1.3 Carry #12838 with original authorship and source reference. — e0eff9c710
 
 ### Phase 2: Scoped verification and handoff
 
