@@ -61,7 +61,7 @@ describe('runPostGenerateStructuralInvalidation', () => {
       const result = await runPostGenerateStructuralInvalidation(appDir)
       expect(loadManifest).toHaveBeenCalledWith(appDir)
       expect(calls).toEqual(['load', 'prepare', 'purge'])
-      expect(purgeCache).toHaveBeenCalledWith(STRUCTURAL_PATTERNS)
+      expect(purgeCache).toHaveBeenCalledWith(STRUCTURAL_PATTERNS, { recordSealer: expect.any(Object) })
       expect(result.cacheEntriesDeleted).toBe(5)
       expect(result.cacheError).toBeNull()
     } finally {
@@ -141,7 +141,7 @@ describe('runPostGenerateStructuralInvalidation', () => {
         'nav:*',
         'crud|*|*|*/admin/nav|*',
         'crud|*|*|*/portal/nav|*',
-      ])
+      ], { recordSealer: expect.any(Object) })
       expect(result).toEqual({
         cacheEntriesDeleted: 3,
         generatedFilesTouched: [generatedChecksum, generatedTs],

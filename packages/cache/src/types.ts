@@ -29,6 +29,11 @@ export type CacheOperationObserver = {
   onFallbackChange?(event: CacheFallbackChangeEvent): void
 }
 
+export type CacheRecordSealer = {
+  seal(tenantId: string, plaintext: string): Promise<string | null>
+  open(tenantId: string, ciphertext: string): Promise<string | null>
+}
+
 export type CacheServiceOptions = {
   strategy?: 'memory' | 'redis' | 'sqlite' | 'jsonfile'
   /**
@@ -66,4 +71,5 @@ export type CacheServiceOptions = {
    * incurred.
    */
   observer?: CacheOperationObserver
+  recordSealer?: CacheRecordSealer
 }

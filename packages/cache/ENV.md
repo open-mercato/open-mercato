@@ -101,6 +101,14 @@ CACHE_COMPRESSION=zstd
 CACHE_COMPRESSION_MIN_BYTES=1024
 ```
 
+### `CACHE_PERSISTENCE_ENCRYPTION_MODE`
+
+**Values:** `off` (default), `read-only`, `write`
+
+**Description:** `read-only` accepts sealed and legacy records and writes the legacy format. `write` reads and writes only sealed records for scoped entries with a usable tenant data key. Unscoped entries or unavailable keys produce misses and skip persistent fills. Memory is unaffected.
+
+Enable `write` only after all application, worker and maintenance processes can read and invalidate sealed records. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-16-persistent-cache-sealing.md) before treating the store as protected.
+
 ## Example Configurations
 
 ### Development (In-Memory)

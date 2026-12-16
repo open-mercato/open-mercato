@@ -6,6 +6,8 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
+import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
 import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
 import {
   formatCacheProviderStrategyLabel,
@@ -201,8 +203,16 @@ function createMemoryFallbackObserver(
 
 function createObservedCacheService(): CacheStrategy {
   const observer = createCacheTelemetryObserver()
+  const sealingMode = readCacheSealingMode()
   try {
-    return createCacheService({ observer })
+    if (sealingMode === 'off') return createCacheService({ observer })
+    const recordSealer = createTenantCacheRecordSealer(async () => {
+      await prepareSelectedKmsDriver()
+      const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+      const orm = await getOrm()
+      return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
+    })
+    return createCacheService({ observer, recordSealer })
   } catch (err) {
     if (isCacheProviderError(err)) throw err
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()

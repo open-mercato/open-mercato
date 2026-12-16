@@ -1,0 +1,195 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import { createCacheService, purgeConfiguredCachePatternsAcrossTenantScopes } from '../service'
+import { createJsonFileStrategy } from '../strategies/jsonfile'
+import { createMemoryStrategy } from '../strategies/memory'
+import { createSqliteStrategy } from '../strategies/sqlite'
+import { defineCacheProvider, type ResolvedCacheProvider } from '../provider'
+import { runWithCacheTenant } from '../tenantContext'
+import type { CacheStrategy } from '../types'
+
+const tenantId = 'c801ef04-baca-4ac0-a6a4-4aebccbc760d'
+const secondTenantId = 'cfe733d0-ad50-49f6-8ca6-587fc064ac48'
+const logicalKey = 'nav:contains-private-search'
+const response = { items: [{ email: 'sample-person@example.invalid', enabled: false }] }
+
+describe('persistent cache record sealing', () => {
+  const priorMode = process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+  let directory: string
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'om-cache-sealing-'))
+  })
+
+  afterEach(async () => {
+    if (priorMode === undefined) delete process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+    else process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = priorMode
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  function createKeys() {
+    const initial = { tenantId, key: generateDek(), fetchedAt: 0 }
+    let current = initial
+    const keys = {
+      requireWriteDek: jest.fn(async () => current),
+      getCurrentReadDek: jest.fn(async () => current),
+      getReadDeks: jest.fn(async () => [current, initial]),
+    }
+    return {
+      keys,
+      sealer: createTenantCacheRecordSealer(async () => keys),
+      rotate() { current = { ...initial, key: generateDek() } },
+    }
+  }
+
+  it('seals a JSON-file value and its logical key, reads across rotation and invalidates by tag', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { keys, sealer, rotate } = createKeys()
+    const jsonFilePath = join(directory, 'cache.json')
+    const cache = createCacheService({ strategy: 'jsonfile', jsonFilePath, recordSealer: sealer })
+
+    await runWithCacheTenant(tenantId, async () => {
+      await cache.set(logicalKey, response, { tags: ['navigation'] })
+      const stored = await readFile(jsonFilePath, 'utf8')
+      expect(stored).toContain('sealed:v1:')
+      expect(stored).not.toContain(logicalKey)
+      expect(stored).not.toContain(response.items[0].email)
+      expect(keys.requireWriteDek).toHaveBeenCalledWith(tenantId, { createIfMissing: false, secret: true })
+      await expect(cache.get(logicalKey)).resolves.toEqual(response)
+      expect(keys.getReadDeks).not.toHaveBeenCalled()
+      rotate()
+      await expect(cache.get(logicalKey)).resolves.toEqual(response)
+      await expect(cache.keys('nav:*')).resolves.toEqual([logicalKey])
+      await expect(cache.has(logicalKey)).resolves.toBe(true)
+      await expect(cache.deleteByTags(['navigation'])).resolves.toBe(1)
+      await expect(cache.get(logicalKey)).resolves.toBeNull()
+    })
+    await cache.close?.()
+  })
+
+  it('reads legacy entries during compatibility, ignores them in write mode and sweeps both layouts', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'off'
+    const jsonFilePath = join(directory, 'cache.json')
+    const options = { strategy: 'jsonfile' as const, jsonFilePath }
+    const legacy = createCacheService(options)
+    await runWithCacheTenant(tenantId, () => legacy.set('nav:legacy', response))
+    await legacy.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { sealer } = createKeys()
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(writer.get('nav:legacy')).resolves.toBeNull()
+      await expect(writer.has('nav:legacy')).resolves.toBe(false)
+      await writer.set(logicalKey, response)
+      await writer.set('nav:sealed-only-in-first-tenant', 'first')
+    })
+    await runWithCacheTenant(secondTenantId, () => writer.set('keep:unrelated', true))
+    await writer.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'read-only'
+    const reader = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(reader.get('nav:legacy')).resolves.toEqual(response)
+      await expect(reader.get(logicalKey)).resolves.toEqual(response)
+    })
+    await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], options)).rejects.toThrow('could not open sealed metadata')
+    await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], { ...options, recordSealer: sealer })).resolves.toBe(3)
+    await runWithCacheTenant(tenantId, () => expect(reader.keys()).resolves.toEqual([]))
+    await runWithCacheTenant(secondTenantId, () => expect(reader.get('keep:unrelated')).resolves.toBe(true))
+    await reader.close?.()
+  })
+
+  it('also seals provider records and rejects a record copied to another physical key', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { keys, sealer } = createKeys()
+    const raw: CacheStrategy = {
+      ...createMemoryStrategy(),
+      async healthcheck() {},
+      async close() {},
+    }
+    const definition = defineCacheProvider({
+      id: 'testing/persistent',
+      settings: { safeParse: () => ({ success: true, data: {} }) },
+      capability: () => ({ placement: 'local' }),
+      create: () => raw,
+    })
+    const provider: ResolvedCacheProvider = {
+      id: definition.id, config: {}, placement: 'local', namespace: 'fixture', definition,
+    }
+    const cache = createCacheService({ provider, recordSealer: sealer })
+
+    await cache.set('nav:unscoped', response)
+    expect(keys.requireWriteDek).not.toHaveBeenCalled()
+    await runWithCacheTenant(tenantId, async () => {
+      await cache.set(logicalKey, response)
+      await cache.set('nav:other', 'different-value')
+      const physicalKeys = await raw.keys()
+      expect(physicalKeys).toHaveLength(2)
+      const records = await Promise.all(physicalKeys.map((key) => raw.get(key)))
+      expect(JSON.stringify(records)).not.toContain(logicalKey)
+      expect(JSON.stringify(records)).not.toContain(response.items[0].email)
+      await expect(cache.get(logicalKey)).resolves.toEqual(response)
+
+      await raw.set(physicalKeys[0], records[1])
+      await raw.set(physicalKeys[1], records[0])
+      await expect(cache.get(logicalKey)).resolves.toBeNull()
+      await expect(cache.has('nav:other')).resolves.toBe(false)
+      expect(await cache.delete(logicalKey)).toBe(true)
+    })
+    await cache.close?.()
+  })
+
+  it('stores only ciphertext in SQLite and supports keyless exact invalidation', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { sealer } = createKeys()
+    const sqlitePath = join(directory, 'cache.db')
+    const cache = createCacheService({ strategy: 'sqlite', sqlitePath, recordSealer: sealer })
+    const storage = createSqliteStrategy(sqlitePath)
+    try {
+      await runWithCacheTenant(tenantId, async () => {
+        await cache.set(logicalKey, response)
+        await expect(cache.get(logicalKey)).resolves.toEqual(response)
+        const records = await Promise.all((await storage.keys()).map((key) => storage.get(key)))
+        expect(records).toHaveLength(2)
+        expect(records).toEqual([expect.objectContaining({ ciphertext: expect.any(String) }), expect.objectContaining({ ciphertext: expect.any(String) })])
+        expect(JSON.stringify(records)).not.toContain(logicalKey)
+        expect(JSON.stringify(records)).not.toContain(response.items[0].email)
+        const withoutKey = createCacheService({ strategy: 'sqlite', sqlitePath })
+        try {
+          await expect(withoutKey.get(logicalKey)).resolves.toBeNull()
+          await expect(withoutKey.delete(logicalKey)).resolves.toBe(true)
+          await expect(storage.keys()).resolves.toEqual([])
+        } finally {
+          await withoutKey.close?.()
+        }
+      })
+    } finally {
+      await cache.close?.()
+      await storage.close?.()
+    }
+  })
+
+  it('skips both split writes when a key is unavailable and leaves memory behavior intact', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const jsonFilePath = join(directory, 'cache.json')
+    const recordSealer = {
+      seal: jest.fn(async () => null),
+      open: jest.fn(async () => null),
+    }
+    const memory = createCacheService({ strategy: 'memory', recordSealer })
+    await memory.set(logicalKey, response)
+    await expect(memory.get(logicalKey)).resolves.toEqual(response)
+    expect(recordSealer.seal).not.toHaveBeenCalled()
+
+    const cache = createCacheService({ strategy: 'jsonfile', jsonFilePath, recordSealer })
+    await runWithCacheTenant(tenantId, () => cache.set(logicalKey, response))
+    const raw = createJsonFileStrategy(jsonFilePath)
+    await expect(raw.keys()).resolves.toEqual([])
+    await cache.close?.()
+    await raw.close?.()
+  })
+})
