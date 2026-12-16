@@ -67,9 +67,19 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
     this.addSql(`alter table "agent_run_sessions" add column "expires_at" timestamptz null;`)
     this.addSql(`update "agent_run_sessions" set "expires_at" = "created_at" + interval '120 minutes' where "expires_at" is null;`)
     this.addSql(`create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null;`)
+
+    // ── agent_eval_case_runs, agent_run_artifacts: both are updated in place, so they carry updated_at ──
+    this.addSql(`alter table "agent_eval_case_runs" add column "updated_at" timestamptz not null default now();`)
+    this.addSql(`update "agent_eval_case_runs" set "updated_at" = "created_at";`)
+    this.addSql(`alter table "agent_eval_case_runs" alter column "updated_at" drop default;`)
+    this.addSql(`alter table "agent_run_artifacts" add column "updated_at" timestamptz not null default now();`)
+    this.addSql(`update "agent_run_artifacts" set "updated_at" = coalesce("deleted_at", "created_at");`)
+    this.addSql(`alter table "agent_run_artifacts" alter column "updated_at" drop default;`)
   }
 
   override down(): void {
+    this.addSql(`alter table "agent_run_artifacts" drop column if exists "updated_at";`)
+    this.addSql(`alter table "agent_eval_case_runs" drop column if exists "updated_at";`)
     this.addSql(`drop index if exists "agent_run_sessions_expires_at_idx";`)
     this.addSql(`alter table "agent_run_sessions" drop column if exists "expires_at";`)
     this.addSql(`alter table "agent_proposals" add column if not exists "disposition_by" varchar(100) null;`)

@@ -1113,10 +1113,9 @@ export class AgentGuardrailSet {
 /**
  * Which authentication path an agent principal uses (agent identity spec).
  * `internal` = in-process `INVOKE_AGENT` step, NO network auth and NO interactive
- * credential (Phase 1; the only mode provisioned today). `oauth_client` =
- * net-new OAuth client-credentials `/token` server (Phase 3). `authmd` =
- * `auth.md` / ID-JAG self-registration (Phase 4). The non-`internal` modes are
- * declared here as forward-compatible seams; only `internal` is provisioned now.
+ * credential. `oauth_client` = OAuth client-credentials via the `/token` server
+ * (`lib/identity/agentTokenService.ts`). `authmd` = `auth.md` / ID-JAG
+ * self-registration (`lib/identity/agentAuthMdService.ts`).
  */
 export type AgentCredentialMode = 'internal' | 'oauth_client' | 'authmd'
 
@@ -1192,9 +1191,10 @@ export class AgentPrincipal {
  * for, and is the per-request REVOCATION spine: the `/token` server refuses to
  * mint while every minted token re-checks `revokedAt`/`expiresAt` on the NEXT
  * write, so revoking stops further agent action immediately rather than at token
- * expiry. The `issuer`/`subject`/`audience` columns are forward-compatible seams
- * for the later `auth.md`/ID-JAG path (Phase 4) — null for the OAuth-now path, so
- * the same record bridges both with no schema change. Editable (revoke) → carries
+ * expiry. The `issuer`/`subject`/`audience` columns carry the ID-JAG identity of an
+ * `authmd` grant (`lib/identity/agentAuthMdService.ts` finds-or-creates the grant by
+ * `issuer` + `subject`) and stay null for an `oauth_client` grant, so one record
+ * serves both paths. Editable (revoke) → carries
  * `updated_at` for optimistic locking. Dual tenancy (tenant_id + organization_id);
  * reads filter by organization_id. Other modules (`auth.User`, the agent
  * principal) are referenced by FK id only — NOT as ORM relations.
@@ -1243,13 +1243,15 @@ export class AgentDelegationGrant {
   @Property({ name: 'revoked_by_user_id', type: 'uuid', nullable: true })
   revokedByUserId?: string | null
 
-  /** Forward-compatible ID-JAG seam (Phase 4); null for the OAuth-now path. */
+  /** ID-JAG assertion issuer (`iss`) of an `authmd` grant; null for an `oauth_client` grant. */
   @Property({ name: 'issuer', type: 'varchar', length: 500, nullable: true })
   issuer?: string | null
 
+  /** ID-JAG assertion subject (`sub`) of an `authmd` grant; null for an `oauth_client` grant. */
   @Property({ name: 'subject', type: 'varchar', length: 500, nullable: true })
   subject?: string | null
 
+  /** ID-JAG assertion audience (`aud`) of an `authmd` grant; null for an `oauth_client` grant. */
   @Property({ name: 'audience', type: 'varchar', length: 500, nullable: true })
   audience?: string | null
 
@@ -1975,8 +1977,10 @@ export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
 
 /**
  * One file an OpenCode file-agent produced in a run (scanned from the per-run
- * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). Append-only
- * (immutable after capture, so no `updated_at`); keeps `deleted_at` for DSAR/erasure.
+ * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). The captured
+ * file facts never change, but the row is updated when the effector promotes it
+ * (`promotedAttachmentId`) and when DSAR/erasure soft-deletes it (`deleted_at`), so
+ * it carries `updated_at`.
  * The file BYTES live in `storage-s3` (referenced by `storageKey`, encrypted at rest);
  * this row is inert metadata until an `attachments.attach_artifact` proposal is
  * approved and the effector materializes a durable `Attachment` (`promotedAttachmentId`).
@@ -1991,7 +1995,7 @@ export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
     `create unique index "agent_run_artifacts_run_sha_uq" on "agent_run_artifacts" ("run_id", "sha256", "file_name") where "deleted_at" is null`,
 })
 export class AgentRunArtifact {
-  [OptionalProps]?: 'source' | 'caption' | 'promotedAttachmentId' | 'createdAt' | 'deletedAt'
+  [OptionalProps]?: 'source' | 'caption' | 'promotedAttachmentId' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -2036,6 +2040,9 @@ export class AgentRunArtifact {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
@@ -2252,7 +2259,9 @@ export class AgentEvalSuiteRun {
 export type EvalCaseRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'error' | 'skipped'
 
 /**
- * One case, executed once, inside a suite run. Append-only.
+ * One case, executed once, inside a suite run. One row per execution (never
+ * reused for a re-run), updated in place as the execution moves from `pending`
+ * through `running` to its verdict, so it carries `updated_at`.
  *
  * `agentRunId` is the load-bearing link: every case run points at a REAL AgentRun
  * with real spans, tool calls, tokens and cost, so the existing trace inspector
@@ -2268,7 +2277,7 @@ export type EvalCaseRunStatus = 'pending' | 'running' | 'passed' | 'failed' | 'e
 export class AgentEvalCaseRun {
   [OptionalProps]?:
     | 'agentRunId' | 'trialIndex' | 'status' | 'score' | 'passed'
-    | 'latencyMs' | 'costMinor' | 'currency' | 'errorMessage' | 'createdAt'
+    | 'latencyMs' | 'costMinor' | 'currency' | 'errorMessage' | 'createdAt' | 'updatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -2322,6 +2331,9 @@ export class AgentEvalCaseRun {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }
 
 // ── Model pricing catalog (spec 2026-12-10 cost accounting) ───────────────────
