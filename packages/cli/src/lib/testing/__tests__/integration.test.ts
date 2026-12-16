@@ -1930,6 +1930,17 @@ describe('isolated initialization password policy', () => {
     const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
     expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
   })
+
+  it('disables self-service onboarding only during non-preview ephemeral initialization so seeded test fixtures remain active', () => {
+    const runtime = { SELF_SERVICE_ONBOARDING_ENABLED: 'true', DEMO_MODE: 'false' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+
+    const previewRuntime = { OM_PREVIEW_DEPLOYMENT: 'true', SELF_SERVICE_ONBOARDING_ENABLED: 'true' }
+    const previewInitialization = buildEphemeralInitializationEnvironment(previewRuntime)
+    expect(previewInitialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+  })
 })
 
 describe('buildCoverageReportEnvironment', () => {
