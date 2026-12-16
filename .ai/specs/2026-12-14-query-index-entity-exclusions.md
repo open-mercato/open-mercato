@@ -32,7 +32,7 @@ Public route schemas and event scopes stay in place. The setting controls derive
 
 ## Migration & Backward Compatibility
 
-Set the same value wherever query-index work runs. An empty value preserves existing behavior. For queries requesting custom-field or localized data, the existing hybrid query engine treats a blocked entity as having no index rows and uses the basic query engine fallback. Automatic reindex scheduling is also skipped for blocked types. This does not imply every list query takes the fallback or that token-search behavior is unchanged. Token search for a blocked type may return fewer matches. Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows. Removing an ID from the setting and using existing rebuild commands restores indexing.
+Set the same value wherever query-index work runs. An empty value preserves existing behavior. For queries requesting custom-field or localized data, the existing hybrid query engine treats a blocked entity as having no index rows and uses the basic query engine fallback. Automatic reindex scheduling is also skipped for blocked types. This does not imply every list query takes the fallback or that token-search behavior is unchanged. Token search for a blocked type may return fewer matches. Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. The command schedules a persistent purge job; verify its completion and any maintenance errors rather than treating scheduling as successful deletion. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows. Removing an ID from the setting across the same processes allows existing rebuild commands to repopulate its index; restoration still depends on successful maintenance. The source records are not deleted by this option.
 
 ## Risks & Impact Review
 
@@ -70,11 +70,25 @@ The operator reference is [JSONB indexing layer — entity exclusions](../../app
 
 These tests were read for traceability, not rerun by this documentation change. There are no new API/UI paths or executable changes to cover here. Runtime regression/security QA is separate.
 
+## Provenance
+
+- Original design commit: [`641f01dbea2512fbae85ab6abea5c2288341a2ad`](https://github.com/open-mercato/open-mercato/commit/641f01dbea2512fbae85ab6abea5c2288341a2ad), authored by `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>` on 2026-12-14 at 11:45:08 UTC. Its original author/date and source SHA are preserved in the carried commit; the source has no `Co-authored-by` trailers.
+- [pkarw's approval on 2026-12-15](https://github.com/open-mercato/open-mercato/pull/12516#pullrequestreview-6347667006) applies to that exact source head. It is historical review provenance, not approval of this reconciliation or evidence of deployment.
+- Issue #5583 and implementation #12518 remain the originating request and delivered-runtime references. This documentation change does not reopen the issue or replay implementation; source PR disposition and independent replacement approval are separate maintainer actions.
+
 ## Final Compliance Report
 
 No schema, public route, event, ACL, CLI or runtime contract is changed by this documentation replacement. Runtime code and tests already exist on main; documentary review does not establish a fresh runtime test pass or deployment.
 
+| Rule source | Result for this replacement |
+| --- | --- |
+| Root/specs AGENTS: scope, naming, lifecycle | One original dated OSS spec plus its own execution plan; no move to `implemented/` without deployment evidence. |
+| BACKWARD_COMPATIBILITY.md | No executable surface changes; existing setting, tables, scopes and commands retained. |
+| Spec review: correctness, risks, testability | Current code/test/doc links, concrete residual risks and scoped cleanup limits above. |
+| QA and approval provenance | Markdown parsing/link checks are documentation QA; existing test inspection and old approval establish neither a new runtime test pass nor independent replacement approval. |
+| UI, new entities, money, migrations | No affected surface; no UI prototype or new API/UI integration paths in this replacement. |
+
 ## Changelog
 
 - 2026-12-14 — Proposed query-index entity exclusions.
-- 2026-12-16 — Reconciled merged implementation status, historical plan, exact-match pitfalls, query fallback, scoped cleanup limits and existing coverage; retained the original design path.
+- 2026-12-16 — Reconciled merged implementation status, historical plan, exact-match pitfalls, query fallback, scoped cleanup limits existing coverage and original author/review provenance; retained the original design path.
