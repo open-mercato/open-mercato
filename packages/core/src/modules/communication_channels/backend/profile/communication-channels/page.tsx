@@ -480,7 +480,7 @@ export default function ProfileCommunicationChannelsPage() {
             <div className="flex flex-col items-start gap-1">
               {statusTag(channel.status, t)}
               {sourceIssues.length > 0 ? (
-                <Tag variant="warning" dot className="max-w-60">
+                <Tag variant="warning" shape="square" className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
                   {t(
                     'communication_channels.profile.inboundSources.unavailable',
                     'Source not found or unreadable: {sources}. Update the inbound sources.',
@@ -488,7 +488,7 @@ export default function ProfileCommunicationChannelsPage() {
                   )}
                 </Tag>
               ) : (
-                <Tag variant={channel.status === 'error' ? 'error' : 'warning'} dot className="max-w-60">
+                <Tag variant={channel.status === 'error' ? 'error' : 'warning'} shape="square" className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
                   {mailboxSyncIssue(channel.lastError, t)}
                 </Tag>
               )}
