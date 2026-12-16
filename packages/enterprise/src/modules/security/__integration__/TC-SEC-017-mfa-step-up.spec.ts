@@ -10,7 +10,10 @@ test.describe('TC-SEC-017: MFA self-management step-up and Email OTP verificatio
     const roleId = await createRoleFixture(request, adminToken, { name: `MFA hardening ${randomUUID()}` })
     let user: Awaited<ReturnType<typeof createUserFixture>> | null = null
     try {
-      await setRoleAclFeatures(request, adminToken, { roleId, features: ['security.mfa.manage'] })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId,
+        features: ['security.mfa.manage', 'security.profile.view'],
+      })
       user = await createUserFixture(request, adminToken, { roles: [roleId] })
       const login = await loginViaApi(request, user.email, user.password)
       const token = login.token
@@ -51,7 +54,9 @@ test.describe('TC-SEC-017: MFA self-management step-up and Email OTP verificatio
         '/api/security/mfa/methods',
         { token },
       )
+      expect(methods.status).toBe(200)
       const emailMethod = methods.body.methods.find((method) => method.type === 'otp_email')
+      expect(emailMethod).toBeDefined()
       expect(emailMethod?.providerMetadata.email).toBe(user.email)
       expect(
         (await fetchJson(request, 'PUT', '/api/security/mfa/provider/otp_email', {
@@ -62,8 +67,10 @@ test.describe('TC-SEC-017: MFA self-management step-up and Email OTP verificatio
 
       const recoveryDenied = await apiRequest(request, 'POST', '/api/security/mfa/recovery-codes/regenerate', { token, data: {} })
       expect(recoveryDenied.status()).toBe(403)
+      expect((await recoveryDenied.json()).error).toBe('sudo_required')
       const removalDenied = await apiRequest(request, 'DELETE', `/api/security/mfa/methods/${emailMethod?.id}`, { token })
       expect(removalDenied.status()).toBe(403)
+      expect((await removalDenied.json()).error).toBe('sudo_required')
       const recovery = await fetchJson<{ recoveryCodes: string[] }>(request, 'POST', '/api/security/mfa/recovery-codes/regenerate', {
         token,
         data: {},
