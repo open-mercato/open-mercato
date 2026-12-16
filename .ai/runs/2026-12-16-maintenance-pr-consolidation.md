@@ -108,5 +108,5 @@ The checklist tracks the admitted regression basket in #12850. Other basket work
 
 ### Phase 5: Stabilize reported CI
 
-- [ ] 5.1 Correct calendar scope assertions without requiring a transient view reset.
+- [x] 5.1 Correct calendar scope assertions without requiring a transient view reset. — 5737eb00620da33df5cc00eb4e379c2ce6879281 (independent source review ca02529e; scoped types and one-test native collection pass, live execution pending)
 - [ ] 5.2 Validate and publish current-head CI evidence without waiving infrastructure failures.
