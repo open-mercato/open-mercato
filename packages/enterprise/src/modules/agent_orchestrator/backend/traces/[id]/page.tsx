@@ -13,7 +13,7 @@ import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
@@ -683,6 +683,23 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     },
     [runId],
   )
+<<<<<<< HEAD
+=======
+  useAppEvent(
+    'agent_orchestrator.run.review_acknowledged',
+    (event) => {
+      if (event.payload?.agentRunId === runId) coalescedDetailReload()
+    },
+    [runId],
+  )
+  useAppEvent(
+    BRIDGE_RECONNECTED_EVENT_ID,
+    () => {
+      coalescedDetailReload()
+    },
+    [runId],
+  )
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   const timeline = React.useMemo(
     () => (detail ? buildSpanTimeline(detail.spans, detail.run.latencyMs) : null),

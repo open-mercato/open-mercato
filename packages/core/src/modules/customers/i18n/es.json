@@ -1831,6 +1831,7 @@
   "customers.errors.context_required": "Se requiere contexto de organización e inquilino",
   "customers.errors.customer_label_tables_missing": "Faltan las tablas de etiquetas de cliente. Ejecute yarn db:migrate.",
   "customers.errors.customer_not_found": "Cliente no encontrado",
+  "customers.errors.deal_aggregate_filter_too_broad": "El filtro coincide con más de {{max}} oportunidades. Acótalo para calcular los totales.",
   "customers.errors.deal_companies_load_failed": "No se pudieron cargar las empresas vinculadas",
   "customers.errors.deal_not_closed": "La oportunidad no está cerrada",
   "customers.errors.deal_not_found": "Oportunidad no encontrada",

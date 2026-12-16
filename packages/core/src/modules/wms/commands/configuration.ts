@@ -616,6 +616,130 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
   throw new CrudHttpError(422, { error: message, fieldErrors: { isPrimary: message } })
 }
 
+<<<<<<< HEAD
+=======
+/** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` (commands/shared.ts) or the reservation service's `requireScopedWarehouse` can commit new stock between this check and the archive write. */
+async function assertWarehouseHasNoStock(em: EntityManager, warehouse: Warehouse): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      warehouse: warehouse.id,
+      tenantId: warehouse.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: warehouse.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.warehouse.deleteHasStock',
+      'This warehouse still holds inventory. Release its reservations and allocations, then adjust its stock to zero before archiving it.',
+    ),
+    code: 'warehouse_has_stock',
+  })
+}
+
+/** Call inside the transaction that sets `deletedAt`, after locking the warehouse and location rows (lockWarehousesInOrder, then lockLocationsInOrder), so archiving a location and a concurrent stock write into it serialize. */
+async function assertLocationHasNoStock(
+  em: EntityManager,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
+): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      location: location.id,
+      tenantId: location.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: location.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.location.deleteHasStock',
+      'This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before archiving it.',
+    ),
+    code: 'location_has_stock',
+  })
+}
+
+/** Call inside the transaction that sets `deletedAt`, after locking the lot row; inventory commands take a share lock on the lot (`requireLot`), so archiving it and a concurrent stock write into it serialize. */
+async function assertLotHasNoStock(em: EntityManager, lot: Pick<InventoryLot, 'id' | 'tenantId'>): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      lot: lot.id,
+      tenantId: lot.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: lot.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.lot.deleteHasStock',
+      'This lot still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before deleting it.',
+    ),
+    code: 'lot_has_stock',
+  })
+}
+
+async function assertLocationHasNoStockOutsideWarehouse(
+  em: EntityManager,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId'>,
+  warehouseId: string,
+): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      location: location.id,
+      warehouse: { $ne: warehouseId },
+      tenantId: location.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: location.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.location.moveHasStock',
+    'This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before moving the location to another warehouse.',
+  )
+  throw new CrudHttpError(409, { error: message, code: 'location_has_stock', fieldErrors: { warehouseId: message } })
+}
+
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
 
 /**
@@ -1939,10 +2063,26 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   async execute(input, ctx) {
     const lotId = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)
-    const lot = await loadLot(em, ctx, lotId)
-    lot.deletedAt = new Date()
-    await em.flush()
-    return { lotId: lot.id }
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const initial = await loadLot(em, ctx, lotId)
+          const locked = await findOneWithDecryption(
+            em,
+            InventoryLot,
+            { id: initial.id, tenantId: initial.tenantId, organizationId: initial.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            resolveScope(ctx, { tenantId: initial.tenantId, organizationId: initial.organizationId }),
+          )
+          if (!locked) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
+          await assertLotHasNoStock(em, locked)
+          locked.deletedAt = new Date()
+        },
+      ],
+      { transaction: true, label: 'wms.lots.delete' },
+    )
+    return { lotId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
     const base = await buildCrudLog(ctx, input, result?.lotId ?? null, 'wms.audit.lot.delete', 'Delete inventory lot', 'wms.inventoryLot')

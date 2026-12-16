@@ -279,6 +279,11 @@ export async function GET(request: Request): Promise<Response> {
           pagination: exportAll ? null : { page: query.page, pageSize: query.pageSize },
           searchText: search,
           isUnrestricted,
+<<<<<<< HEAD
+=======
+          accessScope: interactionAccessScope,
+          recordAccess,
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
         },
       )
       const total = canonical.total

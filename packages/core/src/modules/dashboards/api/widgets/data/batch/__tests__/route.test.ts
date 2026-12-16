@@ -13,8 +13,15 @@ jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
 }))
 
 const em = { fork: jest.fn(() => em) }
-const analyticsRegistry = { getRequiredFeatures: jest.fn(() => null) }
-const rbacService = { userHasAllFeatures: jest.fn(async () => true), getGrantedFeatures: jest.fn(async () => []) }
+const analyticsRegistry = {
+  getRequiredFeatures: jest.fn((): string[] | null => null),
+  getLegacyRequiredFeatures: jest.fn((): string[][] => []),
+}
+const rbacService: {
+  userHasAllFeatures: jest.Mock
+  getGrantedFeatures: jest.Mock
+  resolveFeatureOrganizationAccess?: jest.Mock
+} = { userHasAllFeatures: jest.fn(async () => true), getGrantedFeatures: jest.fn(async () => []) }
 const cache = {}
 
 const container = {
@@ -37,6 +44,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: organizationId })),
+  resolveFeatureScopedOrganizationIds: jest.fn(),
 }))
 
 jest.mock('../../../../../services/widgetDataService', () => ({
@@ -216,4 +224,139 @@ describe('widget data batch route error mapping', () => {
       undefined,
     )
   })
+<<<<<<< HEAD
+=======
+
+  test('passes actor identity and policy partition key into batch WidgetDataService and isolates mixed interceptor outcomes (#10337)', async () => {
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view', 'sales.orders.view'])
+    const permittedPredicate = { sql: 'owner_id = ?', params: [userId] }
+    mockBeforeInterceptors
+      .mockImplementationOnce(async ({ request }) => ({
+        ok: true,
+        request,
+        metadataByInterceptor: { scope: { [ANALYTICS_WIDGET_SCOPE_FILTER]: permittedPredicate } },
+      }))
+      .mockResolvedValueOnce({ ok: false, statusCode: 403, body: {} })
+      .mockImplementationOnce(async ({ request }) => ({
+        ok: true,
+        request,
+      }))
+    fetchWidgetData
+      .mockResolvedValueOnce({ value: 42, data: [], metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 } })
+      .mockResolvedValueOnce({ value: 99, data: [], metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 } })
+
+    const response = await POST(buildRequest(['scoped-ok', 'denied', 'open-ok']))
+    const results = await readResults(response)
+
+    expect(response.status).toBe(200)
+    expect(createWidgetDataService).toHaveBeenCalledWith(
+      em,
+      expect.objectContaining({
+        tenantId,
+        organizationIds: [organizationId],
+        actorUserId: userId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: userId,
+          userFeatures: ['analytics.view', 'sales.orders.view'],
+          isSuperAdmin: undefined,
+        }),
+      }),
+      analyticsRegistry,
+      cache,
+      undefined,
+      expect.objectContaining({ isActive: false }),
+    )
+    expect(fetchWidgetData).toHaveBeenCalledTimes(2)
+    expect(fetchWidgetData).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      authorizationPredicate: { sql: '(owner_id = ?)', params: [userId] },
+    }))
+    expect(results).toEqual([
+      expect.objectContaining({ id: 'scoped-ok', ok: true, data: expect.objectContaining({ value: 42 }) }),
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      expect.objectContaining({ id: 'open-ok', ok: true, data: expect.objectContaining({ value: 99 }) }),
+    ])
+  })
+
+  test('caches per-entity approved organizations in multi-org batches and scopes each widget service independently', async () => {
+    const siblingOrgId = '44444444-4444-4444-8444-444444444444'
+    const {
+      resolveOrganizationScopeForRequest,
+      resolveFeatureScopedOrganizationIds,
+    } = jest.requireMock('@open-mercato/core/modules/directory/utils/organizationScope') as {
+      resolveOrganizationScopeForRequest: jest.Mock
+      resolveFeatureScopedOrganizationIds: jest.Mock
+    }
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+
+    rbacService.resolveFeatureOrganizationAccess = jest.fn()
+    try {
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId, siblingOrgId],
+        allowedIds: [organizationId, siblingOrgId],
+        tenantId,
+      })
+      analyticsRegistry.getRequiredFeatures.mockImplementation((entityType: string) => {
+        if (entityType === 'sales:orders') return ['sales.orders.view']
+        if (entityType === 'customers:deals') return ['customers.deals.view']
+        if (entityType === 'hr:payroll') return ['hr.payroll.view']
+        return null
+      })
+      resolveFeatureScopedOrganizationIds.mockImplementation(
+        async ({ requiredFeatures }: { requiredFeatures: string[] }) => {
+          if (requiredFeatures.includes('sales.orders.view')) return [organizationId]
+          if (requiredFeatures.includes('customers.deals.view')) return [organizationId, siblingOrgId]
+          return []
+        },
+      )
+      fetchWidgetData.mockResolvedValue({
+        value: 10,
+        data: [],
+        metadata: { fetchedAt: '2026-12-10T00:00:00.000Z', recordCount: 1 },
+      })
+
+      const request = new Request('http://localhost/api/dashboards/widgets/data/batch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          requests: [
+            { id: 'orders-1', request: { entityType: 'sales:orders', metric: { field: 'id', aggregate: 'count' } } },
+            { id: 'orders-2', request: { entityType: 'sales:orders', metric: { field: 'id', aggregate: 'count' } } },
+            { id: 'deals-1', request: { entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' } } },
+            { id: 'payroll-1', request: { entityType: 'hr:payroll', metric: { field: 'id', aggregate: 'count' } } },
+          ],
+        }),
+      })
+
+      const response = await POST(request)
+      const results = await readResults(response)
+
+      expect(response.status).toBe(200)
+      // Resolved once per distinct entityType (3), not once per widget (4).
+      expect(resolveFeatureScopedOrganizationIds).toHaveBeenCalledTimes(3)
+      expect(results).toEqual([
+        expect.objectContaining({ id: 'orders-1', ok: true }),
+        expect.objectContaining({ id: 'orders-2', ok: true }),
+        expect.objectContaining({ id: 'deals-1', ok: true }),
+        { id: 'payroll-1', ok: false, error: 'Forbidden' },
+      ])
+      const createdScopes = createWidgetDataService.mock.calls.map(([, scope]) => scope.organizationIds)
+      expect(createdScopes).toEqual([
+        [organizationId],
+        [organizationId, siblingOrgId],
+      ])
+      expect(mockBeforeInterceptors).toHaveBeenCalledTimes(3)
+      expect(mockBeforeInterceptors.mock.calls[0][0].context.organizationIds).toEqual([organizationId])
+      expect(mockBeforeInterceptors.mock.calls[1][0].context.organizationIds).toEqual([organizationId])
+      expect(mockBeforeInterceptors.mock.calls[2][0].context.organizationIds).toEqual([organizationId, siblingOrgId])
+    } finally {
+      delete rbacService.resolveFeatureOrganizationAccess
+    }
+  })
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 })

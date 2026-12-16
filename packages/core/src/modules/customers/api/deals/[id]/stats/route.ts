@@ -9,6 +9,18 @@ import { CustomerDeal, CustomerPipeline } from '../../../../data/entities'
 import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+<<<<<<< HEAD
+=======
+import {
+  resolveRouteRecordReadGuard,
+  type RecordReadGuard,
+  type RecordReadOrmScope,
+} from '@open-mercato/shared/lib/access/route'
+import { isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type RecordAccessMeta } from '@open-mercato/shared/lib/access/types'
+import { applyRecordReadOrmScope, customerRowAccessFilter } from '../../../../lib/recordAccess'
+import { E } from '#generated/entities.ids.generated'
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { decimalToString, decimalToNumber, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
@@ -50,6 +62,46 @@ function calculateSalesCycleDays(createdAt: Date, closedAt: Date): number {
   return Math.floor(diffMs / 86400000)
 }
 
+<<<<<<< HEAD
+=======
+function compareScopeIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+async function canQueryDealValueAmount(recordAccess: RecordReadGuard): Promise<boolean> {
+  const fieldHook = recordAccess.access.fieldHook
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
+  if (!recordAccess.subject) return false
+  try {
+    await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
+      filter: ['value_amount'],
+      sort: [],
+      group: [],
+      aggregate: [],
+      search: [],
+    })
+    return true
+  } catch (err) {
+    if (isAccessFieldQueryDeniedError(err)) return false
+    throw err
+  }
+}
+
+async function countReadableDeals(
+  em: EntityManager,
+  recordAccess: RecordReadGuard,
+  accessScope: RecordReadOrmScope,
+  baseWhere: Record<string, unknown>,
+): Promise<number> {
+  const where: Record<string, unknown> = { ...baseWhere }
+  if (accessScope.kind === 'rows') {
+    Object.assign(where, await customerRowAccessFilter(em, recordAccess, E.customers.customer_deal))
+  }
+  if (!applyRecordReadOrmScope(where, accessScope)) return 0
+  return em.count(CustomerDeal, where)
+}
+
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 export async function GET(request: Request, context: { params?: Record<string, unknown> }) {
   const { translate } = await resolveTranslations()
   const parsedParams = paramsSchema.safeParse(context.params)
@@ -88,6 +140,47 @@ export async function GET(request: Request, context: { params?: Record<string, u
     return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
   }
 
+<<<<<<< HEAD
+=======
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
+  const rawReadFields = {
+    id: deal.id,
+    value_amount: deal.valueAmount ?? null,
+    value_currency: deal.valueCurrency ?? null,
+    pipeline_id: deal.pipelineId ?? null,
+    loss_reason_id: deal.lossReasonId ?? null,
+    closure_outcome: deal.closureOutcome ?? null,
+  }
+  const projectedReadFields: Record<string, unknown> = recordAccess.isActive
+    ? await recordAccess.projectRecord(E.customers.customer_deal, rawReadFields)
+    : rawReadFields
+  const accessFields = (projectedReadFields[RECORD_ACCESS_META_KEY] as RecordAccessMeta | undefined)?.fields
+  const isFieldReadable = (key: keyof typeof rawReadFields): boolean => {
+    if (!recordAccess.isActive) return true
+    const level = accessFields?.[key]
+    if (level === 'hidden' || level === 'masked') return false
+    if (!Object.prototype.hasOwnProperty.call(projectedReadFields, key)) return false
+    const projectedValue = projectedReadFields[key]
+    if (projectedValue === undefined) return false
+    if (projectedValue !== rawReadFields[key]) return false
+    const mask = recordAccess.access.fieldHook?.maskValue?.(E.customers.customer_deal, key)
+    if (mask !== undefined && projectedValue === mask) return false
+    return true
+  }
+
+  const canReadClosureOutcome = isFieldReadable('closure_outcome')
+  if (!canReadClosureOutcome) {
+    return NextResponse.json(
+      { error: translate('api.errors.forbidden', 'Forbidden') },
+      { status: 403 },
+    )
+  }
+
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   if (!deal.closureOutcome) {
     return badRequest(translate('customers.errors.deal_not_closed', 'Deal is not closed'), 'DEAL_NOT_CLOSED')
   }
@@ -95,7 +188,49 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const now = new Date()
   const weekStart = startOfIsoWeek(now)
   const quarterStart = startOfQuarter(now)
+<<<<<<< HEAD
   const dealsClosedThisPeriod = await em.count(CustomerDeal, {
+=======
+  const cache = !recordAccess.isActive && isCrudCacheEnabled() && deal.tenantId ? resolveCrudCache(container) : null
+  const cacheKey = cache
+    ? `${DEAL_STATS_CACHE_NAMESPACE}:${createHash('sha256').update(JSON.stringify({
+      tenantId: deal.tenantId,
+      organizationId: deal.organizationId,
+      dealId: deal.id,
+      canViewPipeline,
+      weekStart,
+      quarterStart,
+      scope: {
+        isSuperAdmin: auth.isSuperAdmin === true,
+        homeOrganizationId: auth.orgId,
+        tenantId: scope?.tenantId,
+        selectedId: scope?.selectedId,
+        allowedIds: scope?.allowedIds ? [...scope.allowedIds].sort(compareScopeIds) : scope?.allowedIds,
+        filterIds: scope?.filterIds ? [...scope.filterIds].sort(compareScopeIds) : scope?.filterIds,
+      },
+    })).digest('hex')}`
+    : null
+
+  if (cache && cacheKey) {
+    try {
+      const cached = await runWithCacheTenant(deal.tenantId, () => cache.get(cacheKey))
+      const parsed = dealStatsResponseSchema.safeParse(cached)
+      if (parsed.success) return NextResponse.json(parsed.data)
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.deal_stats_cache_read_failed' })
+      debugCrudCache('get-failed', { resource: DEAL_STATS_CACHE_NAMESPACE })
+    }
+  }
+
+  const canReadValueAmount = isFieldReadable('value_amount') && (await canQueryDealValueAmount(recordAccess))
+  const canReadValueCurrency = isFieldReadable('value_currency')
+  const canReadPipelineId = isFieldReadable('pipeline_id')
+  const canReadLossReasonId = isFieldReadable('loss_reason_id')
+
+  const dealAccessScope = await recordAccess.ormScope(E.customers.customer_deal, em, CustomerDeal)
+
+  const dealsClosedThisPeriod = await countReadableDeals(em, recordAccess, dealAccessScope, {
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     organizationId: deal.organizationId,
     tenantId: deal.tenantId,
     closureOutcome: deal.closureOutcome,
@@ -104,8 +239,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
   })
 
   let dealRankInQuarter: number | null = null
-  if (deal.closureOutcome === 'won' && deal.valueAmount !== null) {
-    const higherValueDeals = await em.count(CustomerDeal, {
+  if (canReadValueAmount && deal.closureOutcome === 'won' && deal.valueAmount !== null) {
+    const higherValueDeals = await countReadableDeals(em, recordAccess, dealAccessScope, {
       organizationId: deal.organizationId,
       tenantId: deal.tenantId,
       closureOutcome: 'won',
@@ -116,7 +251,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
     dealRankInQuarter = higherValueDeals + 1
   }
 
+<<<<<<< HEAD
   const pipeline = deal.pipelineId
+=======
+  const pipeline = canViewPipeline && canReadPipelineId && deal.pipelineId
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     ? await findOneWithDecryption(
       em,
       CustomerPipeline,
@@ -127,7 +266,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     : null
 
   let lossReasonLabel: string | null = null
-  if (deal.lossReasonId) {
+  if (canReadLossReasonId && deal.lossReasonId) {
     const dictionaryEntry = await findOneWithDecryption(
       em,
       DictionaryEntry,
@@ -149,20 +288,41 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  const dealValue = parseDecimal(deal.valueAmount)
+  const dealValue = canReadValueAmount ? parseDecimal(deal.valueAmount) : null
 
   return NextResponse.json({
     dealValue: dealValue ? decimalToNumber(dealValue) : null,
     dealValueExact: dealValue ? decimalToString(dealValue) : null,
-    dealCurrency: deal.valueCurrency ?? null,
+    dealCurrency: canReadValueCurrency ? (deal.valueCurrency ?? null) : null,
     closureOutcome: deal.closureOutcome,
     closedAt: deal.updatedAt.toISOString(),
-    pipelineName: pipeline?.name ?? null,
+    pipelineName: canReadPipelineId ? (pipeline?.name ?? null) : null,
     dealsClosedThisPeriod,
     salesCycleDays: calculateSalesCycleDays(deal.createdAt, deal.updatedAt),
     dealRankInQuarter,
+<<<<<<< HEAD
     lossReason: lossReasonLabel,
   })
+=======
+    lossReason: canReadLossReasonId ? lossReasonLabel : null,
+  }
+
+  if (cache && cacheKey) {
+    const tags = DEAL_STATS_COLLECTIONS.flatMap((resource) =>
+      buildCollectionTags(resource, deal.tenantId, [deal.organizationId]),
+    )
+    try {
+      await runWithCacheTenant(deal.tenantId, () =>
+        cache.set(cacheKey, payload, { tags, ttl: DEAL_STATS_CACHE_TTL_MS }),
+      )
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.deal_stats_cache_write_failed' })
+      debugCrudCache('set-failed', { resource: DEAL_STATS_CACHE_NAMESPACE })
+    }
+  }
+
+  return NextResponse.json(payload)
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 }
 
 const dealStatsResponseSchema = z.object({

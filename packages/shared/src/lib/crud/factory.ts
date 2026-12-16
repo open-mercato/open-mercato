@@ -1751,12 +1751,26 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return json({ items: [], total: 0, page, pageSize, totalPages: 0 })
       }
 
+<<<<<<< HEAD
       const beforeInterceptors = await applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
         query: (validated as Record<string, unknown>),
       })
+=======
+      // Interceptors receive shallow copies, so one that edits a nested value in
+      // place (an array from a repeated parameter) would also change `validated`.
+      // Hand them an isolated copy and detect rewrites against a snapshot taken
+      // before they run.
+      const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
+      const beforeInterceptors = await runOnPrimary(() => applyInterceptorsBefore({
+        ctx,
+        request,
+        method: 'GET',
+        query: cloneInterceptorQuery(validated as Record<string, unknown>),
+      }))
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
         return beforeInterceptors.errorResponse
@@ -1775,7 +1789,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const parsedIds = parseIdsParam(queryParams.ids)
       const idsParamProvided = isIdsParamProvided(queryParams.ids)
 
-      await opts.hooks?.beforeList?.(validated as any, ctx)
+      if (opts.hooks?.beforeList) {
+        await runOnPrimary(async () => {
+          await opts.hooks!.beforeList!(validated as any, ctx)
+        })
+      }
       profiler.mark('before_list_hook')
 
       const availableFormats = resolveAvailableExportFormats(opts.list)
@@ -1788,6 +1806,21 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
+<<<<<<< HEAD
+=======
+      const listRowAccess = withContributedAccessTerms(
+        await runOnPrimary(() => resolveListRowAccess(request, ctx)),
+        contributedAccessTerms,
+      )
+      const listFieldHook = getRecordAccess(ctx.container).fieldHook
+      const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
+      const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (
+        projectFieldAccess ? projectFieldAccess(items) : items
+      )
+      const projectPayloadItems = async (payload: { items?: unknown }) => {
+        if (projectFieldAccess && Array.isArray(payload.items)) payload.items = await projectFieldAccess(payload.items)
+      }
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
       const resolveFullExportBaseFilters = async () => {
         if (!opts.list?.buildFilters) return {} as Where<Record<string, unknown>>

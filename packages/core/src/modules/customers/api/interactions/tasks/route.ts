@@ -18,6 +18,13 @@ import {
   sortTodoRows,
 } from '../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
+=======
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents } from '../../../lib/recordAccess'
+import { CustomerInteraction } from '../../../data/entities'
+import { E } from '#generated/entities.ids.generated'
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 const logger = createLogger('customers')
 
@@ -67,8 +74,22 @@ export async function GET(request: Request): Promise<Response> {
     }
     const search = normalizeTodoSearch(query.search)
     const queryEngine = container.resolve('queryEngine') as QueryEngine
+<<<<<<< HEAD
+=======
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
+    const filterReadableTodoRows = async (rows: CustomerTodoRow[]): Promise<CustomerTodoRow[]> => {
+      if (!recordAccess.isActive || rows.length === 0) return rows
+      return filterRowsByCustomerParents(
+        recordAccess,
+        await filterReadableCanonicalTodoRows(recordAccess, rows),
+        readTodoParents,
+      )
+    }
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
     if (flags.unified) {
+      const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
       const canonical = await listCanonicalTodoRows(
         em,
         container,
@@ -80,6 +101,7 @@ export async function GET(request: Request): Promise<Response> {
           pagination: exportAll ? null : { page: query.page, pageSize: query.pageSize },
           searchText: search,
           isUnrestricted,
+<<<<<<< HEAD
         },
       )
       const total = canonical.total
@@ -98,6 +120,62 @@ export async function GET(request: Request): Promise<Response> {
           MERGED_TASK_FETCH_CAP,
           Math.max(query.pageSize, query.page * query.pageSize + query.pageSize),
         )
+=======
+          accessScope: interactionAccessScope,
+          recordAccess,
+        },
+      )
+      return NextResponse.json({
+        items: canonical.items,
+        total: canonical.total,
+        page: exportAll ? 1 : query.page,
+        pageSize: exportAll ? canonical.items.length : query.pageSize,
+        totalPages: exportAll ? 1 : Math.max(1, Math.ceil(canonical.total / query.pageSize)),
+      })
+    }
+
+    if (search) {
+      const result = await searchMergedTodoRows(
+        em, container, queryEngine, auth, selectedOrganizationId, organizationIds,
+        {
+          entityId: query.entityId,
+          exportAll,
+          isUnrestricted,
+          page: query.page,
+          pageSize: query.pageSize,
+          search,
+          ...(recordAccess.isActive ? { filterReadable: filterReadableTodoRows } : {}),
+        },
+      )
+      return NextResponse.json(result)
+    }
+
+    if (!exportAll) {
+      const merged = await listMergedTodoPage(
+        em,
+        queryEngine,
+        container,
+        auth,
+        selectedOrganizationId,
+        organizationIds,
+        {
+          entityId: query.entityId,
+          page: query.page,
+          pageSize: query.pageSize,
+          isUnrestricted,
+          recordAccess,
+        },
+      )
+      return NextResponse.json({
+        items: merged.items,
+        total: merged.total,
+        page: query.page,
+        pageSize: query.pageSize,
+        totalPages: Math.max(1, Math.ceil(merged.total / query.pageSize)),
+      })
+    }
+
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     const [legacyRows, canonicalRows] = await Promise.all([
       listLegacyTodoRows(em, queryEngine, auth.tenantId, organizationIds, query.entityId, {
         limit: legacyWindow,

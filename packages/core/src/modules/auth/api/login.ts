@@ -11,7 +11,24 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+<<<<<<< HEAD
 import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+=======
+import {
+  checkAuthRateLimit,
+  resetAuthRateLimit,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  AUTH_RATE_LIMIT_CLIENT_COOKIE,
+  AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
+  createAuthRateLimitClientToken,
+} from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AUTH_DEVICE_COOKIE,
+  buildAuthDeviceCookieOptions,
+  resolveOrCreateLoginDevice,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -192,8 +209,49 @@ async function handleLoginRequest(req: Request) {
     // guidance is delivered out-of-band via the activation/login link.
     user = users.length === 1 ? users[0] : null
   }
+<<<<<<< HEAD
   // Always verify the password — verifyPassword runs a constant-time bcrypt
   // comparison even when the user is missing or has no hash — so unknown-email,
+=======
+  const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
+  const loginEventScope = {
+    tenantId: user?.tenantId ? String(user.tenantId) : null,
+    organizationId: user?.organizationId ? String(user.organizationId) : null,
+  }
+  const loginEventOptions = {
+    ...loginEventScope,
+    persistent: true,
+    skipPersistentSubscribersInline: true,
+  }
+  async function emitLoginEvent(
+    event: 'auth.login.success' | 'auth.login.failed',
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null },
+    attemptId: string,
+  ): Promise<void> {
+    try {
+      await emitAuthEvent(event, {
+        ...payload,
+        ...loginEventScope,
+        ...resolveLoginClientMeta(req, container),
+        attemptId,
+      }, loginEventOptions)
+    } catch {
+      const message = 'Failed to enqueue login event'
+      reportLoginFailure(new Error(message), 'auth.login_event_enqueue_failed', message)
+    }
+  }
+  const loginEmail = parsed.data.email
+  const loginUserId = user ? String(user.id) : null
+  function emitLoginFailure(reason: string): void {
+    if (signInEventsEnabled) {
+      void emitLoginEvent('auth.login.failed', { email: loginEmail, userId: loginUserId, reason }, randomUUID())
+    } else if (reason !== 'role_denied') {
+      void emitAuthEvent('auth.login.failed', { email: loginEmail, reason }).catch(() => undefined)
+    }
+  }
+  // Always verify the password — verifyPassword runs a password-hash
+  // verification even when the user is missing or has no hash — so unknown-email,
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   // wrong-password, and multi-tenant cases return an identical 401 with
   // identical latency.
   const proof = user ? capturePasswordSessionProof(user) : null
@@ -312,7 +370,21 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode },
     )
   }
+<<<<<<< HEAD
   void emitAuthEvent('auth.login.success', { id: String(user.id), email: user.email, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
+=======
+  const loginDevice = resolveOrCreateLoginDevice(req)
+  const successPayload = { id: String(user.id), email: sessionEmail }
+  if (signInEventsEnabled) {
+    void emitLoginEvent(
+      'auth.login.success',
+      { ...successPayload, ...(loginDevice ? { deviceId: loginDevice.deviceId } : {}) },
+      String(loginSession.id),
+    )
+  } else {
+    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
+  }
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
@@ -330,6 +402,22 @@ async function handleLoginRequest(req: Request) {
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
+<<<<<<< HEAD
+=======
+  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
+  if (rateLimitClientToken) {
+    res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
+      httpOnly: true,
+      path: '/api/auth',
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
+    })
+  }
+  if (loginDevice) {
+    res.cookies.set(AUTH_DEVICE_COOKIE, loginDevice.cookieValue, buildAuthDeviceCookieOptions())
+  }
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   // A successful login changes the browser's identity. The scope-selection cookies
   // (`om_selected_org`, `om_selected_tenant`) outlive sessions by design (30-day
   // client-side max-age) and `applySuperAdminScope` honors them for super-admins

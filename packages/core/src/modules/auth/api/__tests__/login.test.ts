@@ -4,7 +4,34 @@ import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/intercept
 import { POST } from '@open-mercato/core/modules/auth/api/login'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
+<<<<<<< HEAD
 import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+=======
+import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
+import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
+import {
+  PasswordHasherBusyError,
+  createPasswordHasher,
+  setPasswordHasher,
+} from '@open-mercato/shared/lib/auth/passwordHasher'
+
+jest.mock('bcryptjs', () => {
+  const actual = jest.requireActual('bcryptjs')
+  return { ...actual, compare: jest.fn((...args: [string, string]) => actual.compare(...args)) }
+})
+import {
+  checkAuthRateLimit,
+  resetAuthRateLimit,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  AUTH_RATE_LIMIT_CLIENT_COOKIE,
+  createAuthRateLimitClientToken,
+} from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AUTH_DEVICE_COOKIE,
+  createAuthDeviceToken,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 import { NextResponse } from 'next/server'
 
 const tenantId = randomUUID()
@@ -678,3 +705,433 @@ describe('account enumeration hardening (issue #2242)', () => {
     expect(authServiceMock.verifyPassword).toHaveBeenCalledWith(null, 'secret')
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('POST /api/auth/login — password work profile across rejections', () => {
+  const realVerify = (user: unknown, password: string) =>
+    new AuthService({} as never).verifyPassword(user as never, password)
+  let storedHash = ''
+
+  beforeAll(async () => {
+    storedHash = await bcryptHash('secret', 4)
+  })
+
+  beforeEach(() => {
+    registerApiInterceptors([])
+    jest.clearAllMocks()
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    authServiceMock.verifyPassword.mockImplementation(realVerify as never)
+  })
+
+  afterEach(() => {
+    authServiceMock.verifyPassword.mockImplementation(async () => true)
+    setPasswordHasher(null)
+  })
+
+  function installCountingHasher() {
+    const argon2 = {
+      hash: jest.fn(async () => '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI'),
+      verify: jest.fn(async () => false),
+    }
+    setPasswordHasher(createPasswordHasher(
+      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 } },
+      { loadArgon2: async () => argon2 },
+    ))
+    return argon2
+  }
+
+  async function profileOf(setup: () => void, password: string) {
+    const argon2 = installCountingHasher()
+    jest.mocked(bcryptCompare).mockClear()
+    setup()
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password }),
+    }))
+    return {
+      status: response.status,
+      work: {
+        argon2Hash: argon2.hash.mock.calls.length,
+        argon2Verify: argon2.verify.mock.calls.length,
+        bcrypt: jest.mocked(bcryptCompare).mock.calls.length,
+      },
+    }
+  }
+
+  const activeUser = () => ({ id: 1, email: 'user@example.com', passwordHash: storedHash, tenantId, organizationId: orgId })
+
+  test('a correct password on a deactivated or inactive-tenant account costs the same as a wrong password', async () => {
+    const wrongPassword = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
+    }, 'wrong-password')
+    const unknownAccount = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
+    }, 'secret')
+    const deactivated = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([{ ...activeUser(), isConfirmed: false }])
+    }, 'secret')
+    const inactiveTenant = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
+      mockTenantLookup.mockResolvedValueOnce(null as never)
+    }, 'secret')
+
+    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: 1, argon2Verify: 1, bcrypt: 1 } })
+    expect(unknownAccount).toEqual(wrongPassword)
+    expect(deactivated).toEqual(wrongPassword)
+    expect(inactiveTenant).toEqual(wrongPassword)
+  })
+
+  test('answers a full password-hashing queue with a generic 503 and Retry-After', async () => {
+    authServiceMock.verifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError() as never)
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('1')
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+})
+
+const redisUrl = process.env.QUEUE_TEST_REDIS_URL
+const describeWithRedis = redisUrl ? describe : describe.skip
+
+describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () => {
+  const compoundConfig = readEndpointRateLimitConfig('LOGIN', {
+    points: 5, duration: 60, blockDuration: 60, keyPrefix: 'login',
+  })
+  const ipConfig = readEndpointRateLimitConfig('LOGIN_IP', {
+    points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
+  })
+  const readinessConfig = { points: 100, duration: 10, keyPrefix: 'ready', requireShared: true }
+  const proxyIp = '192.0.2.40'
+  let originalEnv: NodeJS.ProcessEnv
+  let email: string
+  let namespace: string
+  let disconnected = false
+
+  async function connectSharedLimiter() {
+    const service = new RateLimiterService({
+      enabled: true, strategy: 'redis', redisUrl, keyPrefix: namespace, trustProxyDepth: 1,
+    })
+    mockSharedService = service
+    await service.initialize()
+    disconnected = false
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const result = await service.consume('probe', readinessConfig)
+      if (!result.degraded && result.allowed) return
+      await delay(50)
+    }
+    throw new Error('[internal] Redis rate limiter did not become ready')
+  }
+
+  function signIn(password = 'secret', trustedAddress = false) {
+    return POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: trustedAddress ? { 'x-forwarded-for': proxyIp } : {},
+      body: makeFormData({ email, password }),
+    }))
+  }
+
+  beforeEach(async () => {
+    originalEnv = process.env
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      OM_TEST_AUTH_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_LOGIN_REQUIRE_SHARED: 'true',
+    }
+    namespace = `staff-login-test:${randomUUID()}`
+    email = `staff-${randomUUID()}@example.test`
+    jest.clearAllMocks()
+    registerApiInterceptors([])
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    const actual = jest.requireActual<typeof import('@open-mercato/core/modules/auth/lib/rateLimitCheck')>(
+      '@open-mercato/core/modules/auth/lib/rateLimitCheck',
+    )
+    jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
+    jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
+    await connectSharedLimiter()
+  })
+
+  afterEach(async () => {
+    try {
+      if (mockSharedService) {
+        if (disconnected) await connectSharedLimiter()
+        const accountHash = computeEmailHash(email)
+        await Promise.all([
+          mockSharedService.delete('probe', readinessConfig),
+          mockSharedService.delete(proxyIp, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(`identifier:${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+          mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+        ])
+      }
+    } finally {
+      await mockSharedService?.destroy()
+      mockSharedService = null
+      process.env = originalEnv
+    }
+  })
+
+  it('resets the shared account counter after a successful sign-in with a trusted address', async () => {
+    const config = { ...compoundConfig, requireShared: true }
+    const key = `${proxyIp}:${computeEmailHash(email)}`
+    await mockSharedService?.consume(key, config)
+    expect(await mockSharedService?.get(key, config)).toMatchObject({ consumedPoints: 1 })
+    expect((await signIn('secret', true)).status).toBe(200)
+    expect(await mockSharedService?.get(key, config)).toBeNull()
+  })
+
+  it('enforces the fallback rate limit through Redis before creating a session', async () => {
+    const config = { ...compoundConfig, requireShared: true }
+    const key = `${RATE_LIMIT_FALLBACK_KEY}:${computeEmailHash(email)}`
+    for (let point = 0; point < config.points; point += 1) {
+      await mockSharedService?.consume(key, config)
+    }
+    const response = await signIn()
+    expect(response.status).toBe(429)
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 503 without a session during a disconnected shared store and recovers after reconnecting', async () => {
+    await mockSharedService?.destroy()
+    disconnected = true
+    const trusted = await signIn('secret', true)
+    const fallback = await signIn('incorrect')
+    expect(trusted.status).toBe(503)
+    expect(fallback.status).toBe(503)
+    expect(await trusted.json()).toEqual(await fallback.json())
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+
+    process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'false'
+    expect((await signIn()).status).toBe(200)
+    process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'true'
+    process.env.RATE_LIMIT_ENABLED = 'false'
+    expect((await signIn()).status).toBe(200)
+    process.env.RATE_LIMIT_ENABLED = 'true'
+
+    await connectSharedLimiter()
+    expect((await signIn()).status).toBe(200)
+  })
+})
+
+describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)', () => {
+  let originalEnv: NodeJS.ProcessEnv
+  let email: string
+
+  function installRealRateLimiter(trustProxyDepth: number) {
+    mockSharedService = new RateLimiterService({
+      enabled: true,
+      strategy: 'memory',
+      keyPrefix: `rl-${randomUUID()}`,
+      trustProxyDepth,
+    })
+  }
+
+  function submitLogin(password: string, headers: Record<string, string> = {}) {
+    return POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers,
+      body: makeFormData({ email, password }),
+    }))
+  }
+
+  beforeEach(() => {
+    originalEnv = process.env
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      OM_TEST_AUTH_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_LOGIN_REQUIRE_SHARED: 'false',
+    }
+    email = `user-${randomUUID()}@example.test`
+    jest.clearAllMocks()
+    registerApiInterceptors([])
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    authServiceMock.verifyPassword.mockImplementation(async (_user: unknown, password: string) => password === 'correct-password')
+    const actual = jest.requireActual<typeof import('@open-mercato/core/modules/auth/lib/rateLimitCheck')>(
+      '@open-mercato/core/modules/auth/lib/rateLimitCheck',
+    )
+    jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
+    jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
+  })
+
+  afterEach(async () => {
+    await mockSharedService?.destroy()
+    mockSharedService = null
+    process.env = originalEnv
+    authServiceMock.verifyPassword.mockImplementation(async () => true)
+  })
+
+  function extractRateLimitCookie(res: Response): string | null {
+    const setCookie = res.headers.get('set-cookie') ?? ''
+    const match = setCookie.match(new RegExp(`${AUTH_RATE_LIMIT_CLIENT_COOKIE}=([^;,]+)`))
+    return match ? `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${match[1]}` : null
+  }
+
+  test('with trustProxyDepth=0, 5 wrong guesses strictly block attempt #6 pre-auth (no brute-force bypass)', async () => {
+    installRealRateLimiter(0)
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const res = await submitLogin(`wrong-${attempt}`)
+      expect(res.status).toBe(401)
+    }
+
+    // Attempt #6 is rejected pre-auth before verifyPassword — even if the password is correct
+    authServiceMock.verifyPassword.mockClear()
+    const sixth = await submitLogin('correct-password')
+    expect(sixth.status).toBe(429)
+    expect(sixth.headers.get('Retry-After')).toBeTruthy()
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('with trustProxyDepth=0, a returning browser with its signed om_rl_client cookie still signs in after an anonymous flood', async () => {
+    installRealRateLimiter(0)
+
+    // Legitimate user signed in previously and received the HttpOnly signed om_rl_client cookie
+    const initialLogin = await submitLogin('correct-password')
+    expect(initialLogin.status).toBe(200)
+    const returningCookie = extractRateLimitCookie(initialLogin)
+    expect(returningCookie).toBeTruthy()
+    expect(initialLogin.headers.get('set-cookie')).toMatch(/om_rl_client=[^;]+;.*HttpOnly/i)
+
+    // Anonymous attacker floods the target email beyond both LOGIN (5) and LOGIN_IP (20) ceilings
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      const res = await submitLogin(`wrong-${attempt}`)
+      expect([401, 429]).toContain(res.status)
+    }
+    expect((await submitLogin('wrong-extra')).status).toBe(429)
+
+    // Returning legitimate user presenting their valid signed cookie is isolated from global:<emailHash>
+    const returningLogin = await submitLogin('correct-password', { cookie: returningCookie! })
+    expect(returningLogin.status).toBe(200)
+
+    // Returning browser still obeys the exact same 5/min pre-auth compound limit on its own bucket
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await submitLogin(`typo-${attempt}`, { cookie: returningCookie! })).status).toBe(401)
+    }
+    authServiceMock.verifyPassword.mockClear()
+    const blockedReturning = await submitLogin('correct-password', { cookie: returningCookie! })
+    expect(blockedReturning.status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+  })
+
+  test('with trustProxyDepth=0, forged or wrong-email om_rl_client cookies cannot bypass global:<emailHash> blocking', async () => {
+    installRealRateLimiter(0)
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await submitLogin(`wrong-${attempt}`)).status).toBe(401)
+    }
+
+    const forgedCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v1.${'1'.repeat(32)}.${'2'.repeat(64)}`
+    const otherEmailCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${createAuthRateLimitClientToken('attacker@example.test')}`
+
+    authServiceMock.verifyPassword.mockClear()
+    expect((await submitLogin('correct-password', { cookie: forgedCookie })).status).toBe(429)
+    expect((await submitLogin('correct-password', { cookie: otherEmailCookie })).status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+  })
+
+  test('with a trusted clientIp (trustProxyDepth=1), normal pre-auth IP+compound blocking is unchanged', async () => {
+    installRealRateLimiter(1)
+    const attackerHeaders = { 'x-forwarded-for': '198.51.100.25' }
+    const victimHeaders = { 'x-forwarded-for': '203.0.113.42' }
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await submitLogin(`wrong-${attempt}`, attackerHeaders)).status).toBe(401)
+    }
+
+    // 6th request from the same trusted IP is blocked pre-auth even with the correct password
+    authServiceMock.verifyPassword.mockClear()
+    const blocked = await submitLogin('correct-password', attackerHeaders)
+    expect(blocked.status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+
+    // Legitimate user from another IP is unaffected and succeeds
+    const legitimate = await submitLogin('correct-password', victimHeaders)
+    expect(legitimate.status).toBe(200)
+  })
+})
+
+describe('POST /api/auth/login device identity cookie', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true' })
+    registerApiInterceptors([])
+    jest.clearAllMocks()
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    jest.mocked(checkAuthRateLimit).mockResolvedValue({ error: null, compoundKey: null })
+    authServiceMock.verifyPassword.mockResolvedValue(true)
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  test('mints om_device_id cookie and emits deviceId on durable login success, reuses valid cookie, and replaces forged cookie', async () => {
+    const first = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Firefox/132 on Linux' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(first.status).toBe(200)
+    const firstSetCookie = first.headers.get('set-cookie') ?? ''
+    const match = firstSetCookie.match(new RegExp(`${AUTH_DEVICE_COOKIE}=([^;,]+)`))
+    expect(match).toBeTruthy()
+    expect(firstSetCookie).toMatch(/om_device_id=v1\.[a-f0-9]{32}\.[a-f0-9]{64};.*Path=\/api\/auth;.*HttpOnly;.*SameSite=lax/i)
+    const firstDeviceId = match![1].split('.')[1]
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ deviceId: firstDeviceId }),
+      expect.objectContaining({ persistent: true }),
+    )
+
+    jest.mocked(emitAuthEvent).mockClear()
+    const second = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'user-agent': 'Firefox/132 on Linux',
+        cookie: `${AUTH_DEVICE_COOKIE}=${match![1]}`,
+      },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(second.status).toBe(200)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ deviceId: firstDeviceId }),
+      expect.objectContaining({ persistent: true }),
+    )
+
+    jest.mocked(emitAuthEvent).mockClear()
+    const forgedId = 'a'.repeat(32)
+    const forged = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'user-agent': 'Firefox/132 on Linux',
+        cookie: `${AUTH_DEVICE_COOKIE}=v1.${forgedId}.${'0'.repeat(64)}`,
+      },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(forged.status).toBe(200)
+    const forgedCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(forgedCall).toBeDefined()
+    const emittedDeviceId = (forgedCall![1] as { deviceId?: string }).deviceId
+    expect(emittedDeviceId).toMatch(/^[a-f0-9]{32}$/)
+    expect(emittedDeviceId).not.toBe(forgedId)
+  })
+
+  test('never sets om_device_id cookie on failed login', async () => {
+    const existing = createAuthDeviceToken()!
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    const failed = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { cookie: `${AUTH_DEVICE_COOKIE}=${existing.token}` },
+      body: makeFormData({ email: 'user@example.com', password: 'wrongpass' }),
+    }))
+    expect(failed.status).toBe(401)
+    expect(failed.headers.get('set-cookie')).toBeNull()
+  })
+})
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))

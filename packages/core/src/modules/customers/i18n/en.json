@@ -1831,6 +1831,7 @@
   "customers.errors.context_required": "Organization and tenant context required",
   "customers.errors.customer_label_tables_missing": "Customer label tables are missing. Run yarn db:migrate.",
   "customers.errors.customer_not_found": "Customer not found",
+  "customers.errors.deal_aggregate_filter_too_broad": "The filter matches more than {{max}} deals. Narrow it to calculate totals.",
   "customers.errors.deal_companies_load_failed": "Failed to load linked companies",
   "customers.errors.deal_not_closed": "Deal is not closed",
   "customers.errors.deal_not_found": "Deal not found",

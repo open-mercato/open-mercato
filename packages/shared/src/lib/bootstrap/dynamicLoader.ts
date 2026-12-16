@@ -1122,6 +1122,35 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     // and `registerCliModules` in the mercato bin right after this function returns;
     // both read the override side-registry this populates.
     await loadAppModuleOverrides(resolved.appDir)
+<<<<<<< HEAD
+=======
+    if (readSelectedCacheProviderId(process.env)) {
+      await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+    }
+    if (readRateLimitEnabled(process.env) && readSelectedRateLimitProviderId(process.env)) {
+      await loadRateLimitProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+      await prepareRateLimitProviderSelection({ skipStartupHealthcheck: true })
+    }
+    await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+    await prepareKmsDriverFromAppRoot(resolved.appDir)
+    await prepareOcrProviderFromAppRoot(resolved.appDir)
+    await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
+      generatedDir: resolved.generatedDir,
+    })
+    const fulltextSelected = Boolean(process.env.FULLTEXT_DRIVER?.trim() || process.env.MEILISEARCH_HOST?.trim())
+    const fulltextRegistrations = fulltextSelected
+      ? await loadFulltextProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+      : []
+    setFulltextProviderManifestLoader(async () => ({ fulltextProviders: fulltextRegistrations }))
+    if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
+      await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
+        generatedDir: resolved.generatedDir,
+      })
+    }
+    await loadStorageProviderManifestFromAppRoot(resolved.appDir, {
+      generatedDir: resolved.generatedDir,
+    })
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),

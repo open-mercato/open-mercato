@@ -233,7 +233,7 @@ describe('wms inventory balance bucket creation', () => {
         { ...receiveInput(5), lotId: 'cccccccc-8888-4888-8888-888888888888' },
         createCtx(em) as never,
       ),
-    ).rejects.toMatchObject({ status: 422, body: { error: 'invalid_lot' } })
+    ).rejects.toMatchObject({ status: 404, body: { error: 'wms.backend.lot.errors.notFound' } })
 
     expect(em.trx.create).not.toHaveBeenCalled()
   })

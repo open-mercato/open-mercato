@@ -7,7 +7,12 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentRun, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
+<<<<<<< HEAD
 import { buildIntegritySummary, findRawOutputKey } from '../../../lib/guardrails/integrity/summary'
+=======
+import { buildIntegritySummary } from '../../../lib/guardrails/integrity/summary'
+import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../lib/identity/userDisplayNames'
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 /**
  * Full run detail for the trace inspector: the run plus its ordered spans and
@@ -73,6 +78,29 @@ export async function GET(req: Request, ctx: RouteContext) {
       : Promise.resolve(null),
   ])
   const otel = await resolveRunOtelLink({ container, em, run })
+<<<<<<< HEAD
+=======
+  const manifestUserIds = [run.invokerUserId, run.invokerOwnerUserId, run.principalUserId, run.onBehalfOfUserId]
+  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, {
+    tenantId: auth.tenantId,
+    organizationId: run.organizationId ?? null,
+  })
+  const userNames =
+    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
+      ? await loadUserDisplayNames(
+          em,
+          { tenantId: run.tenantId, organizationId: run.organizationId },
+          [...proposals.map((proposal) => proposal.dispositionByUserId), ...manifestUserIds, review?.reviewedBy],
+          displayNameAccess,
+        )
+      : {}
+  const manifestUserNames = Object.fromEntries(
+    manifestUserIds.flatMap((userId) => {
+      const name = displayNameOf(userNames, userId)
+      return userId && name ? [[userId, name]] : []
+    }),
+  )
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
   return NextResponse.json({
     run,

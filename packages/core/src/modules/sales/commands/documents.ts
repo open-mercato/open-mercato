@@ -4889,6 +4889,11 @@ async function undoOrderGraph(
 ): Promise<void> {
   ensureOrderScope(ctx, before.order.organizationId, before.order.tenantId);
   let restored: SalesOrder | undefined;
+<<<<<<< HEAD
+=======
+  let previousStatus: string | null = null;
+  let restoredFromDeletion = false;
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -4899,11 +4904,32 @@ async function undoOrderGraph(
     },
     async (tx, exists) => {
       if (!exists && after) await throwDocumentUndoStale("order");
+<<<<<<< HEAD
       restored = await restoreOrderGraph(tx, before, exists ? after : null);
+=======
+      const snapshot = after && current ? {
+        ...before,
+        order: {
+          ...before.order,
+          addressCustomValues: await restorePrimaryAddressBags(
+            "order", before.order.addressCustomValues, after.order.addressCustomValues, current.order.addressCustomValues,
+          ),
+        },
+        addresses: await restoreAdditionalAddressBags("order", before.addresses, after.addresses, current.addresses),
+      } : before;
+      const result = await restoreOrderGraph(tx, { ...snapshot, lines: await normalizeLoggedOmnibusLines(ctx, snapshot.order, snapshot.lines) }, ctx, exists ? after : null);
+      restored = result.order;
+      previousStatus = result.previousStatus;
+      restoredFromDeletion = !result.existedBeforeRestore;
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       await tx.flush();
     },
   );
   if (!restored) return;
+<<<<<<< HEAD
+=======
+  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus, restoredFromDeletion });
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -4922,7 +4948,13 @@ async function restoreOrderGraph(
   em: EntityManager,
   snapshot: OrderGraphSnapshot,
   verified: OrderGraphSnapshot | null = null,
+<<<<<<< HEAD
 ): Promise<SalesOrder> {
+=======
+): Promise<{ order: SalesOrder; previousStatus: string | null; existedBeforeRestore: boolean }> {
+  const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
+  const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   let order = await findOneWithDecryption(
     em,
     SalesOrder,
@@ -5280,7 +5312,16 @@ async function restoreOrderGraph(
     await restorePaymentSnapshot(em, payment);
   }
 
+<<<<<<< HEAD
   return order;
+=======
+  if (snapshot.recurrence !== undefined) {
+    await em.flush();
+    await restoreOrderRecurrence(em, order, snapshot.recurrence);
+  }
+
+  return { order, previousStatus, existedBeforeRestore };
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 }
 
 const createQuoteCommand: CommandHandler<

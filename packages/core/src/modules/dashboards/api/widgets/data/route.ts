@@ -6,6 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveEntityApprovedOrganizationScope } from '../../../lib/widgetDataBatch'
 import {
   createWidgetDataService,
   WidgetDataValidationError,
@@ -58,6 +59,7 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
+<<<<<<< HEAD
   const rbacService = container.resolve<RbacService>('rbacService')
   const canReadEntity = async (entityType: string): Promise<boolean> => {
     const entityFeatures = analyticsRegistry.getRequiredFeatures(entityType)
@@ -71,15 +73,36 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+=======
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
     freshEventManager: true,
     useContext: true,
   })
 
+  const rbacService = container.resolve<RbacService>('rbacService')
+  const entityOrgAccess = await resolveEntityApprovedOrganizationScope({
+    em,
+    rbacService,
+    subject: auth.sub,
+    tenantId,
+    organizationIds,
+    rbacOrganizationId,
+    requiredFeatures: analyticsRegistry.getRequiredFeatures(parsed.data.entityType),
+    legacyFeatureSets: analyticsRegistry.getLegacyRequiredFeatures?.(parsed.data.entityType),
+  })
+  if (!entityOrgAccess.allowed) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const scopedOrganizationIds = entityOrgAccess.organizationIds
+  const effectiveRbacOrganizationId =
+    scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : rbacOrganizationId
+
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
     tenantId,
-    organizationId: rbacOrganizationId,
+    organizationId: effectiveRbacOrganizationId,
   })
 
   const interceptorResult = await runWidgetDataBeforeInterceptors(req, parsed.data, {
@@ -87,7 +110,13 @@ export async function POST(req: Request) {
     container,
     userId: auth.sub,
     tenantId,
+<<<<<<< HEAD
     organizationId: rbacOrganizationId ?? '',
+=======
+    organizationId: effectiveRbacOrganizationId ?? '',
+    organizationIds: scopedOrganizationIds ?? null,
+    auth,
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
     userFeatures,
   })
   if (!interceptorResult.ok) {
@@ -100,7 +129,11 @@ export async function POST(req: Request) {
     const cache = container.resolve<CacheStrategy>('cache')
     const service = createWidgetDataService(
       em,
+<<<<<<< HEAD
       { tenantId, organizationIds },
+=======
+      { tenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, tenantId)) },
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),

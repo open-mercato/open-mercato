@@ -145,7 +145,7 @@ async function loadOrderViaQueryEngine(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     filters: { id: { $eq: orderId } },
-    fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
+    fields: ['id', 'order_number', 'status', 'fulfillment_status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
   })
   return result.items[0] ?? null
@@ -302,7 +302,7 @@ export async function reserveInventoryForConfirmedOrder(
   const commandCtx = buildCommandContext(ctx, scope)
   const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
   if (!order || typeof order.id !== 'string') return
-  if (isCancelledOrderStatus(order.status)) return
+  if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
 
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
@@ -528,6 +528,11 @@ export async function releaseInventoryForCancelledOrder(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
+<<<<<<< HEAD:packages/core/src/modules/wms/lib/salesOrderInventoryAutomation.ts
+=======
+  const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
+  if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644)):packages/core/src/modules/wms_sales/lib/salesOrderInventoryAutomation.ts
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)

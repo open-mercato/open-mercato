@@ -11,6 +11,14 @@ import {
   resetRbacFallbackCache,
 } from '@open-mercato/core/modules/auth/services/rbacDefaultCache'
 import { DefaultAuthPrincipalService } from './services/principalService'
+<<<<<<< HEAD
+=======
+import { USER_TIME_ZONE_LOOKUP_DI_KEY } from '@open-mercato/shared/lib/date-locale/types'
+import { createUserTimeZoneLookup } from './lib/userTimeZone'
+import { isLiveInstallationSuperAdmin } from './lib/installationSuperAdmin'
+import { createAuthPrivacyHandler } from './lib/privacy'
+import { createConsentLogService, type ConsentLogService } from './lib/consentLogService'
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
 
 export { resetRbacFallbackCache }
 
@@ -40,7 +48,36 @@ export function register(container: AppContainer) {
   // Register or override core auth service
   container.register({ authService: asClass(AuthService).scoped() })
   container.register({
+<<<<<<< HEAD
     authPrincipalService: asFunction(function authPrincipalServiceFactory(cradle: { em: EntityManager }) {
+=======
+    authService: asClass(AuthService).scoped(),
+    authPrivacyHandler: asScopedService((scope) =>
+      createAuthPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        resolveOptionalCache(scope) ?? null,
+        scope.hasRegistration('consentLogService')
+          ? scope.resolve<ConsentLogService>('consentLogService')
+          : null,
+      ),
+    ),
+    consentLogService: asFunction(({ em }: { em: EntityManager }) => createConsentLogService(em)).scoped().proxy(),
+    [INSTALLATION_SUPER_ADMIN_CHECKER_DI_KEY]: asScopedService((scope): InstallationSuperAdminChecker => {
+      return (auth) => isLiveInstallationSuperAdmin(scope.resolve<EntityManager>('em'), auth)
+    }),
+    [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
+    [USER_TIME_ZONE_LOOKUP_DI_KEY]: asScopedService((scope) => createUserTimeZoneLookup(scope.resolve<EntityManager>('em'))),
+  })
+  // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every
+  // resolution so a hasher swapped in with `setPasswordHasher()` is always the one returned.
+  container.register({
+    passwordHasher: asFunction(function passwordHasherFactory() {
+      return getPasswordHasher()
+    }),
+  })
+  container.register({
+    authPrincipalService: asScopedService((container) => (asFunction(function authPrincipalServiceFactory(cradle: { em: EntityManager }) {
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
       return new DefaultAuthPrincipalService(
         cradle.em,
         resolveOptionalOrganizationHierarchyService(container),

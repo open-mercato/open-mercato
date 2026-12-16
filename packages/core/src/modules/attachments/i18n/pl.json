@@ -5,6 +5,12 @@
   "attachments.access.unauthorized": "Brak autoryzacji",
   "attachments.errors.activeContentBlocked": "Przesyłanie treści aktywnych nie jest dozwolone.",
   "attachments.errors.dangerousExecutable": "Pliki wykonywalne nie są dozwolone jako załączniki.",
+<<<<<<< HEAD
+=======
+  "attachments.errors.dataExitPrivate": "Partycja eksportu danych musi pozostać prywatna.",
+  "attachments.errors.fileNotAvailable": "Plik jest niedostępny",
+  "attachments.errors.imageDecodeFailed": "Nie udało się wyświetlić obrazu.",
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   "attachments.errors.maxUploadSize": "Załącznik przekracza maksymalny dopuszczalny rozmiar przesyłania.",
   "attachments.errors.partitionUnavailable": "Partycja załączników nie jest dostępna w tym zakresie.",
   "attachments.errors.persistenceFailed": "Nie udało się zapisać załącznika.",
@@ -12,10 +18,12 @@
   "attachments.errors.quotaExceeded": "Przekroczono limit miejsca na załączniki dla tego tenantu.",
   "attachments.errors.quotaRecoveryUnsupported": "Sterownik przechowywania nie może uczestniczyć w odzyskiwaniu limitu.",
   "attachments.errors.quotaUnavailable": "Rozliczanie limitu przestrzeni dyskowej jest niedostępne.",
+  "attachments.errors.reservedDelete": "Nie można usunąć partycji domyślnych ani systemowych.",
   "attachments.errors.selectOrganization": "Wybierz konkretną organizację przed przesłaniem załącznika.",
   "attachments.errors.storageConfigurationInvalid": "Konfiguracja magazynu załączników jest niedostępna.",
   "attachments.errors.storageFailed": "Nie udało się zapisać pliku załącznika w magazynie.",
   "attachments.errors.storagePathExists": "Docelowa ścieżka przechowywania już istnieje.",
+  "attachments.errors.systemPartitionUpload": "Ta partycja magazynu jest zarezerwowana do użytku systemowego i nie przyjmuje przesyłanych plików.",
   "attachments.errors.uploadFailed": "Przesyłanie załącznika nie powiodło się.",
   "attachments.errors.uploadServiceUnavailable": "Usługa przesyłania załączników jest niedostępna.",
   "attachments.library.actions.chooseReplacement": "Wybierz plik zastępczy",

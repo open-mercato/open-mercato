@@ -209,7 +209,24 @@ export interface EventBus {
     payload: EventPayload,
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
+<<<<<<< HEAD
+=======
+    container?: ScopedResolveContainer,
+    targetSubscriberIds?: string[],
+>>>>>>> 6d17525e81 (fix(security): remediate all 32 canonical security findings across core, enterprise, checkout, events, and CLI (#12644))
   ): Promise<QueuedDispatchResult[]>
+
+  /**
+   * Enqueue a targeted retry job for specific failed persistent subscriber IDs so
+   * already-succeeded sibling subscribers (such as outbound webhooks or workflows)
+   * are not replayed on retry.
+   */
+  enqueueQueuedRetry?(
+    event: string,
+    payload: EventPayload,
+    options?: EmitOptions,
+    targetSubscriberIds?: string[],
+  ): Promise<void>
 
   /**
    * Clear all events from the persistent queue.
