@@ -484,7 +484,7 @@ export async function setupInitialTenant(
               user.isConfirmed = true
             }
             tem.persist(user)
-            userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: base.generatedPassword ?? null })
+            userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
           } else {
             user = tem.create(User, {
               email: (encryptedPayload as any).email ?? base.email,
@@ -497,7 +497,7 @@ export async function setupInitialTenant(
               createdAt: new Date(),
             })
             tem.persist(user)
-            userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: base.generatedPassword ?? null })
+            userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
           }
           await tem.flush()
           if (base.isDemo) demoUserIds.push(user.id)
@@ -900,10 +900,11 @@ export async function syncRoleAclFor(
  */
 export async function deactivateDemoUsersIfSelfOnboardingEnabled(
   em: EntityManager,
-  { tenantId, organizationId }: TenantSetupScope,
-  demoUserIds: readonly string[],
+  scope?: TenantSetupScope,
+  demoUserIds: readonly string[] = [],
 ) {
-  if (!demoUserIds.length) return
+  if (!scope || !demoUserIds.length) return
+  const { tenantId, organizationId } = scope
   if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED) !== true) return
   if (shouldKeepDemoSuperadminDuringInit()) return
   for (const id of demoUserIds) {

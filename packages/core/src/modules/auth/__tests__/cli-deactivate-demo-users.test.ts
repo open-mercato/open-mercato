@@ -289,6 +289,18 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
     expect(rows[1]).toMatchObject({ passwordHash: null, isConfirmed: false })
     expect(flush).toHaveBeenCalledTimes(1)
   })
+
+  it('safely no-ops when called without scope or provisioned demo IDs', async () => {
+    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
+    const { em, findOne, flush } = buildEm([
+      { email: 'superadmin@acme.com', passwordHash: 'hash-super', isConfirmed: true },
+    ])
+
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+
+    expect(findOne).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
+  })
 })
 
 describe('resolveDemoUserEmails', () => {

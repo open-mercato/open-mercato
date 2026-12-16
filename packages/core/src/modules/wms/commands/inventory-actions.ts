@@ -464,6 +464,24 @@ async function upsertBalanceBucket(
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
   }
+  if (!moveSource && input.lotId) {
+    const lot = await findOneWithDecryption(
+      em,
+      InventoryLot,
+      {
+        id: input.lotId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogVariantId: input.catalogVariantId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    if (!lot) {
+      throw new CrudHttpError(422, { error: 'invalid_lot' })
+    }
+  }
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,

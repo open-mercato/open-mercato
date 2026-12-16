@@ -1653,9 +1653,13 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-interceptors.generated.ts'), {
       commandInterceptorEntries: [],
     }),
-    loadOptionalGeneratedModule(path.join(generatedDir, 'interceptors.generated.ts'), {
-      interceptorEntries: [],
-    }),
+    loadOptionalGeneratedModule(
+      path.join(generatedDir, 'interceptors.generated.ts'),
+      { interceptorEntries: [] },
+      (error) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_interceptors_load_failed' })
+      },
+    ),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'events.generated.ts'), {}),
     loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {

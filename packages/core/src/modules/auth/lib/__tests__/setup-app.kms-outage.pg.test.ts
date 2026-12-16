@@ -2,6 +2,7 @@
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
+import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -267,11 +268,16 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
         }),
       ).rejects.toThrow('SIMULATED_POST_COMMIT_FAILURE')
 
+      const hashes = [...emailHashLookupValues(adminEmail), ...emailHashLookupValues(employeeEmail)]
+      const placeholders = hashes.map(() => '?').join(', ')
       const rows = await orm!.em.getConnection().execute(
-        'select email, password_hash, is_confirmed from users where tenant_id = (select tenant_id from users order by created_at desc limit 1)',
+        `select email_hash, password_hash, is_confirmed from users where email_hash in (${placeholders})`,
+        hashes,
       )
-      const disabledRows = rows.filter((row) => row.password_hash === null && row.is_confirmed === false)
-      expect(disabledRows.length).toBeGreaterThanOrEqual(2)
+      expect(rows).toHaveLength(2)
+      for (const row of rows) {
+        expect(row).toMatchObject({ password_hash: null, is_confirmed: false })
+      }
     } finally {
       process.env = previousEnv
     }

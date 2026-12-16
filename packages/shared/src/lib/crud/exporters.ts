@@ -41,7 +41,7 @@ function escapeCsv(value: string): string {
 
 function neutralizeSpreadsheetFormula(value: string): string {
   const neutralized = value.replace(/([;\t\r\n][ "\f\v]*)(?=[=+\-@])/g, "$1'")
-  if (/^[=+\-@\t\r\n]/.test(neutralized)) {
+  if (/^(?:[\t\r\n]|[ "\f\v]*[=+\-@])/.test(neutralized)) {
     return `'${neutralized}`
   }
   return neutralized
