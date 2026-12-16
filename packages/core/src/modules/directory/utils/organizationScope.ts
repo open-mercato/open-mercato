@@ -5,7 +5,11 @@ import { z } from 'zod'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { isSessionBoundApiKey } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
-import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  SELECTED_TENANT_COOKIE,
+  isAllOrganizationsSelection,
+} from '@open-mercato/core/modules/directory/constants'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
@@ -155,7 +159,26 @@ export async function invalidateOrganizationScopeCacheForTenant(
 // selectedId/tenant overrides on one request stay independent. There is no
 // staleness risk: the memo lives only for the lifetime of one request and is
 // dropped with the request object by the GC.
-const orgScopeRequestMemo = new WeakMap<object, Map<string, Promise<OrganizationScope>>>()
+const ORG_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/orgScopeRequestMemo')
+const FEATURE_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/featureScopeRequestMemo')
+
+function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
+  const store = globalThis as Record<symbol, WeakMap<object, V> | undefined>
+  let map = store[symbol]
+  if (!map) {
+    map = new WeakMap<object, V>()
+    store[symbol] = map
+  }
+  return map
+}
+
+// Keep per-request WeakMaps on globalThis via Symbol.for so bindings written by
+// one bundled Next.js/Turbopack server chunk (e.g. DI `organizationScopeService`)
+// are visible to `resolveOrganizationScopeForRequest` in another chunk (e.g.
+// CRUD route handlers).
+const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
+  ORG_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 type BoundFeatureScope = {
   userId: string
@@ -165,7 +188,9 @@ type BoundFeatureScope = {
   outsideScope?: boolean
 }
 
-const featureScopeRequestMemo = new WeakMap<object, BoundFeatureScope>()
+const featureScopeRequestMemo = getGlobalRequestWeakMap<BoundFeatureScope>(
+  FEATURE_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 function getRequestScopeMemo(request: unknown): Map<string, Promise<OrganizationScope>> | null {
   if (!request || (typeof request !== 'object' && typeof request !== 'function')) return null
@@ -209,8 +234,8 @@ function isMalformedOrganizationSelection(selection: string | null): boolean {
 export function getSelectedOrganizationFromRequest(req: Request | { cookies?: { get: (name: string) => { value: string } | undefined }; headers?: { get(name: string): string | null } }): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_org')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -222,8 +247,8 @@ export function getSelectedTenantFromRequest(
 ): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_tenant')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_TENANT_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -876,7 +901,7 @@ export async function resolveAuthorizedOrganizationIdForRequest({
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
     const headers = 'method' in request && request.method === 'GET'
-      ? { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' }
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
       : undefined
     throw new CrudHttpError(422, {
       error: translate(

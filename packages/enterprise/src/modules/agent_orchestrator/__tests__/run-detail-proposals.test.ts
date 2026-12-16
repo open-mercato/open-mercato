@@ -31,6 +31,7 @@ const REVIEWER = '44444444-4444-4444-8444-444444444444'
 const INVOKER = '55555555-5555-4555-8555-555555555555'
 const OWNER = '77777777-7777-4777-8777-777777777777'
 const UNNAMED = '88888888-8888-4888-8888-888888888888'
+const LEGACY_MANIFEST_USER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 const PROPOSAL = {
   id: '66666666-6666-4666-8666-666666666666',
@@ -54,6 +55,7 @@ async function setup(
   proposals: unknown[],
   spans: unknown[] = [],
   options: { features?: string[]; rbacService?: unknown } = {},
+  runFields: Record<string, unknown> = {},
 ) {
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
@@ -64,6 +66,7 @@ async function setup(
     agentId: 'deals.health_check',
     tenantId: TENANT,
     organizationId: ORG,
+    ...runFields,
   })
   ;(findWithDecryption as jest.Mock).mockImplementation(
     async (_em: unknown, entity: { name?: string }) => (entity?.name === 'AgentProposal' ? proposals : []),
@@ -166,25 +169,37 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
     expect(detail!.proposals[1].dispositionByName).toBeNull()
   })
 
-  it('resolves the run.manifest invoker and principal user names', async () => {
+  it('resolves the run invoker and principal user names from the run columns, not the manifest span', async () => {
     const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
     ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
-    await setup([], [{
-      id: 'span-1',
-      name: 'run.manifest',
-      kind: 'system',
-      sequence: 0,
-      attributes: {
-        'om.invoker': { kind: 'user', userId: INVOKER, apiKeyId: null, ownerUserId: OWNER },
-        'om.principal': { agentPrincipalId: 'principal-1', agentUserId: UNNAMED, onBehalfOfUserId: INVOKER },
+    await setup(
+      [],
+      [{
+        id: 'span-1',
+        name: 'run.manifest',
+        kind: 'system',
+        sequence: 0,
+        attributes: {
+          'om.invoker': { kind: 'user', userId: LEGACY_MANIFEST_USER, apiKeyId: null, ownerUserId: null },
+        },
+      }],
+      {},
+      {
+        invokerKind: 'user',
+        invokerUserId: INVOKER,
+        invokerOwnerUserId: OWNER,
+        principalId: 'principal-1',
+        principalUserId: UNNAMED,
+        onBehalfOfUserId: INVOKER,
       },
-    }])
+    )
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
     expect(body.manifestUserNames).toEqual({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
     const [, scope, ids] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
     expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
     expect([...ids]).toEqual([INVOKER, OWNER, UNNAMED, INVOKER])
+    expect([...ids]).not.toContain(LEGACY_MANIFEST_USER)
     expect(mapRunDetail(body)!.manifestUserNames).toEqual({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
   })
 

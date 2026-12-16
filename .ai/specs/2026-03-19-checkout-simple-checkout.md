@@ -1852,6 +1852,24 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 
 ## 21) Changelog
 
+### 2026-12-15 — SA2b review: a replay never re-validates the payment status
+
+- §7.2 "Payment operation key": a keyed `sales.payments.create` resolves its `statusEntryId` only after the ledger lookup, so a replay of a recorded key answers `duplicate: true` even when the status it was created with no longer resolves. A fresh keyed create and an unkeyed create still answer `400 statusInvalid` for an unresolvable status; the unkeyed validation order is unchanged.
+
+### 2026-12-14 — SA2b review: restore ledger provenance
+
+- The payment-key ledger additionally retains an immutable, unique `original_payment_id` UUID. Retirement still clears `payment_id`; restoration reconnects only the row whose original payment ID matches, regardless of the payment’s current order. Reusing the same key on different orders remains supported.
+- Migration & Backward Compatibility: the new table’s migration and schema snapshot include the additive provenance column and unique constraint. No existing public input or response changes. The upgrade note records the field.
+- Integration coverage: the real-Postgres payment-command suite creates the same key on two orders, retires the target key, moves/deletes/restores the source payment and verifies the target key stays retired while the source key replays its own payment.
+
+### 2026-12-14 — SA2b implemented: the payment operation key in `sales` (#12584)
+
+- §7.2 "Payment operation key", §14a row 6: implemented as specified, opt-in (owner decision RL-6). Without `operationKey`, `sales.payments.create` is unchanged and `paymentReference` stays repeatable. The partial unique index is `sales_payments_order_operation_key_unique`; the ledger's unique pair is `sales_payment_operation_keys_order_key_unique`. A 23505 on either is recognised by shape and constraint name, and the command re-reads the ledger on a fresh fork.
+- Clarification (money): the ledger's `amount` and `currency_code` are stored as an embedded `MoneyColumns`, `amount_amount`, `amount_currency_code` and `amount_currency_decimal_places` (AGENTS.md; RL-13 precedent). The currency is resolved with `resolveCurrency` before the transaction, for a keyed create only. A keyed create that would record a new payment in a currency the organization cannot resolve answers `400 payment_operation_key_currency_unresolved` after the existing `currency_mismatch` check and before anything is written; a lookup that failed (rather than found nothing) is rethrown so a retry can clear it; a replay never needs the lookup.
+- Clarification (where the key is read): under the order row lock, right after the `deletedAt` check and before the optimistic-lock check and every other validation. A replay therefore answers `duplicate: true` without re-running the later checks.
+- Clarification (more removal paths): besides the undo of a create and `sales.payments.delete`, `sales.orders.delete`, `restoreOrderGraph` (delete, then recreate) and the convert-to-order undo hard-delete payments with `nativeDelete(SalesPayment, { order })`. Each first retires the keys of the keyed payments it deletes, and `restorePaymentSnapshot` (redo of a create, undo of a delete, order-graph restore) sets `payment_id` back on the ledger row of the snapshot's order and key. Payment snapshots carry `operationKey` only for keyed payments, so audit snapshots taken before this change still compare equal.
+- Clarification (update): `sales.payments.update` never changes a key (`paymentUpdateSchema` omits it). Moving a keyed payment to another order with `orderId` is left as it was: the row keeps its key and the ledger keeps the creating order. No new refusal. Consequences: a keyed create on the target order with that key hits the payments index without a ledger row of its own and answers `409 payment_operation_key_conflict`; restoring the moved payment re-links the creating order's ledger row when it is the only retired row with that key.
+
 ### 2026-12-14 — v2.4.16 (CH1a implemented)
 
 - **§17 CH1a, §3.3, §3.4 (owner decision RL-15).** The session aggregate lands ahead of cart CA3. `checkout.session.create` takes the resolved `cartId` with tenant and organization and reads the live cart only through `cartService.getCheckoutView`, resolved with `tryResolve`; while `cartService` or that method is absent it answers `503 checkout_sessions_unavailable`. No route dispatches the commands until CH1b, which resolves `X-Cart-Token` to the cart and waits for CA3.

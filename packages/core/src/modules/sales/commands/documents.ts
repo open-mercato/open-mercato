@@ -140,6 +140,7 @@ import {
   type PaymentSnapshot,
 } from "./payments";
 import { resolveConvertedOrderFeeTotals } from "../lib/convertedOrderTotals";
+import { retireOrderPaymentOperationKeys } from "../lib/paymentOperationKeys";
 import {
   findOrderRecurrenceRow,
   hasRecurringPeriods,
@@ -5701,6 +5702,11 @@ async function restoreOrderGraph(
       em.getUnitOfWork().unsetIdentity(entry),
     );
   }
+  await retireOrderPaymentOperationKeys(em, {
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+    orderId: order.id,
+  });
   await em.nativeDelete(SalesPaymentAllocation, { order: order.id });
   await em.nativeDelete(SalesPayment, { order: order.id });
   const verifiedIds = (entries: ReadonlyArray<{ id: string }> | undefined) =>
@@ -8120,6 +8126,11 @@ const deleteOrderCommand: CommandHandler<
             });
             await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
           }
+          await retireOrderPaymentOperationKeys(em, {
+            tenantId: lockedOrder.tenantId,
+            organizationId: lockedOrder.organizationId,
+            orderId: order.id,
+          });
           await em.nativeDelete(SalesPaymentAllocation, { order: order.id });
           await em.nativeDelete(SalesPayment, { order: order.id });
           await em.nativeDelete(SalesDocumentAddress, {
@@ -8723,6 +8734,11 @@ const convertQuoteToOrderCommand: CommandHandler<
             });
             await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
           }
+          await retireOrderPaymentOperationKeys(em, {
+            tenantId: existingOrder.tenantId,
+            organizationId: existingOrder.organizationId,
+            orderId,
+          });
           await em.nativeDelete(SalesPaymentAllocation, { order: orderId });
           await em.nativeDelete(SalesPayment, { order: orderId });
           await em.nativeDelete(SalesDocumentAddress, {
