@@ -145,6 +145,10 @@ const listSchema = z
       .optional()
       .refine(isUuidListParam, { message: 'tagIds must be a comma-separated list of UUIDs' }),
     tagIdsEmpty: z.string().optional(),
+    recurring: z
+      .string()
+      .optional()
+      .describe('Boolean token; `true` lists only documents with a live recurring schedule. Other values are ignored.'),
     sortField: z.string().optional().describe(
       'Use documentDate to sort by placedAt, then validUntil for quotes, then createdAt.',
     ),
@@ -222,6 +226,10 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   } else if (tagIds.length) {
     filters['tag_assignments.tag_id'] = { $in: tagIds }
     filters['tag_assignments.document_kind'] = { $eq: kind }
+  }
+  if (parseBooleanToken(query.recurring) === true) {
+    filters['recurrence.id'] = { $exists: true }
+    if (kind === 'order') filters['recurrence.deleted_at'] = { $exists: false }
   }
   return filters
 }
@@ -639,6 +647,13 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
           table: 'sales_document_tag_assignments',
           from: { field: 'id' },
           to: { field: 'document_id' },
+          type: 'left' as const,
+        },
+        {
+          alias: 'recurrence',
+          table: binding.kind === 'order' ? 'sales_order_recurrences' : 'sales_quote_recurrences',
+          from: { field: 'id' },
+          to: { field: binding.kind === 'order' ? 'order_id' : 'quote_id' },
           type: 'left' as const,
         },
       ],

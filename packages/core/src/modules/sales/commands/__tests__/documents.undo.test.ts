@@ -181,7 +181,7 @@ describe('sales document create undo', () => {
     ['sales.credit_memos.create', 'creditMemo', SalesCreditMemoLine],
   ] as const)('checks scope before deleting records in %s', async (commandId, relation, lineEntity) => {
     const document = { id: 'document-1', organizationId: 'org-1', tenantId: 'tenant-1' }
-    const tx = { findOne: jest.fn(async () => document), nativeDelete: jest.fn(), remove: jest.fn(), flush: jest.fn() }
+    const tx = { findOne: jest.fn(async () => document), find: jest.fn(async () => []), nativeDelete: jest.fn(), remove: jest.fn(), flush: jest.fn() }
     const transactional = jest.fn(async (run: (em: typeof tx) => Promise<void>) => run(tx))
     const container = createContainer().register({ em: asValue({ fork: () => ({ transactional }) }) })
     const undoCommand = commandRegistry.get(commandId)?.undo

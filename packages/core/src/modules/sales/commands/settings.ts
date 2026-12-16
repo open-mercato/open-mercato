@@ -10,7 +10,15 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { SalesSettings } from '../data/entities'
-import { salesSettingsUpsertSchema, quoteValiditySettingsSaveSchema, type QuoteValiditySettingsSaveInput, type SalesSettingsUpsertInput } from '../data/validators'
+import {
+  salesSettingsUpsertSchema,
+  quoteValiditySettingsSaveSchema,
+  recurringSettingsSaveSchema,
+  type QuoteValiditySettingsSaveInput,
+  type RecurringSettingsSaveInput,
+  type SalesSettingsUpsertInput,
+} from '../data/validators'
+import { SALES_RECURRING_CANCEL_SETTLEMENTS, type SalesRecurringCancelSettlement } from '../lib/recurrence'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 import { SalesDocumentNumberGenerator } from '../services/salesDocumentNumberGenerator'
 
@@ -237,3 +245,117 @@ const saveQuoteValiditySettingsCommand: CommandHandler<QuoteValiditySettingsSave
 }
 
 registerCommand(saveQuoteValiditySettingsCommand)
+
+const recurringSettingsReplayScopeSchema = recurringSettingsSaveSchema.pick({ tenantId: true, organizationId: true })
+
+const recurringSettingsSnapshotSchema = z.object({
+  id: z.string().uuid(),
+  recurringCancelSettlement: z.enum(SALES_RECURRING_CANCEL_SETTLEMENTS),
+  updatedAt: z.string().datetime(),
+})
+
+type RecurringSettingsSnapshot = z.infer<typeof recurringSettingsSnapshotSchema>
+type RecurringSettingsSaveResult = Omit<RecurringSettingsSnapshot, 'id'> & { before: RecurringSettingsSnapshot }
+
+function snapshotRecurringSettings(settings: SalesSettings): RecurringSettingsSnapshot {
+  return {
+    id: settings.id,
+    recurringCancelSettlement: settings.recurringCancelSettlement ?? 'keep',
+    updatedAt: settings.updatedAt.toISOString(),
+  }
+}
+
+async function writeRecurringSettings(
+  em: EntityManager,
+  settings: SalesSettings,
+  settlement: SalesRecurringCancelSettlement,
+): Promise<RecurringSettingsSaveResult> {
+  const before = snapshotRecurringSettings(settings)
+  settings.recurringCancelSettlement = settlement
+  settings.updatedAt = new Date(Math.max(Date.now(), settings.updatedAt.getTime() + 1))
+  await em.flush()
+  return { recurringCancelSettlement: settlement, updatedAt: settings.updatedAt.toISOString(), before }
+}
+
+async function replayRecurringSettings(
+  ctx: CommandRuntimeContext,
+  logEntry: CommandUndoLogEntry,
+  undo: boolean,
+): Promise<RecurringSettingsSaveResult> {
+  const scope = recurringSettingsReplayScopeSchema.parse(logEntry)
+  ensureTenantScope(ctx, scope.tenantId)
+  ensureOrganizationScope(ctx, scope.organizationId)
+  const expected = recurringSettingsSnapshotSchema.parse(undo ? logEntry.snapshotAfter : logEntry.snapshotBefore)
+  const target = recurringSettingsSnapshotSchema.parse(undo ? logEntry.snapshotBefore : logEntry.snapshotAfter)
+  const em = ctx.transactionalEm
+  if (!em) throw new Error('[internal] Recurring settings replay requires a transaction')
+  const settings = await loadSalesSettings(em, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+  if (!settings || settings.id !== expected.id) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('sales.settings.errors.load_failed', 'Failed to load sales settings') })
+  }
+  const actualVersion = settings.updatedAt.toISOString()
+  if (settings.recurringCancelSettlement !== expected.recurringCancelSettlement || (undo && actualVersion !== expected.updatedAt)) {
+    throw new CrudHttpError(409, buildOptimisticLockConflictBody(actualVersion, expected.updatedAt))
+  }
+  await enforceCommandOptimisticLockWithGuards(ctx.container, {
+    resourceKind: 'sales.settings', resourceId: settings.id, current: settings.updatedAt, request: ctx.request,
+  })
+  return writeRecurringSettings(em, settings, target.recurringCancelSettlement)
+}
+
+const saveRecurringSettingsCommand: CommandHandler<RecurringSettingsSaveInput, RecurringSettingsSaveResult> = {
+  id: 'sales.settings.recurring.save',
+  atomicReplay: true,
+  async authorizeReplay({ logEntry, ctx }) {
+    const scope = recurringSettingsReplayScopeSchema.parse(logEntry)
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
+    const rbac = ctx.container.resolve('rbacService') as RbacService
+    if (!ctx.auth?.sub || !(await rbac.userHasAllFeatures(ctx.auth.sub, ['sales.settings.manage'], scope))) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
+    }
+  },
+  async execute(rawInput, ctx) {
+    const input = recurringSettingsSaveSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    return em.transactional(async (transactionEm) => {
+      let settings = await loadSalesSettings(transactionEm, input, { lockMode: LockMode.PESSIMISTIC_WRITE })
+      if (!settings) {
+        await transactionEm.upsert(SalesSettings, {
+          tenantId: input.tenantId, organizationId: input.organizationId,
+          orderNumberFormat: DEFAULT_ORDER_NUMBER_FORMAT, quoteNumberFormat: DEFAULT_QUOTE_NUMBER_FORMAT,
+          updatedAt: new Date(),
+        }, { onConflictFields: ['organizationId', 'tenantId'], onConflictAction: 'ignore' })
+        settings = await loadSalesSettings(transactionEm, input, { lockMode: LockMode.PESSIMISTIC_WRITE })
+      }
+      if (!settings) throw new Error('[internal] Sales settings initialization failed')
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'sales.settings', resourceId: settings.id,
+        current: settings.updatedAt, request: ctx.request,
+      })
+      return writeRecurringSettings(transactionEm, settings, input.cancelSettlement)
+    })
+  },
+  async buildLog({ input, result }) {
+    const { before, recurringCancelSettlement, updatedAt } = result
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('sales.recurring.settings.title', 'Recurring orders'),
+      resourceKind: 'sales.settings', resourceId: before.id,
+      organizationId: input.organizationId, tenantId: input.tenantId,
+      snapshotBefore: before, snapshotAfter: { id: before.id, recurringCancelSettlement, updatedAt },
+    }
+  },
+  async undo({ ctx, logEntry }) {
+    await replayRecurringSettings(ctx, logEntry, true)
+  },
+  async redo({ ctx, logEntry }) {
+    return replayRecurringSettings(ctx, logEntry, false)
+  },
+}
+
+registerCommand(saveRecurringSettingsCommand)

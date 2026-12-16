@@ -136,6 +136,7 @@ import {
 } from "./shipments";
 import {
   loadPaymentSnapshot,
+  recomputeOrderPaymentTotals,
   restorePaymentSnapshot,
   type PaymentSnapshot,
 } from "./payments";
@@ -159,11 +160,21 @@ import {
   type QuoteRecurrenceSnapshot,
 } from "../lib/recurrenceStore";
 import {
+  assertNotRecurringCreditMemo,
+  assertNotRecurringInvoice,
   assertOrderRecurrenceUnlocked,
   assertRecurringOrderDeletable,
   assertRecurringOrderStatusAllowed,
   assertRecurringQuoteConvertible,
+  recurringError,
 } from "../lib/recurringOrderGuard";
+import {
+  applyCreditMemoToInvoiceOutstanding,
+  isRecurringLedgerCreditMemo,
+  isRecurringLedgerInvoice,
+  releaseCreditMemoFromInvoiceOutstanding,
+} from "../lib/recurringMoney";
+import { ownsTransactionLifetime } from "@open-mercato/shared/lib/commands/transaction-lifetime";
 import { resequenceLinesForUpsert } from "../lib/lineOrdering";
 import type { SalesCalculationService } from "../services/salesCalculationService";
 import {
@@ -2569,7 +2580,7 @@ async function loadInvoiceSnapshot(
     },
     lines: lines.map((line) => ({
       id: line.id,
-      orderLineId: line.orderLineId ?? null,
+      orderLineId: line.orderLine?.id ?? null,
       lineNumber: line.lineNumber,
       kind: line.kind ?? "product",
       serviceId: line.serviceId ?? null,
@@ -2654,7 +2665,7 @@ async function snapshotCreditMemoGraph(
     creditMemo: snapshotCreditMemoHeader(creditMemo, customFields[creditMemo.id] ?? null),
     lines: lines.map((line) => ({
       id: line.id,
-      orderLineId: line.orderLineId ?? null,
+      orderLineId: line.orderLine?.id ?? null,
       lineNumber: line.lineNumber,
       kind: line.kind ?? "product",
       serviceId: line.serviceId ?? null,
@@ -5939,6 +5950,11 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
+  if (existedBeforeRestore && await hasRecurringPeriods(em, order)) {
+    await em.flush();
+    await recomputeOrderPaymentTotals(em, order);
+  }
+
   return { order, previousStatus };
 }
 
@@ -7365,6 +7381,9 @@ const updateOrderCommand = {
         },
         async () => {
           recurrenceLocked = recurrence !== null && await hasRecurringPeriods(em, order);
+        },
+        async () => {
+          if (recurrenceLocked) await recomputeOrderPaymentTotals(em, order);
         },
         ...(ctx.beforeTransactionalWrite ? [async () => {
           after = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id, recurrence ?? null) ?? undefined;
@@ -11489,6 +11508,189 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
 // Invoice CRUD commands
 // ---------------------------------------------------------------------------
 
+/**
+ * The EntityManager an invoice or credit-memo write uses. In the command bus's ambient mode
+ * (a caller-owned transaction lifetime, as the recurring invoicing worker and the recurring
+ * cancel use) the write joins the caller's transaction; otherwise it forks its own.
+ */
+function resolveDocumentWriteEm(ctx: CommandRuntimeContext): { em: EntityManager; ambient: boolean } {
+  const transactional = ctx.transactionalEm;
+  if (transactional && ownsTransactionLifetime(transactional, ctx.transactionLifetime)) {
+    return { em: transactional, ambient: true };
+  }
+  return { em: (ctx.container.resolve("em") as EntityManager).fork(), ambient: false };
+}
+
+function resolveDocumentCaptureEm(ctx: CommandRuntimeContext): EntityManager {
+  const transactional = ctx.transactionalEm;
+  if (transactional && ownsTransactionLifetime(transactional, ctx.transactionLifetime)) return transactional;
+  return (ctx.container.resolve("em") as EntityManager).fork();
+}
+
+async function runAfterDocumentWriteCommit(
+  em: EntityManager,
+  ambient: boolean,
+  callback: () => Promise<void>,
+): Promise<void> {
+  if (ambient) {
+    await deferAfterTransactionCommit(em, callback);
+    return;
+  }
+  await callback();
+}
+
+async function resolveDocumentOrderLineRef(
+  em: EntityManager,
+  orderId: string | null | undefined,
+  orderLineIds: Array<string | null | undefined>,
+  scope: { tenantId: string; organizationId: string },
+): Promise<Map<string, SalesOrderLine>> {
+  const ids = Array.from(new Set(orderLineIds.filter((id): id is string => typeof id === "string" && id.length > 0)));
+  if (!ids.length) return new Map();
+  const { translate } = await resolveTranslations();
+  const invalid = () =>
+    new CrudHttpError(400, {
+      error: translate("sales.errors.orderLineNotInOrder", "Referenced order line not found on the referenced order."),
+    });
+  if (!orderId) throw invalid();
+  const lines = await findWithDecryption(
+    em,
+    SalesOrderLine,
+    { id: { $in: ids }, order: orderId, ...scope, deletedAt: null },
+    { fields: ["id"] },
+    scope,
+  );
+  if (lines.length !== ids.length) throw invalid();
+  return new Map(lines.map((line) => [line.id, line]));
+}
+
+const INVOICE_MONEY_AMOUNT_KEYS = [
+  "subtotalNetAmount",
+  "subtotalGrossAmount",
+  "discountTotalAmount",
+  "taxTotalAmount",
+  "grandTotalNetAmount",
+  "grandTotalGrossAmount",
+  "paidTotalAmount",
+  "outstandingAmount",
+] as const;
+
+const CREDIT_MEMO_MONEY_AMOUNT_KEYS = [
+  "subtotalNetAmount",
+  "subtotalGrossAmount",
+  "taxTotalAmount",
+  "grandTotalNetAmount",
+  "grandTotalGrossAmount",
+] as const;
+
+function documentAmountsChange(
+  current: Record<string, unknown>,
+  input: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  return keys.some((key) => {
+    if (input[key] === undefined) return false;
+    const next = exactAmountString(input[`${key}Exact`], input[key]);
+    const left = parseDecimal(current[key]);
+    const right = parseDecimal(next);
+    if (!left || !right) return (current[key] ?? null) !== (next ?? null);
+    return !left.eq(right);
+  });
+}
+
+function invoiceMoneyChanges(invoice: SalesInvoice, input: Record<string, unknown>): boolean {
+  if (input.currencyCode !== undefined && input.currencyCode !== invoice.currencyCode) return true;
+  return documentAmountsChange(invoice as unknown as Record<string, unknown>, input, INVOICE_MONEY_AMOUNT_KEYS);
+}
+
+function creditMemoMoneyChanges(creditMemo: SalesCreditMemo, input: Record<string, unknown>): boolean {
+  if (input.currencyCode !== undefined && input.currencyCode !== creditMemo.currencyCode) return true;
+  if (input.invoiceId !== undefined && (input.invoiceId ?? null) !== (creditMemo.invoice?.id ?? null)) return true;
+  if (input.orderId !== undefined && (input.orderId ?? null) !== (creditMemo.order?.id ?? null)) return true;
+  return documentAmountsChange(creditMemo as unknown as Record<string, unknown>, input, CREDIT_MEMO_MONEY_AMOUNT_KEYS);
+}
+
+async function recomputeRecurringOrderForInvoice(
+  em: EntityManager,
+  invoiceId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<SalesOrder | null> {
+  const invoice = await findOneWithDecryption(em, SalesInvoice, { id: invoiceId, ...scope }, { fields: ["id", "order"] }, scope);
+  const orderId = invoice?.order?.id ?? null;
+  if (!orderId) return null;
+  if (!(await lockSalesDocumentRow(em, "sales_orders", orderId, scope))) return null;
+  const order = await findOneWithDecryption(em, SalesOrder, { id: orderId, ...scope, deletedAt: null }, { refresh: true }, scope);
+  if (!order) return null;
+  await recomputeOrderPaymentTotals(em, order);
+  return order;
+}
+
+/**
+ * R13: a credit memo against an invoice lowers what is still owed on it. A recurring invoice is
+ * recomputed from its payments and credit memos; any other invoice is reduced by the memo, and
+ * the amount actually taken off is recorded on the memo so a delete or undo can give it back.
+ * Runs inside the credit memo's transaction, after the memo is flushed.
+ */
+async function applyCreditMemoToInvoice(
+  em: EntityManager,
+  creditMemo: SalesCreditMemo,
+  scope: { tenantId: string; organizationId: string },
+): Promise<{ invoiceId: string | null; order: SalesOrder | null }> {
+  const invoiceId = creditMemo.invoice?.id ?? null;
+  if (!invoiceId) return { invoiceId: null, order: null };
+  if (await isRecurringLedgerInvoice(em, invoiceId, scope)) {
+    return { invoiceId, order: await recomputeRecurringOrderForInvoice(em, invoiceId, scope) };
+  }
+  const invoice = await findOneWithDecryption(
+    em,
+    SalesInvoice,
+    { id: invoiceId, ...scope, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    scope,
+  );
+  if (!invoice) return { invoiceId: null, order: null };
+  applyCreditMemoToInvoiceOutstanding(creditMemo, invoice);
+  return { invoiceId, order: null };
+}
+
+/** Gives back what {@link applyCreditMemoToInvoice} took off a non-recurring invoice. */
+async function releaseCreditMemoFromInvoice(
+  em: EntityManager,
+  memo: { invoiceId: string | null; metadata: Record<string, unknown> | null | undefined },
+  scope: { tenantId: string; organizationId: string },
+): Promise<string | null> {
+  if (!memo.invoiceId) return null;
+  if (await isRecurringLedgerInvoice(em, memo.invoiceId, scope)) {
+    await recomputeRecurringOrderForInvoice(em, memo.invoiceId, scope);
+    return memo.invoiceId;
+  }
+  const invoice = await findOneWithDecryption(
+    em,
+    SalesInvoice,
+    { id: memo.invoiceId, ...scope, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    scope,
+  );
+  if (!invoice) return null;
+  return releaseCreditMemoFromInvoiceOutstanding(memo.metadata, invoice) ? invoice.id : null;
+}
+
+async function invalidateDocumentCaches(
+  ctx: CommandRuntimeContext,
+  entries: Array<{ resource: string; id: string | null | undefined; organizationId: string; tenantId: string; action: "created" | "updated" | "deleted" }>,
+): Promise<void> {
+  for (const entry of entries) {
+    if (!entry.id) continue;
+    await invalidateCrudCache(
+      ctx.container,
+      entry.resource,
+      { id: entry.id, organizationId: entry.organizationId, tenantId: entry.tenantId },
+      ctx.auth?.tenantId ?? null,
+      entry.action,
+    );
+  }
+}
+
 const invoiceCrudEvents: CrudEventsConfig<SalesInvoice> = {
   module: "sales",
   entity: "invoice",
@@ -11525,7 +11727,8 @@ const createInvoiceCommand: CommandHandler<
         line.lineNumber ?? i + 1,
       );
     }
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
+    const { em, ambient } = resolveDocumentWriteEm(ctx);
+    if (ambient) await ctx.beforeTransactionalWrite?.(em, parsed);
     const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
@@ -11563,6 +11766,12 @@ const createInvoiceCommand: CommandHandler<
       { includeDeleted: true },
     );
 
+    const orderLineRefs = await resolveDocumentOrderLineRef(
+      em,
+      parsed.orderId,
+      inputLines.map((line) => line.orderLineId),
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    );
     const invoiceId = randomUUID();
     const invoice = em.create(SalesInvoice, {
       id: invoiceId,
@@ -11609,7 +11818,7 @@ const createInvoiceCommand: CommandHandler<
                 em.create(SalesInvoiceLine, {
                   id: randomUUID(),
                   invoice,
-                  orderLineId: line.orderLineId ?? null,
+                  orderLine: line.orderLineId ? orderLineRefs.get(line.orderLineId) ?? null : null,
                   organizationId: parsed.organizationId,
                   tenantId: parsed.tenantId,
                   lineNumber: line.lineNumber ?? i + 1,
@@ -11668,24 +11877,15 @@ const createInvoiceCommand: CommandHandler<
       indexer: { entityType: E.sales.sales_invoice },
     });
 
-    await invalidateCrudCache(
-      ctx.container,
-      "sales.invoice",
-      {
-        id: invoice.id,
-        organizationId: invoice.organizationId,
-        tenantId: invoice.tenantId,
-      },
-      ctx.auth?.tenantId ?? null,
-      "created",
+    await runAfterDocumentWriteCommit(em, ambient, () =>
+      invalidateDocumentCaches(ctx, [
+        { resource: "sales.invoice", id: invoice.id, organizationId: invoice.organizationId, tenantId: invoice.tenantId, action: "created" },
+      ]),
     );
 
     return { invoiceId: invoice.id };
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadInvoiceSnapshot(em, result.invoiceId);
-  },
+  captureAfter: async (_input, result, ctx) => loadInvoiceSnapshot(resolveDocumentCaptureEm(ctx), result.invoiceId),
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as InvoiceGraphSnapshot | undefined;
     if (!after) return null;
@@ -11708,15 +11908,18 @@ const createInvoiceCommand: CommandHandler<
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     await em.transactional(async (tx) => {
+      const scope = { tenantId: after.invoice.tenantId, organizationId: after.invoice.organizationId };
       const invoice = await findOneWithDecryption(
         tx,
         SalesInvoice,
-        { id: after.invoice.id },
-        { fields: ["id", "organizationId", "tenantId"] },
+        { id: after.invoice.id, ...scope },
+        { fields: ["id", "organizationId", "tenantId"], lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
       );
       if (!invoice) return;
       ensureOrganizationScope(ctx, invoice.organizationId);
       ensureTenantScope(ctx, invoice.tenantId);
+      await assertNotRecurringInvoice(tx, invoice.id, scope);
       await tx.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
       tx.remove(invoice);
       await tx.flush();
@@ -11840,6 +12043,9 @@ const updateInvoiceCommand: CommandHandler<
     if (parsed.invoiceNumber !== undefined && parsed.invoiceNumber !== invoice.invoiceNumber) {
       await ensureDocumentNumberEditPermission(ctx, invoice);
     }
+    if (invoiceMoneyChanges(invoice, parsed)) {
+      await assertNotRecurringInvoice(em, invoice.id, { tenantId: invoice.tenantId, organizationId: invoice.organizationId });
+    }
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
@@ -11918,20 +12124,23 @@ const updateInvoiceCommand: CommandHandler<
     ensureTenantScope(ctx, scope.tenantId);
     const invoice = await findOneWithDecryption(em, SalesInvoice, { id: before.invoice.id, ...scope }, {}, scope);
     if (!invoice) return;
+    const recurringInvoice = await isRecurringLedgerInvoice(em, invoice.id, scope);
     invoice.invoiceNumber = before.invoice.invoiceNumber;
     invoice.statusEntryId = before.invoice.statusEntryId;
     invoice.status = before.invoice.status;
     invoice.issueDate = before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : null;
     invoice.dueDate = before.invoice.dueDate ? new Date(before.invoice.dueDate as string) : null;
-    invoice.currencyCode = before.invoice.currencyCode;
-    invoice.subtotalNetAmount = before.invoice.subtotalNetAmount;
-    invoice.subtotalGrossAmount = before.invoice.subtotalGrossAmount;
-    invoice.discountTotalAmount = before.invoice.discountTotalAmount;
-    invoice.taxTotalAmount = before.invoice.taxTotalAmount;
-    invoice.grandTotalNetAmount = before.invoice.grandTotalNetAmount;
-    invoice.grandTotalGrossAmount = before.invoice.grandTotalGrossAmount;
-    invoice.paidTotalAmount = before.invoice.paidTotalAmount;
-    invoice.outstandingAmount = before.invoice.outstandingAmount;
+    if (!recurringInvoice) {
+      invoice.currencyCode = before.invoice.currencyCode;
+      invoice.subtotalNetAmount = before.invoice.subtotalNetAmount;
+      invoice.subtotalGrossAmount = before.invoice.subtotalGrossAmount;
+      invoice.discountTotalAmount = before.invoice.discountTotalAmount;
+      invoice.taxTotalAmount = before.invoice.taxTotalAmount;
+      invoice.grandTotalNetAmount = before.invoice.grandTotalNetAmount;
+      invoice.grandTotalGrossAmount = before.invoice.grandTotalGrossAmount;
+      invoice.paidTotalAmount = before.invoice.paidTotalAmount;
+      invoice.outstandingAmount = before.invoice.outstandingAmount;
+    }
     invoice.metadata = before.invoice.metadata;
     invoice.updatedAt = new Date();
     await em.flush();
@@ -11976,6 +12185,7 @@ const deleteInvoiceCommand: CommandHandler<
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
           await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_INVOICE);
+          await assertNotRecurringInvoice(em, locked.id, scope);
           locked.deletedAt = new Date();
           locked.updatedAt = new Date();
           invoice = locked;
@@ -12098,7 +12308,8 @@ const createCreditMemoCommand: CommandHandler<
         line.lineNumber ?? i + 1,
       );
     }
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
+    const { em, ambient } = resolveDocumentWriteEm(ctx);
+    if (ambient) await ctx.beforeTransactionalWrite?.(em, parsed);
     const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
@@ -12129,12 +12340,18 @@ const createCreditMemoCommand: CommandHandler<
 
     // Validate invoiceId belongs to same org/tenant
     if (parsed.invoiceId) {
-      const invoiceExists = await em.findOne(SalesInvoice, {
-        id: parsed.invoiceId,
-        organizationId: parsed.organizationId,
-        tenantId: parsed.tenantId,
-        deletedAt: null,
-      });
+      const invoiceExists = await findOneWithDecryption(
+        em,
+        SalesInvoice,
+        {
+          id: parsed.invoiceId,
+          organizationId: parsed.organizationId,
+          tenantId: parsed.tenantId,
+          deletedAt: null,
+        },
+        { fields: ["id"] },
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      );
       if (!invoiceExists) {
         throw new CrudHttpError(400, { error: "Referenced invoice not found in current scope." });
       }
@@ -12149,6 +12366,13 @@ const createCreditMemoCommand: CommandHandler<
       { includeDeleted: true },
     );
 
+    const orderLineRefs = await resolveDocumentOrderLineRef(
+      em,
+      parsed.orderId,
+      inputLines.map((line) => line.orderLineId),
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    );
+    let invoiceEffect: { invoiceId: string | null; order: SalesOrder | null } = { invoiceId: null, order: null };
     const creditMemoId = randomUUID();
     const creditMemo = em.create(SalesCreditMemo, {
       id: creditMemoId,
@@ -12193,7 +12417,7 @@ const createCreditMemoCommand: CommandHandler<
                 em.create(SalesCreditMemoLine, {
                   id: randomUUID(),
                   creditMemo,
-                  orderLineId: line.orderLineId ?? null,
+                  orderLine: line.orderLineId ? orderLineRefs.get(line.orderLineId) ?? null : null,
                   organizationId: parsed.organizationId,
                   tenantId: parsed.tenantId,
                   lineNumber: line.lineNumber ?? i + 1,
@@ -12232,6 +12456,12 @@ const createCreditMemoCommand: CommandHandler<
             });
           }
         },
+        async () => {
+          invoiceEffect = await applyCreditMemoToInvoice(em, creditMemo, {
+            tenantId: parsed.tenantId,
+            organizationId: parsed.organizationId,
+          });
+        },
       ],
       { transaction: true },
     );
@@ -12250,24 +12480,17 @@ const createCreditMemoCommand: CommandHandler<
       indexer: { entityType: E.sales.sales_credit_memo },
     });
 
-    await invalidateCrudCache(
-      ctx.container,
-      "sales.credit_memo",
-      {
-        id: creditMemo.id,
-        organizationId: creditMemo.organizationId,
-        tenantId: creditMemo.tenantId,
-      },
-      ctx.auth?.tenantId ?? null,
-      "created",
+    await runAfterDocumentWriteCommit(em, ambient, () =>
+      invalidateDocumentCaches(ctx, [
+        { resource: "sales.credit_memo", id: creditMemo.id, organizationId: creditMemo.organizationId, tenantId: creditMemo.tenantId, action: "created" },
+        { resource: "sales.invoice", id: invoiceEffect.invoiceId, organizationId: creditMemo.organizationId, tenantId: creditMemo.tenantId, action: "updated" },
+        { resource: "sales.order", id: invoiceEffect.order?.id, organizationId: creditMemo.organizationId, tenantId: creditMemo.tenantId, action: "updated" },
+      ]),
     );
 
     return { creditMemoId: creditMemo.id };
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadCreditMemoSnapshot(em, result.creditMemoId);
-  },
+  captureAfter: async (_input, result, ctx) => loadCreditMemoSnapshot(resolveDocumentCaptureEm(ctx), result.creditMemoId),
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as CreditMemoGraphSnapshot | undefined;
     if (!after) return null;
@@ -12290,18 +12513,26 @@ const createCreditMemoCommand: CommandHandler<
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     await em.transactional(async (tx) => {
+      const scope = { tenantId: after.creditMemo.tenantId, organizationId: after.creditMemo.organizationId };
       const creditMemo = await findOneWithDecryption(
         tx,
         SalesCreditMemo,
-        { id: after.creditMemo.id },
-        { fields: ["id", "organizationId", "tenantId"] },
+        { id: after.creditMemo.id, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
       );
       if (!creditMemo) return;
       ensureOrganizationScope(ctx, creditMemo.organizationId);
       ensureTenantScope(ctx, creditMemo.tenantId);
+      await assertNotRecurringCreditMemo(tx, creditMemo.id, scope);
+      const invoiceId = creditMemo.invoice?.id ?? null;
+      const metadata = creditMemo.metadata ?? null;
       await tx.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
       tx.remove(creditMemo);
       await tx.flush();
+      if (!creditMemo.deletedAt && await releaseCreditMemoFromInvoice(tx, { invoiceId, metadata }, scope)) {
+        await tx.flush();
+      }
     });
   },
 };
@@ -12436,6 +12667,9 @@ const updateCreditMemoCommand: CommandHandler<
           ensureTenantScope(ctx, locked.tenantId);
           if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
             await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          if (creditMemoMoneyChanges(locked, parsed)) {
+            await assertNotRecurringCreditMemo(em, locked.id, scope);
           }
           const resolvedStatus = parsed.statusEntryId === undefined
             ? undefined
@@ -12586,15 +12820,35 @@ const deleteCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
-    creditMemo.deletedAt = new Date();
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    let releasedInvoiceId: string | null = null;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            throw em.config.get("findOneOrFailHandler")(SalesCreditMemo.name, { id, ...scope, deletedAt: null });
+          }
+          await assertNotRecurringCreditMemo(em, locked.id, scope);
+          locked.deletedAt = new Date();
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+        async () => {
+          releasedInvoiceId = await releaseCreditMemoFromInvoice(
+            em,
+            { invoiceId: creditMemo.invoice?.id ?? null, metadata: creditMemo.metadata ?? null },
+            scope,
+          );
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -12610,17 +12864,10 @@ const deleteCreditMemoCommand: CommandHandler<
       indexer: { entityType: E.sales.sales_credit_memo },
     });
 
-    await invalidateCrudCache(
-      ctx.container,
-      "sales.credit_memo",
-      {
-        id: creditMemo.id,
-        organizationId: creditMemo.organizationId,
-        tenantId: creditMemo.tenantId,
-      },
-      ctx.auth?.tenantId ?? null,
-      "deleted",
-    );
+    await invalidateDocumentCaches(ctx, [
+      { resource: "sales.credit_memo", id: creditMemo.id, organizationId: creditMemo.organizationId, tenantId: creditMemo.tenantId, action: "deleted" },
+      { resource: "sales.invoice", id: releasedInvoiceId, organizationId: creditMemo.organizationId, tenantId: creditMemo.tenantId, action: "updated" },
+    ]);
 
     return { creditMemoId: creditMemo.id };
   },
@@ -12647,63 +12894,100 @@ const deleteCreditMemoCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     ensureOrganizationScope(ctx, before.creditMemo.organizationId);
     ensureTenantScope(ctx, before.creditMemo.tenantId);
-    const restored = em.create(SalesCreditMemo, {
-      id: before.creditMemo.id,
-      organizationId: before.creditMemo.organizationId,
-      tenantId: before.creditMemo.tenantId,
-      creditMemoNumber: before.creditMemo.creditMemoNumber,
-      order: before.creditMemo.orderId
-        ? em.getReference(SalesOrder, before.creditMemo.orderId)
-        : null,
-      invoice: before.creditMemo.invoiceId
-        ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
-        : null,
-      statusEntryId: before.creditMemo.statusEntryId,
-      status: before.creditMemo.status,
-      reason: before.creditMemo.reason,
-      issueDate: before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : new Date(),
-      currencyCode: before.creditMemo.currencyCode,
-      subtotalNetAmount: before.creditMemo.subtotalNetAmount,
-      subtotalGrossAmount: before.creditMemo.subtotalGrossAmount,
-      taxTotalAmount: before.creditMemo.taxTotalAmount,
-      grandTotalNetAmount: before.creditMemo.grandTotalNetAmount,
-      grandTotalGrossAmount: before.creditMemo.grandTotalGrossAmount,
-      metadata: before.creditMemo.metadata,
-      customFieldSetId: before.creditMemo.customFieldSetId,
-      deletedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    const scope = { tenantId: before.creditMemo.tenantId, organizationId: before.creditMemo.organizationId };
+    let restored!: SalesCreditMemo;
+    let appliedInvoiceId: string | null = null;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const softDeleted = await findOneWithDecryption(
+            em,
+            SalesCreditMemo,
+            { id: before.creditMemo.id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          );
+          if (softDeleted) {
+            softDeleted.deletedAt = null;
+            softDeleted.updatedAt = new Date();
+            restored = softDeleted;
+            return;
+          }
+          restored = em.create(SalesCreditMemo, {
+            id: before.creditMemo.id,
+            organizationId: before.creditMemo.organizationId,
+            tenantId: before.creditMemo.tenantId,
+            creditMemoNumber: before.creditMemo.creditMemoNumber,
+            order: before.creditMemo.orderId
+              ? em.getReference(SalesOrder, before.creditMemo.orderId)
+              : null,
+            invoice: before.creditMemo.invoiceId
+              ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
+              : null,
+            statusEntryId: before.creditMemo.statusEntryId,
+            status: before.creditMemo.status,
+            reason: before.creditMemo.reason,
+            issueDate: before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : new Date(),
+            currencyCode: before.creditMemo.currencyCode,
+            subtotalNetAmount: before.creditMemo.subtotalNetAmount,
+            subtotalGrossAmount: before.creditMemo.subtotalGrossAmount,
+            taxTotalAmount: before.creditMemo.taxTotalAmount,
+            grandTotalNetAmount: before.creditMemo.grandTotalNetAmount,
+            grandTotalGrossAmount: before.creditMemo.grandTotalGrossAmount,
+            metadata: before.creditMemo.metadata,
+            customFieldSetId: before.creditMemo.customFieldSetId,
+            deletedAt: null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
+          em.persist(restored);
+          for (const line of before.lines) {
+            em.persist(em.create(SalesCreditMemoLine, {
+              id: line.id,
+              creditMemo: restored,
+              orderLine: line.orderLineId ? em.getReference(SalesOrderLine, line.orderLineId) : null,
+              organizationId: before.creditMemo.organizationId,
+              tenantId: before.creditMemo.tenantId,
+              lineNumber: line.lineNumber,
+              kind: line.kind ?? "product",
+              serviceId: line.serviceId ?? null,
+              name: line.name,
+              sku: line.sku,
+              description: line.description,
+              quantity: line.quantity,
+              quantityUnit: line.quantityUnit,
+              normalizedQuantity: line.normalizedQuantity,
+              normalizedUnit: line.normalizedUnit,
+              uomSnapshot: line.uomSnapshot,
+              currencyCode: line.currencyCode,
+              unitPriceNet: line.unitPriceNet,
+              unitPriceGross: line.unitPriceGross,
+              taxRate: line.taxRate,
+              taxAmount: line.taxAmount,
+              totalNetAmount: deriveExactLineNetFromGross(line.totalNetAmount, line.totalGrossAmount, line.taxRate),
+              totalGrossAmount: line.totalGrossAmount,
+              metadata: line.metadata,
+            }));
+          }
+        },
+        async () => {
+          appliedInvoiceId = (await applyCreditMemoToInvoice(em, restored, scope)).invoiceId;
+        },
+      ],
+      { transaction: true },
+    );
+    await emitCrudUndoSideEffects({
+      dataEngine: ctx.container.resolve("dataEngine") as DataEngine,
+      action: "created",
+      entity: restored,
+      identifiers: { id: restored.id, ...scope },
+      indexer: { entityType: E.sales.sales_credit_memo },
     });
-    em.persist(restored);
-    for (const line of before.lines) {
-      em.persist(em.create(SalesCreditMemoLine, {
-        id: line.id,
-        creditMemo: restored,
-        orderLineId: line.orderLineId,
-        organizationId: before.creditMemo.organizationId,
-        tenantId: before.creditMemo.tenantId,
-        lineNumber: line.lineNumber,
-        kind: line.kind ?? "product",
-        serviceId: line.serviceId ?? null,
-        name: line.name,
-        sku: line.sku,
-        description: line.description,
-        quantity: line.quantity,
-        quantityUnit: line.quantityUnit,
-        normalizedQuantity: line.normalizedQuantity,
-        normalizedUnit: line.normalizedUnit,
-        uomSnapshot: line.uomSnapshot,
-        currencyCode: line.currencyCode,
-        unitPriceNet: line.unitPriceNet,
-        unitPriceGross: line.unitPriceGross,
-        taxRate: line.taxRate,
-        taxAmount: line.taxAmount,
-        totalNetAmount: deriveExactLineNetFromGross(line.totalNetAmount, line.totalGrossAmount, line.taxRate),
-        totalGrossAmount: line.totalGrossAmount,
-        metadata: line.metadata,
-      }));
-    }
-    await em.flush();
+    await invalidateDocumentCaches(ctx, [
+      { resource: "sales.credit_memo", id: restored.id, organizationId: scope.organizationId, tenantId: scope.tenantId, action: "created" },
+      { resource: "sales.invoice", id: appliedInvoiceId, organizationId: scope.organizationId, tenantId: scope.tenantId, action: "updated" },
+    ]);
   },
 };
 

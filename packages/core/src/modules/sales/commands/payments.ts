@@ -63,6 +63,7 @@ import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderC
 import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
 import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { hasRecurringPeriods } from '../lib/recurrenceStore'
+import { deriveRecurringOrderMoney } from '../lib/recurringMoney'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -454,8 +455,18 @@ export async function recomputeOrderPaymentTotals(
     zero
   )
 
+  const recurring = await deriveRecurringOrderMoney(em, order, {
+    allocations: allocations
+      .filter((allocation) => {
+        const paymentId = resolveRefId(allocation.payment)
+        return !paymentId || activePaymentIds.has(paymentId)
+      })
+      .map((allocation) => ({ invoiceId: resolveRefId(allocation.invoice), amount: toExactDecimal(allocation.amount) })),
+    paidTotal,
+    refundedTotal,
+  })
   const grandTotal = toExactDecimal(order.grandTotalGrossAmount)
-  const outstandingRaw = grandTotal.minus(paidTotal).plus(refundedTotal)
+  const outstandingRaw = recurring ? recurring.outstanding : grandTotal.minus(paidTotal).plus(refundedTotal)
   const outstanding = outstandingRaw.gt(0) ? outstandingRaw : zero
   order.paidTotalAmount = decimalToString(paidTotal)
   order.refundedTotalAmount = decimalToString(refundedTotal)
