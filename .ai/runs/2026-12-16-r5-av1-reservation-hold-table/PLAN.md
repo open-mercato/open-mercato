@@ -20,7 +20,7 @@
 | 1 | 1.4 | System-only guard on wms reserve, release and allocate, with OpenAPI notes | inline | done | c0ed8b4ee8 |
 | 1 | 1.5 | Inventory console hides allocate and release on 'checkout' rows | inline | done | e5bac4e587 |
 | 2 | 2.1 | Playwright TC-WMS-CHECKOUT-SOURCE-001 system-only source | inline | done | b30b0188fd |
-| 2 | 2.2 | Spec changelog entry and upgrade-notes fragment | inline | done | pending |
+| 2 | 2.2 | Spec changelog entry and upgrade-notes fragment | inline | done | cd523b4af4 |
 
 All Steps are `inline`: they share one context (spec sections, reference hunks, the check order) and are small; an executor would re-derive the same context for each.
 

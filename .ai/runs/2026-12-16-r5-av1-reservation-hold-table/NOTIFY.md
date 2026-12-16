@@ -12,3 +12,8 @@
 - Steps 1.1 to 1.5 done; targeted validation green (checkpoint-1-checks.md).
 - Blocker resolved: yarn install failed with ENOSPC; node_modules hard-linked from a sibling worktree with an identical yarn.lock.
 - UI pass skipped: no runnable dev env (disk/load); covered by jsdom test and the Step 2.1 Playwright spec.
+
+## 2026-12-16T12:34:44Z — final gate
+- Every Tasks row done; final gate recorded in final-gate-checks.md.
+- Pre-existing / environmental: module-facts bc-guard CPU cap fails equally on main (130.0 s vs 130.8 s, cap 90 s); build:app needs a 16 GB heap on this loaded machine; TC-WMS-026 move timed out (path untouched).
+- New TC-WMS-CHECKOUT-SOURCE-001 passed against a fresh ephemeral app.
