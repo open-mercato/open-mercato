@@ -230,8 +230,8 @@ test.describe('TC-GL-017: default chart of accounts + posting settings + balance
           client.query('delete from module_configs where module_id = $1 and tenant_id = $2', ['sales_invoices_gl_posting', tenantId]),
         );
       }
-      await deleteCurrenciesEntityIfExists(request, token, altCurrencyId, { headers });
-      await deleteCurrenciesEntityIfExists(request, token, baseCurrencyId, { headers });
+      await deleteCurrenciesEntityIfExists(request, token, '/api/currencies/currencies', altCurrencyId, { headers }).catch(() => undefined);
+      await deleteCurrenciesEntityIfExists(request, token, '/api/currencies/currencies', baseCurrencyId, { headers }).catch(() => undefined);
       await deleteOrganizationIfExists(request, token, organizationId);
       await deleteGeneralEntityIfExists(request, token, '/api/directory/tenants', tenantId);
     }
