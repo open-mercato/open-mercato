@@ -364,13 +364,17 @@ function runWithDiff(diffText, extraArgs = []) {
   return { code, stdout, stderr }
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 const FLAGGED_DIFF = addedFile(ENTITY, ["  @Property({ name: 'total_amount', type: ExactDecimalType, columnType: 'numeric' })"])
 const CLEAN_DIFF = addedFile(ENTITY, ["  @Embedded(() => MoneyColumns, { prefix: 'price_' })"])
 
 test('run is advisory: exit 0 with findings and a remediation hint', () => {
   const result = runWithDiff(FLAGGED_DIFF)
   assert.equal(result.code, 0, result.stderr)
-  assert.match(result.stdout, new RegExp(`${ENTITY.replace(/[.]/g, '\\.')}:10  numeric-money-column  @Property`))
+  assert.match(result.stdout, new RegExp(`${escapeRegExp(ENTITY)}:10  numeric-money-column  @Property`))
   assert.match(result.stdout, /@open-mercato\/shared\/lib\/money/)
   assert.match(result.stdout, /MoneyColumns/)
   assert.match(result.stdout, /\.ai\/money-allowlist\.json/)
@@ -481,7 +485,7 @@ test('the default base prefers the remote default branch advertised by refs/remo
     const result = runInRepo(repo.dir)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /^\[money-check-new-code\] Added lines in origin\/trunk\.\.\.HEAD \+ working tree \(default base from refs\/remotes\/origin\/HEAD\)\n/)
-    assert.match(result.stdout, new RegExp(`${REPO_ENTITY.replace(/[.]/g, '\\.')}:2  ${RULE_NUMERIC_MONEY_COLUMN}`))
+    assert.match(result.stdout, new RegExp(`${escapeRegExp(REPO_ENTITY)}:2  ${RULE_NUMERIC_MONEY_COLUMN}`))
 
     const strict = runInRepo(repo.dir, ['--strict', '--json'])
     assert.equal(strict.code, 1)
