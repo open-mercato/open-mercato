@@ -1,4 +1,8 @@
-# Persistent cache sealing
+---
+pr: 12785
+---
+
+## Persistent cache sealing (#10179)
 
 Persistent Redis, SQLite, JSON-file and registered provider caches can now seal tenant cache values and logical keys before storage. In-process memory caches keep their existing behavior.
 
