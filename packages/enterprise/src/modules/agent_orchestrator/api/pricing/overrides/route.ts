@@ -10,6 +10,7 @@ import { pricingOverrideCreateSchema } from '../../../data/validators'
 import {
   CREATE_PRICING_OVERRIDE_COMMAND_ID,
   RETIRE_PRICING_OVERRIDE_COMMAND_ID,
+  hasPricingOverrideWriteAccess,
   type CreatePricingOverrideInput,
   type RetirePricingOverrideInput,
 } from '../../../commands/pricing'
@@ -20,7 +21,9 @@ import { agentOrchestratorTag } from '../../openapi'
  * Tenant price overrides: POST adds a new price VERSION for a model (never an
  * in-place edit — past run costs stay reproducible); DELETE `?id=` retires one
  * version so the next source in the chain takes over. Both run as undoable,
- * audited commands.
+ * audited commands. Overrides price every organization's runs, so both need
+ * `pricing.manage` in every organization of the tenant; retiring honours the
+ * optimistic-lock header against the version's `updatedAt`.
  */
 
 type HandlerContext = { auth?: AuthContext | null }
@@ -34,6 +37,9 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
   if (!auth) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   if (!auth.tenantId) return { error: NextResponse.json({ error: 'A tenant scope is required' }, { status: 400 }) }
   const container = await createRequestContainer()
+  if (!(await hasPricingOverrideWriteAccess(container, auth, auth.tenantId))) {
+    return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  }
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   const ctx: CommandRuntimeContext = {
     container,
@@ -105,22 +111,24 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Add a tenant price version for a model',
       description:
-        'Creates a new tenant override version (negotiated discount, regional price, or a model not yet in the public catalogs). Rules are per-1M decimal strings per meter with optional context-threshold, service-tier and region conditions; a standard input and output rule are required. Runs priced from effectiveFrom on use it. Requires agent_orchestrator.pricing.manage.',
+        'Creates a new tenant override version (negotiated discount, regional price, or a model not yet in the public catalogs). Rules are per-1M decimal strings per meter with optional context-threshold, service-tier and region conditions; a standard input and output rule are required. Runs priced from effectiveFrom on use it. Requires agent_orchestrator.pricing.manage in every organization of the tenant (or super admin).',
       requestBody: { contentType: 'application/json', schema: pricingOverrideCreateSchema },
       responses: [{ status: 201, description: 'Created', schema: z.object({ id: z.string().uuid() }) }],
       errors: [
         { status: 400, description: 'Invalid override', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.pricing.manage', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.pricing.manage in some organization of the tenant', schema: errorSchema },
       ],
     },
     DELETE: {
       summary: 'Retire a tenant price version',
-      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Requires agent_orchestrator.pricing.manage.',
+      description: 'Soft-deletes one override version (`?id=`); the next price source takes over for new runs. Undoable. Send the version updatedAt from GET /pricing/history in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale retire with 409. Requires agent_orchestrator.pricing.manage in every organization of the tenant (or super admin).',
       responses: [{ status: 200, description: 'Retired', schema: z.object({ id: z.string().uuid() }) }],
       errors: [
         { status: 400, description: 'Missing id', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.pricing.manage in some organization of the tenant', schema: errorSchema },
         { status: 404, description: 'Not found', schema: errorSchema },
+        { status: 409, description: 'The version changed since it was read', schema: errorSchema },
       ],
     },
   },

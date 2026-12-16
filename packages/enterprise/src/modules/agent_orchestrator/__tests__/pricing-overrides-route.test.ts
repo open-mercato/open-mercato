@@ -14,9 +14,12 @@ jest.mock('../lib/requestOrganization', () => ({
   resolveRequestOrganizationId: async () => '22222222-2222-4222-8222-222222222222',
 }))
 
+const writeAccessMock = jest.fn(async () => true)
+
 jest.mock('../commands/pricing', () => ({
   CREATE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.override.create',
   RETIRE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.override.retire',
+  hasPricingOverrideWriteAccess: () => writeAccessMock(),
 }))
 
 const auth = {
@@ -49,7 +52,22 @@ const handlers = [
   },
 ]
 
-beforeEach(() => executeMock.mockReset())
+beforeEach(() => {
+  executeMock.mockReset()
+  writeAccessMock.mockReset()
+  writeAccessMock.mockResolvedValue(true)
+})
+
+describe.each(handlers)('$method pricing override authority', ({ invoke }) => {
+  it('answers 403 without tenant-wide pricing.manage and never runs the command', async () => {
+    writeAccessMock.mockResolvedValueOnce(false)
+
+    const response = await invoke()
+
+    expect(response.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+})
 
 describe.each(handlers)('$method pricing override error mapping', ({ invoke }) => {
   it('preserves an interceptor rejection status and body', async () => {
