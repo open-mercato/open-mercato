@@ -1589,9 +1589,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // unset, so without this the summary banner (which reads adminEmailDerived/
       // employeeEmailDerived directly) and the actually-seeded accounts silently disagree
       // for any --email domain other than acme.com (#5806). Skip when --no-demo-users
-      // (no accounts are created) or when the derived address equals the superadmin's
-      // own email — otherwise deactivateDemoUsersIfSelfOnboardingEnabled would treat
-      // the superadmin as a demo account and lock them out.
+      // is set or when the derived address already belongs to the setup owner.
       const primaryEmailLower = email.trim().toLowerCase()
       if (
         !skipDemoUsers &&

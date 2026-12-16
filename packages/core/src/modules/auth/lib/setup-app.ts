@@ -112,10 +112,8 @@ type SetupUserSeed = {
 }
 
 /**
- * Returns the canonical list of demo user emails the setup path may have
- * seeded. Honors OM_INIT_ADMIN_EMAIL / OM_INIT_EMPLOYEE_EMAIL exactly the
- * same way the derived-user seeding branch does, so the deactivation loop
- * never drifts from the seeding loop.
+ * Returns the bootstrap demo addresses, including configured admin and employee
+ * overrides used by derived-user seeding.
  *
  * Pure function — no side effects, safe to unit-test in isolation.
  *
@@ -877,7 +875,6 @@ export async function syncRoleAclFor(
 
 /**
  * Neutralizes the demo accounts the current setup just provisioned
- * (superadmin, admin, employee — honoring OM_INIT_*_EMAIL overrides)
  * when SELF_SERVICE_ONBOARDING_ENABLED is on and the operator did not
  * opt in to keeping demo credentials via shouldKeepDemoSuperadminDuringInit.
  *
