@@ -7,6 +7,7 @@ import type {
   ProcessMilestoneReached,
   ProcessRunTriggeredBy,
   ProcessTrigger,
+  ProcessWorkflowMode,
 } from './validators'
 
 export type AgentRunStatus = 'running' | 'ok' | 'error' | 'cancelled'
@@ -1484,6 +1485,7 @@ export class ProcessDefinition {
     | 'description'
     | 'inputDefaults'
     | 'inputSchema'
+    | 'workflowMode'
     | 'triggers'
     | 'milestones'
     | 'enabled'
@@ -1514,6 +1516,14 @@ export class ProcessDefinition {
    */
   @Property({ name: 'workflow_id', type: 'varchar', length: 150 })
   workflowId!: string
+
+  /**
+   * How the bound workflow is authored: `single_agent` when this definition
+   * generated it (`generatedWorkflowId(id)`), `workflow` when it binds a
+   * hand-authored one. Stored, never inferred from the workflow id's shape.
+   */
+  @Property({ name: 'workflow_mode', type: 'varchar', length: 20, default: 'workflow' })
+  workflowMode: ProcessWorkflowMode = 'workflow'
 
   /** Default input merged under the run-time input; encrypted (encryption.ts). */
   @Property({ name: 'input_defaults', type: 'jsonb', nullable: true })

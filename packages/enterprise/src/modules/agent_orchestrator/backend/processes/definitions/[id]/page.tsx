@@ -47,7 +47,6 @@ import { ProcessGoalEditor, type ProcessGoalDraft } from '../../../../components
 import { ProcessOutcomeLink } from '../../../../components/ProcessOutcomeLink'
 import { TriggerEditor, invalidScheduleIndexes } from '../TriggerEditor'
 import { MilestoneEditor } from '../MilestoneEditor'
-import { generatedWorkflowId } from '../../../../lib/processes/materializeAgentWorkflow'
 
 type ProcessDefinitionDetail = {
   id: string
@@ -116,7 +115,7 @@ function mapDetail(raw: Record<string, unknown>): ProcessDefinitionDetail | null
     id,
     name: asString(raw.name) ?? id,
     description: asString(raw.description),
-    workflowMode: workflowId === generatedWorkflowId(id) ? 'single_agent' : 'workflow',
+    workflowMode: (asString(raw.workflowMode) ?? asString(raw.workflow_mode)) === 'single_agent' ? 'single_agent' : 'workflow',
     workflowId,
     singleAgent: parsedSingleAgent?.success ? parsedSingleAgent.data : null,
     inputDefaults: raw.inputDefaults ?? raw.input_defaults ?? null,

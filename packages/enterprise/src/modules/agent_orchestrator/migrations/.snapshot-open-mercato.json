@@ -8750,6 +8750,23 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "string"
+        },
+        "workflow_mode": {
+          "name": "workflow_mode",
+          "type": "varchar(20)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 20,
+          "precision": null,
+          "scale": null,
+          "default": "'workflow'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
         }
       },
       "indexes": [
