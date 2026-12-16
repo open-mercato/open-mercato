@@ -9,7 +9,7 @@ Stop showing ciphertext in process KPI insights, encrypt free-form subject data 
 ## Scope
 
 - E1 `lib/processes/kpis/snapshotService.ts` `loadCorrectionReasons`: replace the SQL `group by left(trim(reason),140)` over the encrypted `agent_corrections.reason` with a scoped, bounded read (the most recent `CORRECTION_REASON_SAMPLE_CAP` = 500 corrections in the window) through `findWithDecryption`, then trim/truncate/group/sort the top 5 in JS.
-- E2 `encryption.ts`: add `subject_facets` to `agent_orchestrator:process_instance`; new backfill migration via `buildEncryptionMapBackfillSql`; `snapshotService.ts` case-facts raw query decrypts `subject_facets` (and the already-encrypted `subject_title`) per row through `decryptEntityPayload`. Other readers (projection via ORM `onLoad`, executions list via the query engine) already decrypt.
+- E2 `encryption.ts`: add `subject_facets` to `agent_orchestrator:process_instance`; new backfill migration via `buildEncryptionMapBackfillSql`; `snapshotService.ts` case-facts raw query decrypts `subject_facets` (and the already-encrypted `subject_title`) per row through `decryptEntityPayload`. The projection (ORM `onLoad`) and the executions list (query engine) already decrypt; the list also needs the JSON text parsed (see below).
 - E8 `commands/runs.ts`: `runs.complete` / `runs.fail` load the run scoped to `ctx.auth.tenantId` + `ctx.selectedOrganizationId` (same rule as `runs.cancel`).
 - S7 `lib/trace/correctionService.ts`: correction insert + `draftEvalCase` + link flush run in one `em.transactional`.
 - Span lengths `data/validators.ts`: `traceSpanIngestSchema.externalSpanId` / `name` get `.max(200)` (columns are `varchar(200)`).
@@ -18,7 +18,7 @@ Stop showing ciphertext in process KPI insights, encrypt free-form subject data 
 
 ## Non-goals
 
-Span attribute content filtering (E3), retention (R1), settings routes (PR C), write races (PR A), indexes/docs (PR D). No new re-encryption tool: existing plaintext rows are sealed by `mercato entities rotate-encryption-key` (encrypt mode, no old key) or the next projection recompute.
+Span attribute content filtering (E3), retention (R1), settings routes (PR C), write races (PR A), indexes/docs (PR D). No new re-encryption tool: existing plaintext rows are sealed by `mercato entities rotate-encryption-key` (encrypt mode, no old key) or the next write that changes the facets.
 
 ## Implementation Plan
 
