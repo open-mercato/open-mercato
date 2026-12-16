@@ -52,6 +52,8 @@ Consolidate 13 maintainer-approved backward-compatibility Emergency Security Exc
 
 ## Progress
 
+PR: #12784
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Low-Drift Security Hardening
@@ -73,6 +75,6 @@ Consolidate 13 maintainer-approved backward-compatibility Emergency Security Exc
 
 ### Phase 3: High-Drift AI & Search Endpoint/Runtime Isolation & Gate
 
-- [ ] 3.1 Port #9808 (search tenant embedding runtime isolation and persisted destination policy enforcement)
-- [ ] 3.2 Port #10982 (ai-assistant refuse disallowed saved endpoints with HTTP 400)
-- [ ] 3.3 Finalize upgrade-notes fragments, run full validation gate, and complete review
+- [x] 3.1 Port #9808 (search tenant embedding runtime isolation and persisted destination policy enforcement) — 5107d3a5f1
+- [x] 3.2 Port #10982 (ai-assistant refuse disallowed saved endpoints with HTTP 400) — b2ecade609
+- [x] 3.3 Finalize upgrade-notes fragments, run full validation gate, and complete review — 3a709ebf17, 0dd2d4c6bf
