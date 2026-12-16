@@ -85,6 +85,9 @@ const relativeAnchorSchema = z.object({
   relativeTo: relativePositionSchema,
 }).strict()
 
+/** Yjs relative anchor shared by comments and other text-anchored records. */
+export const documentRelativeAnchorSchema = relativeAnchorSchema
+
 export const documentCommentAnchorWriteSchema = z.union([
   legacyNumericAnchorSchema,
   relativeAnchorSchema,

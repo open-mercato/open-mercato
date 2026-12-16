@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { HocuspocusProvider } from '@hocuspocus/provider'
 import type * as Y from 'yjs'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { CommentAnchor } from './CommentAnchorNavigation'
+import type { DocumentOutlineMarkerSource } from './workspaceExtensions'
 
 export type CollabTokenUser = { id: string; name: string; color: string }
 export type CollabResources = { ydoc: Y.Doc; provider: HocuspocusProvider; user: CollabTokenUser }
@@ -24,6 +26,10 @@ export type DocumentEditorIslandProps = {
   onComment?: (anchor: CommentAnchor) => void
   onContentConflict?: () => void
   onTitleChange?: (title: string, updatedAt: string | null) => void
+  wideWorkspace?: boolean
+  editorBanners?: readonly ReactNode[]
+  outlineMarkers?: DocumentOutlineMarkerSource | null
+  outlineOpenByDefault?: boolean
 }
 
 export type CollabState =

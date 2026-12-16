@@ -6,6 +6,7 @@ const mockFindOneWithDecryption = jest.fn()
 const mockAssertDocumentCommandCanEdit = jest.fn()
 const mockMutateDocumentContentState = jest.fn()
 const mockEnforceDocumentVersionRetention = jest.fn(async () => [])
+const mockRunContentRebuildHooks = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
@@ -36,6 +37,10 @@ jest.mock('../lib/contentService', () => ({
 jest.mock('../lib/historyLimits', () => ({
   ...jest.requireActual('../lib/historyLimits'),
   enforceDocumentVersionRetention: (...args: unknown[]) => mockEnforceDocumentVersionRetention(...args),
+}))
+
+jest.mock('../lib/contentRebuildHooks', () => ({
+  runDocumentContentRebuildHooks: (...args: unknown[]) => mockRunContentRebuildHooks(...args),
 }))
 
 jest.mock('../lib/versionContent', () => ({
@@ -205,6 +210,10 @@ describe('documents.version.restore command', () => {
       return content
     })
 
+    mockRunContentRebuildHooks.mockImplementation(async () => {
+      order.push('content-rebuild-hooks')
+    })
+
     const result = await restoreVersionCommand.execute(input(), ctx)
     const log = await restoreVersionCommand.buildLog!({
       input: input(),
@@ -218,6 +227,14 @@ describe('documents.version.restore command', () => {
     expect(order.indexOf('lock-document')).toBeLessThan(order.indexOf('authorize'))
     expect(order.indexOf('authorize')).toBeLessThan(order.indexOf('lock-content'))
     expect(order.indexOf('enforce-retention')).toBeLessThan(order.indexOf('mutate-content'))
+    expect(order.indexOf('mutate-content')).toBeLessThan(order.indexOf('content-rebuild-hooks'))
+    expect(order.indexOf('content-rebuild-hooks')).toBeLessThan(order.indexOf('commit'))
+    expect(mockRunContentRebuildHooks).toHaveBeenCalledWith({
+      em: expect.anything(),
+      documentId: documentId,
+      scope: expect.objectContaining({ tenantId, organizationId }),
+      yjsState: Buffer.from('materialized target'),
+    })
     expect(order.indexOf('commit')).toBeLessThan(order.indexOf('buffer-index'))
     expect(content.contentHtml).toBe('<p>After body</p>')
     expect(content.contentText).toBe('After body')

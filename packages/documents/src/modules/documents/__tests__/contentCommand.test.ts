@@ -6,6 +6,7 @@ const mockLockDocumentAggregateRoot = jest.fn()
 const mockLoadLockedDocumentContent = jest.fn()
 const mockAssertDocumentCommandCanEdit = jest.fn()
 const mockMaterializeReplacement = jest.fn()
+const mockRunContentRebuildHooks = jest.fn()
 
 jest.mock('../commands/aggregate', () => ({
   lockDocumentAggregateRoot: (...args: unknown[]) => mockLockDocumentAggregateRoot(...args),
@@ -22,6 +23,10 @@ jest.mock('../commands/shared', () => {
 
 jest.mock('../lib/collabMaterializer', () => ({
   materializeDocumentContentReplacement: (...args: unknown[]) => mockMaterializeReplacement(...args),
+}))
+
+jest.mock('../lib/contentRebuildHooks', () => ({
+  runDocumentContentRebuildHooks: (...args: unknown[]) => mockRunContentRebuildHooks(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -166,6 +171,9 @@ describe('documents content replace command', () => {
       order.push('lock-content')
       return content
     })
+    mockRunContentRebuildHooks.mockImplementation(async () => {
+      order.push('content-rebuild-hooks')
+    })
     mockMaterializeReplacement.mockImplementation((state: Buffer, html: string) => {
       order.push('canonicalize')
       expect(Buffer.from(state)).toEqual(Buffer.from([1, 2, 3]))
@@ -219,6 +227,14 @@ describe('documents content replace command', () => {
     expect(order.indexOf('lock-content')).toBeLessThan(order.indexOf('canonicalize'))
     expect(order.indexOf('flush-1')).toBeLessThan(order.indexOf('pin-version'))
     expect(order.at(-1)).toBe('commit')
+    expect(order.indexOf('canonicalize')).toBeLessThan(order.indexOf('content-rebuild-hooks'))
+    expect(order.indexOf('content-rebuild-hooks')).toBeLessThan(order.indexOf('commit'))
+    expect(mockRunContentRebuildHooks).toHaveBeenCalledWith({
+      em,
+      documentId: DOCUMENT_ID,
+      scope: expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+      yjsState: Buffer.from([9, 8, 7]),
+    })
     expect(mockLoadLockedDocumentContent).toHaveBeenCalledWith(
       em,
       DOCUMENT_ID,
