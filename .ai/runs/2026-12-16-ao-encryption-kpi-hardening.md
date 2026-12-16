@@ -14,6 +14,7 @@ Stop showing ciphertext in process KPI insights, encrypt free-form subject data 
 - S7 `lib/trace/correctionService.ts`: correction insert + `draftEvalCase` + link flush run in one `em.transactional`.
 - Span lengths `data/validators.ts`: `traceSpanIngestSchema.externalSpanId` / `name` get `.max(200)` (columns are `varchar(200)`).
 - Upgrade note fragment under `upgrade-notes/unreleased/`.
+- Outside the brief's file list (minimal, required by E2): `api/executions/route.ts` `transformItem` parses the decrypted facets JSON text via the new `lib/processes/subjectFacets.ts` helper, because query engines return decrypted jsonb as text.
 
 ## Non-goals
 
@@ -47,15 +48,15 @@ Span attribute content filtering (E3), retention (R1), settings routes (PR C), w
 
 ### Phase 1: Encryption gaps (E1, E2)
 
-- [ ] 1.1 Decrypted, bounded correction reasons (E1) + unit test
-- [ ] 1.2 Encrypt `process_instances.subject_facets` + backfill migration + decrypting KPI case-facts read (E2) + unit tests
+- [x] 1.1 Decrypted, bounded correction reasons (E1) + unit test — e2a5e5e001c
+- [x] 1.2 Encrypt `process_instances.subject_facets` + backfill migration + decrypting KPI case-facts read (E2) + unit tests — e2a5e5e001c, 2295fd24057
 
 ### Phase 2: Hardening (E8, S7, span lengths)
 
-- [ ] 2.1 Scope `runs.complete` / `runs.fail` by tenant/org (E8) + unit test
-- [ ] 2.2 Correction + eval-case draft in one transaction (S7) + unit test
-- [ ] 2.3 Span `name` / `externalSpanId` max 200 (422 instead of DB 500) + unit test
+- [x] 2.1 Scope `runs.complete` / `runs.fail` by tenant/org (E8) + unit test — ef14afae9ff
+- [x] 2.2 Correction + eval-case draft in one transaction (S7) + unit test — 31dec650edf
+- [x] 2.3 Span `name` / `externalSpanId` max 200 (422 instead of DB 500) + unit test — 1ec16e468d2
 
 ### Phase 3: Notes
 
-- [ ] 3.1 Upgrade note fragment
+- [x] 3.1 Upgrade note fragment — 2295fd24057
