@@ -533,7 +533,37 @@ Fixtures create users, roles, workflow definitions, instances, and tasks through
 
 Implementation remains blocked until this specification is merged and the public feature-claim admission gate is satisfied.
 
+## Checkout demo assignment repair (#10999)
+
+The code-defined `workflows.checkout-demo` customer-information task directly assigns
+`{{workflow.initiatedBy}}`. Interpolation reads the instance's `metadata.initiatedBy`,
+which `POST /api/workflows/instances` overwrites with the authenticated actor. Neither
+editable context nor the execution worker's current user may supply this value.
+Absent metadata resolves to an empty string, leaving assignment fail-closed under
+the existing policy. No role fallback or administrative execution bypass is added.
+
+Regression coverage exercises the real code definition through `executeStep`, task
+creation and the visibility policy: the initiator can act, while another administrator,
+another tenant and another organization cannot. Existing instances-route tests verify
+that client-supplied initiator metadata is overwritten. Browser QA should start a fresh
+checkout demo and submit Customer Information through to the payment wait.
+
+### Migration & Backward Compatibility
+
+`workflow.initiatedBy` is an additive interpolation key. Existing keys, routes, ACLs,
+entity fields and task authorization keep their behavior. No database migration.
+Already-created unowned tasks require the existing audited reassignment action;
+customized database definitions retain precedence and require the same assignment
+expression to be applied explicitly. New uncustomized demo runs use the corrected
+code definition.
+
 ## Changelog
+
+### 2026-12-16
+
+- Repair checkout-demo ownership using the server-recorded workflow initiator;
+  document the additive interpolation key and existing-task/customization repair.
+
 
 ### 2026-07-22
 
