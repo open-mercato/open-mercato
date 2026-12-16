@@ -216,6 +216,15 @@ test.describe('TC-AGENT-SETTINGS-AUTH-001: tenant-wide settings need tenant-wide
       })
       expect(retire.status(), await retire.text()).toBe(200)
       createdOverrideIds.splice(createdOverrideIds.indexOf(overrideId), 1)
+      const secondTabRetire = await apiRequest(request, 'DELETE', `${PRICING_OVERRIDES}?id=${overrideId}`, {
+        token: allOrgsToken,
+        headers: { [LOCK_HEADER]: String(overrideVersion?.updatedAt) },
+      })
+      expect(secondTabRetire.status(), 'retiring an already-retired override with a stale lock header is a conflict').toBe(409)
+      const headerlessRepeatRetire = await apiRequest(request, 'DELETE', `${PRICING_OVERRIDES}?id=${overrideId}`, {
+        token: allOrgsToken,
+      })
+      expect(headerlessRepeatRetire.status(), 'retiring an already-retired override without a lock header stays 404').toBe(404)
 
       const before = (await readSettings(request, allOrgsToken, WEB_SEARCH)).policy as Json
       const [first, second] = await Promise.all([

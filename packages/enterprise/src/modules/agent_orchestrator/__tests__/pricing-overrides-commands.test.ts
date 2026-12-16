@@ -152,12 +152,35 @@ describe('retire price override: optimistic lock', () => {
     expect(flushes).toEqual(['flush', 'commit'])
   })
 
-  it('answers 404 for an already retired version', async () => {
+  it('answers 404 for an already retired version when no lock header is sent', async () => {
     const { container, row } = makeContainer()
     row.deletedAt = new Date('2026-12-02T00:00:00.000Z')
 
     await expect(
       retirePricingOverrideCommand.execute({ id: OVERRIDE_ID, tenantId: TENANT }, ctxOf(container, retireRequest())),
+    ).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('answers 409 for an already retired version when the caller sends an optimistic-lock header (second tab retire)', async () => {
+    const { container, row } = makeContainer()
+    row.deletedAt = new Date('2026-12-02T00:00:00.000Z')
+
+    await expect(
+      retirePricingOverrideCommand.execute(
+        { id: OVERRIDE_ID, tenantId: TENANT },
+        ctxOf(container, retireRequest(VERSION.toISOString())),
+      ),
+    ).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('keeps 404 for a missing or foreign-tenant override even when a lock header is sent', async () => {
+    const { container } = makeContainer()
+
+    await expect(
+      retirePricingOverrideCommand.execute(
+        { id: '99999999-9999-4999-8999-999999999999', tenantId: TENANT },
+        ctxOf(container, retireRequest(VERSION.toISOString())),
+      ),
     ).rejects.toMatchObject({ status: 404 })
   })
 })

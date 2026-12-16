@@ -5,7 +5,10 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AgentModelPriceSchedule } from '../data/entities'
 import { pricingOverrideCreateSchema } from '../data/validators'
@@ -145,7 +148,17 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
         { id: input.id, tenantId: input.tenantId, source: 'override' },
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
-      if (!row || row.deletedAt) {
+      if (!row) {
+        throw new CrudHttpError(404, {
+          error: translate('agent_orchestrator.pricing.errors.overrideNotFound', 'Price override not found'),
+        })
+      }
+      if (row.deletedAt) {
+        enforceRecordGoneIsConflict({
+          resourceKind: RESOURCE_KIND,
+          resourceId: row.id,
+          request: ctx.request ?? null,
+        })
         throw new CrudHttpError(404, {
           error: translate('agent_orchestrator.pricing.errors.overrideNotFound', 'Price override not found'),
         })
