@@ -2336,8 +2336,7 @@ function DataTableImpl<T extends RowData>({
       onSortingChange?.(next)
     },
     onColumnVisibilityChange: (updater) => {
-      const next = typeof updater === 'function' ? updater(columnVisibility) : updater
-      setColumnVisibility(next)
+      setColumnVisibility(updater)
     },
     onColumnOrderChange: (updater) => {
       const next = typeof updater === 'function' ? updater(columnOrder) : updater
