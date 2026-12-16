@@ -376,6 +376,7 @@ const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInpu
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: riskAssessmentCrudEvents,
       indexer: riskAssessmentCrudIndexer,
       sideEffect: () => ({
@@ -532,6 +533,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: riskAssessmentCrudEvents,
         indexer: riskAssessmentCrudIndexer,
         sideEffect: () => ({

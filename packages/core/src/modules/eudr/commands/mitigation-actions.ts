@@ -238,6 +238,7 @@ const createMitigationActionCommand: CommandHandler<ScopedMitigationActionCreate
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: mitigationActionCrudEvents,
       indexer: mitigationActionCrudIndexer,
       sideEffect: () => ({
@@ -386,6 +387,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: mitigationActionCrudEvents,
         indexer: mitigationActionCrudIndexer,
         sideEffect: () => ({
