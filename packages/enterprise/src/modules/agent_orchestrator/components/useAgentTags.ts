@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { mapAgent } from './types'
 
 /**
@@ -13,6 +14,7 @@ import { mapAgent } from './types'
  * because custom values stay allowed regardless.
  */
 export function useAgentTagSuggestions(): string[] {
+  const scopeVersion = useOrganizationScopeVersion()
   const [tags, setTags] = React.useState<string[]>([])
   React.useEffect(() => {
     let cancelled = false
@@ -21,7 +23,11 @@ export function useAgentTagSuggestions(): string[] {
       undefined,
       { fallback: { items: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok || !Array.isArray(call.result?.items)) return
+      if (cancelled) return
+      if (!call.ok || !Array.isArray(call.result?.items)) {
+        setTags((prev) => (prev.length === 0 ? prev : []))
+        return
+      }
       const seen = new Set<string>()
       for (const item of call.result.items) {
         const agent = mapAgent(item)
@@ -29,10 +35,12 @@ export function useAgentTagSuggestions(): string[] {
         for (const tag of agent.tags) seen.add(tag)
       }
       setTags(Array.from(seen).sort((a, b) => a.localeCompare(b)))
+    }).catch(() => {
+      if (!cancelled) setTags((prev) => (prev.length === 0 ? prev : []))
     })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [scopeVersion])
   return tags
 }
