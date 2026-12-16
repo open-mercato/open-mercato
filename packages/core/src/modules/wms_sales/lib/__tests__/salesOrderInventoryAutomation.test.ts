@@ -20,9 +20,11 @@ import { emitWmsEvent } from '@open-mercato/core/modules/wms/events'
 import { loadExplicitWarehouseIdForOrder } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
 import {
   isSalesOrderCancelled,
+  reevaluateReservationsAfterStockIncrease,
   releaseInventoryForCancelledOrder,
   reserveInventoryForConfirmedOrder,
 } from '../salesOrderInventoryAutomation'
+import { forkWithLockTransaction, type OrderHoldLockJournal } from './support/orderHoldLockEm'
 
 const findWithDecryptionMock = jest.mocked(findWithDecryption)
 const loadExplicitWarehouseIdForOrderMock = jest.mocked(loadExplicitWarehouseIdForOrder)
@@ -85,7 +87,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     }
 
     const em = {
-      fork: () => ({}),
+      fork: () => forkWithLockTransaction(),
       persist: jest.fn(),
       create: jest.fn((_, data) => data),
       flush: jest.fn().mockResolvedValue(undefined),
@@ -159,7 +161,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
         }),
     }
 
-    const em = { fork: () => ({}) }
+    const em = { fork: () => forkWithLockTransaction() }
     const featureTogglesService = {
       getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
       invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
@@ -254,7 +256,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
         }),
     }
 
-    const em = { fork: () => ({}) }
+    const em = { fork: () => forkWithLockTransaction() }
     const featureTogglesService = {
       getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
       invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
@@ -308,7 +310,7 @@ describe('cancelled sales orders (issue #4521)', () => {
       queryEngine,
       ctx: {
         resolve: (name: string) => {
-          if (name === 'em') return { fork: () => ({}) }
+          if (name === 'em') return { fork: () => forkWithLockTransaction() }
           if (name === 'commandBus') return { execute }
           if (name === 'queryEngine') return queryEngine
           if (name === 'featureTogglesService') return featureTogglesService
@@ -367,7 +369,7 @@ describe('releaseInventoryForCancelledOrder', () => {
     const queryEngine = { query: jest.fn().mockResolvedValue({ items: orderRows }) }
     const ctx = {
       resolve: (name: string) => {
-        if (name === 'em') return { fork: () => ({}) }
+        if (name === 'em') return { fork: () => forkWithLockTransaction() }
         if (name === 'commandBus') return { execute }
         if (name === 'queryEngine') return queryEngine
         if (name === 'featureTogglesService') return featureTogglesService
@@ -435,5 +437,154 @@ describe('releaseInventoryForCancelledOrder', () => {
         input: expect.objectContaining({ reservationId: 'reservation-active' }),
       }),
     )
+  })
+})
+
+describe('order hold lifecycle lock', () => {
+  const featureTogglesService = {
+    getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+    invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+  }
+  const payload = { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+
+  function buildJournaledCtx(
+    journal: OrderHoldLockJournal,
+    query: jest.Mock,
+  ) {
+    const execute = jest.fn(async (commandId: string, args: { input: { reservationId?: string; sourceId?: string } }) => {
+      journal.push(`${commandId}:${args.input.reservationId ?? args.input.sourceId}`)
+      return { result: {} }
+    })
+    const ctx = {
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
+        if (name === 'commandBus') return { execute }
+        if (name === 'queryEngine') return { query }
+        if (name === 'featureTogglesService') return featureTogglesService
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    }
+    return { ctx, execute }
+  }
+
+  function stockFor(variantId: string) {
+    return [
+      {
+        catalogVariantId: variantId,
+        quantityOnHand: '10',
+        quantityReserved: '0',
+        quantityAllocated: '0',
+        warehouse: { id: 'warehouse-1' },
+      },
+    ]
+  }
+
+  beforeEach(() => {
+    findWithDecryptionMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    emitWmsEventMock.mockReset()
+  })
+
+  it('takes the order lock once, before reading the order and reserving, on sales.order.confirmed', async () => {
+    const journal: OrderHoldLockJournal = []
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryBalance) return stockFor('variant-1')
+      return []
+    })
+    const query = jest.fn(async (entity: string) => {
+      journal.push(`read:${entity}`)
+      if (entity === 'sales:sales_order') return { items: [{ id: 'order-1', order_number: 'SO-1', status: 'confirmed' }] }
+      return { items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '2' }] }
+    })
+    const { ctx } = buildJournaledCtx(journal, query)
+
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+
+    expect(journal.filter((entry) => entry.startsWith('lock:'))).toEqual([
+      'lock:wms_sales_order_hold_lifecycle:order-1',
+    ])
+    expect(journal).toEqual([
+      'begin',
+      'lock:wms_sales_order_hold_lifecycle:order-1',
+      'read:sales:sales_order',
+      'read:sales:sales_order_line',
+      'wms.inventory.reserve:order-1',
+      'commit',
+    ])
+  })
+
+  it('takes the order lock once, before reading the order and releasing, on sales.order.cancelled', async () => {
+    const journal: OrderHoldLockJournal = []
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const query = jest.fn(async (entity: string) => {
+      journal.push(`read:${entity}`)
+      return { items: [{ id: 'order-1', status: 'canceled' }] }
+    })
+    const { ctx } = buildJournaledCtx(journal, query)
+
+    await releaseInventoryForCancelledOrder(payload, ctx)
+
+    expect(journal).toEqual([
+      'begin',
+      'lock:wms_sales_order_hold_lifecycle:order-1',
+      'read:sales:sales_order',
+      'wms.inventory.release:reservation-1',
+      'commit',
+    ])
+  })
+
+  it('rolls the lock transaction back and rethrows when the work fails', async () => {
+    const journal: OrderHoldLockJournal = []
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-1' } as InventoryReservation])
+    const query = jest.fn(async () => ({ items: [{ id: 'order-1', status: 'canceled' }] }))
+    const { ctx, execute } = buildJournaledCtx(journal, query)
+    execute.mockRejectedValueOnce(new Error('[internal] command failed'))
+
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).rejects.toThrow('[internal] command failed')
+
+    expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'rollback'])
+  })
+
+  it('takes the lock once per order during the stock-increase re-evaluation', async () => {
+    const journal: OrderHoldLockJournal = []
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryBalance) return stockFor('variant-1')
+      return []
+    })
+    const query = jest.fn(async (entity: string, options: { filters?: Record<string, unknown> }) => {
+      if (entity === 'sales:sales_order' && options.filters && 'status' in options.filters) {
+        return {
+          items: [
+            { id: 'order-1', status: 'confirmed', fulfillment_status: 'unfulfilled' },
+            { id: 'order-2', status: 'confirmed', fulfillment_status: 'unfulfilled' },
+          ],
+        }
+      }
+      if (entity === 'sales:sales_order_line' && options.filters && 'product_variant_id' in options.filters) {
+        return {
+          items: [
+            { id: 'line-1', order_id: 'order-1', product_variant_id: 'variant-1' },
+            { id: 'line-2', order_id: 'order-2', product_variant_id: 'variant-1' },
+          ],
+        }
+      }
+      if (entity === 'sales:sales_order') {
+        const id = (options.filters?.id as { $eq: string }).$eq
+        return { items: [{ id, order_number: id, status: 'confirmed' }] }
+      }
+      return { items: [{ id: 'line', kind: 'product', product_variant_id: 'variant-1', quantity: '1' }] }
+    })
+    const { ctx } = buildJournaledCtx(journal, query)
+
+    await reevaluateReservationsAfterStockIncrease(
+      { catalogVariantId: 'variant-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      ctx,
+    )
+
+    expect(journal.filter((entry) => entry.startsWith('lock:'))).toEqual([
+      'lock:wms_sales_order_hold_lifecycle:order-1',
+      'lock:wms_sales_order_hold_lifecycle:order-2',
+    ])
   })
 })
