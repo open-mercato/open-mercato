@@ -72,10 +72,10 @@ Decisions agreed with the requester (analysis report, 2026-12-16):
 
 ### Phase 1: Guard API and data refresh
 
-- [ ] 1.1 Organization-switch guard registry
-- [ ] 1.2 Boundary clears React Query cache and is active on every backend page
-- [ ] 1.3 Remove redundant DataTable scope subscription
-- [ ] 1.4 Scope-keyed currency dictionary cache
+- [x] 1.1 Organization-switch guard registry — 5cb017411fa
+- [x] 1.2 Boundary clears React Query cache and is active on every backend page — 5756a32a549
+- [x] 1.3 Remove redundant DataTable scope subscription — c093f2cf679
+- [x] 1.4 Scope-keyed currency dictionary cache — 7cf11e4a936
 
 ### Phase 2: Unsaved-work guards
 
