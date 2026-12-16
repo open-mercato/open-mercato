@@ -805,7 +805,7 @@ jobs:
               const { tasks } = JSON.parse(readFileSync(0, "utf8"));
               const current = new Set(tasks.filter(({ command }) => command && command !== "<NONEXISTENT>").map(({ hash }) => hash));
               for (const entry of readdirSync(directory, { withFileTypes: true })) {
-                const hash = /^([a-f0-9]{16})(?:-meta\.json|\.tar(?:\.zst)?)$/.exec(entry.name)?.[1];
+                const hash = /^([a-f0-9]{16})(?:-(?:meta|manifest)\.json|\.tar(?:\.zst)?)$/.exec(entry.name)?.[1];
                 if (entry.isFile() && hash && !current.has(hash)) unlinkSync(`${directory}/${entry.name}`);
               }
             '
