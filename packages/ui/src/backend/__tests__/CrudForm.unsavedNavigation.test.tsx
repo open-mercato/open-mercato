@@ -437,19 +437,27 @@ describe('CrudForm unsaved navigation guard', () => {
     })
 
     it('replays Back to the router once the user confirms leaving', async () => {
-      confirmDialogMock.mockResolvedValueOnce(true)
+      let answer: (confirmed: boolean) => void = () => {}
+      confirmDialogMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => { answer = resolve }))
       await renderDirtyForm()
 
       await firePopState()
+      await firePopState()
 
       expect(routerPopState).not.toHaveBeenCalled()
-      expect(goSpy.mock.calls).toEqual([[1], [-1]])
+      expect(goSpy.mock.calls).toEqual([[1]])
       expect(backSpy).not.toHaveBeenCalled()
 
-      await firePopState()
+      await act(async () => {
+        answer(true)
+        await Promise.resolve()
+      })
+
+      expect(goSpy.mock.calls).toEqual([[1], [-1]])
+
       await firePopState()
 
-      expect(routerPopState).toHaveBeenCalledTimes(2)
+      expect(routerPopState).toHaveBeenCalledTimes(1)
       expect(confirmDialogMock).toHaveBeenCalledTimes(1)
     })
 

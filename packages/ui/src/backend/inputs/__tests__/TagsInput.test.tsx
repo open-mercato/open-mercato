@@ -8,6 +8,10 @@ import { TagsInput } from '../TagsInput'
 const escapeSuggestions = [{ value: 'user-admin', label: 'admin@acme.com' }]
 
 describe('TagsInput', () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   it('does not add the typed query when selecting a suggestion', () => {
     function Harness() {
       const [value, setValue] = React.useState<string[]>([])

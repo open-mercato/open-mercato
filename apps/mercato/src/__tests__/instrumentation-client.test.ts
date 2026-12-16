@@ -19,9 +19,9 @@ describe('instrumentation-client', () => {
   })
 
   it('keeps the standalone template in sync', () => {
-    const appSource = fs.readFileSync(path.join(process.cwd(), 'src/instrumentation-client.ts'), 'utf8')
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../instrumentation-client.ts'), 'utf8')
     const templateSource = fs.readFileSync(
-      path.join(process.cwd(), '../../packages/create-app/template/src/instrumentation-client.ts'),
+      path.resolve(__dirname, '../../../../packages/create-app/template/src/instrumentation-client.ts'),
       'utf8',
     )
     expect(templateSource).toBe(appSource)

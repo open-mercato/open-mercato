@@ -45,7 +45,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
     const resolvedClearLabel = clearLabel ?? t('ui.inputs.searchInput.clear', 'Clear search')
     // A placeholder disappears once the user types, so the field keeps it as its name; without a
     // placeholder the name is a translated "Search". A consumer's aria-label wins (props come last).
-    const resolvedAriaLabel = placeholder ?? t('ui.inputs.searchInput.label', 'Search')
+    const resolvedAriaLabel = placeholder?.trim() || t('ui.inputs.searchInput.label', 'Search')
     const showClear = clearable && value.length > 0 && !disabled
 
     const handleClear = React.useCallback(() => {

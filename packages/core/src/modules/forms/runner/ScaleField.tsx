@@ -75,6 +75,7 @@ export function ScaleField({
               disabled={!interactive}
               onClick={() => onChange(entry)}
               onKeyDown={(event) => {
+                if (!interactive) return
                 const target = arrowTargetIndex(event.key, index, steps.length - 1)
                 if (target === null) return
                 event.preventDefault()
@@ -82,7 +83,7 @@ export function ScaleField({
               }}
               className={cn(
                 'h-10 min-w-10 px-2 text-sm font-medium tabular-nums',
-                !selected && 'border-border bg-background text-foreground hover:border-accent-indigo hover:text-accent-indigo',
+                !selected && 'border-border bg-control text-foreground hover:border-accent-indigo hover:text-accent-indigo',
               )}
             >
               {entry}

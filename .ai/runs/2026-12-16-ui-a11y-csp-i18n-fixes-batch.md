@@ -11,14 +11,15 @@ Consolidate 15 verified, still-relevant open UI, accessibility (a11y), Content S
   - `#11749` (`@Hejnas`): keep the DataTable column-resize grip sharp at fractional zoom
   - `#11477` (`@pcbeingused33`, closes `#11415`): honour numeric `meta.maxWidth` in DataTable columns
   - `#10872` (`@pat-lewczuk`, closes `#9457`): ask before the browser Back button leaves a dirty CrudForm
-- **Phase 2 — UI Primitives, Inputs & CSP Hardening (7 PRs):**
+- **Phase 2 — UI Primitives, Inputs, Messaging & CSP Hardening (8 PRs):**
   - `#12591` (`@tadatrolai`, closes `#12560`): keep picked TagsInput labels across async suggestion reloads
   - `#12495` (`@wladku`): name the LookupSelect selection button by its content, not "Change"
   - `#12494` (`@wladku`): give the Tag brand variant a text color that meets 4.5:1
   - `#12492` (`@wladku`): forward HTML props in TabsList, TabsTrigger and TabsContent
-  - `#11530` (`@wladku`): give the Select viewport stylesheet the CSP nonce
+  - `#11530` (`@wladku`): Select viewport stylesheet CSP nonce regression test (production fix already landed on `main` via `#12529`)
   - `#11775` (`@pcbeingused33`, closes `#11761`): stop zod's eval probe from tripping the production CSP
   - `#11535` (`@oskarwoj`, closes `#11411`): capitalize AI tool-call captions at Unicode word starts
+  - `#12778` (`open-mercato-maintenance[bot]`, closes `#12733`): allow text-only message replies without attachment access
 - **Phase 3 — A11y, Frontend i18n & Dark Mode Fixes (4 PRs):**
   - `#11623` (`@lchrusciel`): name list filters and search inputs by their label
   - `#12511` (`@pidubiel`, closes `#12434`): label the upload dialog remove-file button
@@ -32,28 +33,30 @@ Consolidate 15 verified, still-relevant open UI, accessibility (a11y), Content S
 
 ## Risks
 
-- Three PRs (`#12774`, `#11749`, `#11477`) touch `packages/ui/src/backend/DataTable.tsx` — reconcile cleanly and run all `DataTable` tests.
-- `#11775` and `#11623` touch `apps/mercato` and `packages/create-app/template` — verify parity with `yarn template:sync`.
-- `#12511` includes an unrelated `packages/core/src/modules/auth/__tests__/login-service-unavailable.test.tsx` hunk — verify whether needed on `main` and keep changes minimal.
+- Three PRs (`#12774`, `#11749`, `#11477`) touch `packages/ui/src/backend/DataTable.tsx` — reconciled cleanly with `main`'s `alignInside` prop.
+- `#11775` and `#11623` touch `apps/mercato` and `packages/create-app/template` — verified parity with `yarn template:sync`.
+- `#12511` included an unrelated `packages/core/src/modules/auth/__tests__/login-service-unavailable.test.tsx` hunk — dropped to keep changes minimal.
 
 ## Progress
+
+PR: #12793
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: DataTable & CrudForm Fixes
 
-- [ ] 1.1 Integrate #12774, #11749, and #11477 (DataTable hide-all columns, sharp resize grip, numeric meta.maxWidth)
-- [ ] 1.2 Integrate #10872 (dirty CrudForm browser Back button guard + Playwright spec)
+- [x] 1.1 Integrate #12774, #11749, and #11477 (DataTable hide-all columns, sharp resize grip, numeric meta.maxWidth) — 9a92b66043
+- [x] 1.2 Integrate #10872 (dirty CrudForm browser Back button guard + Playwright spec) — c9004383a9
 
 ### Phase 2: UI Primitives, Inputs & CSP Hardening
 
-- [ ] 2.1 Integrate #12591, #12495, #12494, #12492, and #11535 (TagsInput, LookupSelect, Tag contrast, Tabs HTML props, AI tool-call capitalization)
-- [ ] 2.2 Integrate #11530 and #11775 (Select viewport CSP nonce and Zod eval CSP fix + template sync)
+- [x] 2.1 Integrate #12591, #12495, #12494, #12492, and #11535 (TagsInput, LookupSelect, Tag contrast, Tabs HTML props, AI tool-call capitalization) — 1cdb492108
+- [x] 2.2 Integrate #11530, #11775, and #12778 (Select CSP regression test, Zod eval CSP fix + template sync, text-only message replies without attachment access) — 70538f83e4
 
 ### Phase 3: A11y, Frontend i18n & Dark Mode Fixes
 
-- [ ] 3.1 Integrate #11623 (list filters and search input accessible names + app/template i18n)
-- [ ] 3.2 Integrate #12511, #12684, and #12720 (attachments remove-file a11y, custom entity records i18n, forms scale dark mode)
+- [x] 3.1 Integrate #11623 (list filters and search input accessible names + app/template i18n) — 1a240e0bb2
+- [x] 3.2 Integrate #12511, #12684, and #12720 (attachments remove-file a11y, custom entity records i18n, forms scale dark mode) — 0a331d3536
 
 ### Phase 4: Validation, Review, QA & CI
 
