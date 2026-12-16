@@ -79,8 +79,8 @@ Resolve all open GitHub Dependabot alerts (#625, #626, #627, #629), open CodeQL 
 
 ### Phase 4: Encrypted demo account deactivation and already-landed advisory audit
 
-- [ ] 4.1 Fix encrypted-email demo account deactivation and bootstrap classification (GHSA-v9xh-93v6-9qxw)
-- [ ] 4.2 Verify GHSA-w32x-583w-gx4c and GHSA-2hw3-grpq-p8rx coverage on main
+- [x] 4.1 Fix encrypted-email demo account deactivation and bootstrap classification (GHSA-v9xh-93v6-9qxw) — 1607b5a9ac
+- [x] 4.2 Verify GHSA-w32x-583w-gx4c and GHSA-2hw3-grpq-p8rx coverage on main — 1607b5a9ac (verified already landed via #11942 and #11511; 39 core + 31 ai-assistant tests green)
 
 ### Phase 5: Validation, code review autofix, and browser QA
 
