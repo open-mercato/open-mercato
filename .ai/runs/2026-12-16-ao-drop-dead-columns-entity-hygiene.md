@@ -87,6 +87,8 @@ snapshot is updated alongside. Each step changes the entity, its writers/readers
 
 ## Progress
 
+PR: #12741
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Drop dead fields
@@ -109,4 +111,4 @@ snapshot is updated alongside. Each step changes the entity, its writers/readers
 ### Phase 3: Docs and verification
 
 - [x] 3.1 Sync data-model docs and add zero-reference guard — ca42996350a
-- [ ] 3.2 Full validation gate
+- [x] 3.2 Full validation gate — b49f83640ce
