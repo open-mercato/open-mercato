@@ -3,7 +3,7 @@
 **Slug:** `group-rework-enterprise-security-fixes`
 **Branch:** `fix/group-rework-enterprise-security-fixes`
 **Original base:** `origin/main` (`569bf51ea1`)
-**Synced base:** `origin/main` (`1b70c84298`)
+**Synced base:** `origin/main` (`1c9126ce09`)
 **Engine:** `om-auto-create-pr` (steps: 14, `--loop: no`)
 
 ## Goal
