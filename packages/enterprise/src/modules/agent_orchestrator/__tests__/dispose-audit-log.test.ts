@@ -70,6 +70,13 @@ function createFakeEm() {
     async begin() {},
     async commit() {},
     async rollback() {},
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
+      const rows = storeFor(entity).filter((row) =>
+        Object.entries(where).every(([key, value]) => (row[key] ?? null) === value),
+      )
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
