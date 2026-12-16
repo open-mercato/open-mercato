@@ -4,7 +4,6 @@ import { isTrustedWebhookDispatch } from '@open-mercato/shared/lib/queue/dispatc
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
 import type { PaymentGatewayService } from './gateway-service'
-import { claimWebhookProcessing, releaseWebhookClaim } from './webhook-utils'
 
 const logger = createLogger('payment_gateways').child({ component: 'webhook-processor' })
 
@@ -55,7 +54,7 @@ export async function processPaymentGatewayWebhookJob(
   deps: PaymentGatewayWebhookProcessorDeps,
   payload: PaymentGatewayWebhookJobPayload,
 ): Promise<void> {
-  const { em, paymentGatewayService, integrationLogService } = deps
+  const { paymentGatewayService, integrationLogService } = deps
   const { providerKey, event } = payload
   // Fail closed on untrusted dispatch origins (#5213): only jobs enqueued by the
   // inbound webhook route (signature verified) may drive payment state. Jobs that
@@ -83,8 +82,36 @@ export async function processPaymentGatewayWebhookJob(
   if (!transaction) return
 
   const scope = { organizationId: transaction.organizationId, tenantId: transaction.tenantId }
-  const claimed = await claimWebhookProcessing(em, event.idempotencyKey, providerKey, scope, event.eventType)
-  if (!claimed) {
+  const adapter = getGatewayAdapter(providerKey)
+  if (!adapter) {
+    await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'warn', 'Missing payment gateway adapter for webhook event', {
+      providerKey,
+      eventType: event.eventType,
+    })
+    return
+  }
+
+  const providerStatus = typeof event.data.status === 'string' ? event.data.status : ''
+  const unifiedStatus = adapter.mapStatus(providerStatus, event.eventType, { ...event, timestamp: new Date(event.timestamp) })
+  await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Payment gateway webhook received', {
+    eventType: event.eventType,
+    providerStatus,
+    unifiedStatus,
+  })
+
+  const outcome = await paymentGatewayService.syncTransactionStatus(transaction.id, {
+    unifiedStatus,
+    providerStatus: event.eventType,
+    providerData: event.data,
+    webhookEvent: {
+      eventType: event.eventType,
+      idempotencyKey: event.idempotencyKey,
+      processed: true,
+      claimProviderKey: providerKey,
+    },
+  }, scope)
+
+  if (outcome?.duplicate) {
     await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Duplicate payment gateway webhook skipped', {
       eventType: event.eventType,
       idempotencyKey: event.idempotencyKey,
@@ -92,41 +119,8 @@ export async function processPaymentGatewayWebhookJob(
     return
   }
 
-  try {
-    const adapter = getGatewayAdapter(providerKey)
-    if (!adapter) {
-      await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'warn', 'Missing payment gateway adapter for webhook event', {
-        providerKey,
-        eventType: event.eventType,
-      })
-      return
-    }
-
-    const providerStatus = typeof event.data.status === 'string' ? event.data.status : ''
-    const unifiedStatus = adapter.mapStatus(providerStatus, event.eventType, { ...event, timestamp: new Date(event.timestamp) })
-    await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Payment gateway webhook received', {
-      eventType: event.eventType,
-      providerStatus,
-      unifiedStatus,
-    })
-
-    await paymentGatewayService.syncTransactionStatus(transaction.id, {
-      unifiedStatus,
-      providerStatus: event.eventType,
-      providerData: event.data,
-      webhookEvent: {
-        eventType: event.eventType,
-        idempotencyKey: event.idempotencyKey,
-        processed: true,
-      },
-    }, scope)
-
-    await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Payment gateway webhook processed', {
-      eventType: event.eventType,
-      unifiedStatus,
-    })
-  } catch (error: unknown) {
-    await releaseWebhookClaim(em, event.idempotencyKey, providerKey, scope)
-    throw error
-  }
+  await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Payment gateway webhook processed', {
+    eventType: event.eventType,
+    unifiedStatus,
+  })
 }

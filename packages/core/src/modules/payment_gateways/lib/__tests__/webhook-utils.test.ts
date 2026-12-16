@@ -1,5 +1,5 @@
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
-import { claimWebhookProcessing, releaseWebhookClaim } from '../webhook-utils'
+import { claimWebhookProcessing, releaseWebhookClaim, stageWebhookClaim } from '../webhook-utils'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -104,5 +104,50 @@ describe('payment gateway webhook utils', () => {
     )
     expect(remove).toHaveBeenCalledWith(record)
     expect(flush).toHaveBeenCalled()
+  })
+
+  it('stages a webhook claim on the transaction entity manager without flushing it', async () => {
+    findOneWithDecryption.mockResolvedValue(null)
+    const record = { id: 'evt_3' }
+    const create = jest.fn().mockReturnValue(record)
+    const persist = jest.fn()
+    const flush = jest.fn()
+    const transactionEm = { create, persist, flush }
+    const scope = { organizationId: 'org_1', tenantId: 'tenant_1' }
+
+    await expect(stageWebhookClaim(transactionEm as never, 'evt_3', 'p24', scope, 'transaction.paid')).resolves.toBe(true)
+
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      transactionEm,
+      expect.any(Function),
+      { idempotencyKey: 'evt_3', providerKey: 'p24', organizationId: 'org_1', tenantId: 'tenant_1' },
+      undefined,
+      scope,
+    )
+    expect(create).toHaveBeenCalledWith(expect.any(Function), {
+      idempotencyKey: 'evt_3',
+      providerKey: 'p24',
+      eventType: 'transaction.paid',
+      organizationId: 'org_1',
+      tenantId: 'tenant_1',
+    })
+    expect(persist).toHaveBeenCalledWith(record)
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('does not stage a webhook claim that is already recorded', async () => {
+    findOneWithDecryption.mockResolvedValue({ id: 'evt_3' })
+    const transactionEm = { create: jest.fn(), persist: jest.fn() }
+
+    await expect(stageWebhookClaim(
+      transactionEm as never,
+      'evt_3',
+      'p24',
+      { organizationId: 'org_1', tenantId: 'tenant_1' },
+      'transaction.paid',
+    )).resolves.toBe(false)
+
+    expect(transactionEm.create).not.toHaveBeenCalled()
+    expect(transactionEm.persist).not.toHaveBeenCalled()
   })
 })
