@@ -1665,7 +1665,7 @@ export class ProcessInstance {
     | 'status' | 'currentStage' | 'milestonesReached' | 'agentIds' | 'costMinor' | 'cost' | 'currency'
     | 'runCount' | 'pendingProposalCount'
     | 'outcomeType' | 'outcomeId' | 'outcomeLabel' | 'failureReason'
-    | 'assigneeUserId' | 'teamId' | 'waitingSince' | 'lastActivityAt' | 'completedAt'
+    | 'waitingSince' | 'lastActivityAt' | 'completedAt'
     | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -1835,13 +1835,7 @@ export class ProcessInstance {
   @Property({ name: 'failure_reason', type: 'text', nullable: true })
   failureReason?: string | null
 
-  // ── Routing / SLA (mirrored from workflows for fast filtering) ──────────────
-  @Property({ name: 'assignee_user_id', type: 'uuid', nullable: true })
-  assigneeUserId?: string | null
-
-  @Property({ name: 'team_id', type: 'uuid', nullable: true })
-  teamId?: string | null
-
+  // ── SLA ─────────────────────────────────────────────────────────────────────
   /** When the execution entered a human-waiting state (Stuck >24h filter). */
   @Property({ name: 'waiting_since', type: Date, nullable: true })
   waitingSince?: Date | null

@@ -529,8 +529,6 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
         currency: null,
         runCount: new Set([...instanceRuns.map((r) => r.id), ...proposalRows.map((p) => p.runId)]).size,
         pendingProposalCount: proposalRows.filter((p) => p.disposition === 'pending').length,
-        assigneeUserId: null,
-        teamId: null,
         waitingSince: null,
         openedAt: instanceRuns[0]?.createdAt ?? proposalRows[0]?.createdAt ?? null,
         lastActivityAt: proposalRows[proposalRows.length - 1]?.updatedAt ?? null,

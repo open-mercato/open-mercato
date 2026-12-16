@@ -8855,23 +8855,6 @@
           "enumItems": [],
           "mappedType": "json"
         },
-        "assignee_user_id": {
-          "name": "assignee_user_id",
-          "type": "uuid",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "collation": null,
-          "enumItems": [],
-          "mappedType": "uuid"
-        },
         "completed_at": {
           "name": "completed_at",
           "type": "timestamptz(6)",
@@ -9500,23 +9483,6 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "string"
-        },
-        "team_id": {
-          "name": "team_id",
-          "type": "uuid",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "collation": null,
-          "enumItems": [],
-          "mappedType": "uuid"
         },
         "tenant_id": {
           "name": "tenant_id",

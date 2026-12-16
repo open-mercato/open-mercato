@@ -6,9 +6,13 @@ export class Migration20261216120000_agent_orchestrator_entity_hygiene extends M
   override up(): void {
     // ── process_definitions: drop never-read presentation/outcome stand-ins ──
     this.addSql(`alter table "process_definitions" drop column if exists "outcome_schema", drop column if exists "ui_metadata";`)
+
+    // ── process_instances: drop routing columns nothing ever wrote ──
+    this.addSql(`alter table "process_instances" drop column if exists "assignee_user_id", drop column if exists "team_id";`)
   }
 
   override down(): void {
+    this.addSql(`alter table "process_instances" add column if not exists "assignee_user_id" uuid null, add column if not exists "team_id" uuid null;`)
     this.addSql(`alter table "process_definitions" add column if not exists "outcome_schema" jsonb null, add column if not exists "ui_metadata" jsonb null;`)
   }
 }
