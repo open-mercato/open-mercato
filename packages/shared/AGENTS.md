@@ -37,7 +37,7 @@ yarn workspace @open-mercato/shared build
 |-----------|-------------|-------------|
 | `api/` | When building scoped API payloads | `@open-mercato/shared/lib/api/scoped` |
 | `auth/` | When you need wildcard-aware feature matching or shared auth helpers | `@open-mercato/shared/lib/auth/featureMatch` |
-| `auth/organizationScope` | `organizationScopeRequiredResponse()` (400, never 401) when a route cannot resolve the organization. `resolveActiveOrganizationId(auth)` follows the switcher only for superadmins; handlers use core `resolveAuthorizedOrganizationIdForRequest` / `resolveOrganizationScopeForRequest` | `@open-mercato/shared/lib/auth/organizationScope` — `resolveActiveOrganizationId(auth)`, `organizationScopeRequiredResponse()` |
+| `auth/organizationScope` | Only superadmins follow the switcher via `resolveActiveOrganizationId(auth)`. Use core’s `resolveAuthorizedOrganizationIdForRequest` or `resolveOrganizationScopeForRequest`. Missing scope → 400, never 401. | `@open-mercato/shared/lib/auth/organizationScope` |
 | `boolean/` | When parsing boolean strings from env/query params | `@open-mercato/shared/lib/boolean` |
 | `browser/` | When persisting client UI state to `localStorage` — use the safe wrappers and the versioned-envelope helper instead of raw `localStorage` reads/writes | `@open-mercato/shared/lib/browser/safeLocalStorage`, `@open-mercato/shared/lib/browser/versionedPreference` |
 | `catalog-visibility/` | Buyer-facing catalog assortment grants (`AssortmentScope`/`EffectiveAssortmentScope`, `matchesOne`/`matchesScope`/`unionScopes`/`intersectScopes`, `canonicalizeEffectiveScope`/`hashEffectiveScope` server-only 16-hex digest). Zero domain imports; used by `customer_groups` and `ecommerce` | `@open-mercato/shared/lib/catalog-visibility` |
@@ -346,9 +346,11 @@ MUST rules:
 Query engines support optional extension hooks via `QueryOptions.extensions`:
 
 ```typescript
-import type { QueryExtensionsConfig } from '@open-mercato/shared/lib/query/types'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 
 const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container: diContainer, auth, request })
+if (!organizationId) return organizationScopeRequiredResponse()
 const result = await queryEngine.query('customers:person', {
   tenantId: auth.tenantId,
   organizationId,
