@@ -1,4 +1,5 @@
-import { mapCostRow } from '../lib/costs/costStats'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { computeCostStats, mapCostRow } from '../lib/costs/costStats'
 import { caseCostPosition, caseValueAtStake } from '../components/processKpis/CaseCostValueCard'
 import { relativeChange } from '../components/costs/costStatsView'
 import { costStatsQuerySchema } from '../data/validators'
@@ -23,6 +24,31 @@ describe('cost statistics', () => {
     expect(costStatsQuerySchema.parse({})).toEqual({ window: '30d', groupBy: 'agent' })
     expect(costStatsQuerySchema.safeParse({ groupBy: 'ar.agent_id; drop table agent_runs' }).success).toBe(false)
     expect(costStatsQuerySchema.safeParse({ processDefinitionId: 'not-a-uuid' }).success).toBe(false)
+  })
+
+  it('joins proposals and process instances on the run organization, not only its tenant', async () => {
+    const statements: string[] = []
+    const em = {
+      getConnection: () => ({
+        execute: async (sql: string) => {
+          statements.push(sql)
+          return []
+        },
+      }),
+    } as unknown as EntityManager
+    await computeCostStats(
+      em,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { window: '30d', groupBy: 'agent' },
+      new Date('2026-12-16T00:00:00Z'),
+    )
+    const costQueries = statements.filter((sql) => sql.includes('from agent_runs ar'))
+    expect(costQueries).toHaveLength(3)
+    for (const sql of costQueries) {
+      const compact = sql.replace(/\s+/g, ' ')
+      expect(compact).toContain('pi.tenant_id = ar.tenant_id and pi.organization_id = ar.organization_id')
+      expect(compact).toContain('ap.tenant_id = ar.tenant_id and ap.organization_id = ar.organization_id')
+    }
   })
 
   it('compares against the previous period only when there is one', () => {

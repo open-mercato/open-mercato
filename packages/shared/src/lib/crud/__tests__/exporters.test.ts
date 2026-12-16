@@ -25,7 +25,21 @@ describe('CRUD export serializers', () => {
     expect(serialized.body.split('\n')).toEqual([
       'Name,Note,Balance',
       "'=cmd|'/c calc'!A1,'@SUM(A1:A2),-42",
-      '"\'\t=HYPERLINK(""https://example.invalid"")","\'\r+1+1",\'-7',
+      '"\'\t\'=HYPERLINK(""https://example.invalid"")","\'\r\'+1+1",\'-7',
+    ])
+  })
+
+  it('neutralizes formulas after semicolons in CSV while leaving JSON unchanged', () => {
+    const prepared = {
+      columns: [{ field: 'name', header: 'Name' }],
+      rows: [{ name: 'x;=1+1;y' }],
+    }
+    expect(serializeExport(prepared, 'csv').body.split('\n')).toEqual([
+      'Name',
+      "x;'=1+1;y",
+    ])
+    expect(JSON.parse(serializeExport(prepared, 'json').body)).toEqual([
+      { Name: 'x;=1+1;y' },
     ])
   })
 
