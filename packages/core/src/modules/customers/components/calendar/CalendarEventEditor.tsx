@@ -13,7 +13,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { CrudForm, type CrudFormGroup, type CrudFormGroupComponentProps } from '@open-mercato/ui/backend/CrudForm'
-import { useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { InjectionSpot, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { projectCalendarCustomValues, useCalendarCustomFields, validateCalendarCustomValues } from './editor/useCalendarCustomFields'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
@@ -498,6 +498,15 @@ export function CalendarEventEditor({
   const selectedDefinition = selectedEventType(catalog.items, selectedTypeKey)
   const customFields = useCalendarCustomFields(open, E.customers.customer_interaction, selectedDefinition.behavior.customFieldsetIds)
   const injectionWidgets = useInjectionWidgets(INTERACTION_INJECTION_SPOT)
+  const afterSaveHandlers = React.useRef(new Set<(id: string) => Promise<void>>())
+  const registerAfterSave = React.useCallback((handler: (id: string) => Promise<void>) => {
+    afterSaveHandlers.current.add(handler)
+    return () => { afterSaveHandlers.current.delete(handler) }
+  }, [])
+  const editorWidgetContext = React.useMemo(
+    () => ({ recordId: isEdit ? item?.id : null, registerAfterSave }),
+    [isEdit, item?.id, registerAfterSave],
+  )
   const canCreateType = isSelectableEventType(catalog.items, selectedTypeKey)
   // Mount the form only once everything that shapes its fields has loaded, so
   // the dialog does not paint a short form and then grow when the selected
@@ -604,15 +613,16 @@ export function CalendarEventEditor({
         for (const [key, value] of Object.entries(custom)) payload[`cf_${key}`] = value
         // CrudForm supplies the optimistic-lock header (auto-derived from
         // initialValues.updatedAt) via scoped request headers around onSubmit.
-        const submitInteraction = (confirmDiscardInapplicableValues: boolean) => apiCallOrThrow('/api/customers/interactions', {
+        const submitInteraction = (confirmDiscardInapplicableValues: boolean) => apiCallOrThrow<{ id: string }>('/api/customers/interactions', {
           method: isEdit ? 'PUT' : 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(confirmDiscardInapplicableValues
             ? { ...payload, confirmDiscardInapplicableValues: true }
             : payload),
         })
+        let saved
         try {
-          await submitInteraction(false)
+          saved = await submitInteraction(false)
         } catch (error) {
           const fields = typeChangeDiscardFields(error)
           if (!fields) throw error
@@ -638,7 +648,11 @@ export function CalendarEventEditor({
             variant: 'destructive',
           })
           if (!approved) return
-          await submitInteraction(true)
+          saved = await submitInteraction(true)
+        }
+        const savedId = saved?.result?.id ?? item?.id
+        if (savedId) {
+          await Promise.allSettled(Array.from(afterSaveHandlers.current, (handler) => handler(savedId)))
         }
         flash(t('customers.calendar.editor.saved', 'Event saved'), 'success')
         onOpenChange(false)
@@ -665,30 +679,35 @@ export function CalendarEventEditor({
         id: 'details',
         bare: true,
         component: (ctx) => (
-          <EditorBody
-            values={ctx.values}
-            errors={ctx.errors}
-            setValue={ctx.setValue}
-            open={open}
-            isEdit={isEdit}
-            item={item}
-            conflictScope={conflictScope ?? 'all'}
-            currentUserId={currentUserId ?? null}
-            resourcesEnabled={resourcesEnabled === true}
-            staffEnabled={staffEnabled !== false}
-            saving={saving}
-            catalogItems={catalogItems}
-            catalogReady={catalogStatus === 'ready' && !customFieldsFailed}
-            catalogError={catalogStatus === 'error' || catalogStatus === 'stale'}
-            customFieldsError={customFieldsFailed}
-            onRetryCatalog={retryFailedReads}
-            onSelectedTypeChange={setSelectedTypeKey}
-          />
+          <>
+            <EditorBody
+              values={ctx.values}
+              errors={ctx.errors}
+              setValue={ctx.setValue}
+              open={open}
+              isEdit={isEdit}
+              item={item}
+              conflictScope={conflictScope ?? 'all'}
+              currentUserId={currentUserId ?? null}
+              resourcesEnabled={resourcesEnabled === true}
+              staffEnabled={staffEnabled !== false}
+              saving={saving}
+              catalogItems={catalogItems}
+              catalogReady={catalogStatus === 'ready' && !customFieldsFailed}
+              catalogError={catalogStatus === 'error' || catalogStatus === 'stale'}
+              customFieldsError={customFieldsFailed}
+              onRetryCatalog={retryFailedReads}
+              onSelectedTypeChange={setSelectedTypeKey}
+            />
+            {(selectedDefinition.behavior.baseKind === 'meeting' || selectedDefinition.behavior.baseKind === 'event') ? (
+              <InjectionSpot spotId="calendar:customers.editor" context={editorWidgetContext} disabled={saving} />
+            ) : null}
+          </>
         ),
       },
       ...(customFields.fields.length ? [{ id: 'customFields', title: t('entities.customFields.title'), fields: customFields.fields.map((field) => field.id) }] : []),
     ],
-    [open, isEdit, item, conflictScope, currentUserId, resourcesEnabled, staffEnabled, saving, catalogItems, catalogStatus, customFieldsFailed, retryFailedReads, customFields.fields, t],
+    [open, isEdit, item, conflictScope, currentUserId, resourcesEnabled, staffEnabled, saving, catalogItems, catalogStatus, customFieldsFailed, retryFailedReads, customFields.fields, selectedDefinition.behavior.baseKind, editorWidgetContext, t],
   )
 
   const handleKeyDown = useDialogKeyHandler({

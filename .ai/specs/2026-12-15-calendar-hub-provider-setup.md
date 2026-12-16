@@ -16,7 +16,7 @@ At the reviewed revision, CalendarConnectionsSettings sends first-time and expir
 
 | Surface | User action and result |
 | --- | --- |
-| CRM calendar | Link Connect calendar to the hub for eligible users. Preserve schedule filters when navigating back. |
+| CRM calendar | Link Connect calendar to the hub for eligible users. With an active connection, show Calendar connected and queue incremental sync with Sync now using the same default connection as the event editor. Preserve schedule filters when navigating back. |
 | Profile · Calendar Hub | Keep /backend/profile/calendar-sync. Show connected accounts first, then available providers. Keep Connect calendar available after first success. |
 | Provider selection | One row per eligible provider, with suite, product and availability. Google Workspace includes Google Calendar. Another installed suite renders through the same contract. Never advertise uninstalled providers. |
 | Consent | Explain primary calendar, read and write effects, sharing default and separate email access. Cancel leaves data unchanged. Continue opens provider consent. |
@@ -60,6 +60,9 @@ Ship in #12649 before merge. Recheck its head first.
 1. Add provider metadata, catalog and policy tests. With isolated tenants, test empty, disabled, misconfigured and ready catalogs, separate connect permissions, direct initiate denial, callback cancellation, replay, wrong subject, wrong owner and organization switch. Test duplicate callbacks produce one connection.
 2. Move the widget, navigation and recovery together. Playwright with fake provider fixtures covers first connect without Gmail, second account, denied consent, slow setup, reload, missing organization, retry, expired grant and reconnect. Verify keyboard and narrow layouts. Check no duplicate entry in Channels and uninterrupted Gmail setup.
 3. Exercise both list routes, preference save, paused run rejection, incremental and full run, confirmed disconnect and cleanup retry. Assert other accounts and promoted CRM records survive. Verify organization settings permissions and existing redacted event tests. Create fixtures per test and clean them in finally. Require real provider smoke evidence before release.
+4. The Google Calendar credentials form explains which API to enable and which OAuth redirect URI to register. If calendar discovery records an error, the account card shows localized guidance and a retry action before the attempt limit is reached. The Calendar Hub component test covers a failure after the first attempt, and the Google provider tests distinguish a disabled API from other forbidden responses.
+5. Discovery and sync workers read a user-owned OAuth grant through the channel's credential reference. Test that they can read the referenced grant, require reconnection when it is missing, and preserve provider-scoped credential lookup for tenant-wide channels.
+6. The CRM event editor renders the Calendar sync controls for meetings and events. After the CRM save returns an interaction ID, the editor applies the selected calendar intent to that interaction. Verify the header action and the create-to-provider flow.
 
 ## Risks & impact review
 

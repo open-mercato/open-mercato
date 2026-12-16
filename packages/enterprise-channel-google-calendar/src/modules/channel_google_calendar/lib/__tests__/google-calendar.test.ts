@@ -9,7 +9,7 @@ import {
 import { createGoogleCalendarProviderAdapter } from '../calendar-adapter'
 import { createGoogleCalendarChannelAdapter } from '../channel-adapter'
 import { GOOGLE_CALENDAR_SCOPES, readGoogleCalendarConfig } from '../config'
-import { GoogleCalendarApiError } from '../google-calendar-client'
+import { GoogleCalendarApiError, mapGoogleHttpError } from '../google-calendar-client'
 import { normalizeGoogleEvent, type GoogleCalendarRawEvent } from '../normalize'
 import { ensureGoogleCalendarAdaptersRegistered } from '../../setup'
 
@@ -320,7 +320,14 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     })
     await expect(
       disabledApiAdapter.getEvent(makeCtx(), 'e1'),
-    ).rejects.toBeInstanceOf(GoogleCalendarApiError)
+    ).rejects.toMatchObject({ name: GoogleCalendarApiError.name, code: 'google_calendar_api_disabled' })
+  })
+
+  it.each([
+    ['{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}', 'google_calendar_api_disabled'],
+    ['{"error":{"errors":[{"reason":"forbidden"}]}}', 'google_calendar_forbidden'],
+  ])('keeps actionable Calendar API reasons for a 403 response', (body, code) => {
+    expect(mapGoogleHttpError(403, body, new Headers(), '/calendars/primary/events')).toMatchObject({ code })
   })
 
   it('rethrows CalendarRateLimitError (never outage) when 429 short Retry-After cannot fit before deadline (effT 45s & 120s)', async () => {

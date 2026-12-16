@@ -1,6 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import { getChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/registry'
 import { refreshCredentialsIfNeeded } from '@open-mercato/core/modules/communication_channels/lib/credential-refresh'
 import { markChannelRequiresReauth } from '@open-mercato/core/modules/communication_channels/lib/channel-reauth'
@@ -9,7 +10,7 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CALENDAR_SYNC_BACKSTOP_GRACE_MS, readCalendarSyncConfig } from './config'
-import { CalendarProviderUnavailableError, type CalendarProviderAuthContext, type CalendarProviderContext } from './provider'
+import { CalendarAuthError, CalendarProviderUnavailableError, type CalendarProviderAuthContext, type CalendarProviderContext } from './provider'
 
 const logger = createLogger('calendar_sync').child({ component: 'channel-reader' })
 
@@ -135,20 +136,57 @@ export async function markBackingChannelRequiresReauth(
   }
 }
 
-export type CredentialsServiceLike = {
-  resolve: (
-    integrationId: string,
-    scope: { organizationId: string | null; tenantId: string; userId?: string | null },
-  ) => Promise<Record<string, unknown> | null>
-  save: (
-    integrationId: string,
-    credentials: Record<string, unknown>,
-    scope: { organizationId: string | null; tenantId: string; userId?: string | null },
-  ) => Promise<void>
+export type CredentialsServiceLike = ChannelCredentialsService & {
   resolveUpdatedAt?: (
     integrationId: string,
     scope: { organizationId: string | null; tenantId: string; userId?: string | null },
   ) => Promise<Date | null>
+}
+
+function calendarCredentialScope(channel: ChannelRowSnapshot) {
+  return {
+    tenantId: channel.tenantId,
+    organizationId: channel.organizationId ?? channel.tenantId,
+    userId: channel.userId,
+  }
+}
+
+export async function resolveCalendarProviderCredentials(
+  credentialsService?: CredentialsServiceLike | null,
+  channel?: ChannelRowSnapshot | null,
+): Promise<{ accessToken: string | null; credentials: Record<string, unknown> }> {
+  if (!credentialsService || !channel) return { accessToken: null, credentials: {} }
+  const channelAdapter = getChannelAdapter(channel.providerKey)
+  const credScope = calendarCredentialScope(channel)
+
+  const resolved = await resolveChannelCredentials(credentialsService, channel, credScope)
+  if (!resolved && channel.userId) {
+    throw new CalendarAuthError('Calendar authorization is missing')
+  }
+  let credentials = resolved ?? {}
+
+  if (channelAdapter && typeof channelAdapter.refreshCredentials === 'function') {
+    const refreshed = await refreshCredentialsIfNeeded(
+      {
+        adapter: channelAdapter,
+        channelId: channel.id,
+        credentialsRef: channel.credentialsRef,
+        credentials,
+        scope: credScope,
+      },
+      { credentialsService },
+    )
+    if (refreshed?.credentials && typeof refreshed.credentials === 'object') {
+      credentials = refreshed.credentials
+    }
+  }
+
+  const accessToken = typeof credentials.accessToken === 'string'
+    ? credentials.accessToken
+    : typeof credentials.access_token === 'string'
+      ? credentials.access_token
+      : null
+  return { accessToken, credentials }
 }
 
 export async function buildCalendarProviderAuthContext(params: {
@@ -161,49 +199,11 @@ export async function buildCalendarProviderAuthContext(params: {
   credentialsUpdatedAt: Date | null
   cleanup: () => void
 }> {
-  const { em, credentialsService, channel } = params
-  const config = readCalendarSyncConfig()
-  const timeoutMs = params.timeoutMs ?? config.adapterCallTimeoutMs
-  const channelAdapter = getChannelAdapter(channel.providerKey)
-  const integrationId = `channel_${channel.providerKey}`
-  const credScope = {
-    tenantId: channel.tenantId,
-    organizationId: channel.organizationId ?? channel.tenantId,
-    userId: channel.userId,
-  }
-
-  let credentials: Record<string, unknown> = {}
-  let accessToken: string | null = null
-
-  const resolved = await credentialsService.resolve(integrationId, credScope)
-  if (resolved && typeof resolved === 'object') {
-    credentials = resolved
-  }
-
-  if (channelAdapter && typeof channelAdapter.refreshCredentials === 'function') {
-    const refreshed = await refreshCredentialsIfNeeded(
-      {
-        adapter: channelAdapter,
-        channelId: channel.id,
-        credentialsRef: channel.credentialsRef,
-        credentials,
-        scope: credScope,
-      },
-      { credentialsService: credentialsService as never },
-    )
-    if (refreshed?.credentials && typeof refreshed.credentials === 'object') {
-      credentials = refreshed.credentials
-    }
-  }
-
-  accessToken = typeof credentials.accessToken === 'string'
-    ? credentials.accessToken
-    : typeof credentials.access_token === 'string'
-      ? credentials.access_token
-      : null
-
+  const { credentialsService, channel } = params
+  const timeoutMs = params.timeoutMs ?? readCalendarSyncConfig().adapterCallTimeoutMs
+  const { accessToken, credentials } = await resolveCalendarProviderCredentials(credentialsService, channel)
   const credentialsUpdatedAt = typeof credentialsService.resolveUpdatedAt === 'function'
-    ? await credentialsService.resolveUpdatedAt(integrationId, credScope)
+    ? await credentialsService.resolveUpdatedAt(`channel_${channel.providerKey}`, calendarCredentialScope(channel))
     : null
 
   const deadline = Date.now() + timeoutMs

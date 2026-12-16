@@ -36,10 +36,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { OAuthProviderSetupHint } from '../../../components/OAuthProviderSetupHint'
 import { ConnectChannelMenu } from './ConnectChannelMenu'
 import { InboundSourcesDialog } from './InboundSourcesDialog'
-import {
-  isInboundSourceIssueError,
-  parseInboundSourceIssueError,
-} from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
+import { parseInboundSourceIssueError } from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
 
 type ChannelRow = {
   id: string
@@ -204,6 +201,7 @@ export default function ProfileCommunicationChannelsPage() {
   const profileNoticeContext = React.useMemo(() => ({ hasCalendarChannels }), [hasCalendarChannels])
   const reauthRows = visibleRows.filter((r) => r.status === 'requires_reauth')
   const showAutomaticSyncOff = !automaticSyncEnabled && visibleRows.some((r) => !r.supportsRealtimePush)
+  const hasConnectedEmail = visibleRows.some((row) => row.channelType === 'email' && row.isActive && row.status === 'connected')
 
   const reloadChannels = React.useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -396,7 +394,7 @@ export default function ProfileCommunicationChannelsPage() {
       flash(
         t(
           'communication_channels.profile.actions.pollNowSuccess',
-          'Poll triggered — new messages will appear on linked Person timelines in a few seconds.',
+          'Channel sync queued.',
         ),
         'success',
       )
@@ -468,21 +466,30 @@ export default function ProfileCommunicationChannelsPage() {
       {
         header: t('communication_channels.columns.status', 'Status'),
         accessorKey: 'status',
+        meta: { truncate: false },
         cell: ({ row }) => {
-          const sourceIssues = isInboundSourceIssueError(row.original.lastError)
-            ? parseInboundSourceIssueError(row.original.lastError)
-            : []
-          if (sourceIssues.length === 0) return statusTag(row.original.status, t)
+          const channel = row.original
+          const sourceIssues = parseInboundSourceIssueError(channel.lastError)
+          const showMailboxError = channel.channelType === 'email'
+            && channel.isActive
+            && (channel.status === 'error' || (channel.status === 'connected' && channel.lastError))
+          if (sourceIssues.length === 0 && !showMailboxError) return statusTag(channel.status, t)
           return (
             <div className="flex flex-col items-start gap-1">
-              {statusTag(row.original.status, t)}
-              <Tag variant="warning" dot className="max-w-60">
-                {t(
-                  'communication_channels.profile.inboundSources.unavailable',
-                  'Source not found or unreadable: {sources}. Update the inbound sources.',
-                  { sources: sourceIssues.join(', ') },
-                )}
-              </Tag>
+              {statusTag(channel.status, t)}
+              {sourceIssues.length > 0 ? (
+                <Tag variant="warning" dot className="max-w-60">
+                  {t(
+                    'communication_channels.profile.inboundSources.unavailable',
+                    'Source not found or unreadable: {sources}. Update the inbound sources.',
+                    { sources: sourceIssues.join(', ') },
+                  )}
+                </Tag>
+              ) : (
+                <Tag variant={channel.status === 'error' ? 'error' : 'warning'} dot className="max-w-60">
+                  {mailboxSyncIssue(channel.lastError, t)}
+                </Tag>
+              )}
             </div>
           )
         },
@@ -700,7 +707,7 @@ export default function ProfileCommunicationChannelsPage() {
             <p className="text-sm text-muted-foreground">
               {t(
                 'communication_channels.profile.subtitle',
-                'Connect your communication channels so outbound messages come from your own account and inbound messages land in your unified inbox.',
+                'Manage the accounts you use for sending and receiving messages in Open Mercato.',
               )}
             </p>
           </div>
@@ -744,6 +751,12 @@ export default function ProfileCommunicationChannelsPage() {
                 { count: reauthRows.length },
               )}
             </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {hasConnectedEmail ? (
+          <Alert status="information" className="mb-4">
+            <AlertDescription>{t('communication_channels.profile.alerts.emailSync')}</AlertDescription>
           </Alert>
         ) : null}
 
@@ -1162,6 +1175,23 @@ function DisconnectChannelDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+function mailboxSyncIssue(lastError: string | null, t: (key: string) => string): string {
+  const reason = lastError ?? ''
+  if (/api.*(?:is disabled|has not been used)/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.apiDisabled')
+  }
+  if (/\btimed?\s*out\b|\btimeout\b/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.timeout')
+  }
+  if (/rate.?limit|too many requests/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.rateLimited')
+  }
+  if (/permission|insufficient.*scope|forbidden/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.permission')
+  }
+  return t('communication_channels.profile.syncIssue.failed')
 }
 
 function statusTag(

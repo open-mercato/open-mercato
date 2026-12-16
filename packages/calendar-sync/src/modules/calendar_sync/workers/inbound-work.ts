@@ -9,7 +9,7 @@ import {
   CalendarSeriesIdentity,
 } from '../data/entities'
 import { applyGoneCopyRule, applyNormalizedEvent } from '../lib/apply-normalized-event'
-import { readChannelForShare, type CredentialsServiceLike } from '../lib/channel-reader'
+import { readChannelRow, resolveCalendarProviderCredentials, type CredentialsServiceLike } from '../lib/channel-reader'
 import { readCalendarSyncConfig } from '../lib/config'
 import { buildProviderContext } from '../lib/inbound-runner'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
@@ -79,7 +79,7 @@ export default async function handle(
   const adapter = getCalendarProviderAdapter(conn.providerKey)
   if (!adapter) return
 
-  const channel = await readChannelForShare(em, conn.channelId, conn.tenantId)
+  const channel = await readChannelRow(em, conn.channelId, conn.tenantId)
   if (channel && (channel.deletedAt != null || channel.status !== 'connected')) {
     return
   }
@@ -94,29 +94,14 @@ export default async function handle(
   const credsService = ctx.resolve<CredentialsServiceLike>('integrationCredentialsService', {
     allowUnregistered: true,
   })
-  const rawCreds =
-    credsService
-      ? (await credsService.resolve(`channel_${conn.providerKey}`, {
-          tenantId: conn.tenantId,
-          organizationId: conn.organizationId ?? null,
-          userId: conn.userId,
-        })) ?? {}
-      : {}
-  const accessToken =
-    typeof rawCreds.accessToken === 'string'
-      ? rawCreds.accessToken
-      : typeof rawCreds.access_token === 'string'
-        ? rawCreds.access_token
-        : null
-
   const applyDeps = createRuntimeApplyDeps(ctx, em)
   const attempt = payload.attempt ?? 1
   const now = new Date()
 
   try {
+    const creds = await resolveCalendarProviderCredentials(credsService, channel)
     const { ctx: providerCtx, cleanup } = buildProviderContext({
-      accessToken,
-      credentials: rawCreds,
+      ...creds,
       accountIdentifier: channel?.externalIdentifier ?? conn.externalCalendarId ?? null,
       externalCalendarId: conn.externalCalendarId,
       timeoutMs: config.adapterCallTimeoutMs,

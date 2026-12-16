@@ -96,11 +96,12 @@ export function mapGoogleHttpError(
     return new CalendarAuthError(`Google Calendar insufficient permissions (403) on ${path}`)
   }
   if (status === 403) {
+    const apiDisabled = /"reason"\s*:\s*"(?:accessNotConfigured|SERVICE_DISABLED)"/.test(body)
     return new GoogleCalendarApiError(
       `Google Calendar forbidden (403) on ${path}`,
       status,
       body,
-      'google_calendar_forbidden',
+      apiDisabled ? 'google_calendar_api_disabled' : 'google_calendar_forbidden',
     )
   }
   if (status === 412) {

@@ -1,4 +1,6 @@
 {
+  "calendar_sync.setupErrors.google_calendar_api_disabled": "Die Google Calendar API ist im Google-Cloud-Projekt dieses OAuth-Clients deaktiviert. Aktivieren Sie sie in Google Cloud und wiederholen Sie die Einrichtung.",
+  "calendar_sync.setupErrors.google_calendar_forbidden": "Google hat den Zugriff auf den Hauptkalender verweigert. Prüfen Sie, ob die Google Calendar API im Google-Cloud-Projekt des OAuth-Clients aktiviert ist und das Konto Zugriff auf den Hauptkalender hat. Wiederholen Sie dann die Einrichtung.",
   "channel_google_calendar.conference.googleMeet": "Google Meet-Videokonferenz",
   "channel_google_calendar.connect.connecting": "Verbindung wird hergestellt…",
   "channel_google_calendar.consent.cancel": "Abbrechen",
@@ -11,6 +13,7 @@
   "channel_google_calendar.consent.separateEmail": "Der Zugriff auf Gmail ist getrennt und wird beim Verbinden von Google Kalender weder angefordert noch geändert.",
   "channel_google_calendar.consent.setupRequired": "Google Kalender OAuth ist für diesen Arbeitsbereich noch nicht konfiguriert. Wende dich an deinen Administrator, um die Einrichtung abzuschließen.",
   "channel_google_calendar.consent.subtitle": "Google Kalender · Hauptkalender",
+  "channel_google_calendar.credentials.clientId.helpText": "Aktivieren Sie die Google Calendar API im Google-Cloud-Projekt Ihres OAuth-Clients. Fügen Sie im OAuth-Client vom Typ „Webanwendung“ die Basis-URL Ihrer App mit dem Pfad /api/communication_channels/oauth/google_calendar/callback unter „Autorisierte Weiterleitungs-URIs“ hinzu. Dies gilt auch für einen Gmail-OAuth-Client. Lassen Sie beide Felder leer, um ihn wiederzuverwenden.",
   "channel_google_calendar.label": "Google Kalender",
   "channel_google_calendar.suiteLabel": "Google Workspace"
 }

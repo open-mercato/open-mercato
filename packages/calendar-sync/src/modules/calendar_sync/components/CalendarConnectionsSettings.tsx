@@ -32,6 +32,7 @@ import {
 import { Input } from '@open-mercato/ui/primitives/input'
 import { KbdShortcut } from '@open-mercato/ui/primitives/kbd'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { requestConnectionSync } from '../lib/request-connection-sync'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { OAUTH_RESULT_QUERY_PARAM, stripOAuthResultParams } from '@open-mercato/core/modules/communication_channels/lib/oauth-result'
 import { useConnectChannel } from '@open-mercato/core/modules/communication_channels/lib/use-connect-channel'
@@ -85,6 +86,10 @@ type PendingSetupItem = {
   lastError: string | null
   retryAfterAt: string | null
   state: 'setting_up' | 'setup_failed' | 'setup_blocked_reauth'
+}
+
+function getPendingSetupError(setup: PendingSetupItem): string | null {
+  return setup.lastError === 'requires_reauth' ? null : setup.lastError ?? null
 }
 
 type OrgRequiredItem = {
@@ -547,7 +552,7 @@ export function CalendarConnectionsSettings() {
       ? visibleSetups.some(
           (setup) =>
             setup.channelId === pendingReturn.channelId &&
-            setup.state !== 'setting_up',
+            (setup.state !== 'setting_up' || getPendingSetupError(setup) !== null),
         )
       : false
     if (targetFailedOrBlocked) {
@@ -710,12 +715,8 @@ export function CalendarConnectionsSettings() {
     setSyncingId(conn.id)
     try {
       await runMutation({
-        operation: () =>
-          apiCallOrThrow('/api/calendar_sync/connections/run', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: conn.id, mode }),
-          }),
+        headerMode: 'request-local',
+        operation: (requestHeaders) => requestConnectionSync(conn, mode, requestHeaders),
         mutationPayload: { id: conn.id, mode },
         context: {
           formId: `calendar-sync-run-${conn.id}`,
@@ -1040,6 +1041,10 @@ export function CalendarConnectionsSettings() {
             const suiteLabel = t(setup.providerSuiteLabelKey ?? setup.providerLabelKey, setup.providerKey)
             const productLabel = t(setup.providerLabelKey, setup.providerKey)
             const unavailable = setup.providerAvailable === false
+            const needsReconnect = setup.state === 'setup_blocked_reauth'
+            const setupError = getPendingSetupError(setup)
+            const isDelayed = setupError === 'rate_limited'
+            const failed = setup.state === 'setup_failed' || setupError !== null
             return (
               <Card key={setup.channelId} data-testid={`calendar-setup-card-${setup.channelId}`}>
                 <CardHeader className="pb-3">
@@ -1053,20 +1058,22 @@ export function CalendarConnectionsSettings() {
                     </div>
                     <StatusBadge
                       variant={
-                        unavailable
+                        unavailable || isDelayed
                           ? 'warning'
-                          : setup.state === 'setting_up'
-                            ? 'info'
-                            : 'error'
+                          : needsReconnect || failed
+                            ? 'error'
+                            : 'info'
                       }
                     >
                       {unavailable
                         ? t('calendar_sync.connections.status.unavailable', 'Unavailable')
-                        : setup.state === 'setup_blocked_reauth'
+                        : needsReconnect
                           ? t('calendar_sync.connections.status.requiresReauth', 'Reconnect required')
-                          : setup.state === 'setup_failed'
-                            ? t('calendar_sync.connections.status.setupFailed', 'Setup failed')
-                            : t('calendar_sync.connections.status.settingUp', 'Finishing setup…')}
+                          : isDelayed
+                            ? t('calendar_sync.connections.status.setupDelayed')
+                            : failed
+                              ? t('calendar_sync.connections.status.setupFailed', 'Setup failed')
+                              : t('calendar_sync.connections.status.settingUp', 'Finishing setup…')}
                     </StatusBadge>
                   </div>
                 </CardHeader>
@@ -1077,14 +1084,16 @@ export function CalendarConnectionsSettings() {
                           'calendar_sync.hub.provider.unavailableAccount',
                           'This calendar provider is currently disabled or unavailable. Sync is paused until an administrator re-enables it.',
                         )
-                      : setup.state === 'setup_blocked_reauth'
+                      : needsReconnect
                         ? t('calendar_sync.connections.setupBlockedReauth', 'Reconnect required to grant calendar access.')
-                        : setup.state === 'setup_failed'
-                          ? t('calendar_sync.connections.setupFailed', 'Calendar setup failed after repeated attempts.')
-                          : t('calendar_sync.connections.settingUp', 'Setting up calendar connection…')}
+                        : setupError
+                          ? t(`calendar_sync.setupErrors.${setupError}`, t('calendar_sync.setupErrors.unknown'))
+                          : failed
+                            ? t('calendar_sync.connections.setupFailed', 'Calendar setup failed after repeated attempts.')
+                            : t('calendar_sync.connections.settingUp', 'Setting up calendar connection…')}
                   </p>
                   <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-                    {!unavailable && setup.state === 'setup_blocked_reauth' ? (
+                    {!unavailable && needsReconnect ? (
                       <Button
                         type="button"
                         size="sm"

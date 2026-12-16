@@ -45,6 +45,7 @@ export const integration: IntegrationDefinition = {
         type: 'text',
         required: false,
         placeholder: '1234567890-abcdef.apps.googleusercontent.com',
+        helpTextKey: 'channel_google_calendar.credentials.clientId.helpText',
         helpText:
           'Leave blank to reuse your configured Gmail Google Cloud OAuth Client ID. Add <yourdomain>/api/communication_channels/oauth/google_calendar/callback as an Authorized Redirect URI.',
       },

@@ -7,7 +7,6 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   apiCall,
   apiCallOrThrow,
-  withScopedApiRequestHeaders,
 } from '@open-mercato/ui/backend/utils/apiCall'
 import {
   buildOptimisticLockHeader,
@@ -143,10 +142,10 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
 
   const saveLinkIntent = React.useCallback(
     async (savedId: string) => {
-      if (!connectionId || (!dirty && !pushEnabled)) return
+      if (!connectionId || (!dirty && (data?.link || !pushEnabled))) return
       try {
         const headers = data?.link?.updatedAt ? buildOptimisticLockHeader(data.link.updatedAt) : {}
-        const mutationPayload = { connectionId, pushEnabled, conferenceRequested, notifyAttendees }
+        const mutationPayload = { interactionId: savedId, connectionId, pushEnabled, conferenceRequested, notifyAttendees }
         const scopeVersion = getCurrentOrganizationScopeVersion()
         await runMutation({
           isCurrent: () => scopeVersion === getCurrentOrganizationScopeVersion(),
@@ -157,13 +156,13 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
             retryLastMutation,
           },
           mutationPayload,
-          operation: () => withScopedApiRequestHeaders(headers, () =>
+          headerMode: 'request-local',
+          operation: (requestHeaders) =>
             apiCallOrThrow(`/api/calendar_sync/interactions/${encodeURIComponent(savedId)}/link`, {
               method: 'PUT',
-              headers: { 'content-type': 'application/json' },
+              headers: { 'content-type': 'application/json', ...requestHeaders, ...headers },
               body: JSON.stringify(mutationPayload),
-            }),
-          ),
+            }, { inheritScopedHeaders: false }),
           onSuccess: () => setDirty(false),
         })
       } catch (err) {
@@ -171,7 +170,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
         flash(t('calendar_sync.editor.saveFailed', 'Could not update calendar sync preferences'), 'error')
       }
     },
-    [conferenceRequested, connectionId, data?.link?.updatedAt, dirty, notifyAttendees, pushEnabled, retryLastMutation, runMutation, t],
+    [conferenceRequested, connectionId, data?.link, dirty, notifyAttendees, pushEnabled, retryLastMutation, runMutation, t],
   )
 
   React.useEffect(() => {
@@ -183,6 +182,14 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
   }, [context, saveLinkIntent])
 
   const selectedConn = data?.connections.find((c) => c.id === connectionId) ?? null
+  const lastError = data?.link?.lastError
+  const syncError = lastError === 'outbound_provider_unavailable'
+    ? t('calendar_sync.editor.providerUnavailable')
+    : lastError === 'outbound_sync_failed'
+      ? t('calendar_sync.editor.outboundSyncFailed')
+      : lastError
+        ? t('calendar_sync.editor.syncError', 'Last calendar sync failed: {error}', { error: lastError })
+        : null
   const isReadOnlyAttendee = Boolean(
     data?.link && (!data.link.isPrimary || (data.link.origin === 'provider' && !data.link.isOrganizer)),
   )
@@ -225,7 +232,7 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                 </Alert>
               ) : null}
 
-              {data.link?.lastError === 'privacy_changed_kept' ? (
+              {lastError === 'privacy_changed_kept' ? (
                 <Alert status="warning">
                   <AlertDescription>
                     {t(
@@ -234,13 +241,9 @@ export function CalendarSyncEditorField({ context }: CalendarSyncEditorFieldProp
                     )}
                   </AlertDescription>
                 </Alert>
-              ) : data.link?.lastError ? (
+              ) : syncError ? (
                 <Alert status="error">
-                  <AlertDescription>
-                    {t('calendar_sync.editor.syncError', 'Last calendar sync failed: {error}', {
-                      error: data.link.lastError,
-                    })}
-                  </AlertDescription>
+                  <AlertDescription>{syncError}</AlertDescription>
                 </Alert>
               ) : null}
 

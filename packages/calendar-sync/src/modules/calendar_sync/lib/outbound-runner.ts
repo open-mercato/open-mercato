@@ -1,6 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -12,8 +13,9 @@ import {
 } from './apply-normalized-event'
 import {
   markBackingChannelRequiresReauth,
-  readChannelForShare,
+  readChannelRow,
   readChannelForUpdate,
+  resolveCalendarProviderCredentials,
   type CredentialsServiceLike,
 } from './channel-reader'
 import { readCalendarSyncConfig } from './config'
@@ -34,6 +36,7 @@ import {
   CalendarNotFoundError,
   CalendarRateLimitError,
   CalendarVersionConflictError,
+  isCalendarProviderUnavailableError,
 } from './provider/errors'
 import { getCalendarProviderAdapter } from './provider/registry'
 import type { CalendarProviderAdapter, OutboundCalendarEvent } from './provider/types'
@@ -223,32 +226,18 @@ export async function runOutboundSync(
     }
   }
 
-  // Resolve credentials
-  const channel = await readChannelForShare(em, conn.channelId, conn.tenantId)
-  const rawCreds =
-    deps.credentialsService
-      ? (await deps.credentialsService.resolve(`channel_${conn.providerKey}`, {
-          tenantId: conn.tenantId,
-          organizationId,
-          userId: conn.userId,
-        })) ?? {}
-      : {}
-  const accessToken =
-    typeof rawCreds.accessToken === 'string'
-      ? rawCreds.accessToken
-      : typeof rawCreds.access_token === 'string'
-        ? rawCreds.access_token
-        : null
-
-  const { ctx: providerCtx, cleanup } = buildProviderContext({
-    accessToken,
-    credentials: rawCreds,
-    accountIdentifier: channel?.externalIdentifier ?? conn.externalCalendarId ?? null,
-    externalCalendarId: conn.externalCalendarId,
-    timeoutMs: config.adapterCallTimeoutMs,
-  })
-
+  let cleanupProviderContext: (() => void) | undefined
   try {
+    const channel = await readChannelRow(em, conn.channelId, conn.tenantId)
+    const creds = await resolveCalendarProviderCredentials(deps.credentialsService, channel)
+    const { ctx: providerCtx, cleanup } = buildProviderContext({
+      ...creds,
+      accountIdentifier: channel?.externalIdentifier ?? conn.externalCalendarId ?? null,
+      externalCalendarId: conn.externalCalendarId,
+      timeoutMs: config.adapterCallTimeoutMs,
+    })
+    cleanupProviderContext = cleanup
+
     // (2) Delete flow: link deleting & interaction soft-deleted
     if (link.state === 'deleting') {
       const targetExtId = link.externalEventId ?? link.pendingExternalEventId
@@ -623,8 +612,35 @@ export async function runOutboundSync(
     }
 
     logger.error('Outbound calendar sync failed', { linkId: link.id, err })
+    getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.outbound.failed' })
+    if (link.state === 'linked') {
+      try {
+        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+          await acquireInteractionLock(trx, interactionId)
+          const current = await trx.findOne(CalendarEventLink, {
+            id: link.id,
+            tenantId: conn.tenantId,
+            organizationId,
+            state: 'linked',
+            pushEnabled: true,
+            deletedAt: null,
+          })
+          if (!current || current.stateChangedAt.getTime() !== link.stateChangedAt.getTime() ||
+              current.lastSyncedAt?.getTime() !== link.lastSyncedAt?.getTime() ||
+              current.lastError === 'privacy_changed_kept') return
+          current.lastError = isCalendarProviderUnavailableError(err) ? 'outbound_provider_unavailable' : 'outbound_sync_failed'
+          await trx.flush()
+        })
+      } catch (writeError) {
+        logger.warn('Failed to record outbound calendar sync error', { linkId: link.id, err: writeError })
+        getTelemetryRuntime()?.reportError(writeError, {
+          module: 'calendar_sync',
+          code: 'calendar_sync.outbound.error_write_failed',
+        })
+      }
+    }
     throw err
   } finally {
-    cleanup()
+    cleanupProviderContext?.()
   }
 }

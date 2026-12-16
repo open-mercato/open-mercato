@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
@@ -9,6 +10,7 @@ import {
 } from '../../data/entities'
 import enrichers from '../../data/enrichers'
 import { runOutboundSync } from '../outbound-runner'
+import { CalendarProviderUnavailableError } from '../provider/errors'
 import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
 import '../../commands/event-link'
 
@@ -267,10 +269,19 @@ describe('runOutboundSync', () => {
       },
     }
 
+    const providerError = new CalendarProviderUnavailableError()
+    jest.spyOn(fake, 'insertEvent').mockRejectedValueOnce(providerError)
+    await expect(runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })).rejects.toBe(providerError)
+    expect(link.lastError).toBe('outbound_provider_unavailable')
+
     // 1. Insert
     const r1 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r1.action).toBe('inserted_provider')
+    expect(em.findOne).toHaveBeenCalledWith(
+      CommunicationChannel, { id: conn.channelId, tenantId: TENANT_ID }, undefined,
+    )
     expect(link.externalEventId).toBeTruthy()
+    expect(link.lastError).toBeNull()
     expect(commandCalls.some((c) => c.cmd === 'customers.interactions.update' && Boolean(c.input.meetingUrl))).toBe(true)
 
     // 2. Patch

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { CalendarConnectionsSettings } from '../CalendarConnectionsSettings'
+import messages from '../../i18n/en.json'
 
 let currentSearchParams = new URLSearchParams()
 let mockGrantedFeatures: string[] = [
@@ -18,7 +19,9 @@ const mockTrigger = jest.fn()
 const mockConfirm = jest.fn()
 const mockConnect = jest.fn()
 const mockTranslate = (_key: string, fallback?: string, params?: Record<string, string | number>) => {
-  const template = fallback ?? _key
+  const template = (_key.startsWith('calendar_sync.setupErrors.')
+    ? messages[_key as keyof typeof messages]
+    : undefined) ?? fallback ?? _key
   return template.replace(/\{(\w+)\}/g, (match, name: string) =>
     params && params[name] !== undefined ? String(params[name]) : match,
   )
@@ -258,6 +261,33 @@ describe('CalendarConnectionsSettings — Calendar Hub flows', () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  it('shows a recorded setup failure before the retry limit and lets the user retry', async () => {
+    currentSearchParams = new URLSearchParams('oauth=connected&provider=example_calendar&channelId=ch-pending')
+    mockEndpoints({
+      setups: [{
+        channelId: 'ch-pending',
+        providerKey: 'example_calendar',
+        providerLabelKey: 'Example Calendar',
+        attempts: 1,
+        lastAttemptAt: '2026-12-15T10:00:00.000Z',
+        lastError: 'calendar_provider_unavailable',
+        retryAfterAt: null,
+        state: 'setting_up',
+      }],
+    })
+
+    render(<CalendarConnectionsSettings />)
+    expect(await screen.findByText('The calendar provider is temporarily unavailable. Try again in a few minutes.')).toBeTruthy()
+    expect(screen.getByText('Setup failed')).toBeTruthy()
+    expect(screen.queryByTestId('calendar-hub-finishing-setup')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry setup' }))
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledWith(
+      '/api/calendar_sync/setups/retry',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ channelId: 'ch-pending' }) }),
+    ))
   })
 
   it('supports Reconnect on expired accounts and confirmed Disconnect calling DELETE channel', async () => {

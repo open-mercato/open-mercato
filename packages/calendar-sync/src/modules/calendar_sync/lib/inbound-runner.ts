@@ -17,6 +17,8 @@ import {
 import {
   readChannelForShare,
   readChannelForUpdate,
+  resolveCalendarProviderCredentials,
+  type ChannelRowSnapshot,
   type CredentialsServiceLike,
 } from './channel-reader'
 import {
@@ -96,6 +98,7 @@ export type AcquiredLease = {
   channelId: string
   accountIdentifier: string | null
   credentialKey: string | null
+  channel?: ChannelRowSnapshot
 }
 
 function defaultNow(): Date {
@@ -150,6 +153,7 @@ export async function acquireInboundLease(
       channelId: conn.channelId,
       accountIdentifier: channel?.externalIdentifier ?? conn.externalCalendarId ?? null,
       credentialKey: channel ? `${channel.providerKey}:${channel.id}` : null,
+      ...(channel ? { channel } : {}),
     }
   })
 
@@ -219,29 +223,6 @@ export function buildProviderContext(input: {
     },
     cleanup: () => clearTimeout(timer),
   }
-}
-
-async function resolveAdapterCredentials(
-  deps: InboundRunDeps,
-  lease: AcquiredLease,
-): Promise<{ accessToken: string | null; credentials: Record<string, unknown> }> {
-  const providerId = `channel_${lease.connection.providerKey}`
-  if (!deps.credentialsService || !lease.credentialKey) {
-    return { accessToken: null, credentials: {} }
-  }
-  const raw =
-    (await deps.credentialsService.resolve(providerId, {
-      tenantId: lease.connection.tenantId,
-      organizationId: lease.connection.organizationId ?? null,
-      userId: lease.connection.userId,
-    })) ?? {}
-  const token =
-    typeof raw.accessToken === 'string'
-      ? raw.accessToken
-      : typeof raw.access_token === 'string'
-        ? raw.access_token
-        : null
-  return { accessToken: token, credentials: raw }
 }
 
 export async function runInboundSync(
@@ -342,7 +323,7 @@ export async function runInboundSync(
       }
     })
 
-    const creds = await resolveAdapterCredentials(deps, lease)
+    const creds = await resolveCalendarProviderCredentials(deps.credentialsService, lease.channel)
     let pageState: unknown = traversal.pageState
     let state: unknown = traversal.state
     let hasMore = true

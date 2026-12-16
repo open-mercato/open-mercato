@@ -1,9 +1,10 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   deriveDesiredConnectionState,
   deriveSetupState,
   isSetupAttemptEligible,
 } from '../lifecycle'
-import type { ChannelRowSnapshot } from '../channel-reader'
+import { buildCalendarProviderAuthContext, type ChannelRowSnapshot } from '../channel-reader'
 
 function makeChannel(overrides: Partial<ChannelRowSnapshot> = {}): ChannelRowSnapshot {
   return {
@@ -18,10 +19,69 @@ function makeChannel(overrides: Partial<ChannelRowSnapshot> = {}): ChannelRowSna
     isActive: true,
     lifecycleGeneration: '1',
     channelState: null,
+    updatedAt: null,
     deletedAt: null,
     ...overrides,
   }
 }
+
+describe('buildCalendarProviderAuthContext', () => {
+  const channel = makeChannel({ credentialsRef: '55555555-5555-4555-8555-555555555555' })
+  const em = {} as EntityManager
+
+  it('uses the OAuth grant attached to the channel for calendar discovery', async () => {
+    const resolve = jest.fn().mockResolvedValue(null)
+    const resolveById = jest.fn().mockResolvedValue({ accessToken: 'test-calendar-token' })
+    const { authCtx, cleanup } = await buildCalendarProviderAuthContext({
+      em,
+      channel,
+      credentialsService: { resolve, resolveById },
+    })
+    try {
+      expect(resolveById).toHaveBeenCalledWith(
+        channel.credentialsRef,
+        'channel_fake_calendar',
+        { tenantId: channel.tenantId, organizationId: channel.organizationId, userId: channel.userId },
+      )
+      expect(resolve).not.toHaveBeenCalled()
+      expect(authCtx.accessToken).toBe('test-calendar-token')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('requires reconnect if the user-owned grant cannot be read', async () => {
+    const resolve = jest.fn()
+    const resolveById = jest.fn().mockResolvedValue(null)
+    await expect(buildCalendarProviderAuthContext({
+      em,
+      channel,
+      credentialsService: { resolve, resolveById },
+    })).rejects.toMatchObject({ code: 'calendar_auth_error' })
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('still uses provider credentials for a tenant-wide channel', async () => {
+    const resolve = jest.fn().mockResolvedValue({ accessToken: 'test-tenant-token' })
+    const resolveById = jest.fn()
+    const tenantChannel = makeChannel({ userId: null, organizationId: null })
+    const { authCtx, cleanup } = await buildCalendarProviderAuthContext({
+      em,
+      channel: tenantChannel,
+      credentialsService: { resolve, resolveById },
+    })
+    try {
+      expect(resolve).toHaveBeenCalledWith(
+        'channel_fake_calendar',
+        { tenantId: tenantChannel.tenantId, organizationId: tenantChannel.tenantId, userId: null },
+      )
+      expect(resolveById).not.toHaveBeenCalled()
+      expect(authCtx.accessToken).toBe('test-tenant-token')
+    } finally {
+      cleanup()
+    }
+  })
+})
 
 describe('deriveDesiredConnectionState', () => {
   const baseConn = {
