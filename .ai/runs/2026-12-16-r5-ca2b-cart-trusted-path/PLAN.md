@@ -16,7 +16,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Shared StorefrontResolutionError marker check in lib/storefrontResolutionError.ts | inline | todo | — |
+| 1 | 1.1 | Shared StorefrontResolutionError marker check in lib/storefrontResolutionError.ts | inline | done | 6773d0584d |
 | 1 | 1.2 | cart.create trusted path: resolveForBuyer identity, absence and refusal table, pay-link guest fallback, N1, systemActor | inline | todo | — |
 | 1 | 1.3 | CartLine unit_price_override MoneyColumns and basis, migration and snapshot | inline | todo | — |
 | 1 | 1.4 | cart.lines.add override pricing, update and undo keep it, bulkAdd refuses it | inline | todo | — |
