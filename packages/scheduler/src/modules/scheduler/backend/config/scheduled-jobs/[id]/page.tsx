@@ -18,10 +18,10 @@ import { ExecutionDetailsDialog } from '../../../../components/ExecutionDetailsD
 import type { SchedulerExecutionHistoryRecord as ExecutionRun } from '../../../../lib/executionHistory'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { formatDistanceToNow } from 'date-fns'
-import { resolveDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
+import { formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 type ScheduleDetail = {
   id: string
@@ -52,8 +52,7 @@ type HistoryState =
 export default function ScheduleDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
   const t = useT()
-  const locale = useOptionalLocale()
-  const dateLocale = resolveDateFnsLocale(locale)
+  const locale = useLocale()
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.manage')
   const canTrigger = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.trigger')
@@ -212,9 +211,9 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
       header: t('scheduler.execution.started', 'Started'),
       cell: ({ row }) => (
         <div>
-          <div className="text-sm">{new Date(row.original.startedAt).toLocaleString(locale)}</div>
+          <div className="text-sm">{formatDisplayDateTime(row.original.startedAt, locale)}</div>
           <div className="text-xs text-muted-foreground">
-            {formatDistanceToNow(new Date(row.original.startedAt), { addSuffix: true, locale: dateLocale })}
+            {formatRelativeTime(row.original.startedAt, { locale })}
           </div>
         </div>
       ),
@@ -421,9 +420,9 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
                   <div>
                     <dt className="text-sm font-medium text-muted-foreground">{t('scheduler.field.next_run', 'Next Run')}</dt>
                     <dd className="text-sm mt-1">
-                      {new Date(schedule.nextRunAt).toLocaleString(locale)}
+                      {formatDisplayDateTime(schedule.nextRunAt, locale)}
                       <div className="text-xs text-muted-foreground">
-                        {formatDistanceToNow(new Date(schedule.nextRunAt), { addSuffix: true, locale: dateLocale })}
+                        {formatRelativeTime(schedule.nextRunAt, { locale })}
                       </div>
                     </dd>
                   </div>
@@ -432,9 +431,9 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
                   <div>
                     <dt className="text-sm font-medium text-muted-foreground">{t('scheduler.details.last_run', 'Last Run')}</dt>
                     <dd className="text-sm mt-1">
-                      {new Date(schedule.lastRunAt).toLocaleString(locale)}
+                      {formatDisplayDateTime(schedule.lastRunAt, locale)}
                       <div className="text-xs text-muted-foreground">
-                        {formatDistanceToNow(new Date(schedule.lastRunAt), { addSuffix: true, locale: dateLocale })}
+                        {formatRelativeTime(schedule.lastRunAt, { locale })}
                       </div>
                     </dd>
                   </div>

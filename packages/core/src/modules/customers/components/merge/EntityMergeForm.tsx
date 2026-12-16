@@ -16,6 +16,8 @@ import { FormFooter, FormHeader } from '@open-mercato/ui/backend/forms'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { calendarInstantToWallTime, calendarWallTimeToInstant } from '@open-mercato/core/helpers/calendar/timezone'
+import { defaultCalendarTimezone } from '../../lib/calendar/timezone'
 import { createCompanyEditFields, createPersonEditFields } from '../formConfig'
 import { DealOwnerSelect } from '../detail/DealOwnerSelect'
 import { DealCustomFieldControl } from '../detail/create/dealCustomFieldControl'
@@ -63,15 +65,20 @@ function DisplayValue({ field, record, value }: { field: string; record: EntityM
   return <>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</>
 }
 
-function NextInteractionEditor({ value, onChange }: { value: unknown; onChange: (value: unknown) => void }) {
+export function NextInteractionEditor({ value, onChange }: { value: unknown; onChange: (value: unknown) => void }) {
   const t = useT()
   const interaction = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   const at = typeof interaction.at === 'string' ? interaction.at : ''
-  const localDate = at && !Number.isNaN(Date.parse(at))
-    ? new Date(Date.parse(at) - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
+  const timezone = defaultCalendarTimezone()
+  const wall = at && !Number.isNaN(Date.parse(at)) ? calendarInstantToWallTime(new Date(at), timezone) : null
+  const localDate = wall ? `${wall.date}T${wall.time}` : ''
+  const toInstant = (input: string) => {
+    const [date, time] = input.split('T')
+    return (date && time ? calendarWallTimeToInstant(date, time, timezone) : null)?.toISOString() ?? ''
+  }
   return <div className="space-y-2">
     <Input aria-label={t('customers.merge.interactionName')} value={typeof interaction.name === 'string' ? interaction.name : ''} onChange={(event) => onChange({ ...interaction, name: event.target.value })} />
-    <Input aria-label={t('customers.merge.interactionDate')} type="datetime-local" value={localDate} onChange={(event) => onChange({ ...interaction, at: event.target.value ? new Date(event.target.value).toISOString() : '' })} />
+    <Input aria-label={t('customers.merge.interactionDate')} type="datetime-local" value={localDate} onChange={(event) => onChange({ ...interaction, at: event.target.value ? toInstant(event.target.value) : '' })} />
     <Button type="button" variant="outline" onClick={() => onChange(null)}>{t('customers.merge.clear')}</Button>
   </div>
 }

@@ -1,3 +1,4 @@
+import { describeActiveFulltextProvider, type ActiveFulltextProvider } from '../../fulltext/provider'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
@@ -284,8 +285,18 @@ async function statusCommand(): Promise<void> {
     // Check environment variables
     console.log('Environment:')
     console.log('------------')
+    console.log(`  FULLTEXT_DRIVER: ${process.env.FULLTEXT_DRIVER?.trim() || '(unset)'}`)
+    console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ? '(set)' : '(not set)'}`)
+    if (container.hasRegistration('activeFulltextProvider')) {
+      const active = container.resolve<ActiveFulltextProvider>('activeFulltextProvider')
+      const { activeDriver, selection } = await describeActiveFulltextProvider(active)
+      const enabledCapabilities = Object.entries(activeDriver.capabilities)
+        .filter(([, supported]) => supported === true)
+        .map(([name]) => name)
+      console.log(`  Full-text provider: ${activeDriver.id} (${selection.source}, ${activeDriver.reasonCode ?? activeDriver.status})`)
+      console.log(`  Full-text capabilities: ${enabledCapabilities.length > 0 ? enabledCapabilities.join(', ') : '(none)'}`)
+    }
     console.log(`  VECTOR_STORE_PROVIDER: ${process.env.VECTOR_STORE_PROVIDER ?? 'open-mercato/pgvector (default)'}`)
-    console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ?? '(not set)'}`)
     console.log(`  MEILISEARCH_API_KEY: ${process.env.MEILISEARCH_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OPENAI_API_KEY: ${process.env.OPENAI_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OM_SEARCH_ENABLED: ${process.env.OM_SEARCH_ENABLED ?? 'true (default)'}`)
@@ -386,34 +397,31 @@ async function testMeilisearchCommand(): Promise<void> {
     return
   }
 
-  console.log(`Host: ${host}`)
+  console.log('Host: (configured)')
   console.log(`API Key: ${apiKey ? '(configured)' : '(not set)'}`)
   console.log('')
 
   try {
-    const { Meilisearch } = await import('meilisearch')
-    const client = new Meilisearch({ host, apiKey })
-
-    console.log('Testing connection...')
-    const health = await client.health()
-    console.log(`Health: ${health.status}`)
-
-    console.log('\nListing indexes...')
-    const indexes = await client.getIndexes()
-
-    if (indexes.results.length === 0) {
-      console.log('No indexes found.')
-    } else {
-      console.log(`Found ${indexes.results.length} index(es):`)
-      for (const index of indexes.results) {
-        const stats = await client.index(index.uid).getStats()
-        console.log(`  - ${index.uid}: ${stats.numberOfDocuments} documents`)
-      }
+    const { testMeilisearchConnection } = await import('@open-mercato/fulltext-meilisearch')
+    const result = await testMeilisearchConnection({ host, apiKey })
+    console.log(`Health: ${result.health}`)
+    console.log(`Found ${result.indexes.length} index(es):`)
+    for (const index of result.indexes) {
+      console.log(`  - ${index.uid}: ${index.numberOfDocuments} documents`)
     }
 
     console.log('\nMeilisearch connection successful!')
-  } catch (error) {
-    console.error('Connection failed:', error instanceof Error ? error.message : error)
+  } catch (error: unknown) {
+    const status = typeof error === 'object' && error
+      ? (Reflect.get(error, 'statusCode') ?? Reflect.get(error, 'httpStatus'))
+      : undefined
+    const name = error instanceof Error ? error.name : ''
+    const category = status === 401 || status === 403
+      ? 'auth_failed'
+      : name === 'AbortError' || name === 'TimeoutError'
+        ? 'timeout'
+        : 'unavailable'
+    console.error(`Connection failed (${category}).`)
   }
 }
 

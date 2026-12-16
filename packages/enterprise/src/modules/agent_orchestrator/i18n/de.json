@@ -746,6 +746,7 @@
   "agent_orchestrator.evalCases.sourceType.correction": "Korrektur",
   "agent_orchestrator.evalCases.sourceType.file": "Eval-Set-Datei",
   "agent_orchestrator.evalCases.sourceType.goldenRun": "Referenzlauf",
+  "agent_orchestrator.evalCases.sourceType.manual": "Manuell",
   "agent_orchestrator.evalCases.status.approved": "Genehmigt",
   "agent_orchestrator.evalCases.status.archived": "Archiviert",
   "agent_orchestrator.evalCases.status.draft": "Entwurf",
