@@ -26,10 +26,11 @@ Fix `documents-multi-instance` CI failures caused by `ubuntu-latest` hitting Doc
 - Low: `documents-multi-instance` runs on the same `blacksmith-4vcpu-ubuntu-2404` runner already used by `test` (which also uses `services: redis:7-alpine`) and all other integration lanes.
 
 ## Progress
+PR: #12920
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix `documents-multi-instance` job
 
-- [ ] 1.1 Switch documents-multi-instance runner to blacksmith-4vcpu-ubuntu-2404 and gate post-checkout steps
-- [ ] 1.2 Validate CI workflow and scope tests
+- [x] 1.1 Switch documents-multi-instance runner to blacksmith-4vcpu-ubuntu-2404 and gate post-checkout steps — f6241ab7dcf
+- [x] 1.2 Validate CI workflow and scope tests — f6241ab7dcf
