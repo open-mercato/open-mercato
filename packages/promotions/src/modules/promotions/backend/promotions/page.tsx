@@ -578,6 +578,7 @@ export default function PromotionsListPage() {
         id: 'tags',
         label: t('promotions.list.filters.tags', 'Tags'),
         type: 'tags',
+        allowCustomValues: true,
         placeholder: t('promotions.list.filters.tagsPlaceholder', 'Add a tag...'),
       },
     ],
